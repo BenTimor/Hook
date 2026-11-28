@@ -193,12 +193,12 @@ pub fn definitions() -> Vec<Value> {
                     "title": { "type": "string" },
                     "description": { "type": "string", "description": "Markdown." },
                     "status": { "type": "string", "description": "One of the board's status option ids." },
-                    "assignee": { "type": "string", "description": "One account subject of a project member. Prefer `assignees` when a task should have several people. For someone invited who has not accepted yet, the email address: workspace_members lists those under pending, and the assignment becomes their name when they accept." },
-                    "assignees": { "type": "array", "items": { "type": "string" }, "description": "One or more account subjects (or pending invitation email addresses). Each is resolved to the person's account when they accept." },
+                    "assignee": { "type": "string", "description": "One account subject of a project member, or `me` for the signed-in person. Prefer `assignees` when a task should have several people. For someone invited who has not accepted yet, the email address: workspace_members lists those under pending, and the assignment becomes their name when they accept." },
+                    "assignees": { "type": "array", "items": { "type": "string" }, "description": "One or more account subjects, `me` for the signed-in person, or pending invitation email addresses. Each is resolved to the person's account when they accept." },
                     "fields": { "type": "object", "description": "Values keyed by column id." },
                     "position": { "type": "integer" },
                     "view": { "type": "string", "description": "For list: a saved view (id or name) whose filters narrow the tasks. A board's default view is not applied unless you ask for it: list reads the whole board by default." },
-                    "filters": { "type": "array", "items": { "type": "object" }, "description": "For list: your own filter rules instead of a view's. Each is {field, op, value}: field is a column id or \"title\"; op is is, is_not, contains, not_contains, gt, lt, empty or not_empty; value is a string or array of strings. Rules combine with AND. An empty array means every task." },
+                    "filters": { "type": "array", "items": { "type": "object" }, "description": "For list: your own filter rules instead of a view's. Each is {field, op, value}: field is a column id or \"title\"; op is is, is_not, contains, not_contains, gt, lt, empty or not_empty; value is a string or array of strings. Rules combine with AND. An empty array means every task. In a person column, `\"me\"` is the signed-in person, so \"what is assigned to me\" is one rule and never a guess." },
                     "search": { "type": "string", "description": "For list: free text in the task title. Shorthand for a {field: \"title\", op: \"contains\"} rule." },
                     "edits": { "type": "array", "items": { "type": "object" }, "description": "For update: change the description by the piece instead of sending it again. The same operations as `workspace_documents` (`replace`, `replace_section`, `insert_after_section`, `insert_before_section`, `delete_section`, `append`), applied to the stored description. Do not send `description` as well." }
                 },
@@ -312,7 +312,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "workspace_members",
-            "The people in a project and their roles: viewer (read only), editor (create and edit boards, tasks, documents), manager (editor plus inviting viewers and editors), owner (everything, including deleting the project and transferring ownership). `pending` holds the people who were invited but have not accepted: only their email is known, and that is the address a task is assigned to. You can invite, change roles and remove people, but never transfer ownership.",
+            "The people in a project and their roles: viewer (read only), editor (create and edit boards, tasks, documents), manager (editor plus inviting viewers and editors), owner (everything, including deleting the project and transferring ownership). The row marked `you: true` (and repeated under `you`) is the signed-in person, and their role is what they may do here - never assume it from who owns the project. `pending` holds the people who were invited but have not accepted: only their email is known, and that is the address a task is assigned to. You can invite, change roles and remove people, but never transfer ownership.",
             json!({
                 "type": "object",
                 "properties": {
@@ -681,13 +681,17 @@ async fn tasks(client: &WorkspaceClient, args: &Value) -> ToolResult {
         "create" => {
             let board = required(args, "board")?;
             let mut body = json!({ "title": required(args, "title")? });
-            for key in ["description", "status", "assignee"] {
+            for key in ["description", "status"] {
                 if let Some(value) = string(args, key) {
                     body[key] = json!(value);
                 }
             }
+            let me = client.auth.subject();
+            if let Some(value) = args.get("assignee") {
+                body["assignee"] = resolve_me(value, me.as_deref());
+            }
             if let Some(assignees) = args.get("assignees").filter(|value| value.is_array()) {
-                body["assignees"] = assignees.clone();
+                body["assignees"] = resolve_me(assignees, me.as_deref());
             }
             if let Some(fields) = args.get("fields").filter(|value| value.is_object()) {
                 body["fields"] = fields.clone();
@@ -700,13 +704,17 @@ async fn tasks(client: &WorkspaceClient, args: &Value) -> ToolResult {
         "update" => {
             let task = required(args, "task")?;
             let mut body = json!({});
-            for key in ["title", "description", "status", "assignee"] {
+            for key in ["title", "description", "status"] {
                 if let Some(value) = string(args, key) {
                     body[key] = json!(value);
                 }
             }
+            let me = client.auth.subject();
+            if let Some(value) = args.get("assignee") {
+                body["assignee"] = resolve_me(value, me.as_deref());
+            }
             if let Some(assignees) = args.get("assignees").filter(|value| value.is_array()) {
-                body["assignees"] = assignees.clone();
+                body["assignees"] = resolve_me(assignees, me.as_deref());
             }
             if let Some(fields) = args.get("fields").filter(|value| value.is_object()) {
                 body["fields"] = fields.clone();
@@ -1083,7 +1091,15 @@ async fn brainstorm_ideas(client: &WorkspaceClient, args: &Value) -> ToolResult 
 
 async fn members(client: &WorkspaceClient, args: &Value) -> ToolResult {
     match action(args)?.as_str() {
-        "list" => client.get(&format!("/projects/{}/members", required(args, "project")?)).await,
+        "list" => {
+            let value = client
+                .get(&format!("/projects/{}/members", required(args, "project")?))
+                .await?;
+            // The caller should never have to compare subjects to find out
+            // which row is the person reading: the server knows the members,
+            // this client knows the account, and the answer marks it here.
+            Ok(mark_you(value, client.auth.subject().as_deref()))
+        }
         "invite" => {
             let project = required(args, "project")?;
             let body = json!({
@@ -1108,6 +1124,47 @@ async fn members(client: &WorkspaceClient, args: &Value) -> ToolResult {
                 .await
         }
         other => Err(format!("Unknown action: {other}")),
+    }
+}
+
+/// The person reading this answer, marked in a members list: `you: true` on
+/// their row, and the same row again under `you`, so nothing has to compare
+/// account subjects to work out which of them is asking.
+fn mark_you(mut value: Value, subject: Option<&str>) -> Value {
+    let Some(subject) = subject.filter(|subject| !subject.is_empty()) else {
+        return value;
+    };
+    let Some(list) = value.get_mut("members").and_then(Value::as_array_mut) else {
+        return value;
+    };
+    let mut me = None;
+    for member in list.iter_mut() {
+        let is_me = member.get("subject").and_then(Value::as_str) == Some(subject);
+        if let Some(object) = member.as_object_mut() {
+            object.insert("you".into(), Value::Bool(is_me));
+        }
+        if is_me {
+            me = Some(member.clone());
+        }
+    }
+    if let Some(me) = me {
+        value["you"] = me;
+    }
+    value
+}
+
+/// `"me"` in a person value is the signed-in account, spelled the way a person
+/// says it. Anything else is passed through unchanged.
+fn resolve_me(value: &Value, subject: Option<&str>) -> Value {
+    let Some(subject) = subject.filter(|subject| !subject.is_empty()) else {
+        return value.clone();
+    };
+    match value {
+        Value::String(text) if text.trim().eq_ignore_ascii_case("me") => json!(subject),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|item| resolve_me(item, Some(subject))).collect())
+        }
+        other => other.clone(),
     }
 }
 
@@ -1151,7 +1208,7 @@ async fn list_tasks(client: &WorkspaceClient, args: &Value) -> ToolResult {
         Some(reference) => Some(view_by_reference(&board, &reference)?),
         None => None,
     };
-    let rules = rules_for(args, view.as_ref(), &columns)?;
+    let rules = rules_for(args, view.as_ref(), &columns, client.auth.subject().as_deref())?;
     let tasks = client
         .get(&format!("/boards/{board_id}/tasks"))
         .await?;
@@ -1288,6 +1345,7 @@ fn rules_for(
     args: &Value,
     view: Option<&Value>,
     columns: &[Value],
+    me: Option<&str>,
 ) -> Result<Vec<FilterRule>, String> {
     let mut rules = match args.get("filters") {
         Some(raw) => parse_filter_rules(raw)?,
@@ -1303,6 +1361,25 @@ fn rules_for(
                 op: "contains".to_string(),
                 value: vec![search],
             });
+        }
+    }
+    // "what is assigned to me" is the question this board is asked most, and
+    // "me" is how a person says it. Only a person column can mean it, so a
+    // title searched for the word is left alone.
+    if let Some(me) = me.filter(|me| !me.is_empty()) {
+        for rule in &mut rules {
+            let person = rule.field != "title"
+                && column_by_id(columns, &rule.field)
+                    .map(|column| column["type"].as_str() == Some("person"))
+                    .unwrap_or(false);
+            if !person {
+                continue;
+            }
+            for value in &mut rule.value {
+                if value.trim().eq_ignore_ascii_case("me") {
+                    *value = me.to_string();
+                }
+            }
         }
     }
     validate_filter_fields(columns, &rules)?;
@@ -1491,7 +1568,7 @@ async fn preview(client: &WorkspaceClient, args: &Value) -> ToolResult {
                 (None, Some(_)) => None,
                 (None, None) => default_board_view(&board),
             };
-            let rules = rules_for(args, view.as_ref(), &columns)?;
+            let rules = rules_for(args, view.as_ref(), &columns, client.auth.subject().as_deref())?;
             let tasks = client.get(&format!("/boards/{id}/tasks")).await?;
             let all = tasks["tasks"].as_array().cloned().unwrap_or_default();
             let total = all.len();
@@ -1806,6 +1883,72 @@ mod tests {
                 "fields": {},
             }),
         ]
+    }
+
+    #[test]
+    fn a_members_list_marks_the_person_reading_it() {
+        let answer = json!({
+            "members": [
+                { "subject": "ben", "role": "owner", "email": "ben@example.com", "name": "Ben Timor" },
+                { "subject": "lidor", "role": "editor", "email": "lidor@example.com", "name": "Lidor German" },
+            ],
+            "pending": [],
+        });
+        let marked = mark_you(answer, Some("lidor"));
+        assert_eq!(marked["members"][0]["you"], false);
+        assert_eq!(marked["members"][1]["you"], true);
+        // The row is repeated, so nothing has to compare subjects to find it.
+        assert_eq!(marked["you"]["subject"], "lidor");
+        assert_eq!(marked["you"]["role"], "editor");
+        assert_eq!(marked["you"]["name"], "Lidor German");
+        // No session: the server's answer is left exactly as it came.
+        assert!(mark_you(json!({ "members": [] }), None)["you"].is_null());
+    }
+
+    #[test]
+    fn me_is_the_signed_in_person_and_only_in_a_person_column() {
+        let board = sample_board();
+        let columns = board_columns(&board);
+        let rules = rules_for(
+            &json!({ "filters": [{ "field": "col_owner", "op": "is", "value": "me" }] }),
+            None,
+            &columns,
+            Some("u2"),
+        )
+        .unwrap();
+        assert_eq!(rules[0].value, vec!["u2".to_string()]);
+        // "what is assigned to me" answers with that person's work and nobody
+        // else's, even when the board's owner has most of the tasks.
+        assert_eq!(titles(&filter_tasks(&sample_tasks(), &columns, &rules)), vec!["Write the docs"]);
+
+        // A title searched for the word "me" is still a search.
+        let rules = rules_for(
+            &json!({ "filters": [{ "field": "title", "op": "contains", "value": "me" }] }),
+            None,
+            &columns,
+            Some("u2"),
+        )
+        .unwrap();
+        assert_eq!(rules[0].value, vec!["me".to_string()]);
+
+        // Somebody else's subject is passed through untouched.
+        let rules = rules_for(
+            &json!({ "filters": [{ "field": "col_owner", "op": "is", "value": "u1" }] }),
+            None,
+            &columns,
+            Some("u2"),
+        )
+        .unwrap();
+        assert_eq!(rules[0].value, vec!["u1".to_string()]);
+    }
+
+    #[test]
+    fn an_assignee_of_me_is_written_as_the_account() {
+        assert_eq!(resolve_me(&json!("me"), Some("u2")), json!("u2"));
+        assert_eq!(resolve_me(&json!(["me", "u1"]), Some("u2")), json!(["u2", "u1"]));
+        // Signed out there is nothing to resolve, and nothing invented.
+        assert_eq!(resolve_me(&json!("me"), None), json!("me"));
+        assert_eq!(resolve_me(&json!("Lidor"), Some("u2")), json!("Lidor"));
     }
 
     fn titles(tasks: &[Value]) -> Vec<&str> {

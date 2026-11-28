@@ -243,6 +243,24 @@ rows written before this rule are adopted when the service starts.
   with `makeDefault`), and `workspace_tasks` `list` accepts `view`, `filters` or
   `search` and reports `total`/`shown`, so an agent reads only the slice it was
   asked about instead of every task on the board.
+- **Who is asking is context, not a deduction.** Every chat agent request ends
+  with a `## Who you are talking to` block naming the signed-in person: their
+  name, address, account subject and plan (`turn.rs::identity_frame`). It is a
+  trailing frame rather than part of the instructions because the instructions
+  are cached and shared by every account on this machine, and the account can
+  change between turns. This is what stops the agent answering as the person
+  whose name is on most of the board: an editor looking at the owner's board
+  used to be answered as the owner. The role is per project. The Workspace
+  window sends `Project: ...` and, on the next line, the signed-in person's
+  role there in the context it already pushes, so a switch of project updates
+  the role instead of carrying the last one; `workspace_members` marks the
+  caller's row with `you: true` and repeats it under `you` for anyone who did
+  not get the context. `workspace_tasks` accepts `me` in a person filter and as
+  an `assignee`, resolved to the account subject in
+  `crates/hook-core/src/workspace.rs`, so "what is assigned to me" is one rule
+  and never a name match. The block is built in `hook-core`, so the desktop
+  window, the 380px dock, Hook Browser's dock and the phone answer the same
+  way.
 - **Previews.** `workspace_preview` puts a task, board, document, roadmap or brainstorm in the preview
   panel. It is a second kind of preview next to the HTML page a coding agent can
   show, and the panel renders it directly instead of in an iframe. A roadmap

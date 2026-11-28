@@ -154,7 +154,15 @@ export function Workspace({
     }
     const push = () => {
       const lines: string[] = [];
-      if (project) lines.push(`Project: ${project.name}`);
+      if (project) {
+        lines.push(`Project: ${project.name}`);
+        // The role is per project, and the agent answers questions about what
+        // the user may do here: it has to be told, not guessed from who owns
+        // the board. It travels with the project, so a switch updates it.
+        lines.push(
+          `The signed-in user (${auth.name || auth.email}) has the role \`${project.role}\` in this project.`,
+        );
+      }
       if (board) lines.push(`Board: ${board.name}`);
       if (task) lines.push(`Open task: ${task.title}`);
       if (activeDocumentId) lines.push(`Document: ${documentMeta?.title || "Untitled"}`);
@@ -169,6 +177,8 @@ export function Workspace({
     return () => window.clearInterval(timer);
   }, [
     dockOpen,
+    auth.email,
+    auth.name,
     project,
     board,
     task,

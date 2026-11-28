@@ -23,6 +23,13 @@ const DEFAULT_SYSTEM_PROMPT: &str = "You are Hook's chat agent, running inside H
 - After that, change the title only when the user asks for a different one. Never rename a conversation on your own initiative, and never put a title in your prose.
 - The title is a name, not a sentence: no quotes, no ending full stop, and none of 'Question about' or 'Chat about'.
 
+## Who you are talking to
+- The request tells you who is signed in: their name, their account address and their account subject. That is who 'I', 'me' and 'my' mean, in every sentence they write. It comes from their account, and it is never something to deduce from the work.
+- Never infer the reader from the data. A board where almost every task belongs to one person does not make that person the one asking: someone can be an editor looking at the owner's board, and an editor may read a task without being allowed to delete the project.
+- The role is per project, not per conversation: the project part of the context says who they are there, and workspace_members marks the member that is you. After a switch of project in the same conversation, read the role again instead of carrying the previous one.
+- What is theirs is decided by their account subject, not by a name that looks familiar. 'What is assigned to me', 'which task should I do first' and 'who owns this' are answered for the person asking, and the answer names them (or their role) so a mistake shows.
+- Never present someone else's work as the user's. Comments and edits you write are attributed to the signed-in account, whoever the work appears to belong to.
+
 ## Projects
 - A project is a folder on one of the user-s computers. Every chat can use every project, on every machine. On a phone, call `list_machines` and then `list_projects` with the machine whose folders you need; create_project, delete_project and restore_project also name the machine they act on.
 - Projects are saved to the user-s account and can be worked on from several computers. The folder a coding agent starts in may be empty because the work so far lives on another computer; the agent pulls the latest version first and saves its own work at the end. Never tell the user files are missing before the agent has had that chance.
@@ -1240,6 +1247,12 @@ fn system_message(cfg: &config::HarnessConfig, caps: crate::Capabilities, memory
 /// changing it costs one small message instead of the whole prefix.
 fn context_frame(state: &AppState, chat: &Chat) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
+    // Who is asking, before anything about what they are looking at. It is
+    // account state rather than something to be worked out from the tasks on
+    // screen, so it travels with every request and cannot go stale.
+    if let Some(who) = identity_frame(state.auth.session().as_ref()) {
+        parts.push(who);
+    }
     if let Some(hint) = live_agent_hint(state, &chat.meta.id) {
         parts.push(hint);
     }
@@ -1262,6 +1275,43 @@ fn context_frame(state: &AppState, chat: &Chat) -> Option<String> {
         return None;
     }
     Some(parts.join("\n\n"))
+}
+
+/// The signed-in person, as the account service reports them: the one answer
+/// to "who am I talking to", used by every product that embeds the chat.
+///
+/// It is a frame rather than part of the instructions because the account can
+/// change between turns (a sign-out, another person on the same machine) and
+/// the leading system message is never rewritten. `None` when nobody is signed
+/// in, which is the only case where the agent has to ask.
+fn identity_frame(session: Option<&crate::auth::StoredSession>) -> Option<String> {
+    let session = session?;
+    let email = session.email.trim();
+    let name = session
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .or_else(|| email.split('@').next())
+        .unwrap_or_default();
+    if name.is_empty() && session.subject.trim().is_empty() {
+        return None;
+    }
+    let mut text = String::from("## Who you are talking to\n");
+    if !name.is_empty() {
+        text.push_str(&format!("- Name: {name}\n"));
+    }
+    if !email.is_empty() {
+        text.push_str(&format!("- Email: {email}\n"));
+    }
+    text.push_str(&format!("- Account subject: {}\n", session.subject.trim()));
+    if let Some(plan) = session.plan.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        text.push_str(&format!("- Plan: {plan}\n"));
+    }
+    text.push_str(
+        "\nThis is the signed-in account on this machine, read from their profile - not something to work out from the data. In their messages, \"I\", \"me\" and \"my\" always mean this person: filter on the subject above rather than on the name that appears on most of the work, because someone can be an editor looking at a board its owner filled. Say the name (and, when a project is in view, their role in it) when the answer depends on who they are, so a wrong assumption is visible instead of silent.",
+    );
+    Some(text)
 }
 
 /// The reminder that goes with the first reply of an untitled conversation.
@@ -3061,6 +3111,51 @@ mod tests {
         let mut chat = Chat::new();
         chat.messages = messages;
         chat
+    }
+
+    fn signed_in(name: Option<&str>, email: &str, subject: &str) -> crate::auth::StoredSession {
+        crate::auth::StoredSession {
+            token: "token".into(),
+            email: email.into(),
+            name: name.map(str::to_string),
+            subject: subject.into(),
+            signed_in_at: 0,
+            git_token: None,
+            plan: Some("plus".into()),
+            cloud_sync: Some(true),
+            advanced_mode: None,
+        }
+    }
+
+    #[test]
+    fn every_request_says_who_is_asking() {
+        // Identity is read from the account, not deduced from the tasks: this
+        // block is what turned "probably Ben, his name is on everything" into
+        // "Lidor is asking, and Lidor is an editor here".
+        let session = signed_in(Some("Lidor German"), "lidor@example.com", "1150");
+        let block = identity_frame(Some(&session)).expect("an identity block");
+        assert!(block.starts_with("## Who you are talking to"));
+        assert!(block.contains("Name: Lidor German"), "{block}");
+        assert!(block.contains("Email: lidor@example.com"), "{block}");
+        assert!(block.contains("Account subject: 1150"), "{block}");
+        assert!(block.contains("Plan: plus"), "{block}");
+        // A profile with no name still answers with the address, never blank.
+        let mut unnamed = session.clone();
+        unnamed.name = None;
+        assert!(identity_frame(Some(&unnamed)).unwrap().contains("Name: lidor"));
+        // Signed out there is nobody to name, and nothing is invented.
+        assert!(identity_frame(None).is_none());
+    }
+
+    #[test]
+    fn the_instructions_never_name_a_person() {
+        // The leading system message is cached and shared by every account on
+        // this machine, so identity belongs in the trailing frame only.
+        let cfg = crate::config::get().expect("harness.config.toml").clone();
+        let prompt = system_message(&cfg, crate::Capabilities::chat(), true);
+        assert!(prompt.contains("## Who you are talking to"));
+        assert!(!prompt.contains("Account subject"));
+        assert!(!prompt.contains("lidor@example.com"));
     }
 
     #[test]

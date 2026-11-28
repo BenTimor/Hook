@@ -1140,6 +1140,15 @@ Changing one side of a boundary is the most common way to break this repo.
   `assignee` column mirrors the first person for older readers. Anything that
   writes assignees must go through `assigneesFrom` / `resolveAssignees`, and
   anything that lists people needs the `pending` half.
+- **Identity, or anything the agent says about who it is serving:**
+  `turn.rs::identity_frame` (name, address, subject and plan, in the trailing
+  context frame — never in the cached instructions) → the Workspace window's
+  context push (`apps/workspace/src/App.tsx`, the caller's role per project) →
+  `workspace.rs` (`mark_you` on `workspace_members`, `me` in a person filter
+  and as an `assignee`) → `docs/workspace.md`. There is one answer per request
+  and it is built in `hook-core`, which is what keeps the desktop, the dock,
+  the browser's dock and the phone from disagreeing; do not add a second
+  whoami that can drift from it, and never infer the reader from the data.
 - **Board views and filters:** `apps/workspace/src/lib/types.ts`
   (`BoardFilterRule`, `BoardView`, `Board.views`/`defaultView`) →
   `apps/workspace/src/lib/boardFilters.ts` (the one evaluator the window uses:
