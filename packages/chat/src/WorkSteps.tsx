@@ -52,6 +52,14 @@ export type WorkStep = ReasoningStep | TextStep | ToolStep;
  * The thinking and tool calls of one turn, folded into a single line until the
  * answer lands. It opens itself while the turn is running and folds the moment
  * the last reply arrives; a click reopens it for as long as the reader wants.
+ *
+ * A click is the last word: once the reader has opened or closed the fold
+ * themselves, nothing here moves it again, so a reply landing cannot slam shut
+ * a block somebody is reading.
+ *
+ * The fold is the only thing that collapses. What is inside it flows at its
+ * full length — there is no inner scroll box to read a thought through, and a
+ * closed fold still shows the first line of what is inside.
  */
 export function WorkGroup({
   steps,
@@ -64,15 +72,18 @@ export function WorkGroup({
 }) {
   const [open, setOpen] = useState(Boolean(live));
   const wasLive = useRef(Boolean(live));
+  const manual = useRef(false);
   const tools = steps.filter(
     (step): step is ToolStep => step.kind === "tool",
   ).length;
   const thoughts = steps.some((step) => step.kind === "reasoning");
 
   useEffect(() => {
-    if (live && !wasLive.current) setOpen(true);
-    else if (!live && wasLive.current) setOpen(false);
-    wasLive.current = Boolean(live);
+    const nowLive = Boolean(live);
+    const changed = nowLive !== wasLive.current;
+    wasLive.current = nowLive;
+    if (!changed || manual.current) return;
+    setOpen(nowLive);
   }, [live]);
 
   if (steps.length === 0) return null;
@@ -81,6 +92,9 @@ export function WorkGroup({
   if (thoughts) parts.push("thinking");
   if (tools) parts.push(`${tools} tool call${tools === 1 ? "" : "s"}`);
   const summary = parts.length ? parts.join(" · ") : `${steps.length} steps`;
+  // Closed, the fold says what is inside it: one line of the thinking, so it
+  // reads as a summary rather than a lid.
+  const preview = open ? "" : firstLine(steps);
 
   return (
     <section
@@ -91,14 +105,20 @@ export function WorkGroup({
         className="work-group-head"
         aria-expanded={open}
         title={open ? "Hide thinking and tool calls" : "Show thinking and tool calls"}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          manual.current = true;
+          setOpen((value) => !value);
+        }}
       >
         <span className="work-group-icon" aria-hidden="true">
           <Sparkles strokeWidth={1.9} />
         </span>
-        <span className="work-group-label">
-          {live ? "Working" : capitalise(summary)}
-          {live && <span className="work-group-live"> — {summary}</span>}
+        <span className="work-group-title">
+          <span className="work-group-label">
+            {live ? "Working" : capitalise(summary)}
+            {live && <span className="work-group-live"> — {summary}</span>}
+          </span>
+          {preview && <span className="work-group-preview">{preview}</span>}
         </span>
         <ChevronDown className="work-group-chevron" strokeWidth={2} />
       </button>
@@ -124,8 +144,14 @@ export function WorkGroup({
   );
 }
 
-/** Thinking, in the provider's own words. Capped so one long chain of thought
- * cannot push the conversation off the screen. */
+/**
+ * Thinking, in the provider's own words, at its full length. It is never
+ * cut into a scrolling box: a fixed height put a scroll inside a conversation
+ * and let the browser's scroll anchoring keep re-pinning it to the bottom
+ * while the model was still writing, so the line being read slid away. The
+ * fold above it is where length is hidden, and the label and the rule down its
+ * start edge say where the thinking begins, ends, and that it is not the answer.
+ */
 export function ReasoningStepView({ step }: { step: ReasoningStep }) {
   return (
     <div className="work-thinking" data-streaming={step.streaming ? "true" : undefined}>
@@ -137,6 +163,28 @@ export function ReasoningStepView({ step }: { step: ReasoningStep }) {
       <div className="work-thinking-body">{step.text}</div>
     </div>
   );
+}
+
+/** The first line of what was thought (or said, for a turn that only narrated),
+ * flattened to one line. Empty when there is nothing to quote. */
+function firstLine(steps: WorkStep[]): string {
+  for (const step of steps) {
+    if (step.kind === "tool") continue;
+    const line = step.text
+      .split("\n")
+      // Markdown's own furniture would read as noise in a one-line summary: drop
+      // a quote marker, then one heading or bullet marker that opens a line.
+      .map((part) =>
+        part
+          .replace(/^[\s>]*/, "")
+          .replace(/^[#*+-]\s+/, "")
+          .replace(/\s+/g, " ")
+          .trim(),
+      )
+      .find(Boolean);
+    if (line) return line.length > 140 ? `${line.slice(0, 139)}…` : line;
+  }
+  return "";
 }
 
 type ToolMeta = {

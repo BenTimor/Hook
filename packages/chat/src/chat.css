@@ -764,7 +764,6 @@
 }
 
 .work-group-label {
-  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -772,6 +771,28 @@
   font-size: 12px;
   font-weight: 500;
   letter-spacing: -0.002em;
+}
+
+/* The head is a title and, when the fold is closed, its summary. Both are one
+   line, so a long thought can never make the head grow. */
+.work-group-title {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: start;
+}
+
+.work-group-preview {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  line-height: 1.45;
+  font-weight: 400;
+  color: var(--ink-4);
 }
 
 .work-group-live {
@@ -798,8 +819,16 @@
   padding: 1px 9px 9px;
 }
 
+/* Thinking is read in the message, not through a window in it: the block flows
+   at its full length and the conversation's own scroller is the only one
+   involved. A fixed height with its own scrollbar put a scroll inside a
+   conversation, and scroll anchoring then kept re-pinning that box to the
+   bottom while the model was still writing. The rule down the start edge and
+   the label above it are what mark it as reasoning rather than answer, so the
+   boundary does not depend on colour alone. */
 .work-thinking {
   border-radius: 9px;
+  border-inline-start: 2px solid rgba(var(--ink-rgb), 0.16);
   background: rgba(var(--ink-rgb), 0.028);
   padding: 7px 10px 8px;
 }
@@ -829,12 +858,14 @@
 }
 
 .work-thinking-body {
-  max-height: 240px;
-  overflow-y: auto;
+  /* No max-height and no overflow: nothing in here scrolls on its own. A long
+     URL or a formula wraps rather than turning the column into a horizontal
+     scroller, and every line of a long chain of thought is drawn. */
   font-size: 12.6px;
   line-height: 1.58;
   color: var(--ink-2);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   word-break: break-word;
   user-select: text;
 }

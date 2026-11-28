@@ -33,6 +33,30 @@ not the display preference.
   chat file, and the history/prefix rules in
   [Memory → Why the prefix is append-only](memory.md#why-the-prefix-is-append-only)
   are unchanged.
+  - **Thinking is read, not scrolled.** The reasoning block has no height of its
+    own and no scrollbar: opened, it flows at its full length in the width of
+    the message, and the conversation's scroller is the only one involved, so a
+    long chain of thought scrolls the chat rather than a box inside it. A fixed
+    height used to put a scroll inside the conversation, and the browser's
+    scroll anchoring then kept re-pinning that box to the bottom while the model
+    was still writing, so the line being read slid away mid-sentence. Code and
+    formulas wrap inside the block instead of making the column scroll sideways.
+    The label above it and the rule down its start edge mark where the thinking
+    begins, ends and that it is not the answer, without relying on colour.
+  - **The fold is the only thing that collapses.** Closed, it shows the first
+    line of what was thought, so it reads as a summary. The reader's click is
+    the last word: once a fold has been opened or closed by hand, the turn
+    finishing or more thinking arriving never moves it again.
+  - **Reasoning streams, and it never moves the reader.** It is drawn as it
+    arrives — the fold already says the turn is working, and a thinking model's
+    seconds of silence are better spent visible than blank. It only appends, so
+    text above stays where it was; and the conversation is pinned to the bottom
+    only while the reader is at the bottom — the same rule every other reply
+    follows, and the reason the arrow back to the last message appears instead
+    of the view being dragged down.
+  - **Copy is the answer.** Copying a message copies what the model said, not
+    what it thought: the reasoning sits in its own block with no actions of its
+    own, so a pasted reply is usable prose rather than a transcript.
 - **With Advanced off**, the conversation is the simple view: only the last
   message of each turn is drawn. Everything before it — earlier messages,
   thinking, tool calls — is hidden and belongs to Advanced. The prompt always

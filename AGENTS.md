@@ -734,7 +734,13 @@ Changing one side of a boundary is the most common way to break this repo.
 - **Chat surface change:** `packages/chat/src` (component + `chat.css`) → check
   it at both sizes (the chat window and the 380px dock) → the adapters in
   `apps/chat/src/components` if the store gains a prop. Never fork a component
-  into one app: the dock and the window are meant to be the same thing. The
+  into one app: the dock and the window are meant to be the same thing. The work
+  fold (`WorkSteps.tsx`) is the only thing that collapses: reasoning inside it is
+  drawn at its full length with no `max-height` and no scrollbar of its own, so
+  the conversation is the one scroller — a box inside a message re-pins itself to
+  the bottom while it streams and takes the line being read with it. A fold the
+  reader opened or closed by hand is never moved by the turn afterwards, and
+  `Copy` takes the answer, not the reasoning. The
   activity line (`TurnActivity.tsx`, drawn by `Thread.tsx`) is the *empty*
   reply's place: a message that is merely streaming must not hide it, or a
   thinking model leaves a blank window for half a minute. Only text that is on
