@@ -82,6 +82,9 @@ Required environment (local `.env.waitlist.local`, server `/opt/hook-web/.env`):
 | `DEEPSEEK_BASE_URL` | Upstream chat API, default `https://api.deepseek.com`. |
 | `DEEPSEEK_MODEL` | Model the proxy asks for, default `deepseek-flash`. The model field in app requests is ignored. |
 | `DEEPSEEK_API_KEY` | Server-side provider key. It never reaches the desktop binary. |
+| `DEEPSEEK_SESSION_HEADER` | Header the upstream routes each request by, sent with the conversation's id (its chat, else its coding-agent run, else the account). Empty sends none. **OpenCode Go** needs `x-opencode-session` and answers `400 MissingSessionID` to every request without it, before it looks at the key. |
+| `DEEPSEEK_SEARCH_BASE_URL` | Upstream for the agents' `web_search` tool, default: `DEEPSEEK_BASE_URL`. OpenCode Go is a model gateway with no search API, so a deployment that moves the chat there keeps a DeepSeek base here. |
+| `DEEPSEEK_SEARCH_API_KEY` | Key for that search service, default: `DEEPSEEK_API_KEY`. |
 | `OPENROUTER_API_KEY` | Server-side key for picture generation (`POST /api/v1/images`). Empty means the route answers `503 image_unavailable`; it never reaches a build. |
 | `OPENROUTER_BASE_URL` | Upstream image API, default `https://openrouter.ai/api/v1`. |
 | `OPENROUTER_IMAGE_MODEL` | Which image model draws the picture, default `meta/muse-image`. The app never names it. |
@@ -92,6 +95,17 @@ Required environment (local `.env.waitlist.local`, server `/opt/hook-web/.env`):
 | `GIT_ROOT` | Bare project repositories, `/data/git` in the container; persisted under `/opt/hook-web/data`. |
 | `SYNC_ROOT` | Chat pictures, `/data/sync` in the container; the index and quota are in SQLite. |
 | `PORT` | Listener port, default `5173`. |
+
+The chat upstream is any OpenAI-compatible gateway, not only DeepSeek: set
+`DEEPSEEK_BASE_URL`, `DEEPSEEK_MODEL` and `DEEPSEEK_API_KEY` together, and set
+`HOOK_CONTEXT_WINDOW` / `HOOK_MAX_OUTPUT_TOKENS` to the model's own numbers from
+its card — the proxy advertises them to the app, which spends them on compaction
+and on a coding agent's output budget. **OpenCode Go**
+(`https://opencode.ai/zen/go/v1`) needs one more: `DEEPSEEK_SESSION_HEADER` =
+`x-opencode-session`, because it routes every request by that header and answers
+`400 MissingSessionID` before it looks at the key. It also has no search API, so
+`web_search` keeps a DeepSeek base and key in `DEEPSEEK_SEARCH_BASE_URL` /
+`DEEPSEEK_SEARCH_API_KEY`.
 
 The `waitlist_signups` table stores each Google subject, verified email, optional
 name, selected interests, plan preference, selected price in cents/currency/period,

@@ -11,6 +11,12 @@ relays the SSE stream byte-for-byte. `/api/v1/models` describes the single
 `HOOK_MODEL_ID` model (with the configured model's context, output and image
 capabilities) so the app's capability probe works.
 
+The upstream is any OpenAI-compatible gateway that `DEEPSEEK_BASE_URL` names.
+One of them needs more than a key: a gateway that routes each request by a
+session header (OpenCode Go answers `400 MissingSessionID` without one) names
+that header in `DEEPSEEK_SESSION_HEADER`, and the proxy sends it with the
+conversation's id — the chat, else the coding-agent run, else the account.
+
 A reply is not cut short by a clock. There is no overall or idle deadline on a
 turn and no limit on how many tool round-trips it may take: a model that thinks
 for minutes before its first token, or an agent working through a long job, runs
@@ -60,6 +66,11 @@ which forwards to DeepSeek's standalone Search API (`/v1/tools/search`) with the
 server key. DeepSeek's built-in `deepseek_web_search` **server tool** cannot be
 combined with the agents' own function tools yet, so this uses the same search
 engine behind an ordinary tool instead.
+
+Search is a second upstream, not a feature of the chat model: a deployment that
+points `DEEPSEEK_BASE_URL` at a model gateway with no search API (OpenCode Go)
+keeps a DeepSeek base and key in `DEEPSEEK_SEARCH_BASE_URL` and
+`DEEPSEEK_SEARCH_API_KEY`. Both fall back to the chat provider when unset.
 
 The tool returns titles, URLs, snippets and summaries, and tells the model to
 cite the URLs it uses. The chat agent calls it directly; coding agents get it

@@ -116,16 +116,19 @@ window = 0
 [coding]
 # Context window advertised to the coding engine for the chat model.
 # The proxy's GET /models card advertises 1,048,576 by default; keep this in
-# step with HOOK_CONTEXT_WINDOW on the server.
-context_window = 1048576
+# step with HOOK_CONTEXT_WINDOW on the server. The deployment currently serves
+# deepseek-v4.1-flash through OpenCode Go, whose card says 1,000,000, and the
+# server sets HOOK_CONTEXT_WINDOW to match.
+context_window = 1000000
 
 # Output budget for one coding-agent turn. Thinking models spend part of it on
 # reasoning before writing anything, so a small cap makes them think until they
 # are cut off and stop with nothing done (the run then reports "hit its output
 # limit"). This is also an API limit - the provider rejects more than the
-# model's own maximum (the proxy advertises 393,216 by default). pi clamps it to whatever
+# model's own maximum (the proxy advertises 393,216 by default, and that model's
+# card says 384,000, which is what HOOK_MAX_OUTPUT_TOKENS is set to). pi clamps it to whatever
 # room is left in the context window; 0 means "use the model maximum".
-max_output_tokens = 393216
+max_output_tokens = 384000
 
 # Upper bound on how often coding-agent progress reaches the chat. Agents only
 # report when something is worth reading, and the chat agent may answer a batch

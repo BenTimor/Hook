@@ -138,6 +138,9 @@ WAITLIST_DB_PATH=/data/signups.sqlite
 DEEPSEEK_BASE_URL=https://api.deepseek.com
 DEEPSEEK_MODEL=deepseek-flash
 DEEPSEEK_API_KEY=
+DEEPSEEK_SESSION_HEADER=
+DEEPSEEK_SEARCH_BASE_URL=
+DEEPSEEK_SEARCH_API_KEY=
 HOOK_MODEL_ID=hook
 OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
 OPENROUTER_IMAGE_MODEL=meta/muse-image
@@ -161,6 +164,15 @@ else
   ensure_env DEEPSEEK_BASE_URL https://api.deepseek.com
   ensure_env DEEPSEEK_MODEL deepseek-flash
   ensure_env DEEPSEEK_API_KEY ""
+  # A gateway that routes each request by a session header (OpenCode Go answers
+  # 400 MissingSessionID without one) names it here. Empty sends none, which is
+  # what DeepSeek wants.
+  ensure_env DEEPSEEK_SESSION_HEADER ""
+  # The search tool is a second upstream. Empty means "same as the chat
+  # provider", so a deployment that moves the chat to a gateway without a
+  # search API keeps a DeepSeek base and key here.
+  ensure_env DEEPSEEK_SEARCH_BASE_URL ""
+  ensure_env DEEPSEEK_SEARCH_API_KEY ""
   ensure_env HOOK_MODEL_ID hook
   # Picture generation (server/images.mjs). The key stays here and never reaches
   # a build; empty means the tools answer "not set up" instead of failing later.

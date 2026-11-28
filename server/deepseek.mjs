@@ -17,6 +17,10 @@ import { apiError, requireApiUser } from "./tokens.mjs";
  * server's key, the SSE stream is relayed byte-for-byte, and the usage block
  * is mirrored into `usage_events` so token counts and cache hits can be
  * analysed per user, per chat and per coding-agent run.
+ *
+ * The upstream is whatever `DEEPSEEK_BASE_URL` names, so any OpenAI-compatible
+ * gateway can stand behind this proxy. One of them needs more than a key: see
+ * `DEEPSEEK_SESSION_HEADER`.
  */
 
 const DEFAULT_MODEL = "deepseek-flash";
@@ -37,12 +41,43 @@ function upstreamUrl(env) {
   return `${base}/chat/completions`;
 }
 
+/**
+ * Web search is a separate upstream with its own account and key: OpenCode Go
+ * is a model gateway with no search API, so pointing the chat at it must not
+ * drag the search tool along. `DEEPSEEK_SEARCH_BASE_URL` names that service,
+ * and `DEEPSEEK_SEARCH_API_KEY` its key; unset, both fall back to the chat
+ * provider, which is what a DeepSeek-everywhere deployment has.
+ */
+function searchBase(env) {
+  return (
+    env.DEEPSEEK_SEARCH_BASE_URL ||
+    env.DEEPSEEK_BASE_URL ||
+    "https://api.deepseek.com"
+  )
+    .replace(/\/+$/, "")
+    .replace(/\/(chat\/completions|completions|v1\/tools\/search)$/, "");
+}
+
 /** DeepSeek's standalone Search API lives under /v1/tools/search. */
-function searchUrl(env) {
-  const base = upstreamBase(env);
+export function searchUrl(env) {
+  const base = searchBase(env);
   return base.endsWith("/v1")
     ? `${base}/tools/search`
     : `${base}/v1/tools/search`;
+}
+
+/**
+ * The conversation a request belongs to, in the form a routing gateway wants:
+ * one value per chat, one per coding-agent run, the account for anything that
+ * names neither. It has to be stable across a conversation, or the gateway
+ * loses both its routing and its prompt cache.
+ */
+function sessionId(req, row) {
+  return (
+    headerId(req, "x-hook-chat-id") ||
+    headerId(req, "x-hook-agent-id") ||
+    row.google_subject
+  );
 }
 
 function headerId(req, name, max = 120) {
@@ -113,6 +148,19 @@ export function createProxyRouter({ env, db }) {
   const modelId = env.HOOK_MODEL_ID || "hook";
   const upstreamModel = env.DEEPSEEK_MODEL || DEFAULT_MODEL;
   const apiKey = env.DEEPSEEK_API_KEY || "";
+  // The search tool bills to its own account. Without a search key the chat
+  // key is used, which is what a single-provider deployment wants.
+  const searchKey = (env.DEEPSEEK_SEARCH_API_KEY || "").trim() || apiKey;
+  // OpenCode Go routes every inference request by a stable session header and
+  // answers `400 MissingSessionID` to one without it, before it looks at the
+  // key. DeepSeek wants no such header, so the name is configuration rather
+  // than a guess: empty (the default) sends none. An invalid header name would
+  // make fetch throw on every turn, so it is refused at startup instead.
+  const sessionHeader = (env.DEEPSEEK_SESSION_HEADER || "").trim().toLowerCase();
+  if (sessionHeader && !/^[a-z0-9][a-z0-9-]*$/.test(sessionHeader))
+    throw new Error(
+      `DEEPSEEK_SESSION_HEADER is not a valid header name: ${sessionHeader}`,
+    );
   const url = upstreamUrl(env);
 
   function record(req, row, status, usage, started, ttft, model) {
@@ -183,7 +231,7 @@ export function createProxyRouter({ env, db }) {
   router.post("/search", async (req, res) => {
     const row = requireApiUser(db, req, res);
     if (!row) return;
-    if (!apiKey)
+    if (!searchKey)
       return apiError(
         res,
         503,
@@ -223,7 +271,7 @@ export function createProxyRouter({ env, db }) {
       const response = await fetch(searchUrl(env), {
         method: "POST",
         headers: {
-          authorization: `Bearer ${apiKey}`,
+          authorization: `Bearer ${searchKey}`,
           "content-type": "application/json",
           "user-agent": "Hook-Proxy/1.0",
         },
@@ -355,6 +403,9 @@ export function createProxyRouter({ env, db }) {
           "content-type": "application/json",
           accept: upstream.stream ? "text/event-stream" : "application/json",
           "user-agent": "Hook-Proxy/1.0",
+          ...(sessionHeader
+            ? { [sessionHeader]: sessionId(req, row) }
+            : {}),
         },
         body: JSON.stringify(upstream),
         signal: controller.signal,

@@ -77,6 +77,7 @@ test("approved users can sign in a device, use the proxy, see usage, download an
   const upstreamApp = express();
   upstreamApp.use(express.json({ limit: "1mb" }));
   let sawUpstream = null;
+  let sawUpstreamHeaders = null;
   let sawSearch = null;
   let upstreamMode = "stream";
   upstreamApp.post("/v1/tools/search", (req, res) => {
@@ -98,6 +99,7 @@ test("approved users can sign in a device, use the proxy, see usage, download an
   });
   upstreamApp.post("/chat/completions", (req, res) => {
     sawUpstream = req.body;
+    sawUpstreamHeaders = req.headers;
     if (upstreamMode === "auth") {
       res.status(401).json({ error: { message: "invalid upstream key" } });
       return;
@@ -147,6 +149,9 @@ test("approved users can sign in a device, use the proxy, see usage, download an
       DEEPSEEK_BASE_URL: `http://127.0.0.1:${upstreamPort}`,
       DEEPSEEK_API_KEY: "upstream-secret",
       DEEPSEEK_MODEL: "deepseek-flash",
+      // What an OpenCode Go deployment sets; the upstream routes by this header
+      // and answers 400 MissingSessionID without it.
+      DEEPSEEK_SESSION_HEADER: "x-opencode-session",
       HOOK_MODEL_ID: "hook",
       DOWNLOAD_DIR: releases,
       RELEASE_CONFIG: join(directory, "release.config.json"),
@@ -384,6 +389,23 @@ test("approved users can sign in a device, use the proxy, see usage, download an
       assert.equal(payload.results[0].title, "Hook docs");
       assert.equal(sawSearch.query, "Hook desktop app");
       assert.equal(sawSearch.count, 3);
+    });
+
+    await t.test("the proxy routes an upstream call by the conversation's id", async () => {
+      const response = await request("/v1/chat/completions", {
+        method: "POST",
+        token,
+        body: { messages: [{ role: "user", content: "hello" }] },
+        headers: {
+          "x-hook-chat-id": "chat_routed",
+          "x-hook-agent-id": "ag_1",
+        },
+      });
+      assert.equal(response.status, 200);
+      // The chat wins over the agent: one gateway session per conversation, or
+      // the upstream loses its routing and its prompt cache.
+      assert.equal(sawUpstreamHeaders["x-opencode-session"], "chat_routed");
+      await response.text();
     });
 
     await t.test("the proxy relays the stream and records per-chat/agent usage", async () => {
