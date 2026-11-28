@@ -652,6 +652,7 @@ impl Store {
 
     fn save_inner(&self, chat: &mut Chat, dirty: bool) -> Result<bool, String> {
         chat.refresh_meta();
+        self.keep_existing_title(chat);
         let path = self.chat_path(&chat.meta.id);
         let bytes = serde_json::to_vec_pretty(chat).map_err(|e| e.to_string())?;
         write_atomic(&path, &bytes)?;
@@ -669,6 +670,43 @@ impl Store {
             self.mark_dirty(&chat.meta.id);
         }
         Ok(true)
+    }
+
+    /// A save must not un-name a chat.
+    ///
+    /// A chat has more than one writer: a tool call (`set_title`, on the
+    /// blocking pool) and the run's own records (`message_update`,
+    /// `tool_execution_end`, the plan, on the async runtime). Each one loads,
+    /// changes and saves, and the last save wins with whatever copy it held — so
+    /// a copy loaded before the agent named the conversation wrote `Untitled`
+    /// back over the real title, and the name vanished from the list partway
+    /// through its first reply.
+    ///
+    /// Every other field can still be lost that way (there is no lock across
+    /// `load` and `save`); this one is kept because it is what the reader sees
+    /// before any of the content. Only the untitled path pays for the read, and
+    /// an untitled chat is normally a young one.
+    fn keep_existing_title(&self, chat: &mut Chat) {
+        if chat.meta.title != DEFAULT_TITLE {
+            return;
+        }
+        #[derive(Deserialize)]
+        struct Title {
+            title: String,
+        }
+        #[derive(Deserialize)]
+        struct TitleOnly {
+            meta: Title,
+        }
+        let Ok(bytes) = fs::read(self.chat_path(&chat.meta.id)) else {
+            return;
+        };
+        let Ok(stored) = serde_json::from_slice::<TitleOnly>(&bytes) else {
+            return;
+        };
+        if !stored.meta.title.trim().is_empty() && stored.meta.title != DEFAULT_TITLE {
+            chat.meta.title = stored.meta.title;
+        }
     }
 
     /// Folder holding the pictures of one chat.
@@ -1234,6 +1272,35 @@ mod tests {
         0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
         0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
     ];
+
+    #[test]
+    fn a_save_cannot_un_name_a_chat() {
+        // Two writers share one chat: the agent's `set_title` and the run's own
+        // saves. The run holds a copy loaded before the title existed, so its
+        // next save used to put `Untitled` back over the name already on screen.
+        let root = std::env::temp_dir().join(format!("hook-title-{}", uuid::Uuid::new_v4()));
+        let store = Store::new(root.clone()).unwrap();
+        let mut chat = Chat::new();
+        store.save(&mut chat).unwrap();
+        chat.set_agent_title("Switching provider to OpenCode").unwrap();
+        store.save(&mut chat).unwrap();
+
+        let mut stale = chat.clone();
+        stale.meta.title = DEFAULT_TITLE.to_string();
+        stale
+            .messages
+            .push(Message::new("assistant", "a later reply", "complete"));
+        store.save(&mut stale).unwrap();
+
+        let reloaded = store.load(&chat.meta.id).unwrap();
+        assert_eq!(reloaded.meta.title, "Switching provider to OpenCode");
+        // The stale save is not refused: everything else it carried is written.
+        assert!(reloaded
+            .messages
+            .iter()
+            .any(|m| m.content == "a later reply"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_title_from_the_agent_is_cleaned_and_can_change() {
