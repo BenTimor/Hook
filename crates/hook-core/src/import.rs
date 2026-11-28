@@ -901,23 +901,20 @@ fn apply_one(store: &Store, conversation: &Parsed) -> Result<Outcome, String> {
         Plan::Unchanged => Ok(Outcome::Unchanged),
         Plan::KeepLocal => Ok(Outcome::KeepLocal),
         Plan::Update => {
-            let mut chat = store.load(&id)?;
-            // Pinning is Hook's own; the export knows nothing about it.
-            let pinned = chat.meta.pinned;
-            let pinned_at = chat.meta.pinned_at;
-            chat.messages = messages_of(conversation);
-            chat.meta.source = Some(conversation.source.key().to_string());
-            chat.meta.source_id = Some(conversation.external_id.clone());
-            chat.meta.source_updated_at = Some(conversation.updated_at);
-            chat.meta.updated_at = conversation.updated_at;
-            chat.meta.pinned = pinned;
-            chat.meta.pinned_at = pinned_at;
-            store.save(&mut chat)?;
+            store.update(&id, |chat| {
+                // Pinning is Hook's own; the export knows nothing about it, so
+                // it is kept across the replace.
+                chat.messages = messages_of(conversation);
+                chat.meta.source = Some(conversation.source.key().to_string());
+                chat.meta.source_id = Some(conversation.external_id.clone());
+                chat.meta.source_updated_at = Some(conversation.updated_at);
+                chat.meta.updated_at = conversation.updated_at;
+            })?;
             Ok(Outcome::Updated(id))
         }
         Plan::Create => {
             let mut chat = build_chat(conversation);
-            store.save(&mut chat)?;
+            store.create(&mut chat)?;
             Ok(Outcome::Created(id))
         }
     }

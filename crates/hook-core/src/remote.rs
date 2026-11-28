@@ -839,7 +839,7 @@ fn coding_send(state: &Arc<AppState>, params: CodingSendParams) -> Result<Value,
         .map(str::trim)
         .filter(|id| !id.is_empty() && id.len() <= 80)
         .map(str::to_string);
-    let mut chat = state
+    let chat = state
         .store
         .load(chat_id)
         .map_err(|_| fail("unknown_chat", "No such conversation on this machine."))?;
@@ -847,7 +847,7 @@ fn coding_send(state: &Arc<AppState>, params: CodingSendParams) -> Result<Value,
     mark_remote(state, chat_id);
     // A controller's message is text: a picture stays on the machine the user
     // is sitting at (see `send_message`'s refusal for a cached coding chat).
-    crate::coding::send_with_id(state, &mut chat, text, &[], message_id.as_deref())
+    crate::coding::send_with_id(state, chat_id, text, &[], message_id.as_deref())
         .map_err(|error| fail("send_failed", error))?;
     state.sync.wake();
     Ok(json!({ "chatId": chat_id }))
@@ -942,30 +942,25 @@ fn coding_delete(state: &Arc<AppState>, params: ChatParams) -> Result<Value, Rpc
 /// a phone whose last message has not reached sync yet; the host needs it now,
 /// because the run's progress notes will be answered by the chat agent here.
 fn merge_chat(state: &Arc<AppState>, mut incoming: Chat) -> Result<(), String> {
-    match state.store.load(&incoming.meta.id) {
-        Ok(mut local) => {
-            let known: HashSet<String> = local.messages.iter().map(|m| m.id.clone()).collect();
-            let mut added = false;
-            for message in incoming.messages.drain(..) {
-                if !known.contains(&message.id) {
-                    local.messages.push(message);
-                    added = true;
-                }
-            }
-            if incoming.meta.updated_at > local.meta.updated_at {
-                local.meta.title = incoming.meta.title;
-                local.meta.preview = incoming.meta.preview;
-                local.meta.updated_at = incoming.meta.updated_at;
-                added = true;
-            }
-            if added {
-                state.store.save(&mut local)?;
-            }
-        }
-        Err(_) => {
-            state.store.save(&mut incoming)?;
-        }
+    if state.store.load(&incoming.meta.id).is_err() {
+        state.store.create(&mut incoming)?;
+        return Ok(());
     }
+    // The union happens on the copy that is on disk now, inside the chat's
+    // write lock: this machine's own turn may be writing it as it arrives.
+    state.store.update(&incoming.meta.id, |local| {
+        let known: HashSet<String> = local.messages.iter().map(|m| m.id.clone()).collect();
+        for message in &incoming.messages {
+            if !known.contains(&message.id) {
+                local.messages.push(message.clone());
+            }
+        }
+        if incoming.meta.updated_at > local.meta.updated_at {
+            local.meta.title = incoming.meta.title.clone();
+            local.meta.preview = incoming.meta.preview.clone();
+            local.meta.updated_at = incoming.meta.updated_at;
+        }
+    })?;
     Ok(())
 }
 

@@ -489,24 +489,44 @@ fn fail_compact(state: &Arc<AppState>, chat_id: &str, error: String) {
     finish(state, chat_id);
 }
 
+/// Change the chat this turn is writing, on the copy that is on disk now, and
+/// carry on from that copy.
+///
+/// A turn holds its conversation for the length of a reply, and it is not the
+/// only writer: a rename, the memory tools, the sync engine and the chat's own
+/// tool calls all save the same file. Writing back the copy the turn loaded
+/// would put their change back, so every save is a `Store::update` —
+/// the lock is taken and released around the change, never across an `await`.
+fn change_chat<F>(state: &AppState, chat_id: &str, chat: &mut Chat, change: F) -> Result<(), String>
+where
+    F: FnOnce(&mut Chat),
+{
+    *chat = state.store.update(chat_id, change)?;
+    Ok(())
+}
+
 /// Turn any assistant message still marked as streaming into a visible error.
 fn fail_turn(state: &AppState, chat_id: &str, message: &str) {
-    let Ok(mut chat) = state.store.load(chat_id) else {
+    let mut failed = false;
+    let result = state.store.update(chat_id, |chat| {
+        let Some(entry) = chat
+            .messages
+            .iter_mut()
+            .rev()
+            .find(|entry| entry.role == "assistant" && entry.status == "streaming")
+        else {
+            return;
+        };
+        entry.status = "error".into();
+        entry.error = Some(message.to_string());
+        chat.meta.updated_at = now_ms();
+        failed = true;
+    });
+    let Ok(chat) = result else {
+        eprintln!("hook: could not record the failed turn");
         return;
     };
-    let Some(entry) = chat
-        .messages
-        .iter_mut()
-        .rev()
-        .find(|entry| entry.role == "assistant" && entry.status == "streaming")
-    else {
-        return;
-    };
-    entry.status = "error".into();
-    entry.error = Some(message.to_string());
-    chat.meta.updated_at = now_ms();
-    if let Err(error) = state.store.save(&mut chat) {
-        eprintln!("hook: could not record the failed turn: {error}");
+    if !failed {
         return;
     }
     emit(
@@ -534,8 +554,7 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
     let base_cfg = match config::get() {
         Ok(cfg) => cfg.clone(),
         Err(err) => {
-            if let Ok(mut chat) = state.store.load(&chat_id) {
-                let _ = state.store.save(&mut chat);
+            if let Ok(chat) = state.store.load(&chat_id) {
                 emit(&state, &chat_id, StreamEvent::Error {
                     message: err,
                     messages: chat.messages.clone(),
@@ -733,14 +752,18 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
 
         let assistant = Message::new("assistant", "", "streaming");
         let assistant_id = assistant.id.clone();
-        chat.messages.push(assistant);
-        // The memory picture goes in before anything is sent: everything pinned
-        // on the chat's first turn, and only what changed since then after that.
-        if memory_on(&state.settings, &cfg) {
-            ensure_memory_frames(&state.memory, &mut chat, &assistant_id);
-        }
-        chat.meta.updated_at = now_ms();
-        if let Err(error) = state.store.save(&mut chat) {
+        // The placeholder and the memory frames go in as one change to the
+        // stored chat. The memory picture is written before anything is sent:
+        // everything pinned on the chat's first turn, and only what changed
+        // since then after that.
+        let saved = change_chat(&state, &chat_id, &mut chat, |stored| {
+            stored.messages.push(assistant);
+            if memory_on(&state.settings, &cfg) {
+                ensure_memory_frames(&state.memory, stored, &assistant_id);
+            }
+            stored.meta.updated_at = now_ms();
+        });
+        if let Err(error) = saved {
             eprintln!("hook: could not save the chat before the reply: {error}");
         }
         trace("assistant placeholder saved");
@@ -838,14 +861,13 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
         let mut reasoning_field: Option<String> = None;
 
         if state.auth.token().is_none() && !byok {
-            let Some(index) = chat.messages.iter().position(|m| m.id == assistant_id) else {
-                break;
-            };
-            let entry = &mut chat.messages[index];
-            entry.status = "error".into();
-            entry.error = Some("Sign in to Hook to continue.".into());
-            chat.meta.updated_at = now_ms();
-            let _ = state.store.save(&mut chat);
+            let _ = change_chat(&state, &chat_id, &mut chat, |stored| {
+                if let Some(entry) = stored.messages.iter_mut().find(|m| m.id == assistant_id) {
+                    entry.status = "error".into();
+                    entry.error = Some("Sign in to Hook to continue.".into());
+                }
+                stored.meta.updated_at = now_ms();
+            });
             emit(
                 &state,
                 &chat_id,
@@ -883,11 +905,14 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
         .await;
         trace("the model returned");
 
+        // The chat is read again after the model returns: a tool result or a
+        // rename written meanwhile is part of what this reply answers. The
+        // placeholder is looked up by id from here on, never by position.
         let Ok(mut chat) = state.store.load(&chat_id) else {
             trace("chat could not be reloaded; giving up");
             break;
         };
-        let Some(index) = chat.messages.iter().position(|m| m.id == assistant_id) else {
+        if !chat.messages.iter().any(|m| m.id == assistant_id) {
             // Something replaced the chat while the reply was arriving (an old
             // sync race did exactly this). Say so instead of leaving the window
             // thinking forever.
@@ -925,15 +950,16 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
                 if notes_are_pending && calls.iter().any(|call| call.name == "no_update") {
                     let note_ids: Vec<String> =
                         pending_notes(&chat, &assistant_id).iter().map(|m| m.id.clone()).collect();
-                    chat.messages.retain(|m| m.id != assistant_id);
-                    for message in chat.messages.iter_mut() {
-                        if note_ids.contains(&message.id) {
-                            // Answered with silence: stop offering it again.
-                            message.status = STATUS_CONSUMED.into();
+                    let _ = change_chat(&state, &chat_id, &mut chat, |stored| {
+                        stored.messages.retain(|m| m.id != assistant_id);
+                        for message in stored.messages.iter_mut() {
+                            if note_ids.contains(&message.id) {
+                                // Answered with silence: stop offering it again.
+                                message.status = STATUS_CONSUMED.into();
+                            }
                         }
-                    }
-                    chat.meta.updated_at = now_ms();
-                    let _ = state.store.save(&mut chat);
+                        stored.meta.updated_at = now_ms();
+                    });
                     emit(
                         &state,
                         &chat_id,
@@ -946,16 +972,19 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
                 }
 
                 if !calls.is_empty() {
-                    let entry = &mut chat.messages[index];
-                    entry.content = content;
-                    entry.reasoning = non_empty(reasoning);
-                        entry.reasoning_field = reasoning_field.clone();
-                    entry.status = "complete".into();
-                    entry.tool_calls = Some(calls.clone());
-                    // A tool-call-only assistant turn carries no visible text.
-                    entry.hidden = entry.content.trim().is_empty();
-                    chat.meta.updated_at = now_ms();
-                    let _ = state.store.save(&mut chat);
+                    let _ = change_chat(&state, &chat_id, &mut chat, |stored| {
+                        if let Some(entry) = stored.messages.iter_mut().find(|m| m.id == assistant_id) {
+                            entry.content = content.clone();
+                            entry.reasoning = non_empty(reasoning.clone());
+                            entry.reasoning_field = reasoning_field.clone();
+                            entry.status = "complete".into();
+                            entry.tool_calls = Some(calls.clone());
+                            // A tool-call-only assistant turn carries no visible
+                            // text.
+                            entry.hidden = entry.content.trim().is_empty();
+                        }
+                        stored.meta.updated_at = now_ms();
+                    });
                     emit(
                         &state,
                         &chat_id,
@@ -965,15 +994,16 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
                         },
                     );
 
+                    let mut batch: Vec<Message> = Vec::new();
                     for call in &calls {
                         if let Some(label) = activity_label(&call.name, &call.arguments) {
                             emit(&state, &chat_id, StreamEvent::Activity { label: Some(label) });
                         }
-                        // The title acts on this turn's copy of the chat: the
-                        // tool writes the chat file, and the save below would
-                        // put the copy this turn loaded back over it.
+                        // A rename is a change to the stored chat like any
+                        // other: it must not be made on a copy this turn would
+                        // write back afterwards.
                         let result = if call.name == "set_title" {
-                            ToolOutcome::text(title_tool(&mut chat, &call.arguments))
+                            ToolOutcome::text(title_tool_in_store(&state, &chat_id, &call.arguments))
                         } else {
                             run_tool(&state, &chat_id, call, user_initiated).await
                         };
@@ -983,33 +1013,37 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
                         // A picture the tool opened rides on its result: it is
                         // what `build_history` replays as the frame after it.
                         message.attachments = result.images;
-                        chat.messages.push(message);
+                        batch.push(message);
                         // A picture meant for the user gets a message of its
                         // own: the thread draws it, and a tool result is never
                         // visible. It is also what the next request carries, so
                         // the picture is not attached twice.
                         if let Some((caption, pictures)) = result.picture {
                             if !pictures.is_empty() {
-                                chat.messages.push(picture_message(&caption, pictures));
+                                batch.push(picture_message(&caption, pictures));
                             }
                         }
                     }
-                    chat.meta.updated_at = now_ms();
-                    let _ = state.store.save(&mut chat);
+                    let _ = change_chat(&state, &chat_id, &mut chat, |stored| {
+                        stored.messages.extend(batch);
+                        stored.meta.updated_at = now_ms();
+                    });
                     continue;
                 }
 
-                let entry = &mut chat.messages[index];
-                entry.content = content;
-                entry.reasoning = non_empty(reasoning);
+                let _ = change_chat(&state, &chat_id, &mut chat, |stored| {
+                    if let Some(entry) = stored.messages.iter_mut().find(|m| m.id == assistant_id) {
+                        entry.content = content.clone();
+                        entry.reasoning = non_empty(reasoning.clone());
                         entry.reasoning_field = reasoning_field.clone();
-                entry.status = "complete".into();
-                entry.usage = completion.usage;
-                if !batch_images.is_empty() {
-                    entry.attachments = batch_images.clone();
-                }
-                chat.meta.updated_at = now_ms();
-                let _ = state.store.save(&mut chat);
+                        entry.status = "complete".into();
+                        entry.usage = completion.usage;
+                        if !batch_images.is_empty() {
+                            entry.attachments = batch_images.clone();
+                        }
+                    }
+                    stored.meta.updated_at = now_ms();
+                });
                 emit(
                     &state,
                     &chat_id,
@@ -1021,13 +1055,15 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
                 break;
             }
             Ok(Outcome::Cancelled) => {
-                let entry = &mut chat.messages[index];
-                entry.content = content;
-                entry.reasoning = non_empty(reasoning);
+                let _ = change_chat(&state, &chat_id, &mut chat, |stored| {
+                    if let Some(entry) = stored.messages.iter_mut().find(|m| m.id == assistant_id) {
+                        entry.content = content.clone();
+                        entry.reasoning = non_empty(reasoning.clone());
                         entry.reasoning_field = reasoning_field.clone();
-                entry.status = "aborted".into();
-                chat.meta.updated_at = now_ms();
-                let _ = state.store.save(&mut chat);
+                        entry.status = "aborted".into();
+                    }
+                    stored.meta.updated_at = now_ms();
+                });
                 emit(
                     &state,
                     &chat_id,
@@ -1065,9 +1101,10 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
                     state
                         .context_role_off
                         .store(true, std::sync::atomic::Ordering::Relaxed);
-                    chat.messages.retain(|m| m.id != assistant_id);
-                    chat.meta.updated_at = now_ms();
-                    let _ = state.store.save(&mut chat);
+                    let _ = change_chat(&state, &chat_id, &mut chat, |stored| {
+                        stored.messages.retain(|m| m.id != assistant_id);
+                        stored.meta.updated_at = now_ms();
+                    });
                     continue;
                 }
                 if vision && rejects_images(&err) {
@@ -1077,20 +1114,22 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
                     state
                         .vision_off
                         .store(true, std::sync::atomic::Ordering::Relaxed);
-                    chat.messages.retain(|m| m.id != assistant_id);
-                    chat.meta.updated_at = now_ms();
-                    let _ = state.store.save(&mut chat);
+                    let _ = change_chat(&state, &chat_id, &mut chat, |stored| {
+                        stored.messages.retain(|m| m.id != assistant_id);
+                        stored.meta.updated_at = now_ms();
+                    });
                     continue;
                 }
                 if !overflow_retried && crate::compact::looks_like_overflow(&err) {
                     overflow_retried = true;
                     eprintln!("hook: the request was too long for the model, compacting — {err}");
-                    // Drop the failed placeholder before compacting: it saves
-                    // its own copy of the chat, and a stale one written after it
-                    // would put the conversation back the way it was.
-                    chat.messages.retain(|m| m.id != assistant_id);
-                    chat.meta.updated_at = now_ms();
-                    let _ = state.store.save(&mut chat);
+                    // Drop the failed placeholder before compacting: the
+                    // compaction writes the chat itself, and a copy written
+                    // after it would put the conversation back the way it was.
+                    let _ = change_chat(&state, &chat_id, &mut chat, |stored| {
+                        stored.messages.retain(|m| m.id != assistant_id);
+                        stored.meta.updated_at = now_ms();
+                    });
                     // The retry skips the share test: the chat is under its
                     // threshold by definition, and the endpoint just proved the
                     // estimate wrong.
@@ -1111,19 +1150,20 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
                             // Compacting did not help (or could not run): the
                             // endpoint's refusal is still the answer.
                             trace("overflow compaction did not make room");
-                            if let Ok(mut chat) = state.store.load(&chat_id) {
-                                let mut entry = Message::new("assistant", "", "error");
-                                entry.error = Some(err.clone());
-                                chat.messages.push(entry);
-                                chat.meta.updated_at = now_ms();
-                                let _ = state.store.save(&mut chat);
+                            let mut entry = Message::new("assistant", "", "error");
+                            entry.error = Some(err.clone());
+                            let message = entry;
+                            if let Ok(saved) = state.store.update(&chat_id, |stored| {
+                                stored.messages.push(message);
+                                stored.meta.updated_at = now_ms();
+                            }) {
                                 emit(
                                     &state,
                                     &chat_id,
                                     StreamEvent::Error {
                                         message: err.clone(),
-                                        messages: chat.messages.clone(),
-                                        meta: chat.meta.clone(),
+                                        messages: saved.messages.clone(),
+                                        meta: saved.meta.clone(),
                                     },
                                 );
                             }
@@ -1131,14 +1171,16 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
                         }
                     }
                 }
-                let entry = &mut chat.messages[index];
-                entry.content = content;
-                entry.reasoning = non_empty(reasoning);
+                let _ = change_chat(&state, &chat_id, &mut chat, |stored| {
+                    if let Some(entry) = stored.messages.iter_mut().find(|m| m.id == assistant_id) {
+                        entry.content = content.clone();
+                        entry.reasoning = non_empty(reasoning.clone());
                         entry.reasoning_field = reasoning_field.clone();
-                entry.status = "error".into();
-                entry.error = Some(err.clone());
-                chat.meta.updated_at = now_ms();
-                let _ = state.store.save(&mut chat);
+                        entry.status = "error".into();
+                        entry.error = Some(err.clone());
+                    }
+                    stored.meta.updated_at = now_ms();
+                });
                 emit(
                     &state,
                     &chat_id,
@@ -1854,11 +1896,24 @@ fn short(text: &str, max: usize) -> String {
 }
 
 /// `set_title`, applied to the chat this turn is holding.
-fn title_tool(chat: &mut Chat, arguments: &str) -> String {
-    let args = serde_json::from_str::<serde_json::Value>(arguments).unwrap_or_else(|_| json!({}));
-    match tools::title(chat, &args) {
-        Ok(value) => value.to_string(),
-        Err(message) => json!({ "error": message }).to_string(),
+/// `set_title` from the chat agent's own tool call.
+///
+/// The rename is a `Store::update`, never a change to the copy this turn is
+/// carrying: a stale copy written back afterwards is exactly what used to
+/// un-name a conversation halfway through its first reply.
+fn title_tool_in_store(state: &AppState, chat_id: &str, arguments: &str) -> String {
+    let mut answer = String::new();
+    let result = state.store.update(chat_id, |chat| {
+        let args =
+            serde_json::from_str::<serde_json::Value>(arguments).unwrap_or_else(|_| json!({}));
+        answer = match tools::title(chat, &args) {
+            Ok(value) => value.to_string(),
+            Err(message) => json!({ "error": message }).to_string(),
+        };
+    });
+    match result {
+        Ok(_) => answer,
+        Err(error) => json!({ "error": error }).to_string(),
     }
 }
 
@@ -2443,12 +2498,14 @@ pub(crate) async fn run_picture_tool(
     else {
         return outcome.text;
     };
-    let Ok(mut chat) = state.store.load(chat_id) else {
+    // The picture is a message in the conversation, written where every other
+    // writer writes: this chat is not necessarily Hook's own turn.
+    let Ok(chat) = state.store.update(chat_id, |chat| {
+        chat.messages.push(picture_message(&caption, pictures));
+        chat.meta.updated_at = now_ms();
+    }) else {
         return outcome.text;
     };
-    chat.messages.push(picture_message(&caption, pictures));
-    chat.meta.updated_at = now_ms();
-    let _ = state.store.save(&mut chat);
     emit(
         state,
         chat_id,
@@ -2569,7 +2626,7 @@ fn user_is_waiting(chat: &Chat) -> bool {
 
 /// Append the agent event the chat agent must react to, then wake the chat.
 pub fn on_agent_event(state: Arc<AppState>, info: AgentInfo) {
-    let Ok(mut chat) = state.store.load(&info.chat_id) else {
+    let Ok(chat) = state.store.load(&info.chat_id) else {
         // The chat is gone; nothing to report into.
         let _ = state.agents.stop(&info.id);
         return;
@@ -2611,9 +2668,10 @@ pub fn on_agent_event(state: Arc<AppState>, info: AgentInfo) {
     let mut note = Message::hidden("system", &text);
     note.attachments = attachments;
     note.created_at = now_ms();
-    chat.messages.push(note);
-    chat.meta.updated_at = now_ms();
-    let _ = state.store.save(&mut chat);
+    let _ = state.store.update(&info.chat_id, |chat| {
+        chat.messages.push(note);
+        chat.meta.updated_at = now_ms();
+    });
 
     kick(state, info.chat_id.clone());
 }

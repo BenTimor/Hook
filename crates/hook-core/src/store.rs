@@ -1,7 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -417,6 +417,15 @@ pub struct Store {
     cache: Mutex<Option<Vec<ChatMeta>>>,
     /// Chats changed since the last upload, plus the ones the user restored.
     dirty: Mutex<Dirty>,
+    /// One lock per chat, held across load → change → save.
+    ///
+    /// A chat has more than one writer: a tool call (`set_title`, the bridge)
+    /// on the blocking pool, the run's own records on the async runtime, the
+    /// user's composer, and the sync engine's merge. Each one used to load the
+    /// chat, change its copy and write it back, so the last save won and the
+    /// other writer's change was gone. [`Store::update`] is the one cycle that
+    /// holds this lock, and every writer goes through it.
+    writes: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 #[derive(Default)]
@@ -434,7 +443,44 @@ impl Store {
             root,
             cache: Mutex::new(None),
             dirty: Mutex::new(Dirty::default()),
+            writes: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// The slot a chat is written through. Cloned out of the map so the map's
+    /// own lock is not held while a chat is being written.
+    fn write_slot(&self, id: &str) -> Arc<Mutex<()>> {
+        let mut writes = self.writes.lock().unwrap_or_else(|e| e.into_inner());
+        writes.entry(id.to_string()).or_default().clone()
+    }
+
+    /// Change one chat and save it, with its write lock held across the whole
+    /// cycle, and hand back what was written.
+    ///
+    /// This is the only way to change a chat that already exists. `load`
+    /// followed by `save` is not enough: another writer can save between them,
+    /// and this save would then put the older copy back over it. Keep the
+    /// closure to the change itself — no `await`, and nothing that reaches
+    /// back into the store for the same chat, which would wait for the lock
+    /// this one holds.
+    pub fn update<F>(&self, id: &str, change: F) -> Result<Chat, String>
+    where
+        F: FnOnce(&mut Chat),
+    {
+        let slot = self.write_slot(id);
+        let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let mut chat = self.load(id)?;
+        change(&mut chat);
+        self.save_inner(&mut chat, true)?;
+        Ok(chat)
+    }
+
+    /// Write a chat that has no file yet. A chat that already exists is changed
+    /// with [`Store::update`].
+    pub fn create(&self, chat: &mut Chat) -> Result<(), String> {
+        let slot = self.write_slot(&chat.meta.id);
+        let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
+        self.save_inner(chat, true).map(|_| ())
     }
 
     fn guard(&self) -> MutexGuard<'_, Option<Vec<ChatMeta>>> {
@@ -534,14 +580,12 @@ impl Store {
         for meta in metas.into_iter().filter(|meta| {
             meta.is_coding() && !meta.remote && meta.device_id.is_none()
         }) {
-            let Ok(mut chat) = self.load(&meta.id) else {
-                continue;
-            };
-            chat.meta.device_id = Some(device_id.to_string());
-            chat.meta.device_name = Some(device_name.to_string());
             // A coding chat is local-only, so this does not enter the upload
             // queue; the stub path in `sync.rs` handles it instead.
-            let _ = self.save(&mut chat);
+            let _ = self.update(&meta.id, |chat| {
+                chat.meta.device_id = Some(device_id.to_string());
+                chat.meta.device_name = Some(device_name.to_string());
+            });
         }
     }
 
@@ -598,7 +642,11 @@ impl Store {
         serde_json::from_slice::<Chat>(&bytes).map_err(|e| format!("Corrupt chat file: {e}"))
     }
 
+    /// Write a chat the caller already holds. Prefer [`Store::update`]: this
+    /// only serialises the write itself, not the change that led to it.
     pub fn save(&self, chat: &mut Chat) -> Result<(), String> {
+        let slot = self.write_slot(&chat.meta.id);
+        let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
         self.save_inner(chat, true).map(|_| ())
     }
 
@@ -610,6 +658,15 @@ impl Store {
     /// or a picture the turn wrote meanwhile, and putting it back would delete
     /// it. The caller keeps the chat queued so the next push merges both sides.
     pub fn save_remote(&self, chat: &mut Chat) -> Result<bool, String> {
+        let slot = self.write_slot(&chat.meta.id);
+        let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
+        self.save_remote_inner(chat)
+    }
+
+    /// The comparison and the write are one step under the chat's lock: a reply
+    /// the turn writes in between must not be overwritten by the snapshot this
+    /// check has just called newer than.
+    fn save_remote_inner(&self, chat: &mut Chat) -> Result<bool, String> {
         if let Ok(local) = self.load(&chat.meta.id) {
             if local.meta.updated_at > chat.meta.updated_at {
                 return Ok(false);
@@ -623,6 +680,8 @@ impl Store {
     /// takes the label, the count and the live state. A stub for a chat this
     /// device owns is ignored — the owner is authoritative.
     pub fn apply_stub(&self, stub: ChatMeta) -> Result<bool, String> {
+        let slot = self.write_slot(&stub.id);
+        let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
         match self.load(&stub.id) {
             Ok(mut local) => {
                 if !local.meta.remote {
@@ -636,7 +695,7 @@ impl Store {
                 // The label is a local meta update: it must not be refused for
                 // being older than the transcript this device already has.
                 local.meta.updated_at = local.meta.updated_at.max(stub.updated_at);
-                self.save_remote(&mut local)?;
+                self.save_remote_inner(&mut local)?;
                 Ok(true)
             }
             Err(_) => {
@@ -644,7 +703,7 @@ impl Store {
                     meta: stub,
                     messages: Vec::new(),
                 };
-                self.save_remote(&mut chat)?;
+                self.save_remote_inner(&mut chat)?;
                 Ok(true)
             }
         }
@@ -753,6 +812,8 @@ impl Store {
         if !is_safe_id(id) {
             return;
         }
+        let slot = self.write_slot(id);
+        let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
         let _ = fs::remove_file(self.chat_path(id));
         let _ = fs::remove_dir_all(self.image_dir(id));
         let mut guard = self.guard();
@@ -912,31 +973,34 @@ impl Store {
     }
 
     pub fn rename(&self, id: &str, title: &str) -> Result<ChatMeta, String> {
-        let mut chat = self.load(id)?;
         let title = title.trim();
-        chat.meta.title = if title.is_empty() {
+        let title = if title.is_empty() {
             DEFAULT_TITLE.to_string()
         } else {
             truncate(title, 120)
         };
-        chat.meta.updated_at = now_ms();
-        self.save(&mut chat)?;
-        Ok(chat.meta)
+        self.update(id, |chat| {
+            chat.meta.title = title;
+            chat.meta.updated_at = now_ms();
+        })
+        .map(|chat| chat.meta)
     }
 
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<ChatMeta, String> {
-        let mut chat = self.load(id)?;
-        chat.meta.pinned = pinned;
-        chat.meta.pinned_at = if pinned { Some(now_ms()) } else { None };
-        chat.meta.updated_at = now_ms();
-        self.save(&mut chat)?;
-        Ok(chat.meta)
+        self.update(id, |chat| {
+            chat.meta.pinned = pinned;
+            chat.meta.pinned_at = if pinned { Some(now_ms()) } else { None };
+            chat.meta.updated_at = now_ms();
+        })
+        .map(|chat| chat.meta)
     }
 
     pub fn delete(&self, id: &str) -> Result<(), String> {
         if !is_safe_id(id) {
             return Err("Invalid chat id".into());
         }
+        let slot = self.write_slot(id);
+        let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
         let from = self.chat_path(id);
         let to = self.root.join("trash").join(format!("{id}.json"));
         fs::rename(&from, &to).map_err(|e| format!("delete chat: {e}"))?;
@@ -953,12 +1017,14 @@ impl Store {
         if !is_safe_id(id) {
             return Err("Invalid chat id".into());
         }
+        let slot = self.write_slot(id);
+        let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
         let from = self.root.join("trash").join(format!("{id}.json"));
         let to = self.chat_path(id);
         fs::rename(&from, &to).map_err(|e| format!("restore chat: {e}"))?;
         let mut chat = self.load(id)?;
         chat.meta.updated_at = now_ms();
-        self.save_remote(&mut chat)?;
+        self.save_remote_inner(&mut chat)?;
         let mut guard = self.guard();
         if let Some(metas) = guard.as_mut() {
             if !metas.iter().any(|m| m.id == chat.meta.id) {
@@ -1299,6 +1365,72 @@ mod tests {
             .messages
             .iter()
             .any(|m| m.content == "a later reply"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn two_writers_on_one_chat_both_land() {
+        // The shape the bug took: a run appends its reply while a tool call
+        // names the conversation. Each used to load, change and save its own
+        // copy, so whichever saved second put the other writer's work back.
+        //
+        // One pass proves nothing - the window is sub-millisecond - so this is
+        // a barrier and a few hundred rounds, which is also what makes it fail
+        // again if the lock ever stops covering the whole cycle.
+        let root = std::env::temp_dir().join(format!("hook-race-{}", uuid::Uuid::new_v4()));
+        let store = std::sync::Arc::new(Store::new(root.clone()).unwrap());
+        let mut chat = Chat::new();
+        store.create(&mut chat).unwrap();
+        let id = chat.meta.id.clone();
+
+        for round in 0..60 {
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+
+            let writing = {
+                let store = std::sync::Arc::clone(&store);
+                let barrier = std::sync::Arc::clone(&barrier);
+                let id = id.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    store
+                        .update(&id, |chat| {
+                            chat.messages.push(Message::new(
+                                "assistant",
+                                &format!("reply {round}"),
+                                "complete",
+                            ));
+                            chat.meta.updated_at = now_ms();
+                        })
+                        .unwrap();
+                })
+            };
+            let naming = {
+                let store = std::sync::Arc::clone(&store);
+                let id = id.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    store
+                        .update(&id, |chat| {
+                            chat.meta.title = format!("Naming it {round}");
+                            chat.meta.updated_at = now_ms();
+                        })
+                        .unwrap();
+                })
+            };
+            writing.join().unwrap();
+            naming.join().unwrap();
+
+            let after = store.load(&id).unwrap();
+            assert!(
+                after.messages.iter().any(|m| m.content == format!("reply {round}")),
+                "the reply of round {round} was lost"
+            );
+            assert_eq!(
+                after.meta.title,
+                format!("Naming it {round}"),
+                "the name of round {round} was lost"
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

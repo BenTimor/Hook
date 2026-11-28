@@ -384,20 +384,27 @@ async fn dispatch(state: Arc<AppState>, chat_id: String, name: String, args: Val
 /// runs here and the file is written at once. The next `tool_execution_end`
 /// carries the new title to the window.
 fn set_title(state: &AppState, chat_id: &str, args: &Value) -> String {
-    let Ok(mut chat) = state.store.load(chat_id) else {
-        return json!({ "error": "This conversation could not be read." }).to_string();
-    };
-    match crate::tools::title(&mut chat, args) {
-        Ok(value) => {
-            if let Err(error) = state.store.save(&mut chat) {
-                return json!({ "error": error }).to_string();
-            }
+    // The rename is one `Store::update`: the run is writing its records into
+    // the same file on another thread, and a copy loaded here would put them
+    // back.
+    let mut failure = None;
+    let mut title = None;
+    let result = state.store.update(chat_id, |chat| match crate::tools::title(chat, args) {
+        Ok(value) => title = Some(value.to_string()),
+        Err(message) => failure = Some(message),
+    });
+    if let Err(error) = result {
+        return json!({ "error": error }).to_string();
+    }
+    match (title, failure) {
+        (Some(value), _) => {
             // The title is part of the chat's metadata: an ordinary chat syncs
             // it, and a coding chat's stub carries it to the other products.
             state.sync.wake();
-            value.to_string()
+            value
         }
-        Err(message) => json!({ "error": message }).to_string(),
+        (None, Some(message)) => json!({ "error": message }).to_string(),
+        (None, None) => json!({ "error": "The title was not set." }).to_string(),
     }
 }
 

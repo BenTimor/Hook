@@ -79,21 +79,24 @@ Details worth knowing:
   conversation is for, rather than Hook deriving one from the user's message
   (and a direct coding agent's folder name saying nothing about the work). The
   rule is `Chat::set_agent_title` (clean it up and store it), the answer is
-  `tools::title`, and each half applies it where it holds the chat — the model
-  turn to its in-memory copy, the coding bridge to the chat file. Nothing
-  enforces "first reply only": the prompt asks for the name there and for a
-  rename only when the user asks, so a conversation can always be renamed by
-  asking. Until the first reply names it, the request ends with one line
-  reminding the model (`title_hint`), and the tool stays in the list for the
-  whole conversation: dropping it between turns would change the request in
-  front of the messages.
+  `tools::title`, and both halves apply it through `Store::update`, on the chat
+  as it is on disk — never on a copy loaded earlier, which is what used to
+  write `Untitled` back over a name already on screen. Nothing enforces "first
+  reply only": the prompt asks for the name there and for a rename only when
+  the user asks, so a conversation can always be renamed by asking. Until the
+  first reply names it, the request ends with one line reminding the model
+  (`title_hint`), and the tool stays in the list for the whole conversation:
+  dropping it between turns would change the request in front of the messages.
 - **Streaming** arrives on one app-wide `hook://chat` event (user turns and
   agent-woken turns alike); deltas are coalesced per animation frame in the store
   so React re-renders at most ~60×/s, and several chats can stream at once.
 - **Cancellation** is cooperative (`CancelToken` → `tokio::select!`), so a
   stopped reply is still persisted with its partial text and `aborted` status.
 - **Persistence** is atomic (write temp file, then rename), so a crash can't
-  leave a half-written chat.
+  leave a half-written chat, and serialised per chat: `Store::update` holds a
+  lock across load → change → save, because a conversation has several writers
+  (the reply turn, a tool call, the composer, the sync merge) and a plain
+  load-and-save lets the last one put the others' work back.
 - **Window chrome** is frameless with a custom titlebar and native rounded
   corners on Windows. macOS keeps its native traffic lights in an overlay title
   bar (`tauri.macos.conf.json`); the Windows buttons are not drawn there and the

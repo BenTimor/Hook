@@ -111,7 +111,7 @@ fn create_at(state: &Arc<AppState>, folder: &str) -> Result<ChatMeta, String> {
     let mut chat = Chat::new_coding(&strip_verbatim(path));
     chat.meta.device_id = Some(state.agents.device_id());
     chat.meta.device_name = Some(state.agents.device_name());
-    state.store.save(&mut chat)?;
+    state.store.create(&mut chat)?;
     state.sync.wake();
     Ok(chat.meta)
 }
@@ -129,14 +129,16 @@ pub fn set_folder(state: &Arc<AppState>, chat_id: &str, folder: &str) -> Result<
     if !path.is_dir() {
         return Err(format!("\"{folder}\" is not a folder."));
     }
-    let mut chat = state.store.load(chat_id)?;
+    let chat = state.store.load(chat_id)?;
     if !is_coding(&chat) {
         return Err("This conversation is not a coding agent.".into());
     }
-    chat.meta.project_path = Some(strip_verbatim(path).to_string_lossy().to_string());
-    chat.meta.session_id = None;
-    chat.meta.updated_at = now_ms();
-    state.store.save(&mut chat)?;
+    let folder = strip_verbatim(path).to_string_lossy().to_string();
+    let chat = state.store.update(chat_id, |chat| {
+        chat.meta.project_path = Some(folder);
+        chat.meta.session_id = None;
+        chat.meta.updated_at = now_ms();
+    })?;
     state.sync.wake();
     Ok(chat.meta)
 }
@@ -150,24 +152,30 @@ pub fn recover(store: &Store) {
         return;
     };
     for meta in metas.into_iter().filter(|meta| meta.is_coding()) {
-        let Ok(mut chat) = store.load(&meta.id) else {
+        let Ok(chat) = store.load(&meta.id) else {
             continue;
         };
-        let mut changed = false;
-        for message in chat.messages.iter_mut() {
-            if message.role == "assistant" && message.status == "streaming" {
-                message.status = "error".into();
-                message.error = Some(
-                    "Hook closed while the coding agent was working. Say something to pick it up."
-                        .into(),
-                );
-                changed = true;
+        // Only a chat that was left running is written again: recovering every
+        // coding chat at startup would rewrite files nothing changed.
+        let left_open = chat
+            .messages
+            .iter()
+            .any(|message| message.role == "assistant" && message.status == "streaming");
+        if !left_open {
+            continue;
+        }
+        let _ = store.update(&meta.id, |chat| {
+            for message in chat.messages.iter_mut() {
+                if message.role == "assistant" && message.status == "streaming" {
+                    message.status = "error".into();
+                    message.error = Some(
+                        "Hook closed while the coding agent was working. Say something to pick it up."
+                            .into(),
+                    );
+                }
             }
-        }
-        if changed {
             chat.meta.updated_at = now_ms();
-            let _ = store.save(&mut chat);
-        }
+        });
     }
 }
 
@@ -178,22 +186,23 @@ pub fn recover(store: &Store) {
 /// always shows what was asked even when the agent cannot start.
 pub fn send(
     state: &Arc<AppState>,
-    chat: &mut Chat,
+    chat_id: &str,
     text: &str,
     images: &[IncomingImage],
 ) -> Result<(), String> {
-    send_with_id(state, chat, text, images, None)
+    send_with_id(state, chat_id, text, images, None)
 }
 
 /// The same send, with a caller-chosen message id. A controller generates the
 /// id so the user's message looks identical on both sides of the relay.
 pub fn send_with_id(
     state: &Arc<AppState>,
-    chat: &mut Chat,
+    chat_id: &str,
     text: &str,
     images: &[IncomingImage],
     message_id: Option<&str>,
 ) -> Result<(), String> {
+    let chat = state.store.load(chat_id)?;
     let Some(folder) = chat.meta.project_path.clone() else {
         return Err("This coding agent has no folder. Choose one first.".into());
     };
@@ -201,7 +210,7 @@ pub fn send_with_id(
     // A question is a dialog with options, not a message: a picture has nowhere
     // to go in the answer, and dropping it silently is worse than saying so.
     if !images.is_empty() {
-        if let Some(info) = state.agents.for_chat(&chat.meta.id) {
+        if let Some(info) = state.agents.for_chat(chat_id) {
             if info.is_live() && info.state == STATE_NEEDS_INPUT {
                 return Err(
                     "That agent is waiting for an answer to a question. Answer it first, then send the picture."
@@ -213,7 +222,7 @@ pub fn send_with_id(
 
     // The pictures are stored first: the engine can fail to start, and the
     // conversation still has to show what the user sent it.
-    let stored = state.store.save_incoming(&chat.meta.id, images)?;
+    let stored = state.store.save_incoming(chat_id, images)?;
     let pictures: Vec<Picture> = stored
         .iter()
         .map(|(attachment, bytes)| Picture::new(attachment.mime.clone(), bytes.clone()))
@@ -227,15 +236,19 @@ pub fn send_with_id(
     if let Some(id) = message_id.map(str::trim).filter(|id| !id.is_empty()) {
         message.id = id.to_string();
     }
-    // A retry after a lost answer must not add the same message twice.
-    if !chat.messages.iter().any(|m| m.id == message.id) {
-        chat.messages.push(message);
-    }
-    chat.meta.updated_at = now_ms();
-    state.store.save(chat)?;
-    emit_started(state, chat);
+    // The message goes in as one `Store::update`: the run's own records are
+    // being written to this chat on another thread, and a copy loaded here
+    // would put back whatever it had already finished.
+    let chat = state.store.update(chat_id, |chat| {
+        // A retry after a lost answer must not add the same message twice.
+        if !chat.messages.iter().any(|m| m.id == message.id) {
+            chat.messages.push(message);
+        }
+        chat.meta.updated_at = now_ms();
+    })?;
+    emit_started(state, &chat);
 
-    let existing = state.agents.for_chat(&chat.meta.id);
+    let existing = state.agents.for_chat(chat_id);
     let result = match existing.as_ref() {
         Some(info) if info.is_live() => {
             if info.state == STATE_NEEDS_INPUT {
@@ -244,7 +257,7 @@ pub fn send_with_id(
                 state.agents.steer(&info.id, text, &pictures)
             }
         }
-        _ => start(state, chat, text, &pictures, &folder),
+        _ => start(state, chat_id, text, &pictures, &folder),
     };
 
     match result {
@@ -255,14 +268,14 @@ pub fn send_with_id(
         }
         // The engine closed between the check and the write: resume the session
         // rather than losing what the user typed.
-        Err(error) if existing.is_some() => match start(state, chat, text, &pictures, &folder) {
+        Err(error) if existing.is_some() => match start(state, chat_id, text, &pictures, &folder) {
             Ok(_) => {
                 state.sync.wake();
                 Ok(())
             }
-            Err(retry) => fail(state, chat, &format!("{error} ({retry})")),
+            Err(retry) => fail(state, chat_id, &format!("{error} ({retry})")),
         },
-        Err(error) => fail(state, chat, &error),
+        Err(error) => fail(state, chat_id, &error),
     }
 }
 
@@ -309,13 +322,14 @@ pub fn compact(
 
 fn start(
     state: &Arc<AppState>,
-    chat: &mut Chat,
+    chat_id: &str,
     text: &str,
     pictures: &[Picture],
     folder: &str,
 ) -> Result<AgentInfo, String> {
+    let chat = state.store.load(chat_id)?;
     let info = state.agents.start_direct(
-        &chat.meta.id,
+        chat_id,
         folder,
         text,
         pictures,
@@ -324,9 +338,11 @@ fn start(
     )?;
     // The session is what a restart continues; it is local, like the folder.
     if chat.meta.session_id.as_deref() != Some(info.session_id.as_str()) {
-        chat.meta.session_id = Some(info.session_id.clone());
-        chat.meta.updated_at = now_ms();
-        let _ = state.store.save(chat);
+        let session = info.session_id.clone();
+        let _ = state.store.update(chat_id, |chat| {
+            chat.meta.session_id = Some(session);
+            chat.meta.updated_at = now_ms();
+        });
     }
     Ok(info)
 }
@@ -357,24 +373,35 @@ pub fn answer(state: &Arc<AppState>, chat_id: &str, answer: &str) -> Result<(), 
 
 /// The chat-side half of a stop: whatever is still streaming becomes "Stopped".
 pub fn close(state: &Arc<AppState>, chat_id: &str, status: &str) {
-    let Ok(mut chat) = state.store.load(chat_id) else {
+    let live = state.coding.take(chat_id);
+    let changed = |chat: &Chat| {
+        chat.messages.iter().any(|message| {
+            let target = match &live {
+                Some(id) => message.id == *id,
+                None => message.role == "assistant" && message.status == "streaming",
+            };
+            target && message.status == "streaming"
+        })
+    };
+    let Ok(chat) = state.store.load(chat_id) else {
         return;
     };
-    let live = state.coding.take(chat_id);
-    let mut changed = false;
-    for message in chat.messages.iter_mut() {
-        let target = match &live {
-            Some(id) => message.id == *id,
-            None => message.role == "assistant" && message.status == "streaming",
-        };
-        if target && message.status == "streaming" {
-            message.status = status.to_string();
-            changed = true;
+    let mut chat = chat;
+    if changed(&chat) {
+        if let Ok(saved) = state.store.update(chat_id, |stored| {
+            for message in stored.messages.iter_mut() {
+                let target = match &live {
+                    Some(id) => message.id == *id,
+                    None => message.role == "assistant" && message.status == "streaming",
+                };
+                if target && message.status == "streaming" {
+                    message.status = status.to_string();
+                }
+            }
+            stored.meta.updated_at = now_ms();
+        }) {
+            chat = saved;
         }
-    }
-    if changed {
-        chat.meta.updated_at = now_ms();
-        let _ = state.store.save(&mut chat);
     }
     state.sync.wake();
     turn::emit(state, chat_id, StreamEvent::Activity { label: None });
@@ -388,17 +415,18 @@ pub fn close(state: &Arc<AppState>, chat_id: &str, status: &str) {
     );
 }
 
-fn fail(state: &Arc<AppState>, chat: &mut Chat, error: &str) -> Result<(), String> {
+fn fail(state: &Arc<AppState>, chat_id: &str, error: &str) -> Result<(), String> {
     let mut message = Message::new("assistant", "", "error");
     message.error = Some(error.to_string());
-    chat.messages.push(message);
-    chat.meta.updated_at = now_ms();
-    let _ = state.store.save(chat);
+    let chat = state.store.update(chat_id, |chat| {
+        chat.messages.push(message);
+        chat.meta.updated_at = now_ms();
+    })?;
     state.sync.wake();
-    turn::emit(state, &chat.meta.id, StreamEvent::Activity { label: None });
+    turn::emit(state, chat_id, StreamEvent::Activity { label: None });
     turn::emit(
         state,
-        &chat.meta.id,
+        chat_id,
         StreamEvent::Error {
             message: error.to_string(),
             messages: chat.messages.clone(),
@@ -462,10 +490,7 @@ pub fn on_record(state: &Arc<AppState>, chat_id: &str, agent_id: &str, record: &
                 Some(info) if info.error.is_some() && !already_reported(state, chat_id) => {
                     close(state, chat_id, "complete");
                     let error = info.error.unwrap_or_default();
-                    let Ok(mut chat) = state.store.load(chat_id) else {
-                        return;
-                    };
-                    let _ = fail(state, &mut chat, &error);
+                    let _ = fail(state, chat_id, &error);
                 }
                 _ => close(state, chat_id, "complete"),
             }
@@ -478,10 +503,7 @@ pub fn on_record(state: &Arc<AppState>, chat_id: &str, agent_id: &str, record: &
             if let Some(info) = info {
                 if info.error.is_some() && !already_reported(state, chat_id) {
                     let error = info.error.unwrap_or_default();
-                    let Ok(mut chat) = state.store.load(chat_id) else {
-                        return;
-                    };
-                    let _ = fail(state, &mut chat, &error);
+                    let _ = fail(state, chat_id, &error);
                 }
             }
         }
@@ -502,9 +524,7 @@ fn compaction_end(state: &Arc<AppState>, chat_id: &str, record: &Value) {
     {
         if manual {
             close(state, chat_id, "complete");
-            if let Ok(mut chat) = state.store.load(chat_id) {
-                let _ = fail(state, &mut chat, error);
-            }
+            let _ = fail(state, chat_id, error);
         }
         return;
     }
@@ -519,23 +539,27 @@ fn compaction_end(state: &Arc<AppState>, chat_id: &str, record: &Value) {
         .to_string();
     if summary.is_empty() {
         return;
-    }
-    let Ok(mut chat) = state.store.load(chat_id) else {
-        return;
     };
-    let mut message = Message::compaction(&summary);
-    message.compaction = Some(Compaction {
-        // pi keeps the transcript; it counts tokens, not Hook's messages.
-        messages: 0,
-        tokens_before: result.get("tokensBefore").and_then(Value::as_u64).unwrap_or(0),
-        tokens_after: result
-            .get("estimatedTokensAfter")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-    });
-    chat.messages.push(message);
-    chat.meta.updated_at = now_ms();
-    let _ = state.store.save(&mut chat);
+    if state
+        .store
+        .update(chat_id, |chat| {
+        let mut message = Message::compaction(&summary);
+        message.compaction = Some(Compaction {
+            // pi keeps the transcript; it counts tokens, not Hook's messages.
+            messages: 0,
+            tokens_before: result.get("tokensBefore").and_then(Value::as_u64).unwrap_or(0),
+            tokens_after: result
+                .get("estimatedTokensAfter")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+        });
+        chat.messages.push(message);
+        chat.meta.updated_at = now_ms();
+    })
+    .is_err()
+    {
+        return;
+    }
     if manual {
         close(state, chat_id, "complete");
     }
@@ -576,18 +600,19 @@ fn emit_started(state: &Arc<AppState>, chat: &Chat) {
 /// one turn (one per tool round), exactly like the chat agent's own turn, and
 /// the thread folds them into one work block.
 fn open_message(state: &Arc<AppState>, chat_id: &str) {
-    let Ok(mut chat) = state.store.load(chat_id) else {
+    // A previous message that never ended is closed with what it has: this one
+    // takes over the stream. Both happen in one `Store::update`, on the chat as
+    // it is now, so a record written meanwhile is not put back.
+    let Ok(chat) = state.store.update(chat_id, |chat| {
+        finish_open(state, chat);
+        chat.messages.push(Message::new("assistant", "", "streaming"));
+        chat.meta.updated_at = now_ms();
+    }) else {
         return;
     };
-    // A previous message that never ended is closed with what it has: this one
-    // takes over the stream.
-    finish_open(state, &mut chat);
-    let message = Message::new("assistant", "", "streaming");
-    let id = message.id.clone();
-    chat.messages.push(message);
-    chat.meta.updated_at = now_ms();
-    let _ = state.store.save(&mut chat);
-    state.coding.begin(chat_id, &id);
+    if let Some(message) = chat.messages.last() {
+        state.coding.begin(chat_id, &message.id);
+    }
     emit_started(state, &chat);
 }
 
@@ -641,7 +666,7 @@ fn close_message(state: &Arc<AppState>, chat_id: &str, record: &Value) {
         .unwrap_or("");
     let error = message.get("errorMessage").and_then(Value::as_str);
 
-    let Ok(mut chat) = state.store.load(chat_id) else {
+    let Ok(chat) = state.store.load(chat_id) else {
         return;
     };
     let id = state.coding.take(chat_id).or_else(|| {
@@ -651,34 +676,39 @@ fn close_message(state: &Arc<AppState>, chat_id: &str, record: &Value) {
             .find(|entry| entry.role == "assistant" && entry.status == "streaming")
             .map(|entry| entry.id.clone())
     });
-    let index = match id {
-        Some(id) => chat.messages.iter().position(|entry| entry.id == id),
-        None => None,
-    };
-    let Some(index) = index else {
+    let Some(id) = id else {
         return;
     };
-
-    if text.trim().is_empty() && reasoning.is_none() && calls.is_none() && error.is_none() {
-        // A turn that produced nothing at all is not worth a bubble.
-        chat.messages.remove(index);
-    } else {
-        let entry = &mut chat.messages[index];
-        entry.content = text;
-        entry.reasoning = reasoning;
-        entry.tool_calls = calls;
-        entry.status = match stop {
-            "aborted" => "aborted".into(),
-            "error" => "error".into(),
-            _ => "complete".into(),
-        };
-        if error.is_some() {
-            entry.status = "error".into();
-            entry.error = error.map(str::to_string);
-        }
+    if !chat.messages.iter().any(|entry| entry.id == id) {
+        return;
     }
-    chat.meta.updated_at = now_ms();
-    let _ = state.store.save(&mut chat);
+
+    let Ok(chat) = state.store.update(chat_id, |chat| {
+        let Some(index) = chat.messages.iter().position(|entry| entry.id == id) else {
+            return;
+        };
+        if text.trim().is_empty() && reasoning.is_none() && calls.is_none() && error.is_none() {
+            // A turn that produced nothing at all is not worth a bubble.
+            chat.messages.remove(index);
+        } else {
+            let entry = &mut chat.messages[index];
+            entry.content = text;
+            entry.reasoning = reasoning;
+            entry.tool_calls = calls;
+            entry.status = match stop {
+                "aborted" => "aborted".into(),
+                "error" => "error".into(),
+                _ => "complete".into(),
+            };
+            if error.is_some() {
+                entry.status = "error".into();
+                entry.error = error.map(str::to_string);
+            }
+        }
+        chat.meta.updated_at = now_ms();
+    }) else {
+        return;
+    };
     turn::emit(
         state,
         chat_id,
@@ -716,26 +746,26 @@ fn tool_result(state: &Arc<AppState>, chat_id: &str, record: &Value) {
         output
     };
 
-    let Ok(mut chat) = state.store.load(chat_id) else {
+    let Ok(chat) = state.store.update(chat_id, |chat| {
+        match chat
+            .messages
+            .iter_mut()
+            .find(|entry| entry.role == "tool" && entry.tool_call_id.as_deref() == Some(&call_id))
+        {
+            Some(entry) => entry.content = output,
+            None => {
+                let mut message = Message::new("tool", &output, "complete");
+                message.tool_call_id = Some(call_id);
+                // Internal bookkeeping, like the chat agent's own tool results:
+                // the work block reads it, search and the preview do not.
+                message.hidden = true;
+                chat.messages.push(message);
+            }
+        }
+        chat.meta.updated_at = now_ms();
+    }) else {
         return;
     };
-    match chat
-        .messages
-        .iter_mut()
-        .find(|entry| entry.role == "tool" && entry.tool_call_id.as_deref() == Some(&call_id))
-    {
-        Some(entry) => entry.content = output,
-        None => {
-            let mut message = Message::new("tool", &output, "complete");
-            message.tool_call_id = Some(call_id);
-            // Internal bookkeeping, like the chat agent's own tool results:
-            // the work block reads it, search and the preview do not.
-            message.hidden = true;
-            chat.messages.push(message);
-        }
-    }
-    chat.meta.updated_at = now_ms();
-    let _ = state.store.save(&mut chat);
     turn::emit(
         state,
         chat_id,

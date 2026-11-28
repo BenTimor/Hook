@@ -74,16 +74,31 @@ pub(crate) async fn begin_browser_sign_in(state: &Arc<AppState>) -> Result<AuthV
     Ok(view)
 }
 
-/// Append `message` to `chat`, save it, and start the turn. The window, the
+/// Append `message` to a conversation and start the turn. The window, the
 /// browser channel and a remote controller all end here, so a message from any
 /// of them looks the same in the store and in the sync queue.
+///
+/// The append is one `Store::update`, not a load-and-save by the caller: a
+/// rename or a tool result can be written between the caller's load and this
+/// save, and the copy it holds would have put that change back.
 pub(crate) fn commit_and_start(
     state: &Arc<AppState>,
     chat: &mut Chat,
     message: Message,
 ) -> Result<String, String> {
-    chat.messages.push(message);
-    state.store.save(chat)?;
+    let id = chat.meta.id.clone();
+    if state.store.load(&id).is_ok() {
+        state.store.update(&id, |stored| {
+            stored.messages.push(message);
+            stored.meta.updated_at = now_ms();
+        })?;
+    } else {
+        // A new conversation: the file is written with its first message, so a
+        // chat the user opened and left alone never appears in the list.
+        chat.messages.push(message);
+        chat.meta.updated_at = now_ms();
+        state.store.create(chat)?;
+    }
     crate::turn::trace("send_message saved");
     state.sync.wake();
     crate::turn::trace("sync woken");
@@ -116,7 +131,6 @@ pub(crate) fn send_chat_message(
     if chat.meta.remote {
         return Err("This conversation is owned by another machine.".into());
     }
-    chat.meta.updated_at = now_ms();
     commit_and_start(state, &mut chat, Message::new("user", text, "complete"))?;
     Ok(())
 }

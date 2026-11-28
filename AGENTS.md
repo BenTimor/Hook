@@ -299,7 +299,12 @@ bash.
   tool works on any turn, so the user can ask for a rename. The tool stays
   advertised for the whole conversation (removing it would rewrite the cached
   prefix) and `title_hint` reminds the model at the end of the first reply's
-  request.
+  request. One chat has several writers — the reply turn, a tool call, the
+  composer, the sync merge — so a change is `Store::update`, which holds a
+  per-chat lock across load → change → save; a load followed by `save` lets the
+  last writer put the others' work back. `Store::create` is for a chat that has
+  no file yet, and nothing holds the lock across an `await` or re-enters the
+  store from inside a change.
   `sync.rs` also owns the policy: a free account and an
   account whose switch is off never reach the network, and the loop re-checks
   `/api/auth/me` so a change made in another product arrives without a restart

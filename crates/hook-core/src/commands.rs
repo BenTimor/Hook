@@ -576,10 +576,10 @@ pub async fn rename_chat(
         .await?;
         let remote: ChatMeta = serde_json::from_value(result)
             .map_err(|error| format!("The machine sent an unreadable title: {error}"))?;
-        let mut local = state.store.load(&chat_id)?;
-        local.meta.title = remote.title;
-        local.meta.updated_at = remote.updated_at;
-        state.store.save_remote(&mut local)?;
+        let local = state.store.update(&chat_id, |local| {
+            local.meta.title = remote.title;
+            local.meta.updated_at = remote.updated_at;
+        })?;
         return Ok(local.meta);
     }
     let meta = state.store.rename(&chat_id, &title)?;
@@ -738,7 +738,7 @@ pub async fn send_message(
             .await?;
             return Ok(chat.meta.id);
         }
-        crate::coding::send(&app_state, &mut chat, &text, &images)?;
+        crate::coding::send(&app_state, &chat.meta.id, &text, &images)?;
         app_state.sync.wake();
         return Ok(chat.meta.id);
     }
@@ -818,7 +818,7 @@ fn free_chat_allowed(state: &AppState) -> Result<(), String> {
 
 #[tauri::command]
 pub fn regenerate(state: State<'_, Arc<AppState>>, chat_id: String) -> Result<(), String> {
-    let mut chat = state.store.load(&chat_id)?;
+    let chat = state.store.load(&chat_id)?;
     if crate::coding::is_coding(&chat) {
         return Err("A coding agent's replies come from the folder, not from Hook. Ask it again instead.".into());
     }
@@ -827,14 +827,19 @@ pub fn regenerate(state: State<'_, Arc<AppState>>, chat_id: String) -> Result<()
     }
     free_chat_allowed(state.inner())?;
 
-    if !drop_last_reply(&mut chat) {
-        return Err("Nothing to regenerate yet.".into());
+    // The drop and the save are one step: the chat is loaded again here, so a
+    // rename or a pin written in between survives.
+    let mut failure = None;
+    state.store.update(&chat_id, |stored| {
+        if !drop_last_reply(stored) || !stored.messages.iter().any(|m| m.role == "user") {
+            failure = Some("Nothing to regenerate yet.".to_string());
+            return;
+        }
+        stored.meta.updated_at = now_ms();
+    })?;
+    if let Some(message) = failure {
+        return Err(message);
     }
-    if !chat.messages.iter().any(|m| m.role == "user") {
-        return Err("Nothing to regenerate yet.".into());
-    }
-    chat.meta.updated_at = now_ms();
-    state.store.save(&mut chat)?;
     state.sync.wake();
 
     turn::kick(state.inner().clone(), chat_id);
@@ -852,7 +857,7 @@ pub fn edit_message(
     if text.is_empty() {
         return Err("Message is empty".into());
     }
-    let mut chat = state.store.load(&chat_id)?;
+    let chat = state.store.load(&chat_id)?;
     if crate::coding::is_coding(&chat) {
         return Err("A coding agent's messages cannot be edited; send a new one instead.".into());
     }
@@ -861,19 +866,25 @@ pub fn edit_message(
     }
     free_chat_allowed(state.inner())?;
 
-    let Some(index) = chat.messages.iter().position(|m| m.id == message_id) else {
-        return Err("Message not found".into());
-    };
-    if chat.messages[index].role != "user" {
-        return Err("Only user messages can be edited".into());
+    let mut failure = None;
+    state.store.update(&chat_id, |stored| {
+        let Some(index) = stored.messages.iter().position(|m| m.id == message_id) else {
+            failure = Some("Message not found".to_string());
+            return;
+        };
+        if stored.messages[index].role != "user" {
+            failure = Some("Only user messages can be edited".to_string());
+            return;
+        }
+        stored.messages.truncate(index);
+        let mut user = Message::new("user", &text, "complete");
+        user.id = message_id.clone();
+        stored.messages.push(user);
+        stored.meta.updated_at = now_ms();
+    })?;
+    if let Some(message) = failure {
+        return Err(message);
     }
-
-    chat.messages.truncate(index);
-    let mut user = Message::new("user", &text, "complete");
-    user.id = message_id;
-    chat.messages.push(user);
-    chat.meta.updated_at = now_ms();
-    state.store.save(&mut chat)?;
     state.sync.wake();
 
     turn::kick(state.inner().clone(), chat_id);

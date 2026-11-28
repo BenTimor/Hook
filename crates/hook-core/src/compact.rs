@@ -176,17 +176,24 @@ pub fn recover(store: &crate::store::Store) {
         return;
     };
     for meta in metas {
-        let Ok(mut chat) = store.load(&meta.id) else {
+        let Ok(chat) = store.load(&meta.id) else {
             continue;
         };
-        let before = chat.messages.len();
-        chat.messages
-            .retain(|message| !(message.role == "compaction" && message.status == "streaming"));
-        if chat.messages.len() == before {
+        // Only a chat with an unfinished marker is written again: rewriting
+        // every chat here would queue them all for upload.
+        if !chat
+            .messages
+            .iter()
+            .any(|message| message.role == "compaction" && message.status == "streaming")
+        {
             continue;
         }
-        chat.meta.updated_at = now_ms();
-        if let Err(error) = store.save(&mut chat) {
+        let result = store.update(&meta.id, |chat| {
+            chat.messages
+                .retain(|message| !(message.role == "compaction" && message.status == "streaming"));
+            chat.meta.updated_at = now_ms();
+        });
+        if let Err(error) = result {
             eprintln!("hook: could not drop an unfinished compaction: {error}");
         }
     }
@@ -231,7 +238,7 @@ pub async fn run(
     instructions: Option<&str>,
     cancel: CancelToken,
 ) -> Result<bool, String> {
-    let mut chat = state
+    let chat = state
         .store
         .load(chat_id)
         .map_err(|_| "This chat could not be read.".to_string())?;
@@ -246,9 +253,14 @@ pub async fn run(
         tokens_after: 0,
     });
     let marker_id = marker.id.clone();
-    chat.messages.insert(plan.cut, marker);
-    chat.meta.updated_at = now_ms();
-    state.store.save(&mut chat)?;
+    // The marker goes in where the plan said to cut, on the chat as it is now:
+    // another writer may have added a message since the plan was made.
+    let cut = plan.cut;
+    let chat = state.store.update(chat_id, |stored| {
+        let cut = cut.min(stored.messages.len());
+        stored.messages.insert(cut, marker);
+        stored.meta.updated_at = now_ms();
+    })?;
     turn::emit(
         state,
         chat_id,
@@ -290,45 +302,48 @@ pub async fn run(
         .store
         .load(chat_id)
         .map_err(|_| "This chat could not be read.".to_string())?;
-    let Some(index) = chat.messages.iter().position(|m| m.id == marker_id) else {
+    if !chat.messages.iter().any(|m| m.id == marker_id) {
         return Err("The conversation changed while it was being compacted.".into());
-    };
-    let summary = text.trim().to_string();
-    if let Ok(Outcome::Cancelled) = outcome {
-        chat.messages.remove(index);
-        chat.meta.updated_at = now_ms();
-        let _ = state.store.save(&mut chat);
-        return Ok(false);
     }
+    let summary = text.trim().to_string();
+    let cancelled = matches!(outcome, Ok(Outcome::Cancelled));
     let failure = match &outcome {
+        _ if cancelled => None,
         Ok(Outcome::Completed(_)) if !summary.is_empty() => None,
         Ok(Outcome::Completed(_)) => Some("The summary came back empty.".to_string()),
         _ => outcome.err(),
     };
-    if let Some(error) = failure {
-        chat.messages.remove(index);
-        chat.meta.updated_at = now_ms();
-        let _ = state.store.save(&mut chat);
-        return Err(error);
+    if cancelled || failure.is_some() {
+        // The marker goes back where it came from; the conversation is exactly
+        // what it was before the attempt.
+        let _ = state.store.update(chat_id, |stored| {
+            stored.messages.retain(|message| message.id != marker_id);
+            stored.meta.updated_at = now_ms();
+        });
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        return Ok(false);
     }
 
-    let tokens_after = {
-        let mut total = 0u64;
-        for message in &chat.messages[index + 1..] {
-            total += estimate_message(message);
+    let mut head = Message::compaction(&summary);
+    head.status = "complete".into();
+    chat = state.store.update(chat_id, |stored| {
+        let Some(index) = stored.messages.iter().position(|m| m.id == marker_id) else {
+            return;
+        };
+        let mut tokens_after = estimate_message(&head);
+        for message in &stored.messages[index + 1..] {
+            tokens_after += estimate_message(message);
         }
-        let mut head = Message::compaction(&summary);
-        head.status = "complete".into();
-        total + estimate_message(&head)
-    };
-    let entry = &mut chat.messages[index];
-    entry.content = summary;
-    entry.status = "complete".into();
-    if let Some(info) = entry.compaction.as_mut() {
-        info.tokens_after = tokens_after;
-    }
-    chat.meta.updated_at = now_ms();
-    state.store.save(&mut chat)?;
+        let entry = &mut stored.messages[index];
+        entry.content = summary.clone();
+        entry.status = "complete".into();
+        if let Some(info) = entry.compaction.as_mut() {
+            info.tokens_after = tokens_after;
+        }
+        stored.meta.updated_at = now_ms();
+    })?;
     turn::emit(
         state,
         chat_id,

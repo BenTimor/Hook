@@ -916,28 +916,26 @@ impl SyncEngine {
                         .map(|digest| (attachment.id.clone(), digest))
                 })
                 .collect();
-            if let Ok(mut current) = self.store.load(&chat.meta.id) {
-                let mut touched = false;
-                for message in &mut current.messages {
-                    for attachment in &mut message.attachments {
-                        let missing = attachment
-                            .sha256
-                            .as_deref()
-                            .map(str::is_empty)
-                            .unwrap_or(true);
-                        if !missing {
-                            continue;
-                        }
-                        if let Some(digest) = digests.get(&attachment.id) {
-                            attachment.sha256 = Some(digest.clone());
-                            touched = true;
+            if self.store.load(&chat.meta.id).is_ok() {
+                let chat_id = chat.meta.id.clone();
+                let _ = self.store.update(&chat_id, |current| {
+                    for message in &mut current.messages {
+                        for attachment in &mut message.attachments {
+                            let missing = attachment
+                                .sha256
+                                .as_deref()
+                                .map(str::is_empty)
+                                .unwrap_or(true);
+                            if !missing {
+                                continue;
+                            }
+                            if let Some(digest) = digests.get(&attachment.id) {
+                                attachment.sha256 = Some(digest.clone());
+                                current.meta.updated_at = now_ms();
+                            }
                         }
                     }
-                }
-                if touched {
-                    current.meta.updated_at = now_ms();
-                    let _ = self.store.save(&mut current);
-                }
+                });
             }
         }
         for (digest, mime, bytes) in uploads {

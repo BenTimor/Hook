@@ -190,7 +190,7 @@ impl ChannelBackend for LiveBackend {
     fn create(&self) -> Result<String, String> {
         let mut chat = crate::store::Chat::new();
         let id = chat.meta.id.clone();
-        self.state.store.save(&mut chat)?;
+        self.state.store.create(&mut chat)?;
         Ok(id)
     }
 
