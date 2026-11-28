@@ -14,6 +14,8 @@ Write and read in the direction your language uses. A reply written in Hebrew or
 
 Every conversation is named by the agent from what it turned out to be about, so your list reads like your work instead of like the first line you typed.
 
+Hook knows who it is talking to. The agent is told the name and the plan of the account it is answering, and your role in the Hook Workspace project you have open, so "my board", "my tasks" and "what is assigned to me" mean you rather than whoever owns most of the work. Ask it who you are and it answers, and a change it offers is one your role allows.
+
 Keep long conversations healthy. When one grows large, Hook quietly folds the older turns into a summary before the model reads it, so replies keep arriving instead of failing on a full context. Your messages are left where they are; only what the model reads is shortened.
 
 Create projects and brief a coding agent in plain language.
@@ -30,7 +32,7 @@ Create a project on a remote computer from the same picker, without typing a pat
 
 Close the window and Hook keeps running in the tray, so its agents keep working. Quit from the tray to stop them.
 
-Turn on Advanced to see how each answer was made, including the model's thinking and every tool call with its arguments and result. Inspect a running agent's transcript too. Advanced also draws where a long conversation was folded into a summary, how many messages and tokens it replaced, and the summary itself, and it enables the command menu: type a slash in the message box to see the available commands and insert one with the arrow keys. /compact summarizes the conversation on demand, in an ordinary chat or in a conversation with a coding agent.
+Turn on Advanced to see how each answer was made, including the model's thinking and every tool call with its arguments and result. Inspect a running agent's transcript too. Thinking reads at its full length: open it and it flows in the conversation, which stays the only thing that scrolls, and a block you opened or closed stays the way you left it while the reply lands. Advanced also draws where a long conversation was folded into a summary, how many messages and tokens it replaced, and the summary itself, and it enables the command menu: type a slash in the message box to see the available commands and insert one with the arrow keys. /compact summarizes the conversation on demand, in an ordinary chat or in a conversation with a coding agent.
 
 Let Hook remember how you like to work: pinned notes travel in every conversation, the rest is looked up when it matters, and you can edit or forget any of it in Settings.
 

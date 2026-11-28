@@ -146,15 +146,16 @@ The Partner Center copy is kept as plain text under `msix/chat/store/`, one file
 per field, ready to select and paste without Markdown or rich text:
 
 - `short-description.txt` (228 characters; limit 256)
-- `full-description.txt` (9,299 characters; limit 10,000)
-- `feature-bullets.txt` (one sentence per line; each under 200 characters)
+- `full-description.txt` (9,854 characters; limit 10,000)
+- `feature-bullets.txt` (one sentence per line, 20 of them — Partner Center takes
+  at most 20, each under 200 characters)
 - `release-notes.txt` (one section per version, newest first; copy only the
-  newest — the 0.6.3 section is 1,361 characters, limit 1,500)
+  newest — the 0.6.5 section is 1,052 characters, limit 1,500)
 
-These are the 0.6.3 listing and release notes. The package itself is built from
-this commit at `0.6.3.0`, and `release.config.json` names it in `store.latest`
-now that Microsoft has certified it, so a Store install is told the update
-exists. Search terms: AI chat, coding
+These are the 0.6.5 listing and release notes. The package itself is built from
+this commit at `0.6.5.0`, and `store.latest` in `release.config.json` stays at
+the certified 0.6.3 until Microsoft certifies this one, so a Store install is
+not yet told the update exists. Search terms: AI chat, coding
 agent, AI assistant, code assistant, developer tools, cross-device sync,
 project sync. ("ChatGPT import" is tempting but it is someone else's trademark
 in a keyword field - leave it out unless you want to argue about it.)

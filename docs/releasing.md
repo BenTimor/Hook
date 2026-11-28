@@ -34,11 +34,12 @@ builds are never told an update exists. Its floor is `0.6.1`, so a Store
 install on 0.6.1 or 0.6.2 is offered 0.6.3 as a banner and anything below 0.6.1
 is required to update; the server never forces a version its channel does not
 have, so a floor above `store.latest` falls back to it. The direct floor is
-`0.6.1` as well, but that channel's newest build is still 0.3.9 while no newer
-installer is published, so the server clamps the floor to it: the direct
-channel forces anything below 0.3.9 and offers nothing newer. A direct build
-reaches 0.6.3 only when a direct installer is published (`pnpm release`). The
-Store's own install has a constraint the direct channel does not: see
+`0.6.1` as well, and that channel's newest build is the published 0.6.4, so a
+direct install on 0.6.1–0.6.3 is offered 0.6.4 as a banner and anything below
+`0.6.1` is required to update. The two channels lag each other on purpose:
+0.6.4 reached only the direct channel, and 0.6.5 is the next Store submission,
+so it is in `store.latest` only once Microsoft certifies it. The Store's own
+install has a constraint the direct channel does not: see
 [Updating a Store install](microsoft-store.md#updating-a-store-install).
 
 "Update now" downloads the installer with the signed-in token, checks it against

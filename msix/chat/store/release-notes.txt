@@ -1,3 +1,13 @@
+HookCode 0.6.5
+
+The agent knows who is asking. Your name and plan travel with every request, and in Hook Workspace your role in the project does too, so "what is assigned to me" means you, and an answer about a board describes the person reading it rather than the name on most of the work.
+
+Reasoning reads at its full length. The thinking block no longer has a scrollbar of its own: open it and it flows in the conversation, which stays the only thing that scrolls. A click is the last word - a reply landing no longer closes a block you opened, and new thinking does not reopen one you shut.
+
+A conversation keeps everything it is given. Several parts of the app write to a chat at once, and the last one used to win with the copy it happened to hold, so a message from a run could disappear and a chat could slip back to "Untitled" mid-reply. One change at a time per chat now, and the name the agent gave stays.
+
+Model requests and web search follow the conversation, so they keep working when your account is served by a different model provider.
+
 HookCode 0.6.3
 
 Pictures. Ask for one and it arrives in the conversation as a picture of its own, with Copy, Save, Save as and full screen. "Make it blue" changes the picture already there instead of describing a new one, and you can point the agent at any picture in the chat, or one on this computer. A free plan makes ten a day.
