@@ -14,9 +14,9 @@ import { DocumentMarkdown, PAPERS, pageMetrics, readDocumentMeta, type PageSize 
 
 import { api, exportPdf, onAuthEvent, openExternal, type AuthView } from "./lib/bridge";
 import { chatTransport, setChatContext } from "./lib/chatTransport";
-import { ensurePictures, pictureIdsIn } from "@hook/markdown";
+import { ensurePictures, embedsReady, pictureIdsIn } from "@hook/markdown";
 
-import { laidOut, pageHeightIn, paperSheet, picturesReady, printDialog, withPaper } from "./lib/pdf";
+import { laidOut, layOutForPrint, pageHeightIn, paperSheet, picturesReady, printDialog, withPaper } from "./lib/pdf";
 import { rememberOpened } from "./lib/projectShortcuts";
 import type { DocumentMeta } from "./lib/types";
 import { useWorkspaceStore } from "./store/useWorkspaceStore";
@@ -542,6 +542,11 @@ function DocumentPage({
       // captions and comes out shorter than the document.
       await ensurePictures(pictureIdsIn(markdown));
       await picturesReady();
+      // A diagram laid out as pages is never measured (its paper is fixed), so
+      // the copy is still `display: none` when it would print. Give it one real
+      // layout first, or a chart's canvas and a diagram's SVG have no box to
+      // draw into and the sheets come out with empty rectangles on them.
+      if (pages && sheet.current) await layOutForPrint(sheet.current, () => embedsReady());
       let result;
       if (pages) {
         result = await exportPdf(title.trim() || "Document", { ...paperSheet(pages), heightIn: null });

@@ -1873,6 +1873,11 @@ mod tests {
         assert!(MARKDOWN_REFERENCE.contains(":red["));
         assert!(MARKDOWN_REFERENCE.contains(":mark["));
         assert!(MARKDOWN_REFERENCE.contains("rtl"), "the document direction is documented");
+        // The three blocks that draw: a model that is not told they exist will
+        // write a table where a chart belongs, or a sentence where a sketch does.
+        assert!(MARKDOWN_REFERENCE.contains(":::chart["));
+        assert!(MARKDOWN_REFERENCE.contains(":::sketch["));
+        assert!(MARKDOWN_REFERENCE.contains(":::diagram["));
     }
 
     #[test]

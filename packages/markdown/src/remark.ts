@@ -1,4 +1,5 @@
 import { ruleFor, type Rule } from "./rules.ts";
+import { blockBody, declaredAttributes } from "./blocks.ts";
 import { isDirectiveLabel, type MdastNode } from "./parse.ts";
 import { META_NAME } from "./meta.ts";
 
@@ -113,6 +114,13 @@ function rewrite(parent: MdastNode, source: string) {
       case "containerDirective":
       case "leafDirective": {
         const rule = ruleFor(node.name, "block");
+        // A data block's body is not Markdown: it is handed to its renderer
+        // exactly as it was typed, and nothing inside it is rewritten.
+        if (rule?.data) {
+          node.data = { ...node.data, hName: rule.element, hProperties: dataProperties(rule, node, source) };
+          node.children = [];
+          break;
+        }
         rewrite(node, source);
         if (!rule) {
           index += unwrapUnknown(node, children, index, literal);
@@ -166,8 +174,7 @@ function unwrapUnknown(
   return replacement.length - 1;
 }
 
-/** Every callout reads as a heading, even a hand-written fence with no label. */
-function ensureTitle(node: MdastNode, rule: Rule) {
+/** Every callout reads as a heading, even a hand-written fence with no label. */function ensureTitle(node: MdastNode, rule: Rule) {
   const children = node.children ?? (node.children = []);
   const head = children.find(isDirectiveLabel);
   if (head) {
@@ -186,4 +193,23 @@ function ensureTitle(node: MdastNode, rule: Rule) {
 function literalText(node: MdastNode): string {
   if (node.value !== undefined) return node.value;
   return (node.children ?? []).map(literalText).join("");
+}
+
+/**
+ * A data block, as the one `div` that draws it receives it.
+ *
+ * The body crosses as an attribute because it is not Markdown and must not be
+ * read as any: by the time React sees this element its children are gone, so a
+ * sketch's `label="2 kg *"` still has its asterisk and a diagram's backticks
+ * are still backticks. `blocks.ts::dataBlockFrom` is the other half.
+ */
+function dataProperties(rule: Rule, node: MdastNode, source: string): Record<string, string> {
+  const label = (node.children ?? []).find(isDirectiveLabel);
+  return {
+    className: rule.className,
+    "data-block": rule.data ?? "",
+    "data-caption": label ? literalText(label).replace(/\s+/g, " ").trim() : "",
+    "data-body": blockBody(source, node),
+    "data-attrs": JSON.stringify(declaredAttributes(rule, node.attributes)),
+  };
 }

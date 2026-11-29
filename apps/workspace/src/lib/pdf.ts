@@ -27,6 +27,7 @@
  */
 
 import { PAPERS, type PageSize } from "@hook/markdown";
+import { embedsReady } from "@hook/markdown";
 
 /** CSS pixels in an inch: paper is measured in inches, a window in pixels. */
 const PX_PER_INCH = 96;
@@ -129,23 +130,48 @@ function sheetContentWidth(): number {
  * is laid out off screen — `.ws-print[data-measure]` in the stylesheet — at
  * exactly the width the page will give it. That is the only layout that
  * measures what the writer is about to draw, which is why the print copy's own
- * rules (a picture's cap, a code sample's overflow) are not inside the print
- * media.
+ * rules (a picture's cap, a chart's height) are not inside the print media.
  *
  * `null` means "no single page": there was nothing on the sheet to measure, so
  * the writer keeps its sheets.
  */
 export async function pageHeightIn(sheet: HTMLElement): Promise<number | null> {
+  let content = 0;
+  await layOutForPrint(sheet, async () => {
+    // A chart, a sketch and a diagram draw into a box that only exists once this
+    // copy has been laid out. Waiting for them here is what keeps a graph from
+    // arriving on paper as an empty rectangle — and it is safe to wait, because
+    // a block's height is its own attribute, so the drawing cannot change the
+    // height this function is about to return.
+    await embedsReady();
+    content = Math.ceil(sheet.getBoundingClientRect().height);
+  });
+  if (content <= 0) return null;
+  // The page is the sheet plus the paper above and below it. A few pixels
+  // spare: a page one rounding error too short becomes a second page holding
+  // nothing, and trailing white is the cheaper mistake.
+  return content / PX_PER_INCH + (2 * SHEET.marginBlockMm) / MM_PER_INCH + 4 / PX_PER_INCH;
+}
+
+/**
+ * The print copy, laid out off screen at the width paper will give it, for as
+ * long as `work` needs.
+ *
+ * `display: none` has no size, so nothing in the copy can measure itself, draw
+ * into a canvas, or settle a wrapping line while the window is on screen. Both
+ * halves of an export that need a real layout — the height measurement and the
+ * drawings the sheet carries — go through here.
+ */
+export async function layOutForPrint(
+  sheet: HTMLElement,
+  work: () => Promise<void> | void,
+): Promise<void> {
   sheet.dataset.measure = "";
   sheet.style.width = `${sheetContentWidth()}px`;
   try {
     await laidOut();
-    const content = Math.ceil(sheet.getBoundingClientRect().height);
-    if (content <= 0) return null;
-    // The page is the sheet plus the paper above and below it. A few pixels
-    // spare: a page one rounding error too short becomes a second page holding
-    // nothing, and trailing white is the cheaper mistake.
-    return content / PX_PER_INCH + (2 * SHEET.marginBlockMm) / MM_PER_INCH + 4 / PX_PER_INCH;
+    await work();
+    await laidOut();
   } finally {
     delete sheet.dataset.measure;
     sheet.style.removeProperty("width");

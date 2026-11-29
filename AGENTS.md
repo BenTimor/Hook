@@ -797,6 +797,22 @@ Changing one side of a boundary is the most common way to break this repo.
   Never let the editor and the preview parse separately — both go through
   `micromark`'s grammar, and a hand-rolled matcher for one side is how a
   formatted run ends up looking different from the page.
+
+  **A rule whose body is data** (`:::chart`, `:::sketch`, `:::diagram`) is the
+  one deliberate exception to "a body is Markdown", and it is a narrow one: the
+  body crosses as a string (`blocks.ts::blockBody`), the renderer is chosen by
+  the block's *name* from a fixed catalogue, the settings it accepts are the
+  ones the rule declares (`carries`), and nothing is ever executed, fetched or
+  written back into the document. In the editor such a block is never decorated
+  line by line — `live.ts` marks its lines and moves on — and a keystroke on
+  either fence takes the whole block, because there is no unwrapped form of a
+  chart. The drawing itself is `live.ts::blockDecorations`, a **state field**:
+  CodeMirror throws "Block decorations may not be specified via plugins", and
+  the block is the source again while the caret is inside it. Drawings are
+  sized in pixels, never percentages — a percentage-sized SVG in a clipping box
+  is what printed as nothing at all in an exported PDF. A new one is a rule, a
+  reader, a component in `BlockElement.tsx`, a
+  reference section and tests; it is never a way to put HTML in a document.
 - **Formatted-editor editing rule (deletion, the caret):** inline markup is
   invisible, so an edit must never change it — `repairTransaction` in
   `packages/markdown/src/live.ts` puts the markers back around whatever survived

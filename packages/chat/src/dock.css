@@ -339,6 +339,24 @@
   margin-bottom: 4px;
 }
 
+/* A chart or a drawing in a 380px reply: less air, and the words one step down
+   so a label is not the size of a sentence. The block's own height stands — it
+   is the block's, not the panel's. */
+.dock .md .hook-chart,
+.dock .md .hook-sketch,
+.dock .md .hook-diagram {
+  margin: 10px 0;
+}
+
+.dock .md .hook-block-caption {
+  font-size: 12px;
+}
+
+.dock .md .hook-sketch-label,
+.dock .md .hook-diagram-label {
+  font-size: 10px;
+}
+
 .dock .msg-actions {
   bottom: -19px;
   height: 20px;

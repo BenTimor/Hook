@@ -25,6 +25,8 @@ export interface MdastNode {
   type: string;
   value?: string;
   name?: string;
+  /** A directive's `{key=value}` attributes, as micromark read them. */
+  attributes?: Record<string, string>;
   url?: string;
   alt?: string | null;
   children?: MdastNode[];
@@ -220,6 +222,9 @@ function textOf(node: MdastNode): string {
   if (node.value !== undefined) return node.value;
   return (node.children ?? []).map(textOf).join("");
 }
+
+/** The words a node holds, for a renderer that reads parsed Markdown (a chart's table). */
+export const nodeText = textOf;
 
 // ── Excerpts ─────────────────────────────────────────────────────────────────
 

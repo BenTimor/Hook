@@ -9,6 +9,7 @@ import {
   MARK_FORMATS,
   activeFormats,
   applyRule,
+  blockDecorations,
   decorationsFor,
   documentDirection,
   documentPages,
@@ -1162,4 +1163,72 @@ test("the page-break button writes a marker where a page can start", () => {
   // Above the metadata line is not a place a page can start.
   const meta = stateFor("::meta{pages=a4}\none");
   assert.equal(applied(meta, insertPageBreak(meta)), "::meta{pages=a4}\n\n::pagebreak\n\none");
+});
+
+// ── The three data blocks ────────────────────────────────────────────────────
+
+const CHART = ":::chart[Revenue]{type=bar}\n| Q | V |\n| --- | --- |\n| a | 1 |\n:::";
+
+test("a data block reads as its source in the editor, in a box of its own", () => {
+  const classes = lineClasses(stateFor(CHART, 0));
+  assert.match(classes.get(1) ?? "", /cm-data-head/);
+  assert.match(classes.get(2) ?? "", /cm-data-body/);
+  assert.match(classes.get(5) ?? "", /cm-data-close/);
+  // Not a callout: a chart is not a box around prose, and its body is not prose.
+  for (const [, name] of classes) assert.doesNotMatch(name, /cm-callout/);
+});
+
+test("nothing inside a data block is parsed as Markdown", () => {
+  const state = stateFor(":::sketch\nline from (0,0) to (1,1) label=\"**a**\"\n:::", 0);
+  // The line classes are the block's own frame; nothing in the body is a run.
+  const runs = marks(state).filter((range) => /cm-(em|strong|code|link|strike)/.test(range.className ?? ""));
+  assert.deepEqual(runs, []);
+});
+
+test("deleting a chart's fence takes the whole block, not the table out of it", () => {
+  // A keystroke on the opening fence is a keystroke on the block: what is left
+  // is not a chart drawn from a paragraph of numbers.
+  assert.equal(remove(CHART, 2, 3, "delete.backward", 3), "");
+  // Inside the body it is an ordinary edit, and the block is still a block.
+  const edited = remove(CHART, 29, 30, "delete.backward", 30);
+  assert.match(edited, /^:::chart\[Revenue\]/);
+  assert.match(edited, /\|Q \| V \|/);
+});
+
+// ── Drawings in the editor ───────────────────────────────────────────────────
+
+/** A widget stand-in: the editor never renders one in these tests. */
+class FakeBlock extends WidgetType {
+  toDOM() {
+    return document.createElement("div");
+  }
+}
+
+const CHART_BLOCK = [":::chart[Revenue]{type=bar}", "| Q | V |", "| --- | --- |", "| a | 1 |", ":::"].join("\n");
+
+/** The block ranges the field draws, as `from..to` text. */
+function drawings(doc: string, caret: number): string[] {
+  const state = stateFor(doc, caret);
+  const set = blockDecorations(state, { block: () => new FakeBlock() });
+  const spans: string[] = [];
+  set.between(0, doc.length, (from, to) => {
+    spans.push(doc.slice(from, to));
+  });
+  return spans;
+}
+
+test("a data block is drawn while the caret is away from it", () => {
+  const around = `${CHART_BLOCK}\n\nafter`;
+  assert.deepEqual(drawings(around, around.length), [CHART_BLOCK]);
+});
+
+test("the source comes back when the caret is inside the block", () => {
+  // Anywhere on the fences or in the body: what you edit is the source.
+  assert.deepEqual(drawings(CHART_BLOCK, 8), []);
+  assert.deepEqual(drawings(CHART_BLOCK, CHART_BLOCK.indexOf("| a |")), []);
+  // An unclosed block is not drawn: there is no end to replace.
+  assert.deepEqual(drawings(":::chart\n| a | 1 |", 0), []);
+  // And a block with no renderer asked for is just the source.
+  const state = stateFor(CHART_BLOCK, 0);
+  assert.equal(blockDecorations(state, {}).size, 0);
 });

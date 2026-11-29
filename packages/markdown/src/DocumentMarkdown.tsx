@@ -11,6 +11,7 @@ import {
   remarkMath,
 } from "./math.ts";
 import { documentBreaks, documentDirectives } from "./remark.ts";
+import { BlockElement } from "./BlockElement.tsx";
 import { documentImageSource } from "./images.ts";
 import { documentImageUrl, pictureRef } from "./pictures.ts";
 import { PictureImage } from "./PictureImage.tsx";
@@ -125,6 +126,9 @@ export const DocumentMarkdown = memo(function DocumentMarkdown({
       input({ checked }) {
         return <span className="hook-doc-checkbox">{checked ? "☑" : "☐"}</span>;
       },
+      // A chart, a sketch or a diagram arrives as a `div` carrying its own body:
+      // the body is data for a renderer, never Markdown.
+      div: BlockElement,
     }),
     [onOpen, imageLoading, linkMode],
   );

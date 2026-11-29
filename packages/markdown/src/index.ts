@@ -1,7 +1,7 @@
 export { RULES, ruleFor, canonical, familyRule } from "./rules.ts";
-export type { Rule, RuleScope } from "./rules.ts";
+export type { DataKind, Rule, RuleScope } from "./rules.ts";
 
-export { parseInline, blockConstructs, blockTitle, firstLine, readTree } from "./parse.ts";
+export { parseInline, blockConstructs, blockTitle, firstLine, readTree, nodeText } from "./parse.ts";
 export type { Construct, DocumentBlock, MdastNode } from "./parse.ts";
 
 export { declaredDirection, declaredPages, metaLine, metaPages, readDocumentMeta } from "./meta.ts";
@@ -61,6 +61,28 @@ export { DocumentMarkdown } from "./DocumentMarkdown.tsx";
 export type { DocumentMarkdownProps } from "./DocumentMarkdown.tsx";
 
 /**
+ * The three data blocks: a chart of a table, a sketch written as commands, and
+ * a diagram in Mermaid's text. Their bodies are not Markdown — they are data for
+ * a renderer that ships with Hook — so they are read here, never executed.
+ */
+export { BlockElement, DataBlockView } from "./BlockElement.tsx";
+export {
+  blockBody,
+  blockHeight,
+  dataBlockFrom,
+  declaredAttributes,
+  embedsReady,
+  readAttributes,
+} from "./blocks.ts";
+export type { DataBlock } from "./blocks.ts";
+export { CHART_COLORS, CHART_TYPES, readChart, readNumber } from "./chart.ts";
+export type { ChartData, ChartSeries, ChartType } from "./chart.ts";
+export { SKETCH_COMMANDS, niceStep, parseSketch, sketchBounds, sketchFrame, sketchShapes } from "./sketch.ts";
+export type { SketchFrame, SketchItem, SketchPoint, SketchRect, SketchScene, SketchShape } from "./sketch.ts";
+export { diagramHeight, diagramLayout, parseDiagram } from "./diagram.ts";
+export type { Diagram, DiagramArrow, DiagramBox, DiagramEdge, DiagramLayout, DiagramNode } from "./diagram.ts";
+
+/**
  * The read view's plugins, for a surface that draws the dialect itself: a chat
  * reply goes through exactly these, so a callout in an answer is the callout a
  * document draws. `remarkDirective` is re-exported from here because this
@@ -89,6 +111,7 @@ export {
   MARK_FORMATS,
   activeFormats,
   applyRule,
+  blockDecorations,
   constructsBetween,
   decorationsFor,
   documentDirection,

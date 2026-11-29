@@ -713,6 +713,188 @@ textarea {
 .md > .hook-callout:first-child { margin-top: 0; }
 .md > .hook-callout:last-child { margin-bottom: 0; }
 
+/* ── The three data blocks ───────────────────────────────────────────────
+   A chart, a sketch and a diagram: words in the document, a drawing on the
+   page. Their bodies are data for a renderer that ships with Hook, and none of
+   them has a click, a scroll or a script — a graph is a picture of the numbers
+   above it. */
+
+.hook-chart,
+.hook-sketch,
+.hook-diagram {
+  display: block;
+  margin: 16px 0;
+}
+
+/* The block's own heading, the label in the brackets. It reads like a table's
+   caption, not like a paragraph. */
+.hook-block-caption {
+  margin: 0 0 6px;
+  color: var(--ink-2);
+  font-size: 0.88em;
+  font-weight: 560;
+  letter-spacing: 0.01em;
+}
+
+.hook-chart-canvas {
+  position: relative;
+  width: 100%;
+}
+
+.hook-chart-canvas canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.hook-sketch-frame {
+  position: relative;
+  width: 100%;
+}
+
+.hook-sketch-svg {
+  display: block;
+  /* Not `100%`: the drawing is laid out in pixels for the width it was given,
+     so it is drawn in pixels. A percentage inside a clipping box is what made
+     a diagram print as nothing at all. */
+  max-width: 100%;
+  overflow: visible;
+}
+
+.hook-sketch-line,
+.hook-sketch-axis,
+.hook-sketch-grid,
+.hook-sketch-slope,
+.hook-sketch-ground,
+.hook-sketch-hatch,
+.hook-sketch-dimension,
+.hook-sketch-angle {
+  fill: none;
+  stroke-linecap: round;
+}
+
+.hook-sketch-line { stroke: var(--ink); stroke-width: 1.6; }
+.hook-sketch-slope { stroke: var(--ink); stroke-width: 2.2; }
+.hook-sketch-axis { stroke: var(--ink-3); stroke-width: 1.2; }
+.hook-sketch-grid { stroke: rgba(var(--ink-rgb), 0.09); stroke-width: 1; }
+.hook-sketch-ground { stroke: var(--ink-3); stroke-width: 1.6; }
+.hook-sketch-hatch { stroke: var(--ink-4); stroke-width: 1.1; }
+.hook-sketch-angle { stroke: var(--ink-3); stroke-width: 1.2; }
+
+/* A dimension is a measurement, not a body: thinner, with a head at each end. */
+.hook-sketch-dimension { stroke: var(--ink-3); stroke-width: 1.1; }
+.hook-sketch-dimension-head { fill: var(--ink-3); }
+
+.hook-sketch-force { stroke: var(--accent); stroke-width: 2; }
+.hook-sketch-force-head { fill: var(--accent); }
+.hook-sketch-head { fill: var(--ink); }
+.hook-sketch-particle { fill: var(--ink); }
+.hook-sketch-circle { fill: none; stroke: var(--ink); stroke-width: 1.6; }
+.hook-sketch-rect { fill: rgba(var(--accent-rgb), 0.05); stroke: var(--ink); stroke-width: 1.6; }
+
+/* A label is drawn over the drawing it names, so it carries a halo of the
+   page's own colour: a mass on a slope, a force across a dimension and an angle
+   inside a triangle all stay readable without moving the label off the thing it
+   belongs to. */
+.hook-sketch-label {
+  fill: var(--ink-2);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  paint-order: stroke;
+  stroke: var(--ivory);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+
+.hook-sketch-tick {
+  fill: var(--ink-4);
+  font-family: var(--font-sans);
+  font-size: 9.5px;
+}
+
+.hook-diagram-svg {
+  display: block;
+  max-width: 100%;
+}
+
+/* The drawing is measured in pixels, so it is drawn in pixels: a percentage
+   width inside a clipping box is the difference between the screen and the PDF
+   that lost a diagram from an export. */
+.hook-diagram-svg svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.hook-diagram-box {
+  fill: rgba(var(--accent-rgb), 0.06);
+  stroke: var(--sage);
+  stroke-width: 1.2;
+}
+
+.hook-diagram-node {
+  fill: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 520;
+}
+
+.hook-diagram-arrow {
+  stroke: var(--ink-3);
+  stroke-width: 1.4;
+}
+
+.hook-diagram-head {
+  fill: var(--ink-3);
+}
+
+.hook-diagram-label {
+  fill: var(--ink-3);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+}
+
+/* A block that could not be read says why, in the words the renderer used, and
+   keeps the body underneath it: the data is still the document's, so a reader
+   can see what is there and a person can fix it. */
+.hook-block-problem {
+  margin: 0 0 8px;
+  color: var(--danger);
+  font-size: 0.9em;
+}
+
+.hook-block-source {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 260px;
+  overflow: auto;
+  border: 1px dashed var(--line-strong);
+  border-radius: 8px;
+  background: rgba(var(--ink-rgb), 0.025);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+  white-space: pre-wrap;
+}
+
+/* A block still drawing: the box is already the right size, so a document does
+   not jump under a reader when the drawing arrives. */
+.hook-block-waiting {
+  min-height: 60px;
+}
+
+.md .hook-chart,
+.md .hook-sketch,
+.md .hook-diagram {
+  margin: 14px 0;
+}
+
+.md > .hook-chart:last-child,
+.md > .hook-sketch:last-child,
+.md > .hook-diagram:last-child {
+  margin-bottom: 0;
+}
+
 .md .hook-callout-title {
   margin: 0 0 5px;
   font-weight: 620;

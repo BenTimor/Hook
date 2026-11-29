@@ -234,3 +234,39 @@ test("a page break starts a page even against the line above it", async () => {
     '<p>one</p>\n<div class="hook-pagebreak"></div>\n<p>two</p>',
   );
 });
+
+// ── The three data blocks ────────────────────────────────────────────────────
+
+test("a chart is a box carrying its table, not a table", async () => {
+  const html = await render(
+    [":::chart[Revenue]{type=line height=200}", "| Q | V |", "| --- | --- |", "| a | 1 |", ":::"].join("\n"),
+  );
+  assert.match(html, /class="hook-chart"/);
+  assert.match(html, /data-block="chart"/);
+  assert.match(html, /data-caption="Revenue"/);
+  // Only the settings the rule declares, and they cross as JSON.
+  assert.match(html, /data-attrs="\{&#x22;type&#x22;:&#x22;line&#x22;,&(?:#x22|quot);height&(?:#x22|quot);:&(?:#x22|quot);200&(?:#x22|quot);\}"/);
+  // The body is handed over as it was typed: the page does not also draw it.
+  assert.match(html, /data-body="\| Q \| V \|/);
+  assert.doesNotMatch(html, /<table>/);
+});
+
+test("a sketch's body is data, so its asterisks are asterisks", async () => {
+  const html = await render(':::sketch\nline from (0,0) to (1,1) label="**a**"\n:::');
+  assert.match(html, /class="hook-sketch"/);
+  assert.doesNotMatch(html, /<strong>/);
+  assert.match(html, /\*\*a\*\*/);
+});
+
+test("an attribute nobody declared is not a setting", async () => {
+  const html = await render([":::diagram{colour=red}", "A --> B", ":::"].join("\n"));
+  assert.match(html, /data-block="diagram"/);
+  assert.match(html, /data-attrs="\{\}"/);
+  assert.doesNotMatch(html, /colour/);
+});
+
+test("a data block with no label has no caption, and takes no heading", async () => {
+  const html = await render([":::chart", "| a | b |", "| --- | --- |", "| 1 | 2 |", ":::"].join("\n"));
+  assert.match(html, /data-caption=""/);
+  assert.doesNotMatch(html, /hook-callout-title/);
+});

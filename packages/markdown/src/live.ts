@@ -30,6 +30,7 @@ import {
   type TextDirection,
 } from "./meta.ts";
 import { pageBreakLine, type PageSize } from "./pages.ts";
+import { readAttributes, type DataBlock } from "./blocks.ts";
 
 /**
  * The live editor's half of the dialect.
@@ -42,6 +43,13 @@ import { pageBreakLine, type PageSize } from "./pages.ts";
  */
 
 export interface LiveOptions {
+  /**
+   * The drawing for a chart, a sketch or a diagram, while the caret is outside
+   * it. The editor shows the block as the picture it is, and the source again
+   * the moment the caret comes into it — a drawing is not editable in place,
+   * and its body is not Markdown, so the source is the only honest way in.
+   */
+  block?: (block: DataBlock) => WidgetType | null;
   /** A widget for an embedded or linked image; without one the markdown shows. */
   image?: (image: { src: string; alt: string }) => WidgetType | null;
   /**
@@ -89,7 +97,7 @@ const LIST = /^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+)(\[[ xX]\](?:[ \t]+|$))?/;
 const FENCE = /^ {0,3}:{3,}/;
 /** A marker rule written on one line of its own: `::pagebreak`. */
 const MARKER = /^ {0,3}::([A-Za-z][\w-]*)[ \t]*$/;
-const BLOCK_OPEN = /^( {0,3})(:{3,})([A-Za-z][\w-]*)(?:\[([^\]\n]*)\])?\s*$/;
+const BLOCK_OPEN = /^( {0,3})(:{3,})([A-Za-z][\w-]*)(?:\[([^\]\n]*)\])?\s*(?:\{([^}\n]*)\})?\s*$/;
 const BLOCK_CLOSE = /^( {0,3})(:{3,})\s*$/;
 
 type LineKind = "blank" | "divider" | "heading" | "list" | "fence" | "marker" | "plain";
@@ -414,6 +422,29 @@ function spanAt(spans: readonly BlockSpan[], number: number): BlockSpan | null {
   return found;
 }
 
+/**
+ * The block a span holds, as the renderer wants it: the caption, the body as it
+ * was typed, and the settings the rule declares.
+ *
+ * The same shape `blocks.ts::dataBlockFrom` builds from the read view's
+ * element, so a chart in the editor and a chart on the page are one thing.
+ */
+function blockOf(doc: Text, span: BlockSpan): DataBlock {
+  const open = doc.line(span.openLine);
+  const close = span.closeLine === 0 ? null : doc.line(span.closeLine);
+  const bodyFrom = Math.min(open.to + 1, doc.length);
+  const bodyTo = close ? Math.max(bodyFrom, close.from - 1) : doc.length;
+  // The settings are the `{…}` after the label on the opening fence.
+  const fence = doc.sliceString(open.from, open.to);
+  const braces = /\{([^}]*)\}\s*$/.exec(fence);
+  return {
+    kind: span.rule.data ?? "chart",
+    caption: doc.sliceString(span.labelFrom, span.labelTo).trim(),
+    body: doc.sliceString(bodyFrom, bodyTo),
+    attrs: readAttributes(braces?.[1]),
+  };
+}
+
 /** The bare marker rule a line is, if it is one: `::pagebreak`. */
 function markerRule(text: string): Rule | null {
   const marker = MARKER.exec(text);
@@ -567,6 +598,20 @@ export function decorationsFor(
         continue;
       }
 
+      // A data block (a chart, a sketch, a diagram) is drawn by its renderer,
+      // not line by line: its body is not Markdown, so no line of it is
+      // decorated, parsed for emphasis, or given a callout's box. The drawing
+      // itself is a block decoration, which CodeMirror only accepts from a state
+      // field (`blockDrawings`); what is left here is the source under it, which
+      // is what shows the moment the caret comes into the block.
+      if (span?.rule.data) {
+        if (number === span.openLine) mark(line.from, "cm-data-head");
+        else if (number === span.closeLine) mark(line.from, "cm-data-close");
+        else mark(line.from, "cm-data-body");
+        number += 1;
+        continue;
+      }
+
       // A page break is a marker on a line of its own: hidden like the metadata
       // line, drawn as the edge it is. Where the pages are laid out it is the
       // bottom of one page; where they are not, it is a seam in the column.
@@ -697,6 +742,47 @@ export function decorationsFor(
   };
 }
 
+/**
+ * Every data block that is not being edited, drawn as the picture it is.
+ *
+ * A field, not a plugin: CodeMirror refuses a block decoration from a plugin
+ * ("Block decorations may not be specified via plugins"), because a block that
+ * changes height cannot be decided during a view update. `create`/`update` read
+ * the selection, so a block whose caret is inside it is the source again, and
+ * the widget comes back when the caret leaves — the same rule as a formula, for
+ * the same reason.
+ */
+export function blockDrawings(options: LiveOptions) {
+  return StateField.define<DecorationSet>({
+    create: (state) => blockDecorations(state, options),
+    update(value, transaction) {
+      if (!transaction.docChanged && !transaction.selection) return value;
+      return blockDecorations(transaction.state, options);
+    },
+    provide: (field) => EditorView.decorations.from(field),
+  });
+}
+
+/** The drawings a state asks for: every data block the caret is not inside. */
+export function blockDecorations(state: EditorState, options: LiveOptions): DecorationSet {
+  if (!options.block) return Decoration.none;
+  const ranges: Range<Decoration>[] = [];
+  let covered = -1;
+  for (const span of blockSpans(state.doc)) {
+    if (!span.rule.data || span.closeLine === 0) continue;
+    const close = state.doc.line(span.closeLine);
+    // An unclosed block cannot be drawn, and a block inside another one has no
+    // room: decorations may not overlap.
+    if (span.openFrom <= covered) continue;
+    if (touchesRange(span.openFrom, close.to, state.selection.main)) continue;
+    const widget = options.block(blockOf(state.doc, span));
+    if (!widget) continue;
+    ranges.push(Decoration.replace({ block: true, widget }).range(span.openFrom, close.to));
+    covered = close.to;
+  }
+  return Decoration.set(ranges, true);
+}
+
 /** The live preview as an extension: decorations and the deletion repair. */
 export function livePreview(options: LiveOptions = {}): Extension {
   const plugin = ViewPlugin.fromClass(
@@ -733,6 +819,7 @@ export function livePreview(options: LiveOptions = {}): Extension {
   );
   return [
     plugin,
+    blockDrawings(options),
     // A line can be laid out in a direction of its own: a display formula
     // showing its TeX (`cm-math-source-line`), or a passage inside `:::rtl`.
     // With this, CodeMirror reads the direction the CSS gave each rendered
@@ -876,6 +963,22 @@ export function repairTransaction(transaction: Transaction): Transaction | reado
     const left = without(doc.sliceString(openLine.to, closeStart), openLine.to, removed);
     if (bodyHit && !left.trim()) {
       before.push({ from: span.openFrom, to: Math.min(closeEnd + 1, doc.length) });
+      continue;
+    }
+
+    // A data block is a unit with no unwrapped form: a chart's table read as a
+    // paragraph of numbers is not a friendlier version of the chart, so a
+    // keystroke that reaches either fence takes the whole block.
+    if (span.rule.data) {
+      const openLineTouched = inside.some(
+        (range) => range.from < openLine.to && range.to > openLine.from,
+      );
+      const closeLineTouched =
+        span.closeLine !== 0 &&
+        inside.some((range) => range.from < closeEnd && range.to > closeStart);
+      if (openLineTouched || closeLineTouched) {
+        before.push({ from: span.openFrom, to: Math.min(closeEnd + 1, doc.length) });
+      }
       continue;
     }
 

@@ -2996,6 +2996,30 @@
 .cm-dir-label { font-family: var(--font-mono); font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
 .cm-dir-close { font-size: 0; line-height: 9px; }
 .cm-dir-body { padding-inline: 10px !important; }
+
+/* A data block — a chart, a sketch, a diagram — is data for a renderer, not
+   Markdown: the editor shows it as the source it is, in a box of its own, and
+   never decorates a line of it. The drawing appears in the preview panel and on
+   the page, which is where a document is read. */
+.cm-data-head, .cm-data-close {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-4);
+  background: rgba(var(--accent-rgb), 0.05);
+  border-left: 3px solid var(--sage);
+  padding-left: 14px !important;
+}
+.cm-data-close { font-size: 0; line-height: 9px; }
+.cm-data-body {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--ink-2);
+  background: rgba(var(--accent-rgb), 0.02);
+  border-left: 3px solid var(--sage);
+  padding-left: 14px !important;
+  direction: ltr;
+  text-align: left;
+}
 .ws-color-trigger { position: relative; }
 .ws-color-trigger > span { position: absolute; bottom: 5px; left: 9px; right: 9px; height: 2px; border-radius: 1px; background: var(--sage); }
 .ws-color-popover { position: fixed; z-index: 100; width: 220px; padding: 12px; border: 1px solid var(--line-strong); border-radius: 13px; background: var(--ivory); box-shadow: var(--shadow-md); animation: ws-select-in 130ms cubic-bezier(.2,.8,.2,1) both; }
@@ -3714,4 +3738,22 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .ws-brainstorm-node, .ws-brainstorm-center, .ws-brainstorm-links line, .ws-brainstorm-empty { animation: none; transition: none; }
+}
+
+/* A chart, a sketch or a diagram drawn inside the editor: the picture the page
+   shows, in the place the source was. Its own margins are the bubble's, so the
+   drawing sits on the text's baseline rather than adding a frame around a
+   frame. */
+.cm-block-drawing {
+  padding-block: 4px;
+}
+
+.cm-block-drawing .hook-chart,
+.cm-block-drawing .hook-sketch,
+.cm-block-drawing .hook-diagram {
+  margin: 0;
+}
+
+.cm-block-drawing .hook-block-caption {
+  margin-bottom: 4px;
 }

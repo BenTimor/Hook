@@ -121,6 +121,19 @@ body {
   max-width: calc(100vw - 64px);
 }
 
+/* A graph or a drawing on a phone: it keeps the block's height, and nothing
+   inside it may widen the thread. */
+.mobile-thread .md .hook-chart,
+.mobile-thread .md .hook-sketch,
+.mobile-thread .md .hook-diagram,
+.sheet-body .hook-doc .hook-chart,
+.sheet-body .hook-doc .hook-sketch,
+.sheet-body .hook-doc .hook-diagram {
+  margin: 12px 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
 /* No hover on a phone: the copy / edit / report line has to be visible, and
    the bubble needs room underneath for it. */
 @media (hover: none) {

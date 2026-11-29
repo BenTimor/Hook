@@ -1,0 +1,196 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { diagramLayout, parseDiagram, wrapLabel } from "./diagram.ts";
+
+/**
+ * The diagram's two halves: the lines a person writes, and the columns they
+ * become. Mermaid's layout engine is not here and never will be — it is
+ * copyleft — so these tests are the layout's whole specification: a box sits to
+ * the right of what feeds it, a fan-in lands on the same box, and nothing is
+ * drawn outside the room the block has.
+ */
+
+test("a line of arrows is a chain of boxes", () => {
+  const diagram = parseDiagram("User --> Gateway\nGateway --> Service");
+  assert.equal(diagram.problem, undefined);
+  assert.deepEqual(
+    diagram.nodes.map((node) => node.label),
+    ["User", "Gateway", "Service"],
+  );
+  assert.deepEqual(diagram.edges, [
+    { from: "User", to: "Gateway", label: undefined },
+    { from: "Gateway", to: "Service", label: undefined },
+  ]);
+});
+
+test("one into several, and several into one", () => {
+  const out = parseDiagram("Gateway --> Service, Cache");
+  assert.deepEqual(
+    out.edges.map((edge) => `${edge.from}>${edge.to}`),
+    ["Gateway>Service", "Gateway>Cache"],
+  );
+  const into = parseDiagram("Auth, Gateway --> Service");
+  assert.deepEqual(
+    into.edges.map((edge) => `${edge.from}>${edge.to}`),
+    ["Auth>Service", "Gateway>Service"],
+  );
+  const both = parseDiagram("A, B --> C, D");
+  assert.equal(both.edges.length, 4);
+});
+
+test("an edge can say what it carries", () => {
+  const diagram = parseDiagram("User --> Gateway : https");
+  assert.equal(diagram.edges[0].label, "https");
+});
+
+test("a node is its word, or `id[Label]` when the words differ", () => {
+  const diagram = parseDiagram("gw[Gateway] --> auth[Authentication]");
+  assert.deepEqual(
+    diagram.nodes.map((node) => `${node.id}=${node.label}`),
+    ["gw=Gateway", "auth=Authentication"],
+  );
+  // A label written on a later line still settles the words.
+  const later = parseDiagram("gateway\nother --> gateway[The gateway]");
+  assert.equal(later.nodes.find((node) => node.id === "gateway")?.label, "The gateway");
+});
+
+test("a comment is not a node, and a blank line is nothing", () => {
+  const diagram = parseDiagram("# the request path\n\nA --> B  # the first hop");
+  assert.equal(diagram.nodes.length, 2);
+  assert.equal(diagram.edges.length, 1);
+});
+
+test("a body with nothing in it says so", () => {
+  assert.match(parseDiagram("   \n\n").problem ?? "", /at least one node/);
+});
+
+test("a word that cannot be a node names its line", () => {
+  assert.match(parseDiagram("A --> B\nthis is not a node").problem ?? "", /line 2: “this is not a node”/);
+});
+
+test("a box sits one column to the right of whatever feeds it", () => {
+  const layout = diagramLayout(parseDiagram("A --> B\nB --> C"), 600);
+  const at = (id: string) => layout.boxes.find((box) => box.node.id === id)!;
+  assert.ok(at("A").x < at("B").x, "A is left of B");
+  assert.ok(at("B").x < at("C").x, "B is left of C");
+  // The columns are the same height, so a chain has one row.
+  assert.equal(Math.round(at("A").y), Math.round(at("B").y));
+});
+
+test("a fan-in puts its sources in one column, above and below each other", () => {
+  const layout = diagramLayout(parseDiagram("Auth --> Service\nGateway --> Service"), 600);
+  const at = (id: string) => layout.boxes.find((box) => box.node.id === id)!;
+  // One column, so the boxes share a centre line even though they are as wide as
+  // their own words.
+  const centre = (id: string) => at(id).x + at(id).width / 2;
+  assert.ok(Math.abs(centre("Auth") - centre("Gateway")) < 1);
+  assert.notEqual(Math.round(at("Auth").y), Math.round(at("Gateway").y));
+  assert.ok(at("Service").x > at("Auth").x);
+});
+
+test("an arrow leaves one box and arrives at the next, with a head at the end", () => {
+  const layout = diagramLayout(parseDiagram("A --> B"), 600);
+  const [arrow] = layout.arrows;
+  const [a, b] = [layout.boxes[0], layout.boxes[1]];
+  assert.ok(arrow.path.startsWith(`M ${Math.round(a.x + a.width)}`));
+  const end = arrow.path.split(" ").at(-2) ?? "";
+  assert.equal(Math.round(Number(end)), Math.round(b.x));
+  assert.equal(arrow.head.trim().split(" ").length, 3);
+});
+
+test("a drawing wider than its box is scaled down, not cut off", () => {
+  const wide = diagramLayout(parseDiagram("A --> B\nB --> C\nC --> D\nD --> E"), 260);
+  assert.ok(wide.scale < 1);
+  const right = Math.max(...wide.boxes.map((box) => box.x + box.width));
+  assert.ok(right <= 260, `${right} is inside the block's width`);
+});
+
+test("a block that names a height is drawn inside it", () => {
+  const tall = diagramLayout(parseDiagram("A --> B\nA --> C\nA --> D\nA --> E"), 600, 120);
+  assert.ok(tall.height <= 120, `${tall.height} fits in 120`);
+});
+
+test("a loop is a diagram, not a hang", () => {
+  const layout = diagramLayout(parseDiagram("A --> B\nB --> C\nC --> A"), 600);
+  assert.equal(layout.boxes.length, 3);
+  assert.equal(layout.arrows.length, 3);
+  assert.equal(layout.arrows.filter((arrow) => arrow.to.x <= arrow.from.x).length, 1, "one arrow goes back");
+});
+
+test("a box sits after every box that feeds it, not just the first", () => {
+  // The funnel that caught this: Session is fed by a source (Auth) and by a
+  // box in the middle (Gateway), so it belongs to the right of both.
+  const layout = diagramLayout(
+    parseDiagram("User --> Gateway\nGateway --> Service\nAuth --> Session\nGateway --> Session"),
+    600,
+  );
+  const at = (id: string) => layout.boxes.find((box) => box.node.id === id)!;
+  assert.ok(at("Session").x > at("Gateway").x, "Session is right of Gateway, its longest path");
+  assert.ok(at("Session").x > at("Auth").x);
+});
+
+test("a label is prose: a comma in it is a comma, not another node", () => {
+  // The diagram that found this: a real one, stitched from blog posts, with
+  // `ets[Member list, roles, presence in ETS]` on line 9.
+  const diagram = parseDiagram(
+    [
+      "client --> gw",
+      "api, gw --> guild[Guild process - one per server]",
+      "guild --> ets[Member list, roles, presence in ETS]",
+      "api --> data[Rust data services]",
+    ].join("\n"),
+  );
+  assert.equal(diagram.problem, undefined);
+  assert.equal(diagram.nodes.length, 6);
+  // client -> gw, api -> guild, gw -> guild, guild -> ets, api -> data.
+  assert.equal(diagram.edges.length, 5);
+  assert.equal(diagram.nodes.find((node) => node.id === "ets")?.label, "Member list, roles, presence in ETS");
+  // Two sources still fans in, and the comma inside the label is untouched.
+  assert.equal(diagram.edges.filter((edge) => edge.to === "guild").length, 2);
+});
+
+test("a colon in a label does not become the words on an arrow", () => {
+  const diagram = parseDiagram("a[Client: app] --> b");
+  assert.equal(diagram.problem, undefined);
+  assert.equal(diagram.nodes[0].label, "Client: app");
+  assert.equal(diagram.edges[0].label, undefined);
+  // ...and a colon outside a label still does.
+  const labelled = parseDiagram("a --> b : 12:30");
+  assert.equal(labelled.edges[0].label, "12:30");
+});
+
+test("a comma outside the brackets still splits a fan-out", () => {
+  const diagram = parseDiagram("a, b[Two, words] --> c, d");
+  // `b` is a node whose label happens to hold a comma; it stays one node.
+  assert.deepEqual(
+    diagram.nodes.map((node) => node.label),
+    ["a", "Two, words", "c", "d"],
+  );
+  assert.equal(diagram.edges.length, 4);
+});
+
+test("a label wraps inside its box instead of widening the drawing", () => {
+  const layout = diagramLayout(parseDiagram("a[Member list, roles, presence in ETS] --> b"), 640);
+  const box = layout.boxes.find((candidate) => candidate.node.id === "a")!;
+  assert.ok(box.lines.length > 1, "the label is broken over lines");
+  assert.ok(box.height > 34, "and the box is taller for it");
+  assert.ok(box.width < 170, `${box.width} is a box, not a sentence`);
+  assert.equal(layout.scale, 1, "two boxes do not have to be shrunk");
+});
+
+test("words past the last line are cut, and say so", () => {
+  const lines = wrapLabel("one two three four five six seven eight nine ten eleven twelve");
+  assert.equal(lines.length, 3);
+  assert.ok(lines[2].endsWith("…"), "a reader can tell there were more");
+});
+
+test("the type shrinks with the drawing, so a label stays inside its box", () => {
+  const wide = diagramLayout(
+    parseDiagram(["a --> b", "b --> c", "c --> d", "d --> e", "e --> f"].join("\n")),
+    260,
+  );
+  assert.ok(wide.scale < 1);
+  assert.ok(wide.fontSize < 12.5, `${wide.fontSize} is scaled`);
+  assert.ok(Math.abs(wide.fontSize - 12.5 * wide.scale) < 0.01, "the type keeps its proportion");
+});

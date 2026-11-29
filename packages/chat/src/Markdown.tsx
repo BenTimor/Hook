@@ -18,6 +18,7 @@ import {
 
 import { openExternal } from "./open";
 import { CodeBlock } from "./CodeBlock";
+import { BlockElement } from "@hook/markdown";
 
 /**
  * What Hook said, drawn in the document dialect.
@@ -102,6 +103,9 @@ function MarkdownImpl({ content, streaming = false }: Props) {
         if (id) return <PictureImage id={id} alt={alt} className="md-picture" />;
         return <img src={src} alt={alt ?? ""} referrerPolicy="no-referrer" />;
       },
+      // A chart, a sketch or a diagram in a reply draws exactly as it does on a
+      // page: the same element, the same renderer, the same body.
+      div: BlockElement,
     };
   }, [streaming]);
 

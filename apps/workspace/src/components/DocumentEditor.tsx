@@ -1,5 +1,6 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { createPortal } from "react-dom";
+import { createRoot, type Root } from "react-dom/client";
 import { Dialog, TextFieldDialog } from "@hook/ui";
 import {
   MARK_FORMATS,
@@ -53,7 +54,7 @@ import { ArrowLeftRight, Bold, Italic, Underline, Highlighter, Heading1, Heading
 import { openExternal } from "../lib/bridge";
 import { documentImageSource, embedDocumentImage, prepareDocumentImage } from "../lib/documentImages";
 import { pageBreaks, pageOf, pagedEditor } from "../lib/paged";
-import { cachedPicture, ensurePictures, pictureRef, pictureRefFor, rememberPicture } from "@hook/markdown";
+import { DataBlockView, cachedPicture, ensurePictures, pictureRef, pictureRefFor, rememberPicture, type DataBlock } from "@hook/markdown";
 import { isTauri } from "@hook/ui";
 import { pictureUpload } from "../lib/bridge";
 
@@ -727,6 +728,53 @@ export function DocumentEditor({
 
 // ── Widgets ──────────────────────────────────────────────────────────────────
 
+/**
+ * A chart, a sketch or a diagram, drawn inside the editor.
+ *
+ * The workspace is where a document is written, and it is the only view of one
+ * there is, so a block cannot be source-only there: away from the caret it is
+ * the drawing, and it is the source again as soon as the caret comes into it.
+ * The drawing itself is the same component a read view uses (`BlockElement`), so
+ * the editor cannot show something the page does not.
+ */
+class BlockWidget extends WidgetType {
+  constructor(readonly block: DataBlock) {
+    super();
+  }
+
+  eq(other: BlockWidget) {
+    return (
+      this.block.kind === other.block.kind &&
+      this.block.caption === other.block.caption &&
+      this.block.body === other.block.body &&
+      JSON.stringify(this.block.attrs) === JSON.stringify(other.block.attrs)
+    );
+  }
+
+  toDOM(view: EditorView) {
+    const dom = document.createElement("div");
+    dom.className = "cm-block-drawing";
+    const root = createRoot(dom);
+    root.render(<DataBlockView block={this.block} />);
+    // A chart loads its library and a diagram lays itself out after the first
+    // frame, so CodeMirror measured a block of no height until then: measure
+    // again whenever the drawing changes size.
+    const observer = new ResizeObserver(() => view.requestMeasure());
+    observer.observe(dom);
+    blocks.set(dom, { root, observer });
+    return dom;
+  }
+
+  destroy(dom: HTMLElement) {
+    const mounted = blocks.get(dom);
+    blocks.delete(dom);
+    mounted?.observer.disconnect();
+    mounted?.root.unmount();
+  }
+}
+
+const blocks = new WeakMap<HTMLElement, { root: Root; observer: ResizeObserver }>();
+
 class DocumentImageWidget extends WidgetType {
   /** `picture` is set for a reference; `source` for an address or an old data URL. */
   constructor(readonly source: string, readonly alt: string, readonly picture: string | null = null) { super(); }
@@ -969,6 +1017,7 @@ const formattedExtensions = [
     image: imageWidget,
     math: (math) => new MathWidget(math.tex, math.display),
     calloutTitle: (rule) => new CalloutTitleWidget(rule.defaultLabel ?? ""),
+    block: (block) => new BlockWidget(block),
   }),
   tablePreview,
   linkHover,

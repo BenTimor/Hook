@@ -6,7 +6,8 @@ read and write text can edit one, and the same words reach every surface.
 
 Plain Markdown works as usual. On top of it Hook has one directive syntax for
 the formatting Markdown has no word for — colour, highlight, underline, keys and
-callout boxes. A directive is a word between a colon and brackets, `:red[text]`,
+callout boxes — and three blocks that draw: a chart of a table, a sketch and a
+diagram. A directive is a word between a colon and brackets, `:red[text]`,
 or the same word on a fenced line, `:::note[Title]`.
 
 The formatted editor and every read view (the Workspace window, the chat side
@@ -263,6 +264,166 @@ the Markdown, and it is worth a moment's thought before writing it:
 - Never do it silently in the middle of another edit: say that the document is
   now laid out as pages, and which paper.
 
+## Charts, sketches and diagrams
+
+Three blocks draw something. A **chart** of a table, a **sketch** written as
+drawing commands, and a **diagram** of boxes and arrows. In all three,
+the body is **data, not Markdown**: it is handed to a renderer that ships with
+Hook, exactly as it was typed. Nothing is executed, nothing is fetched, and no
+block has a click of its own — a drawing is a picture of the words above it, so
+it prints, it is the same in a reply and on a page, and the next person to edit
+the document edits the data.
+
+Use them for what a table, a callout or a formula cannot say. A chart of four
+numbers is a table with a picture on top; a sketch of a triangle is a sentence
+about a triangle. If an ordinary construct would do, write the construct.
+
+How every one of the three is written:
+
+```markdown
+:::name[Caption above the picture]{setting=value other=value}
+…the body…
+:::
+```
+
+- The caption is optional and draws above the picture, like a callout's title.
+- Settings are **space separated**. A comma between them is the mistake
+everyone makes and it is tolerated, but `{type=line height=240}` is the form.
+  Quote a value that has a space in it: `label="2 kg"`.
+- The body is not Markdown. `**bold**`, `:red[x]`, `$x^2$` and a link all stay
+  the characters they are inside a chart's table, a sketch's commands or a
+  diagram's own text. Put the words you want in the caption instead.
+- A block sits on its own at the top level of a document — not inside a callout,
+  a list, a quote or a table cell.
+- In the formatted editor a block is drawn too, in the place the source was.
+  The source comes back the moment the caret is inside the block — click the
+  drawing and it is the table or the commands again — because the body is what
+  you edit and nothing else can edit a picture.
+- If a block cannot be read, it draws what is wrong with it — `line 3: “angle”
+is not a setting of particle` — and keeps the body underneath, so nothing is
+ever lost silently.
+
+### Charts
+
+The body is a Markdown table. The first column is the label, and **every column
+after it is a series**, named by its heading:
+
+```markdown
+:::chart[Revenue by quarter]{type=line height=240 unit=$k}
+| Quarter | 2024 | 2025 |
+| --- | --- | --- |
+| Q1 | 12 | 18 |
+| Q2 | 14 | 22 |
+| Q3 |  | 26 |
+:::
+```
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| `type` | `bar`, `line`, `area`, `scatter`, `pie` | `bar` |
+| `height` | the picture's height in pixels, 120–900 | `240` |
+| `unit` | what the numbers are, drawn up the vertical axis: `$k`, `ms`, `%` | none |
+| `legend` | `off` to hide it | on when there is more than one series |
+| `stacked` | `on` to pile the series up | off |
+
+- **An empty cell is a gap**, not a zero: the line breaks, the bar is missing.
+- **Numbers are plain.** `1200`, `1,200`, `12.5`, `-3` and `12%` all read as
+  numbers; an `n/a` in a value column is an error, with the row and the column
+  named, rather than a silent zero. Use an empty cell for "no data here".
+- A `pie` uses the label column and the first value column only.
+- A `scatter` reads the label column as the x values when they are numbers, and
+  as the row's position when they are words.
+- Every chart is drawn from the document's own colours. There is nothing to
+  style, and no per-block colour: the graph belongs to the page.
+
+### Sketches
+
+A sketch is a list of drawing commands, one per line. `#` starts a comment.
+Coordinates are **world coordinates with y up**, the way a graph is drawn, and
+angles are **degrees, counter-clockwise from `+x`**. Lengths are in world units,
+so `size=2` is twice as long as `size=1`.
+
+```markdown
+:::sketch[Block on a slope]{height=220}
+axes
+grid
+ground at (0,0)
+slope from (0,0) angle=30 length=6
+particle at (3,2) label="2 kg"
+force at (3,2) angle=-90 size=1.2 label="W"
+force at (3,2) angle=120 size=1.5 label="N"
+angle at (3,2) between=-90,120 radius=0.8 label="θ"
+:::
+```
+
+| Command | What it draws |
+| --- | --- |
+| `axes` | the x and y axes through the origin, with tick numbers |
+| `grid` | faint grid lines at the same step as the axes |
+| `ground at (0,0)` | a floor line, hatched underneath; `ground 2` is y = 2 |
+| `slope from (0,0) angle=30 length=6` | a surface at an angle; `length` defaults to 4 |
+| `line from (0,0) to (2,2) dash=4 label="a"` | a plain segment |
+| `arrow from (0,0) to (2,2) label="v"` | a segment with a head at the `to` end |
+| `force at (3,2) angle=-90 size=1.2 label="W"` | a physics force: an arrow from the point, outwards |
+| `particle at (3,2) label="2 kg"` | a dot with a name beside it |
+| `angle at (3,2) between=-90,120 label="θ"` | an arc between two directions; `radius` defaults to 1 |
+| `dimension from (0,0) to (3,2) label="3 m"` | a measured length, with a head at each end |
+| `rect from (0,0) to (2,1) label="box"` | a rectangle |
+| `circle at (1,1) radius=0.5 label="O"` | a circle |
+| `text at (6,5) "μ = 0.2"` | words; the point is the left end of the line |
+
+- **The frame is measured for you.** The drawing is scaled to fit what the
+  commands touch, so there is nothing to set to make it fit. `extent="-4..8,-2..6"`
+  fixes the world rectangle when a distance has to read at its true scale.
+- **Labels are plain text.** No Markdown and no `$…$` inside a label — use the
+  characters themselves: `θ`, `μ`, `°`, `×`, `→`. Keep them short.
+- `style=hand` gives the strokes a hand-drawn waver. `height` is the picture's
+  height in pixels (default 220).
+- Every label is optional. A force with no label is still a force.
+- A command that is not on the list, or a setting the command does not take, is
+  an error naming the word — so a typo is a message, not a missing arrow.
+
+### Diagrams
+
+The body is one line per box or arrow:
+
+```markdown
+:::diagram[Request flow]
+# the path a request takes
+User --> Gateway : https
+Gateway --> Service
+Service --> Database
+Service --> Cache
+gw[Gateway] --> Auth[Authentication]
+:::
+```
+
+- `A --> B` draws an arrow from one box to the other. A box shows the word
+  itself, so `Gateway --> Service` needs no labels.
+- `id[Label]` is a box whose words differ from its id: write `gw[Gateway]` once
+  and every later `gw` draws "Gateway".
+- **One into several, and several into one.** `Gateway --> Service, Cache` fans
+  out; `Auth, Gateway --> Service` joins; `A, B --> C, D` is all four arrows on
+  one line.
+- `A --> B : what it carries` puts a word on the arrow.
+- A line with nothing but a word is a box on its own.
+- `#` starts a comment, and a blank line is nothing.
+- **Boxes go in columns**, one to the right of whatever feeds them, and a box
+  with several sources sits with its sources. That is the whole layout: a
+  diagram cannot place a box by hand. One that needs exact positions is a
+  `:::sketch`.
+- **A label is prose.** Commas, colons and dashes inside the brackets are just
+  words: `ets[Member list, roles, presence in ETS]` is one box, and
+  `a[Key: value] --> b` has no word on its arrow. Long labels wrap inside their
+  box.
+- **A wide diagram is drawn smaller**, because it has to fit the page. Six or
+  more columns of long labels come out at a few pixels of type: split a big
+  diagram into two, or shorten the labels, rather than reading a tiny one.
+- `height` caps the drawing's height in pixels. Left out, the drawing keeps its
+  own proportions, which is usually what you want.
+- Nothing in a diagram is clickable, and a label is plain text: no `**bold**` and
+  no Hook directives inside one.
+
 ## Where the syntax works
 
 - Inline rules work anywhere text does: paragraphs, headings, list items, table
@@ -280,13 +441,17 @@ the Markdown, and it is worth a moment's thought before writing it:
   :::
 ````
 
+- A data block — `:::chart`, `:::sketch`, `:::diagram` — is **top level only**.
+  Its body is data rather than Markdown, so an indent or a `>` prefix would
+  change what the block is handed; keep it out of lists, quotes and callouts.
+
 ## What stays literal
 
 Nothing is reformatted by a typo. Each of these is shown exactly as typed:
 
-- an unregistered word in either position: `:chart[1]`, `:::sidebar`;
-- a registered word in the wrong position: `:note[x]` in a sentence, or a
-  `:::red` fence;
+- an unregistered word in either position: `:wave[1]`, `:::sidebar`;
+- a registered word in the wrong position: `:note[x]` in a sentence, a
+  `:::red` fence, or `:chart[x]` (a chart is a block, never a word in a line);
 - an empty label: `:red[]`;
 - anything inside inline code or a fenced code block;
 - raw HTML, and any text that merely looks like a directive: `at 10:30`,
@@ -307,7 +472,13 @@ To show the syntax as an example, put it in inline code: `` `:red[x]` ``.
   you meant.
 - **A title that wraps** is not a title: the whole fence shows up as text.
 - **A half-written fence** — `:::note` with no closer — is a callout, not a typo,
-  and takes the rest of the document with it.
+  and takes the rest of the document with it. The same is true of a chart, a
+  sketch or a diagram: the block ends at the next `:::` line, and its body cannot
+  hold one.
+- **A data block's body is not Markdown.** A `**` in a sketch's label, a `|` in
+  a diagram's node text and a `#` at the start of a sketch line all mean what
+  their own language says they mean — `#` starts a comment in a sketch — and
+  never what Markdown would have done with them.
 
 ## Images
 

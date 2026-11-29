@@ -18,6 +18,18 @@ import { PAGE_BREAK_NAME } from "./pages.ts";
 
 export type RuleScope = "inline" | "block";
 
+/**
+ * A block whose body is data for a renderer rather than Markdown: a chart's
+ * table, a sketch's commands, a diagram's own text.
+ *
+ * This is the one place a body is *not* read as Markdown, and it is why these
+ * three blocks exist as rules rather than as an embedded web page: the marks a
+ * person sees stay data (`packages/markdown/src/{chart,sketch,diagram}.ts` draw
+ * it), so nothing in a document is ever executed, printed differently, or
+ * unreadable to a machine.
+ */
+export type DataKind = "chart" | "sketch" | "diagram";
+
 export interface Rule {
   /** Words that select this rule. The first is canonical: the toolbar writes it. */
   names: readonly string[];
@@ -41,6 +53,17 @@ export interface Rule {
    * the editor draws it as the edge it is.
    */
   bare?: boolean;
+  /**
+   * The body is data for a renderer, never Markdown: it is handed over exactly
+   * as it was typed, and the rule's element draws it.
+   */
+  data?: DataKind;
+  /**
+   * The attributes this block accepts, written `{key=value}` after the label.
+   * One nobody declares is not read and not drawn, so a block cannot grow a
+   * behaviour by being written differently.
+   */
+  carries?: readonly string[];
 }
 
 const COLORS: Rule[] = ["red", "green", "blue", "purple"].map((name) => ({
@@ -59,6 +82,42 @@ const CALLOUTS = [
 ];
 
 const DIRECTIONS = ["rtl", "ltr"] as const;
+
+/**
+ * The three blocks that draw data: a chart of a table, a hand-written sketch
+ * and a diagram. Their bodies are not Markdown, their renderers ship with Hook,
+ * and none of them is interactive — a document stays words a reader could have
+ * typed, plus a picture of what those words draw.
+ */
+const DATA_BLOCKS: Rule[] = [
+  {
+    names: ["chart"],
+    scope: "block",
+    element: "div",
+    className: "hook-chart",
+    family: "chart",
+    data: "chart",
+    carries: ["type", "height", "unit", "legend", "stacked"],
+  },
+  {
+    names: ["sketch"],
+    scope: "block",
+    element: "div",
+    className: "hook-sketch",
+    family: "sketch",
+    data: "sketch",
+    carries: ["height", "extent", "grid", "style"],
+  },
+  {
+    names: ["diagram"],
+    scope: "block",
+    element: "div",
+    className: "hook-diagram",
+    family: "diagram",
+    data: "diagram",
+    carries: ["height"],
+  },
+];
 
 export const RULES: readonly Rule[] = [
   ...COLORS,
@@ -89,6 +148,7 @@ export const RULES: readonly Rule[] = [
     family: "pagebreak",
     bare: true,
   },
+  ...DATA_BLOCKS,
 ];
 
 const BY_NAME = new Map<string, Rule>();
