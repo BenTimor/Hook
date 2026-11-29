@@ -106,6 +106,15 @@ renderer does not learn that the run is remote.
   `coding.rename`, `coding.delete`, `coding.compact`, `projects.create`,
   `projects.delete`, `projects.restore`, `projects.trash`, `preview.open` are the
   method names v1 uses.
+- `agent.start` takes `{chatId, project | folder, task, title, plan,
+  resumeSession, chat}`. A `folder` (a full path the controller reached through
+  `folders.browse`) is the user's own conversation with the engine — a direct
+  coding chat — unless the caller also sends `managed: true`. Then the host
+  starts an ordinary run the chat agent still drives, in a folder that is not a
+  project: no project id, so no account repository and no sync tools, and
+  nothing about it is uploaded. Either way the host resolves and validates the
+  path itself. `sessions.list` takes `{project}` or `{folder}` for the same
+  reason.
 - `browser.tabs`, `browser.read`, `browser.find`, `browser.eval` and
   `browser.cdp` are answered by a machine running Hook Browser. The first three
   read a tab; `browser.eval` runs a script there with the page helpers installed,
@@ -132,9 +141,10 @@ renderer does not learn that the run is remote.
   `{project}` and puts it back, from the copy or from the project's repository,
   inside the seven days Hook keeps it.
 - `folders.browse` walks the host's directories one level per call, so a
-  controller can start a chat in a folder that is not one of the account's
-  projects. `{path}` is a full path; an empty or missing `path` answers the
-  places browsing starts from: the host's starred folders, then `Home`,
+  controller can start a chat — or a run the chat agent drives — in a folder
+  that is not one of the account's projects. `{path}` is a full path; an empty
+  or missing `path` answers the places browsing starts from: the host's starred
+  folders, then `Home`,
   `Projects`, and on Windows the drives. The answer is directories only:
 
   ```json

@@ -17,6 +17,17 @@ agent themselves.
   it asks one short question with their names. Every agent tool takes the
   machine, even when there is only one, so the conversation records where each
   run happened.
+- **Work outside a project.** Not all work belongs in a project folder. The chat
+  agent walks a machine's directories with `list_folders` — the same listing the
+  folder picker draws, directories only, one level per call, starred folders
+  first — and starts the run in one with `start_coding_agent(folder: …)` instead
+  of a project name. The host resolves and validates the path; a folder that is
+  not there is a sentence the agent can pass on. That run is the chat agent's
+  ordinary run (brief, checklist, wake-ups), but the folder is not account
+  data: no repository on the account, no sync tools, nothing uploaded, and the
+  user's other computers never see the work. Say so once when it matters
+  ('this stays on your MacBook'). A folder inside the projects folder is still
+  a project.
 - **Live.** A run on another machine publishes the same stream the local window
   draws: the answer, the plan, the status line. Close the laptop's window and
   the tray keeps Hook and its agents running; **Quit Hook** in the tray stops

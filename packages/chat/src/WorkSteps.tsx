@@ -220,6 +220,11 @@ const TOOLS: Record<string, ToolMeta> = {
     done: "Started a coding agent",
     Icon: Bot,
   },
+  list_folders: {
+    running: "Looking through the folders",
+    done: "Looked through the folders",
+    Icon: FolderTree,
+  },
 };
 
 /**
@@ -343,6 +348,7 @@ function detailOf(name: string, args: unknown): string {
     "query",
     "url",
     "project",
+    "folder",
     "name",
     "title",
     "session_id",

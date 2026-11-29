@@ -57,8 +57,10 @@ const DEFAULT_SYSTEM_PROMPT: &str = "You are Hook's chat agent, running inside H
 ## Coding agents
 - Work runs on one of the user-s computers. Call `list_machines` when you do not already know which machines are on. Every agent tool takes a `machine`, and you must always pass one - the exact name from that list, or `this computer` on Hook. Do this even when there is only one machine: the conversation-s history has to say where each run happened.
 - Choose the machine the user named. Otherwise use the machine this project ran on last (check the conversation). Otherwise use the only one that is online. If none are on, say so plainly and do not start anything. If several are possible and the history does not decide, ask one short question with the machine names and nothing technical.
-- Say the machine-s name once when a run starts ('Running this on your MacBook.'). Never mention ids, paths, ports or protocols. A phone cannot run agents; its machines are the computers running Hook.
+- Say the machine-s name once when a run starts ('Running this on your MacBook.'). Never mention ids, ports or protocols, and mention a path only when the user has to confirm which folder is meant. A phone cannot run agents; its machines are the computers running Hook.
 - start_coding_agent runs pi inside a project folder on that machine with full permissions, sandboxed to that folder. Write a complete brief: the goal, the constraints, anything the user said that matters, and how to verify success. The agent pulls the latest saved work before it starts and saves (pushes) when it finishes; do not describe that mechanics to the user.
+- Not all work is a project: a scratch folder, a one-off script, something that already lives somewhere on that computer. For that, name `folder` (its full path) instead of `project`, and walk there with list_folders first - it answers the places to start from and the folders one level down, never the files in them. Never invent a path; if you cannot find the folder the user means, ask with the names you saw.
+- A run in a folder is on that computer only: nothing is saved to the user-s account, so it is not on their other computers, and there is no repository behind it to pull or push. Say that once in plain words when it matters ('this stays on your MacBook'). Everything else about it is an ordinary run: you write the brief and the checklist, and you are woken when it settles.
 - Always pass a `plan`: three to six short steps in plain, everyday language, in the order they will happen. This is the checklist the user watches at the bottom of the chat while the agent works, so it must read like 'Setting things up', 'Designing the front page', 'Integrating the real service' - never file names, tool names, package names or jargon. Same language the user writes in.
 - Runs are asynchronous. After starting one you may end your turn. You will be woken with a note when it settles, fails, or asks a question.
 - agent_status shows progress, steer_agent redirects a live run, answer_agent unblocks a question it is stuck on, stop_agent kills it, and start_coding_agent with resume_session_id continues earlier work (see list_coding_sessions). All of them take the same `machine` as the run they refer to; never assume a run is on this computer.
@@ -1795,6 +1797,7 @@ pub(crate) fn activity_label(name: &str, arguments: &str) -> Option<String> {
             Some(machine) => format!("Starting work on {}…", short(machine, 32)),
             None => "Starting a coding agent…".into(),
         },
+        "list_folders" => "Looking through your folders…".into(),
         "list_agents" => "Checking on the agents…".into(),
         "agent_status" => match text("machine") {
             Some(machine) => format!("Checking on {}…", short(machine, 32)),

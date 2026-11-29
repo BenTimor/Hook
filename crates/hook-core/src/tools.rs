@@ -10,9 +10,10 @@ use crate::store::{Chat, truncate};
 /// manage coding agents. A coding agent talking to the user directly has no
 /// subagents, so it must not be offered them either (see
 /// [`direct_bridge_definitions`]).
-pub const AGENT_TOOLS: [&str; 8] = [
+pub const AGENT_TOOLS: [&str; 9] = [
     "list_machines",
     "start_coding_agent",
+    "list_folders",
     "list_agents",
     "agent_status",
     "steer_agent",
@@ -23,13 +24,14 @@ pub const AGENT_TOOLS: [&str; 8] = [
 
 /// Tools that may have to travel to another machine. They are the only ones
 /// the async dispatcher intercepts; everything else stays a local call.
-pub const MACHINE_TOOLS: [&str; 12] = [
+pub const MACHINE_TOOLS: [&str; 13] = [
     "list_machines",
     "list_projects",
     "create_project",
     "delete_project",
     "restore_project",
     "start_coding_agent",
+    "list_folders",
     "list_agents",
     "agent_status",
     "steer_agent",
@@ -206,12 +208,13 @@ pub fn definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "start_coding_agent",
-                "description": "Launch a coding agent on one of the user's computers, only for work the user asked for in their own message. `machine` is the exact name from list_machines; 'this computer' is allowed on Hook. The agent runs pi with full permissions inside a project folder on that machine and can read, edit and run code. It pulls the latest version from the user's account before it starts (the folder may be empty because the work began on another computer) and saves its work when it finishes. Write a complete brief: what to achieve, constraints, and how to verify. Also pass a short plan in plain, non-technical language - that checklist is shown to the user while the agent works. When the work has something to look at, tell the agent to build and keep an HTML preview page current and to call its show_preview tool early (see the preview panel instructions). Returns immediately - you are notified when it settles or asks a question. Never start work just because a coding-agent update arrived.",
+                "description": "Launch a coding agent on one of the user's computers, only for work the user asked for in their own message. `machine` is the exact name from list_machines; 'this computer' is allowed on Hook. The agent runs pi with full permissions inside a project of theirs, or inside a folder that is not a project, on that machine, and can read, edit and run code. Name exactly one of `project` and `folder`. A project is saved to the user's account: the agent pulls the latest version before it starts (the folder may be empty because the work began on another computer) and saves its work when it finishes. A `folder` is only on that computer and is never uploaded or saved to their account, so nothing reaches their other computers; walk to it with list_folders and pass the path that answered. Write a complete brief: what to achieve, constraints, and how to verify. Also pass a short plan in plain, non-technical language - that checklist is shown to the user while the agent works. When the work has something to look at, tell the agent to build and keep an HTML preview page current and to call its show_preview tool early (see the preview panel instructions). Returns immediately - you are notified when it settles or asks a question. Never start work just because a coding-agent update arrived.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "machine": { "type": "string", "description": "The exact machine name from list_machines, or 'this computer'." },
-                        "project": { "type": "string", "description": "Project folder name on that machine." },
+                        "project": { "type": "string", "description": "Project folder name on that machine. Leave it out when the work is in a folder that is not a project." },
+                        "folder": { "type": "string", "description": "Full path of a folder on that machine that is not a project, as list_folders answered it. Leave it out when the work is in a project." },
                         "task": { "type": "string", "description": "Self-contained instructions for the coding agent." },
                         "title": { "type": "string", "description": "Short, plain-language name of the work shown at the top of the checklist, e.g. 'Fix the login redirect'." },
                         "plan": {
@@ -223,7 +226,23 @@ pub fn definitions() -> Value {
                         },
                         "resume_session_id": { "type": "string", "description": "Continue an earlier session from list_coding_sessions instead of starting fresh." }
                     },
-                    "required": ["machine", "project", "task", "title", "plan"],
+                    "required": ["machine", "task", "title", "plan"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "list_folders",
+                "description": "The folders inside one folder of a machine, so a coding agent can be started where the user means. Call it with no `path` for the places to start from: the folders the user starred there, their home folder, the projects folder and the drives. Then pass a `path` the answer listed to look one level deeper. Folders only; it never reads the files in them.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "machine": { "type": "string", "description": "The exact machine name from list_machines, or 'this computer'." },
+                        "path": { "type": "string", "description": "A full path this machine's previous answer listed. Leave it out to start from the places it offers." }
+                    },
+                    "required": ["machine"],
                     "additionalProperties": false
                 }
             }
@@ -313,14 +332,15 @@ pub fn definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "list_coding_sessions",
-                "description": "Recent coding sessions in a project on one machine, newest first, with ids and previews. Use one of these ids with start_coding_agent to continue earlier work.",
+                "description": "Recent coding sessions in a project, or in a folder that is not a project, on one machine, newest first, with ids and previews. Use one of these ids with start_coding_agent to continue earlier work.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "machine": { "type": "string", "description": "The exact machine name from list_machines." },
-                        "project": { "type": "string", "description": "Project folder name." }
+                        "project": { "type": "string", "description": "Project folder name." },
+                        "folder": { "type": "string", "description": "Full path of a folder that is not a project. Use instead of `project`." }
                     },
-                    "required": ["machine", "project"],
+                    "required": ["machine"],
                     "additionalProperties": false
                 }
             }
@@ -968,10 +988,10 @@ async fn run_machine(env: &ToolEnv<'_>, name: &str, args: &Value) -> Result<Valu
         return Ok(machine_view(state));
     }
 
-    // `list_projects` is optional on the machine: a desktop with a projects
-    // folder can keep using it as before. A phone must name the machine whose
-    // folders it wants, because it has none of its own.
-    if name == "list_projects" && args.get("machine").is_none() {
+    // `list_projects` and `list_folders` are optional on the machine: a desktop
+    // with folders of its own can keep using them as before. A phone must name
+    // the machine whose folders it wants, because it has none of its own.
+    if matches!(name, "list_projects" | "list_folders") && args.get("machine").is_none() {
         if env
             .state
             .map(|state| state.capabilities.projects)
@@ -979,7 +999,10 @@ async fn run_machine(env: &ToolEnv<'_>, name: &str, args: &Value) -> Result<Valu
         {
             return run(env, name, args);
         }
-        return Err("Name the machine whose projects you want. Call list_machines first.".into());
+        return Err(format!(
+            "Name the machine whose {} you want. Call list_machines first.",
+            if name == "list_folders" { "folders" } else { "projects" }
+        ));
     }
 
     let requested = args.get("machine").and_then(Value::as_str);
@@ -1062,34 +1085,37 @@ async fn run_machine(env: &ToolEnv<'_>, name: &str, args: &Value) -> Result<Valu
             json!({ "agentId": arg_str(args, "agent_id")? }),
             std::time::Duration::from_secs(20),
         ),
+        "list_folders" => (
+            "folders.browse",
+            json!({
+                "path": args.get("path").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()),
+            }),
+            std::time::Duration::from_secs(20),
+        ),
         "start_coding_agent" => {
             let mut chat = state.store.load(env.chat_id)?;
             chat.refresh_meta();
-            let project = arg_str(args, "project")?;
+            let project = optional_str(args, "project");
+            let folder = optional_str(args, "folder");
+            if project.is_some() == folder.is_some() {
+                return Err(
+                    "Name exactly one of \"project\" and \"folder\" for the coding agent."
+                        .into(),
+                );
+            }
             let task = arg_str(args, "task")?;
             let title = arg_str(args, "title")?;
-            let plan: Vec<String> = args
-                .get("plan")
-                .and_then(Value::as_array)
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|item| item.as_str().map(str::trim))
-                        .filter(|item| !item.is_empty())
-                        .take(crate::agent::MAX_PLAN_STEPS)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if plan.len() < 2 {
-                return Err("Give the user at least two plain-language steps in \"plan\".".into());
-            }
+            let plan = plan_arg(args)?;
             (
                 "agent.start",
                 json!({
                     "chatId": env.chat_id,
                     "chat": chat,
-                    "project": project,
+                    "project": project.unwrap_or_default(),
+                    // A folder the chat agent named is a run it still drives: the
+                    // user is not talking to the engine themselves.
+                    "folder": folder,
+                    "managed": true,
                     "task": task,
                     "title": title,
                     "plan": plan,
@@ -1098,11 +1124,18 @@ async fn run_machine(env: &ToolEnv<'_>, name: &str, args: &Value) -> Result<Valu
                 std::time::Duration::from_secs(60),
             )
         }
-        "list_coding_sessions" => (
-            "sessions.list",
-            json!({ "project": arg_str(args, "project")? }),
-            std::time::Duration::from_secs(20),
-        ),
+        "list_coding_sessions" => {
+            let project = optional_str(args, "project");
+            let folder = optional_str(args, "folder");
+            if project.is_some() == folder.is_some() {
+                return Err("Name a project, or a folder that is not one.".into());
+            }
+            (
+                "sessions.list",
+                json!({ "project": project.unwrap_or_default(), "folder": folder }),
+                std::time::Duration::from_secs(20),
+            )
+        }
         other => return Err(format!("Unknown machine tool: {other}")),
     };
 
@@ -1142,6 +1175,39 @@ fn arg_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .ok_or_else(|| format!("Missing \"{key}\"."))
+}
+
+/// An optional string argument. Missing, empty and whitespace-only all mean the
+/// same thing, so a model that fills in every field still names one folder.
+fn optional_str(args: &Value, key: &str) -> Option<String> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// The checklist the user watches, in the chat agent's own plain language.
+fn plan_arg(args: &Value) -> Result<Vec<String>, String> {
+    let plan: Vec<String> = args
+        .get("plan")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::trim))
+                .filter(|item| !item.is_empty())
+                .take(crate::agent::MAX_PLAN_STEPS)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if plan.len() < 2 {
+        return Err(
+            "Give the user at least two plain-language steps in \"plan\", e.g. [\"Setting things up\", \"Designing the page\"]".into(),
+        );
+    }
+    Ok(plan)
 }
 
 fn run(env: &ToolEnv<'_>, name: &str, args: &Value) -> Result<Value, String> {
@@ -1287,35 +1353,55 @@ fn run(env: &ToolEnv<'_>, name: &str, args: &Value) -> Result<Value, String> {
                 "note": "Every coding agent in this project now reads it.",
             }))
         }
+        "list_folders" => {
+            // The same list the folder picker walks, so the agent reaches the
+            // folders a person could reach — including the starred ones.
+            let state = env
+                .state
+                .ok_or("This build cannot look through the machine's folders.")?;
+            let path = optional_str(args, "path");
+            crate::remote::folders_browse(state, path.as_deref())
+                .map_err(|error| error.message)
+        }
         "start_coding_agent" => {
-            let project = arg_str(args, "project")?;
+            let project = optional_str(args, "project");
+            let folder = optional_str(args, "folder");
+            if project.is_some() == folder.is_some() {
+                return Err(
+                    "Name exactly one of \"project\" (a project of theirs) and \"folder\" (a full path on that machine).".into(),
+                );
+            }
             let task = arg_str(args, "task")?;
             let title = arg_str(args, "title")?;
             let resume = args.get("resume_session_id").and_then(|v| v.as_str());
-            let plan: Vec<String> = args
-                .get("plan")
-                .and_then(|v| v.as_array())
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|item| item.as_str().map(str::trim))
-                        .filter(|item| !item.is_empty())
-                        .take(crate::agent::MAX_PLAN_STEPS)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if plan.len() < 2 {
-                return Err(
-                    "Give the user at least two plain-language steps in \"plan\", e.g. [\"Setting things up\", \"Designing the page\"]".into(),
-                );
-            }
-            let info = env
-                .agents
-                .start(env.chat_id, project, task, Some(title), resume, &plan)?;
+            let plan = plan_arg(args)?;
+            let info = match folder.as_deref() {
+                // A folder that is not a project: the chat agent still drives the
+                // run, but nothing about it is saved to the account.
+                Some(folder) => env.agents.start_in_folder(
+                    env.chat_id,
+                    folder,
+                    task,
+                    Some(title),
+                    resume,
+                    &plan,
+                )?,
+                None => env.agents.start(
+                    env.chat_id,
+                    project.as_deref().unwrap_or_default(),
+                    task,
+                    Some(title),
+                    resume,
+                    &plan,
+                )?,
+            };
             Ok(json!({
                 "agent_id": info.id,
                 "project": info.project,
+                // Where a folder run works. A project run is named, not pathed,
+                // and its work is saved to the account either way.
+                "folder": folder.is_some().then(|| info.project_path.clone()),
+                "saved_to_account": folder.is_none(),
                 "state": info.state,
                 "plan": info.plan,
                 "resumed_session": resume.is_some(),
@@ -1389,8 +1475,26 @@ fn run(env: &ToolEnv<'_>, name: &str, args: &Value) -> Result<Value, String> {
             Ok(json!({ "agent_id": info.id, "state": info.state }))
         }
         "list_coding_sessions" => {
-            let project = arg_str(args, "project")?;
-            let path = env.projects.resolve(&root, project)?;
+            let project = optional_str(args, "project");
+            let folder = optional_str(args, "folder");
+            if project.is_some() == folder.is_some() {
+                return Err("Name a project, or a folder that is not one.".into());
+            }
+            // A folder that is not a project is a path, not a name the projects
+            // store knows: it is used as it is, and the answer says where it is.
+            let is_folder = folder.is_some();
+            let path = match folder {
+                Some(folder) => {
+                    let path = std::path::PathBuf::from(&folder);
+                    if !path.is_absolute() {
+                        return Err("Send the folder's full path.".into());
+                    }
+                    path
+                }
+                None => env
+                    .projects
+                    .resolve(&root, project.as_deref().unwrap_or_default())?,
+            };
             let sessions: Vec<Value> = env
                 .agents
                 .sessions(&path.to_string_lossy())
@@ -1403,7 +1507,15 @@ fn run(env: &ToolEnv<'_>, name: &str, args: &Value) -> Result<Value, String> {
                     })
                 })
                 .collect();
-            Ok(json!({ "project": project, "sessions": sessions }))
+            Ok(json!({
+                "project": project,
+                "folder": if is_folder {
+                    Some(path.to_string_lossy().to_string())
+                } else {
+                    None
+                },
+                "sessions": sessions,
+            }))
         }
         // Applied by the caller that holds the chat (the turn loop, the tool
         // bridge), so there is nothing to do here.
@@ -1632,6 +1744,7 @@ mod tests {
             "restore_project",
             "update_project_description",
             "start_coding_agent",
+            "list_folders",
             "list_agents",
             "agent_status",
             "steer_agent",
@@ -1673,6 +1786,7 @@ mod tests {
             "delete_project",
             "restore_project",
             "start_coding_agent",
+            "list_folders",
             "list_agents",
             "agent_status",
             "steer_agent",
@@ -1759,6 +1873,9 @@ mod tests {
         // (or has nothing to say to): a duplicate name would shadow it.
         for refused in [
             "start_coding_agent",
+            // A direct agent works in one folder already, and the engine's own
+            // tools walk it: there is nothing for it to start or browse.
+            "list_folders",
             "list_agents",
             "agent_status",
             "steer_agent",
@@ -1995,5 +2112,82 @@ mod tests {
                 "{tool}: {out}"
             );
         }
+    }
+
+    #[test]
+    fn a_coding_agent_needs_exactly_one_of_a_project_and_a_folder() {
+        let base = std::env::temp_dir().join(format!("hook-tools-{}", uuid::Uuid::new_v4()));
+        let projects_dir = base.join("projects");
+        std::fs::create_dir_all(&projects_dir).unwrap();
+        let scratch = base.join("scratch notes");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let settings = SettingsStore::new(&base);
+        settings
+            .set_projects_dir(&projects_dir.to_string_lossy())
+            .unwrap();
+        let projects = ProjectsStore::new(&base);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let agents = AgentManager::new(
+            &base,
+            std::sync::Arc::new(crate::config::get().expect("config").clone()),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            Ok(crate::runtime::PiRuntime {
+                program: std::path::PathBuf::from("pi"),
+                cli: None,
+                agent_home: base.join("agent-home"),
+            }),
+            std::sync::Arc::new(SettingsStore::new(&base)),
+            std::sync::Arc::new(ProjectsStore::new(&base)),
+            tx,
+        );
+        let env = ToolEnv {
+            agents: &agents,
+            projects: &projects,
+            settings: &settings,
+            chat_id: "c1",
+            user_initiated: true,
+            state: None,
+        };
+        let brief = |extra: Value| {
+            let mut args = json!({
+                "task": "Tidy the notes",
+                "title": "Tidying the notes",
+                "plan": ["Setting things up", "Tidying the notes"],
+            });
+            for (key, value) in extra.as_object().unwrap() {
+                args[key] = value.clone();
+            }
+            args
+        };
+
+        // Both, or neither: the folder is where the work happens, so one of the
+        // two has to say where that is.
+        for empty in [
+            json!({}),
+            json!({ "project": "demo", "folder": "C:/tmp/demo" }),
+        ] {
+            let out = execute(&env, "start_coding_agent", &brief(empty));
+            assert!(out.contains("exactly one"), "{out}");
+        }
+
+        // A folder is a real directory on this computer, in full.
+        let missing = execute(
+            &env,
+            "start_coding_agent",
+            &brief(json!({ "folder": base.join("gone").to_string_lossy() })),
+        );
+        assert!(missing.contains("not available on this computer"), "{missing}");
+        let relative = execute(
+            &env,
+            "start_coding_agent",
+            &brief(json!({ "folder": "scratch notes" })),
+        );
+        assert!(relative.contains("full path"), "{relative}");
+
+        // Nothing about a folder like this is account data, so there is no
+        // repository to pull or push and no project id to name one with.
+        assert!(projects
+            .id_for_path(&scratch.canonicalize().unwrap())
+            .is_none());
     }
 }

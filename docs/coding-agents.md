@@ -40,12 +40,31 @@ engine is pointed at that endpoint and model instead of Hook's proxy.
   lives in that config, never in a project or a remote URL.
 - **The chat agent never touches files.** Its tools are `set_title`,
   `list_projects`, `create_project`, `delete_project`, `restore_project`,
-  `update_project_description`, `start_coding_agent`, `list_agents`,
-  `agent_status`, `steer_agent`, `answer_agent`, `stop_agent` and
+  `update_project_description`, `list_folders`, `start_coding_agent`,
+  `list_agents`, `agent_status`, `steer_agent`, `answer_agent`, `stop_agent` and
   `list_coding_sessions`. All code reading and editing happens inside a coding
   agent, including setting the preview panel. `delete_project` moves the folder
   into the product's trash for seven days and `restore_project` brings it back,
   so "delete my duplicates" is a thing the agent can do and undo.
+- **Work that is not a project runs in a folder anyway.** Not everything belongs
+  in the projects folder: a scratch folder, a one-off script, a checkout that
+  already exists somewhere. `start_coding_agent` takes `folder` (a full path on
+  that machine) instead of `project`, and `list_folders` walks that machine's
+  directories so the agent reaches a folder before it names one — the same
+  listing the **Coding agent…** picker draws, one level per call, directories
+  only, starred folders first. The run is otherwise an ordinary run: the chat
+  agent writes the brief and the checklist, follows it and is woken when it
+  settles. The difference is the folder: it has no project id, so there is no
+  repository on the account, no `sync_pull` / `sync_push` and no credential
+  (`HOOK_SYNC=0`), the chat agent's answer says so (`saved_to_account: false`),
+  and nothing about the work reaches the user's other computers. A folder inside
+  the projects folder is still a project, and one inside a repository of the
+  user's own keeps their git config, exactly as a direct chat does.
+- **A folder is a full path this machine checked.** The chat agent has no way to
+  invent one: `list_folders` answers paths and the start canonicalizes the one it
+  is given. A path that is not there is refused with a sentence the agent can
+  pass on, and the folder's own name becomes the run's project name in the
+  sidebar and the agent board.
 - **Both can look at a picture.** An agent opens one with `read`: on a model
   whose card says it sees images, `read shot.png` hands the model the picture
   itself, so an agent can check its own work in a user interface instead of

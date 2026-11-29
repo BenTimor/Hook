@@ -67,9 +67,9 @@ function clampLabel(v) {
 // supported way to touch the network: the git credential lives in Hook's
 // managed global config, never in the project or the remote URL.
 //
-// `HOOK_SYNC=0` means this folder is not one of the account's projects (the
-// user pointed a direct coding agent at some other folder), so the tools would
-// have no repository to talk to.
+// `HOOK_SYNC=0` means this folder is not one of the account's projects (a
+// direct coding agent was pointed at some other folder, or the chat agent
+// started a run in one), so the tools would have no repository to talk to.
 const SYNC_ENABLED =
   Boolean(process.env.GIT_CONFIG_GLOBAL) && process.env.HOOK_SYNC !== "0";
 const GIT_TIMEOUT_MS = 180_000;

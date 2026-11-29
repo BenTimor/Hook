@@ -27,6 +27,13 @@ struct StartParams {
     project: String,
     #[serde(default)]
     folder: Option<String>,
+    /// A folder start is the user's own conversation with the engine (a direct
+    /// chat) unless the chat agent asked for it. Then it is an ordinary run in a
+    /// folder that is not one of the account's projects: the chat agent still
+    /// writes the brief and the checklist and is woken when the run settles, but
+    /// nothing about it is uploaded and there is no repository to pull or push.
+    #[serde(default)]
+    managed: bool,
     task: String,
     #[serde(default)]
     title: Option<String>,
@@ -77,7 +84,12 @@ struct ChatParams {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionsParams {
+    #[serde(default)]
     project: String,
+    /// A folder that is not one of the account's projects, as `folders.browse`
+    /// listed it. Exactly one of `project` and `folder` is given.
+    #[serde(default)]
+    folder: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -188,7 +200,10 @@ pub async fn handle(
         "projects.delete" => projects_delete(state, decode(params)?),
         "projects.restore" => projects_restore(state, decode(params)?),
         "projects.trash" => projects_trash(state),
-        "folders.browse" => folders_browse(state, decode(params)?),
+        "folders.browse" => folders_browse(
+            state,
+            decode::<BrowseParams>(params)?.path.as_deref(),
+        ),
         "folders.pin" => folders_pin(state, decode(params)?),
         "sessions.list" => sessions(state, decode(params)?),
         "coding.create" => coding_create(state, decode(params)?),
@@ -270,7 +285,22 @@ fn start(state: &Arc<AppState>, params: StartParams) -> Result<Value, RpcFailure
         .take(crate::agent::MAX_PLAN_STEPS)
         .collect();
 
-    let info = match params.folder.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+    let info = match params
+        .folder
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        // A folder the chat agent named is one of the machine's folders, not the
+        // user's own conversation with the engine.
+        Some(folder) if params.managed => state.agents.start_in_folder(
+            chat_id,
+            folder,
+            task,
+            params.title.as_deref(),
+            params.resume_session.as_deref(),
+            &plan,
+        ),
         Some(folder) => state.agents.start_direct(
             chat_id,
             folder,
@@ -464,11 +494,21 @@ fn projects_restore(
 }
 
 fn sessions(state: &Arc<AppState>, params: SessionsParams) -> Result<Value, RpcFailure> {
-    let project = params.project.trim();
-    if project.is_empty() {
-        return Err(fail("bad_params", "Name a project."));
-    }
-    let path = project_folder(state, project)?;
+    let path = match params
+        .folder
+        .as_deref()
+        .map(str::trim)
+        .filter(|folder| !folder.is_empty())
+    {
+        Some(folder) => folder_path(folder)?,
+        None => {
+            let project = params.project.trim();
+            if project.is_empty() {
+                return Err(fail("bad_params", "Name a project or a folder."));
+            }
+            project_folder(state, project)?
+        }
+    };
     let sessions: Vec<Value> = state
         .agents
         .sessions(&path.to_string_lossy())
@@ -481,7 +521,7 @@ fn sessions(state: &Arc<AppState>, params: SessionsParams) -> Result<Value, RpcF
             })
         })
         .collect();
-    Ok(json!({ "project": project, "sessions": sessions }))
+    Ok(json!({ "sessions": sessions }))
 }
 
 // ── direct coding chats ────────────────────────────────────────────────
@@ -564,15 +604,16 @@ fn folder_path(raw: &str) -> Result<PathBuf, RpcFailure> {
     Ok(PathBuf::from(crate::store::strip_verbatim(path)))
 }
 
-fn folders_browse(state: &Arc<AppState>, params: BrowseParams) -> Result<Value, RpcFailure> {
+/// One level of this machine's folders: the places to start from, or what is
+/// inside `path`. Directories only, and never a file's contents.
+///
+/// Shared by the `folders.browse` RPC the folder picker walks and the chat
+/// agent's `list_folders`, so the window and the agent see the same folders in
+/// the same shape — including the starred ones a person put there.
+pub(crate) fn folders_browse(state: &AppState, path: Option<&str>) -> Result<Value, RpcFailure> {
     let starred = state.settings.pinned_folders();
     let pinned: HashSet<String> = starred.iter().cloned().collect();
-    match params
-        .path
-        .as_deref()
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-    {
+    match path.map(str::trim).filter(|path| !path.is_empty()) {
         Some(path) => folder_listing(path, &pinned),
         None => Ok(json!({
             "path": null,

@@ -893,10 +893,16 @@ Changing one side of a boundary is the most common way to break this repo.
   `MachinesSection` and the agent board. A controller sends an RPC; the host
   executes it. Never let a controller run a local `AgentManager`. Project
   creation is a host RPC too (`projects.create`); the caller supplies a name,
-  never a path. A direct chat's folder is the one path a controller may name,
-  and it reaches it through `folders.browse` (one level per call, directories
-  only, never a file's contents), so a remote chat can start anywhere the
-  local picker can — the host still canonicalizes and validates it.
+  never a path. A directory path is the one thing a controller may name, and it
+  reaches it through `folders.browse` (one level per call, directories only,
+  never a file's contents; the chat agent's `list_folders` is the same listing)
+  — the host still canonicalizes and validates it. Two things take one: a direct
+  chat (`agent.start` with `folder`), and an ordinary run the chat agent drives
+  in a folder that is not a project (`agent.start` with `folder` and
+  `managed: true` → `AgentManager::start_in_folder`). The second has no project
+  id on purpose, so `HOOK_SYNC=0`, the guard drops `sync_pull`/`sync_push` and
+  nothing about it is uploaded; a folder inside the projects folder is still a
+  project.
   `can_host` means "can run agents", so a family whose target is not an agent
   host names its own rule: `browser.*` reaches a device whose capabilities
   include `browser` (`server/relay.mjs`), which is what lets a page read target

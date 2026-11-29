@@ -383,6 +383,36 @@ fn prompt_line(task: &str, images: &[Picture]) -> serde_json::Value {
     })
 }
 
+/// The folder a run works in: a full path on this computer that is really a
+/// directory. Verbatim prefixes are stripped, because a path that came from the
+/// window or a picker can arrive as `\\?\C:\…`.
+///
+/// Shared by every start that is given a folder rather than a project, so the
+/// direct conversation and a run the chat agent drives accept the same paths and
+/// refuse the same ones in the same words.
+fn folder_target(folder: &str) -> Result<(PathBuf, String), String> {
+    let folder = folder.trim();
+    if folder.is_empty() {
+        return Err("A coding agent needs a folder to work in.".into());
+    }
+    let path = PathBuf::from(folder);
+    if !path.is_absolute() {
+        return Err("The coding agent's folder must be a full path.".into());
+    }
+    let path = path
+        .canonicalize()
+        .map_err(|_| format!("The folder \"{folder}\" is not available on this computer."))?;
+    if !path.is_dir() {
+        return Err(format!("\"{folder}\" is not a folder."));
+    }
+    let path = crate::store::strip_verbatim(path);
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "Coding agent".to_string());
+    Ok((path, name))
+}
+
 pub struct AgentManager {
     inner: Arc<Mutex<Inner>>,
     data_dir: PathBuf,
@@ -896,6 +926,43 @@ impl AgentManager {
         )
     }
 
+    /// Launch a coding agent in a folder that is not one of the account's
+    /// projects, on behalf of the chat agent.
+    ///
+    /// The run is managed exactly like a project run — the chat agent writes
+    /// the brief and the checklist, follows it and is woken when it settles —
+    /// but the folder is only on this computer. There is no project id, so
+    /// there is no repository on the account: no `sync_pull`, no `sync_push`,
+    /// no credential, and nothing about the work is uploaded. A folder that is
+    /// inside a repository of the user's own keeps their git config instead.
+    pub fn start_in_folder(
+        &self,
+        chat_id: &str,
+        folder: &str,
+        task: &str,
+        title: Option<&str>,
+        resume_session: Option<&str>,
+        plan_titles: &[String],
+    ) -> Result<AgentInfo, String> {
+        let (path, name) = folder_target(folder)?;
+        // A folder inside the projects root is still a project: it keeps its
+        // account repository and the sync tools. Anything else runs as it is.
+        let project_id = self.projects.id_for_path(&path).unwrap_or_default();
+        self.spawn(
+            chat_id,
+            path,
+            name,
+            project_id,
+            task,
+            title,
+            resume_session,
+            plan_titles,
+            false,
+            None,
+            &[],
+        )
+    }
+
     /// Launch a coding agent in a folder the user picked themselves. This is
     /// the direct conversation: no chat agent writes the brief or the checklist,
     /// the user is talking to `pi`.
@@ -908,25 +975,7 @@ impl AgentManager {
         title: Option<&str>,
         resume_session: Option<&str>,
     ) -> Result<AgentInfo, String> {
-        let folder = folder.trim();
-        if folder.is_empty() {
-            return Err("A coding agent needs a folder to work in.".into());
-        }
-        let path = PathBuf::from(folder);
-        if !path.is_absolute() {
-            return Err("The coding agent's folder must be a full path.".into());
-        }
-        let path = path
-            .canonicalize()
-            .map_err(|_| format!("The folder \"{folder}\" is not available on this computer."))?;
-        if !path.is_dir() {
-            return Err(format!("\"{folder}\" is not a folder."));
-        }
-        let path = crate::store::strip_verbatim(path);
-        let name = path
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "Coding agent".to_string());
+        let (path, name) = folder_target(folder)?;
         // A folder inside the projects root is still a project: it keeps its
         // account repository and the sync tools. Anything else runs as it is.
         let project_id = self.projects.id_for_path(&path).unwrap_or_default();
@@ -956,21 +1005,7 @@ impl AgentManager {
         session: Option<&str>,
         instructions: Option<&str>,
     ) -> Result<AgentInfo, String> {
-        let folder = folder.trim();
-        if folder.is_empty() {
-            return Err("A coding agent needs a folder to work in.".into());
-        }
-        let path = PathBuf::from(folder)
-            .canonicalize()
-            .map_err(|_| format!("The folder \"{folder}\" is not available on this computer."))?;
-        if !path.is_dir() {
-            return Err(format!("\"{folder}\" is not a folder."));
-        }
-        let path = crate::store::strip_verbatim(path);
-        let name = path
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "Coding agent".to_string());
+        let (path, name) = folder_target(folder)?;
         let project_id = self.projects.id_for_path(&path).unwrap_or_default();
         self.spawn(
             chat_id,
@@ -2916,6 +2951,33 @@ name = "test-model"
     }
 
     #[test]
+    fn a_folder_is_a_full_path_that_is_really_there() {
+        let base = std::env::temp_dir().join(format!("hook-folder-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let (path, name) = folder_target(&base.to_string_lossy()).unwrap();
+        assert_eq!(path, crate::store::strip_verbatim(base.canonicalize().unwrap()));
+        assert_eq!(name, base.file_name().unwrap().to_string_lossy());
+
+        // A file is not a folder, and a folder that is not there is a sentence
+        // the chat agent can pass on rather than a panic.
+        let file = base.join("notes.md");
+        std::fs::write(&file, "hi").unwrap();
+        assert!(folder_target(&file.to_string_lossy())
+            .unwrap_err()
+            .contains("is not a folder"));
+        assert!(folder_target(&base.join("gone").to_string_lossy())
+            .unwrap_err()
+            .contains("not available on this computer"));
+        // A name is not a path: Hook asks for the folder, never guesses one.
+        assert!(folder_target("scratch notes")
+            .unwrap_err()
+            .contains("full path"));
+        assert!(folder_target("")
+            .unwrap_err()
+            .contains("needs a folder"));
+    }
+
+    #[test]
     fn paths_are_normalised_for_comparison() {
         assert_eq!(
             normalize_path("C:\\Users\\me\\Documents\\Hook\\App\\"),
@@ -3358,6 +3420,82 @@ name = "test-model"
         mgr.stop(&info.id).unwrap();
         let stopped = mgr.get(&info.id).unwrap();
         assert_eq!(stopped.state, STATE_STOPPED);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn a_run_in_a_folder_is_not_a_project_and_still_wakes_the_chat() {
+        use std::time::Duration as StdDuration;
+
+        let base = std::env::temp_dir().join(format!("hook-agent-folder-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        write_fake_pi(&base);
+
+        let settings = Arc::new(SettingsStore::new(&base));
+        let projects = Arc::new(ProjectsStore::new(&base));
+        let root = settings
+            .set_projects_dir(&base.join("projects").to_string_lossy())
+            .unwrap();
+        projects.create(&root, "demo", "").unwrap();
+        // Somewhere that is nobody's project: work the account does not keep.
+        let scratch = base.join("scratch notes");
+        std::fs::create_dir_all(&scratch).unwrap();
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mgr = AgentManager::new(
+            &base,
+            Arc::new(test_config()),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            test_engine(&base),
+            settings,
+            projects,
+            tx,
+        );
+        let info = mgr
+            .start_in_folder(
+                "chat-1",
+                &scratch.to_string_lossy(),
+                "Tidy the notes",
+                Some("notes"),
+                None,
+                &["Setting things up".into(), "Tidying the notes".into()],
+            )
+            .expect("a folder outside the projects root should start");
+        // The chat agent's run, in a folder that is not a project: the folder's
+        // own name is what the sidebar shows, and the checklist is the chat
+        // agent's.
+        assert!(!info.direct, "the chat agent drives this run, not the user");
+        assert_eq!(info.project, "scratch notes");
+        assert_eq!(
+            normalize_path(&info.project_path),
+            normalize_path(&crate::store::strip_verbatim(
+                scratch.canonicalize().unwrap()
+            )
+            .to_string_lossy())
+        );
+        assert_eq!(info.plan.len(), 2);
+        assert!(mgr.get(&info.id).unwrap().is_live());
+
+        // Being a managed run is what keeps the chat agent in the loop: a settle
+        // wakes it, exactly as it does for a project.
+        let mut woke = false;
+        let deadline = tokio::time::Instant::now() + StdDuration::from_secs(30);
+        while tokio::time::Instant::now() < deadline {
+            mgr.harvest();
+            mgr.flush_due(StdDuration::ZERO);
+            match tokio::time::timeout(StdDuration::from_millis(300), rx.recv()).await {
+                Ok(Some(Signal::Wake(wake))) if wake.agent_id == info.id => {
+                    woke = true;
+                    break;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) => {}
+            }
+        }
+        assert!(woke, "the settle should have woken the chat");
+        assert_eq!(mgr.get(&info.id).unwrap().state, STATE_IDLE);
 
         let _ = std::fs::remove_dir_all(&base);
     }
