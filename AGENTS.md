@@ -290,6 +290,17 @@ bash.
   says otherwise. `server/events.mjs` accepts the client-side
   analytics kinds the proxy cannot see (personal endpoint, quota refusal, sync
   switch).
+- `crates/hook-core/src/pictures.rs` — every picture in Hook, under one id:
+  `pic_` plus 96 bits of the bytes' SHA-256, so the same image is the same id on
+  every machine, in a chat, in a document and in a tool call, and nothing has to
+  assign it. The bytes live in `<product data>/pictures/<id>.<ext>` — one file
+  however many chats and documents name it (a chat's `images/<chat>/` folder is
+  only read, for chats written before this). `pictures::load` answers an id: the
+  local store, then the account's documents. The `pictures` tool is the agent's
+  half — `list`, `look`, `save`, `add_to_document` — and `store.rs` records the
+  id on every attachment. A document references one as
+  `![caption](hook:picture/pic_…)`, uploaded to the document's project so the
+  people it is shared with can see it. `docs/pictures.md` is the whole story.
 - `crates/hook-core/src/{store,sync}.rs` — chats on disk and the background
   sync engine (cursor, pending queue, account quarantine, media, memory, the
   personal endpoint). A chat is `Untitled` until its agent names it: the model
@@ -408,7 +419,12 @@ bash.
   `packages/ui/src/tokens.css` and `docs/document-markdown.md` are the only
   three files a new rule touches: the last is the syntax a model reads through
   the `document_markdown` tool, embedded into `hook-core` by `include_str!`, and
-  `reference.test.ts` fails when a registered rule is missing from it.
+  `reference.test.ts` fails when a registered rule is missing from it. A picture
+  a document names by id (`hook:picture/pic_…`) is not a rule: `pictures.ts` is
+  its grammar and the one cache every surface draws from, and each product
+  registers a loader at startup (`setPictureLoader`. `apps/{chat,workspace,mobile}
+  /src/main.tsx`). `PictureImage` is the picture; a page that measures itself
+  (a PDF export) calls `ensurePictures(pictureIdsIn(markdown))` first.
 - `packages/chat/src/preview/` — `WorkspacePreview` and its five renderers,
   `reportableFrom` and `ReportContentDialog`. A roadmap draws its milestones on
   a vertical timeline in the panel. A brainstorm draws its central
@@ -599,6 +615,11 @@ bash.
 - `server/preview-tunnel.mjs` — `*.preview.hookcode.io`: mints a ticket and
   tunnels each HTTP request over the machine's outbound socket.
 - `server/workspace.mjs` — Workspace projects/boards/tasks/documents/members.
+- `server/pictures.mjs` — the pictures a document shows: a `ws_pictures` row per
+  project a picture belongs to (the id is the digest, so one file, one id) and
+  the bytes under `WORKSPACE_PICTURES_ROOT` (default
+  `waitlist-data/workspace/pictures`). Reading needs the id alone: the row says
+  which project it is in, and `workspace.mjs` checks the caller's role there.
 - `infra/` — reference server config, uploaded by `scripts/deploy-waitlist.sh`.
   `preview.caddy` is the per-preview site block; `hook-preview-cert.cron` renews
   its wildcard certificate. The Cloudflare API token lives only on the VPS.
@@ -1045,6 +1066,33 @@ Changing one side of a boundary is the most common way to break this repo.
   `build_history` replays it as a user frame where it sits. Never put pictures on
   a `tool` message for the user to see: it is hidden, so nothing draws it, and
   `build_history` would then attach the same picture twice.
+- **Anything that shows, stores or moves a picture:** the id is the address and
+  it is computed, never assigned — `pictures::id_from_bytes` in
+  `crates/hook-core/src/pictures.rs` is the one rule (three places compute it:
+  there, `server/pictures.mjs` and `apps/workspace`, and they must agree; the
+  test in `pictures.rs` and `pictures.test.ts` pin it).
+  1. `crates/hook-core/src/pictures.rs` — the store, `load` (this machine, then
+     the account), the `pictures` tool.
+  2. `store.rs::save_image` / `image_file` / `write_remote_image` — a chat
+     attachment records the id; the bytes are in `pictures/`, not in the chat's
+     folder. `write_remote_image` refuses bytes that do not answer to their id.
+  3. `commands.rs` (`picture_data_url`, `picture_upload`, `picture_save`) →
+     `generate_handler!` → each product's `bridge.ts` / `api.ts` →
+     `setPictureLoader` in the product's `main.tsx`. A product that forgets the
+     loader draws every reference as its caption.
+  4. `workspace.rs::upload_picture` / `fetch_picture` (raw bytes, 120 s) →
+     `server/pictures.mjs` + the two routes in `server/workspace.mjs` (the
+     upload route's `raw()` is what makes a picture a body, not JSON) +
+     `server/workspace.test.mjs`.
+  5. `packages/markdown/src/pictures.ts` (`pictureRef`, the cache,
+     `ensurePictures`, `usePictureSource`) and `PictureImage.tsx`; the read view,
+     `Markdown.tsx` (a reply), the formatted editor's widget and the PDF export
+     all go through them. `urlTransform` must pass a reference through
+     unchanged, or the `<img>` gets an empty `src` before the component sees it.
+  6. `docs/pictures.md` and the Images section of `docs/document-markdown.md`
+     (the reference the model reads through the `document_markdown` tool).
+  A `data:` picture in an older document is still drawn; nothing new writes one,
+  because a document is 512 KB and a picture must not live inside it.
 - **New guard behavior:** `crates/hook-core/resources/hook-guard.mjs`, plus
   `tools.rs` if it calls back into Rust; then `crates/hook-core/tests/guard_policy.rs`
   + `tests/fixtures/guard-harness.mjs`. The guard may only import `node:*`
@@ -1253,6 +1301,14 @@ Changing one side of a boundary is the most common way to break this repo.
   token (`scope='app'`) is what reads chats and spends model credits. Never put
   the app token in a project, URL or agent environment. The git token lives in
   `agent-home/gitconfig` and is rotated per device.
+- **A picture has one id, and it is computed from its bytes.** `pic_` plus the
+  first 96 bits of the SHA-256 (`pictures::id_from_bytes`); `server/pictures.mjs`
+  and the document editor compute the same thing, and they must keep agreeing.
+  Never assign an id, never keep the same bytes under two of them, and never put
+  picture bytes in a document: a document is 512 KB of Markdown and names
+  `hook:picture/pic_…`. A picture a document shows belongs to the document's
+  project on the account (`ws_pictures` + `WORKSPACE_PICTURES_ROOT`), because
+  the people it is shared with have to be able to fetch it.
 - **The account file is shared.** `%APPDATA%\app.hook\account.json` is read by
   every product; writes go through `auth.rs` (atomic, unique temp name) and a
   sign-out must clear the session for all of them. Never write a product-specific
@@ -1400,6 +1456,8 @@ reference lives in `docs/`. Read the document instead of guessing:
 - What syncs, merges and is refused → `docs/sync.md`
 - Landing page, OAuth → `docs/waitlist.md`; the container, deploy and model
   proxy → `docs/server.md` and `docs/model-proxy.md` (+ `infra/README.md`)
+- Pictures: one id, where the bytes live, what a document stores, the agent's
+  tool → `docs/pictures.md`
 - Coverage → `docs/tests.md`
 - Hook Browser (designed, not built) → `docs/browser-architecture.md`,
   `docs/browser-poc-plan.md`, `docs/browser-os-decoders.md` (the OS decoder path:

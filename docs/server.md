@@ -94,6 +94,7 @@ Required environment (local `.env.waitlist.local`, server `/opt/hook-web/.env`):
 | `DOWNLOAD_DIR` | Installer directory, `/data/releases` in the container. |
 | `GIT_ROOT` | Bare project repositories, `/data/git` in the container; persisted under `/opt/hook-web/data`. |
 | `SYNC_ROOT` | Chat pictures, `/data/sync` in the container; the index and quota are in SQLite. |
+| `WORKSPACE_PICTURES_ROOT` | Pictures a document shows, `/data/workspace/pictures` in the container (default `waitlist-data/workspace/pictures`). Rows and permissions are in SQLite (`ws_pictures`); a picture is read by the members of the project it was uploaded into — [Pictures](pictures.md). |
 | `PORT` | Listener port, default `5173`. |
 
 The chat upstream is any OpenAI-compatible gateway, not only DeepSeek: set

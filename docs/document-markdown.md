@@ -223,13 +223,25 @@ To show the syntax as an example, put it in inline code: `` `:red[x]` ``.
 ## Images
 
 `![alt](https://example.com/a.png)` draws an image when the address is absolute:
-`https://`, `http://`, or a `data:image/png|jpeg|gif|webp;base64,…` the editor
-embedded. Anything else (a path, a `file:` URL, an SVG data URL) is replaced with
-the alt text, so a document can never make the window load something else.
+`https://`, `http://`, `hook:picture/pic_…` (a picture Hook holds), or a
+`data:image/png|jpeg|gif|webp;base64,…` an older document embedded. Anything else
+(a path, a `file:` URL, an SVG data URL) is replaced with the alt text, so a
+document can never make the window load something else.
 
-Pictures the user drops into the editor are stored in the document as a data
-URL. That is the editor's job, not yours: write an absolute address, or leave the
-picture out.
+```
+![A red panda in a spacesuit](hook:picture/pic_1a2b3c4d5e6f708192a3b4c5)
+```
+
+A picture Hook holds is named by its **id**, never by its bytes: every picture in
+Hook has one (the `pictures` tool lists them, and `generate_image` answers with
+them), and the Markdown that names it stays small. Use the `pictures` tool with
+`action: "add_to_document"` rather than writing the line yourself — it uploads
+the picture to the document's project first, which is what makes it visible to
+the people the document is shared with. A `pic_…` id you invented draws its alt
+text and nothing else.
+
+The alt text is the caption, so write one: it is what a reader sees while the
+picture loads, or instead of it.
 
 ## The document around the Markdown
 

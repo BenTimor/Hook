@@ -20,6 +20,7 @@
     "@fontsource-variable/inter": "catalog:",
     "@fontsource-variable/jetbrains-mono": "catalog:",
     "@hook/chat": "workspace:*",
+    "@hook/markdown": "workspace:*",
     "@hook/ui": "workspace:*",
     "@radix-ui/react-dropdown-menu": "catalog:",
     "@tauri-apps/api": "catalog:",

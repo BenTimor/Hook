@@ -125,7 +125,8 @@ const DEFAULT_SYSTEM_PROMPT: &str = "You are Hook's chat agent, running inside H
 - Every picture costs the user money. Make the one they asked for instead of a set of options to choose from, and ask one short question first when the request is vague. Never generate a picture as decoration.
 - `save_to` also writes it to this computer - a folder or a full file path such as C:/Users/me/Desktop/cover.png - when they want the file itself: on the Desktop, in a project, somewhere they will use it. Leave it out when the picture belongs in the conversation.
 - `attach_image` puts a picture that is already on this computer into the conversation: one a coding agent saved, a file they name, a picture inside a project. The original is left where it is.
-- Pictures in a conversation are numbered from 1 in the order they appear, and every picture tool tells you the number it was given. `references` in `generate_image` takes up to ten of them by number (`#3`, `#last`) or as paths on this computer, so you can change a picture, carry its style over, or combine several - instead of describing from scratch what you can see in the conversation.
+- Pictures in a conversation are numbered from 1 in the order they appear, and every picture tool tells you the number it was given. `references` in `generate_image` takes up to ten of them by number (`#3`, `#last`), as a `pic_…` id, or as paths on this computer, so you can change a picture, carry its style over, or combine several - instead of describing from scratch what you can see in the conversation.
+- Every picture in Hook also has an id of its own, `pic_…`, and that is how a picture travels: the `pictures` tool lists the ids of this conversation and of a document, opens one, saves one to this computer, and puts one into a Hook Workspace document. Use it when the user wants a picture somewhere other than this conversation - a document they share, a file on the desktop - and read a picture's caption rather than guessing what it shows when you cannot open it.
 - You cannot edit a picture in place. Make the new version from the old one with `references`, and say in one line what changed.
 - Then describe what you made in one plain line - what it shows, and where it is if you saved it. Do not guess at details you cannot see: `look_at_picture` opens a picture, and it is the only way to know what is really in one.
 
@@ -648,6 +649,9 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
         if state.capabilities.workspace_tools {
             if let Some(list) = set.as_array_mut() {
                 list.extend(crate::workspace::definitions());
+                // One id per picture, wherever it is used. Documents are the
+                // reason the tool exists; the picture store is always there.
+                list.extend(crate::pictures::definitions());
             }
         }
         // Reading a browser: the dock's own message carries the page, but the
@@ -1758,6 +1762,12 @@ pub(crate) fn activity_label(name: &str, arguments: &str) -> Option<String> {
             None => "Searching the web…".into(),
         },
         "look_at_picture" => "Looking at a picture…".into(),
+        "pictures" => match action {
+            "add_to_document" => "Putting a picture in a document…".into(),
+            "save" => "Saving a picture…".into(),
+            "look" => "Looking at a picture…".into(),
+            _ => "Going through the pictures…".into(),
+        },
         "attach_image" => "Showing a picture…".into(),
         "generate_image" => match text("prompt") {
             Some(prompt) => format!("Drawing “{}”…", short(prompt, 42)),
@@ -2003,21 +2013,21 @@ fn title_tool_in_store(state: &AppState, chat_id: &str, arguments: &str) -> Stri
 /// the result itself: `build_history` replays it as the user frame right after,
 /// which is the same shape pi uses for its own `read` tool.
 #[derive(Default)]
-struct ToolOutcome {
-    text: String,
+pub(crate) struct ToolOutcome {
+    pub(crate) text: String,
     /// Pictures that belong to the model's context, replayed by `build_history`
     /// right after the tool result. A `tool` message cannot carry them, so they
     /// live on their own message. Never set together with `picture`.
-    images: Vec<Attachment>,
+    pub(crate) images: Vec<Attachment>,
     /// A picture that belongs in the conversation: the caption drawn with it (may
     /// be empty) and the pictures themselves. The thread draws it, and
     /// `build_history` replays it as a user frame where it sits, so its
     /// attachments are never in `images` as well.
-    picture: Option<(String, Vec<Attachment>)>,
+    pub(crate) picture: Option<(String, Vec<Attachment>)>,
 }
 
 impl ToolOutcome {
-    fn text(text: impl Into<String>) -> Self {
+    pub(crate) fn text(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
             images: Vec::new(),
@@ -2027,7 +2037,7 @@ impl ToolOutcome {
 
     /// Pictures for both the model and the user: they go into the chat as a
     /// `picture` message, which is also what carries them into the next request.
-    fn pictures(
+    pub(crate) fn pictures(
         text: impl Into<String>,
         caption: impl Into<String>,
         images: Vec<Attachment>,
@@ -2086,6 +2096,11 @@ async fn run_tool(
             &args,
             chat_id,
         ));
+    }
+    // Pictures: one id for every image, wherever it is used. Dispatched before
+    // the Workspace family because `pictures` is not a `workspace_` name.
+    if crate::pictures::handles(&call.name) {
+        return crate::pictures::execute(state, chat_id, &call.name, &args).await;
     }
     // The family is defined by what `workspace::execute` answers, not by the
     // name's prefix: `document_markdown` is part of it.
@@ -2191,7 +2206,7 @@ const MAX_REFERENCE_BYTES: usize = 3 * 1024 * 1024;
 /// Every picture the conversation shows, in the order the thread draws it,
 /// numbered from 1. Hidden tool traffic is skipped: a picture the reader cannot
 /// see is not one the model can point at.
-fn chat_pictures(chat: &Chat) -> Vec<Attachment> {
+pub(crate) fn chat_pictures(chat: &Chat) -> Vec<Attachment> {
     chat.messages
         .iter()
         .filter(|message| {
@@ -2217,6 +2232,8 @@ fn picture_count(state: &AppState, chat_id: &str) -> usize {
 enum Reference {
     /// A picture in this conversation: 1-based, or `None` for the newest one.
     Picture(Option<usize>),
+    /// A picture by its own id, anywhere Hook holds it.
+    PictureId(String),
     /// An image file on this computer.
     Path(String),
 }
@@ -2225,6 +2242,11 @@ enum Reference {
 /// drops the `#` still means the same one, and no image file is called "3".
 fn parse_reference(value: &str) -> Reference {
     let trimmed = value.trim();
+    // A picture id is the one name that means the same picture everywhere, so
+    // it is checked before anything that could also be a path.
+    if crate::pictures::is_picture_id(trimmed) {
+        return Reference::PictureId(trimmed.to_string());
+    }
     if let Some(rest) = trimmed.strip_prefix('#') {
         if rest.eq_ignore_ascii_case("last") {
             return Reference::Picture(None);
@@ -2246,7 +2268,7 @@ fn parse_reference(value: &str) -> Reference {
 /// conversation, `#last` the newest one, anything else is an image file on this
 /// computer. Answers the label to report back, so the model can see which
 /// picture it actually used.
-fn resolve_references(
+async fn resolve_references(
     state: &AppState,
     chat_id: &str,
     args: &serde_json::Value,
@@ -2315,6 +2337,22 @@ fn resolve_references(
                 }
                 let url = state.store.read_image(chat_id, &attachment.id)?;
                 resolved.push((format!("#{}", index + 1), url));
+            }
+            Reference::PictureId(id) => {
+                let (picture, _) = crate::pictures::load(state, Some(chat_id), &id).await?;
+                if picture.bytes as usize > MAX_REFERENCE_BYTES {
+                    return Err(format!(
+                        "{id} is {:.1} MB; a reference picture can be at most {} MB.",
+                        picture.bytes as f64 / 1_048_576.0,
+                        MAX_REFERENCE_BYTES / 1_048_576
+                    ));
+                }
+                let url = state
+                    .store
+                    .pictures()
+                    .data_url(&picture.id)
+                    .map_err(|_| format!("{id} could not be read."))?;
+                resolved.push((picture.id, url));
             }
             Reference::Path(path) => {
                 // The same limits the service enforces, said here so the
@@ -2385,7 +2423,7 @@ async fn generate_image(state: &AppState, chat_id: &str, args: &serde_json::Valu
         .clamp(1, state.cfg.image.max_per_call() as u64) as u8;
     // Pictures to work from, resolved here so the error names the picture
     // rather than arriving as a 400 from the service.
-    let references = match resolve_references(state, chat_id, args) {
+    let references = match resolve_references(state, chat_id, args).await {
         Ok(references) => references,
         Err(error) => return ToolOutcome::text(json!({ "error": error }).to_string()),
     };
@@ -2448,17 +2486,21 @@ async fn generate_image(state: &AppState, chat_id: &str, args: &serde_json::Valu
     // point at this one next time without a path or an id.
     let before = picture_count(state, chat_id);
     let numbers: Vec<usize> = (1..=attached.len()).map(|step| before + step).collect();
+    let ids: Vec<String> = attached.iter().map(|attachment| attachment.id.clone()).collect();
     let mut text = json!({
         "made": made.len(),
         "size": described,
         "in_chat": !attached.is_empty(),
         "pictures": numbers,
+        // The id is how the picture is named anywhere else in Hook: another
+        // document, another conversation, a generation that works from it.
+        "picture_ids": ids,
         "saved": saved,
         "worked_from": references.iter().map(|(label, _)| label).collect::<Vec<_>>(),
         "note": if attached.is_empty() {
             "The picture is on this computer at the paths above."
         } else {
-            "The picture is in the conversation now, above this reply. Say what you made in one line; it is picture numbers above if you need it again."
+            "The picture is in the conversation now, above this reply. Say what you made in one line; `picture_ids` is how to use it again - in another conversation, or in a document with the pictures tool."
         },
     });
     if !problems.is_empty() {
@@ -2571,6 +2613,9 @@ pub(crate) async fn run_picture_tool(
 ) -> String {
     let outcome = match name {
         "generate_image" => generate_image(state, chat_id, args).await,
+        // A picture opened or saved by id, or put into a document, from a chat
+        // Hook does not drive: the same code the chat agent's turn runs.
+        "pictures" => crate::pictures::execute(state, chat_id, name, args).await,
         _ => attach_image(state, chat_id, args),
     };
     let Some((caption, pictures)) = outcome.picture.filter(|(_, pictures)| !pictures.is_empty())
@@ -4182,6 +4227,7 @@ mod activity_tests {
     fn every_advertised_tool_says_what_it_is_doing() {
         let chat = tools::definitions();
         let workspace = crate::workspace::definitions();
+        let pictures = crate::pictures::definitions();
         let memory = crate::memory::definitions();
         let browser = tools::browser_definitions();
         let names = chat
@@ -4189,6 +4235,7 @@ mod activity_tests {
             .expect("tools are an array")
             .iter()
             .chain(workspace.iter())
+            .chain(pictures.iter())
             .chain(memory.iter())
             .chain(browser.iter())
             .filter_map(|tool| tool["function"]["name"].as_str())

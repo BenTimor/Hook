@@ -24,6 +24,7 @@ obvious fix is sometimes wrong.
 | [Your machines](machines.md) | Running work on another computer of the same account |
 | [Hook Workspace](workspace.md) | Projects, boards, tasks, documents, roadmaps, roles, and the service behind them |
 | [Hook on a phone](mobile.md) | Hook: the same account and the same chat surface, with no folder and no local engine |
+| [Pictures](pictures.md) | One id per picture: where the bytes live, how a document references one, and the agent's `pictures` tool |
 
 ## How it works
 

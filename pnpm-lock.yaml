@@ -162,6 +162,9 @@ importers:
       '@hook/chat':
         specifier: workspace:*
         version: link:../../packages/chat
+      '@hook/markdown':
+        specifier: workspace:*
+        version: link:../../packages/markdown
       '@hook/ui':
         specifier: workspace:*
         version: link:../../packages/ui
@@ -241,6 +244,9 @@ importers:
       '@hook/chat':
         specifier: workspace:*
         version: link:../../packages/chat
+      '@hook/markdown':
+        specifier: workspace:*
+        version: link:../../packages/markdown
       '@hook/ui':
         specifier: workspace:*
         version: link:../../packages/ui

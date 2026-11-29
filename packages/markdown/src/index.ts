@@ -15,6 +15,27 @@ export { copyableMarkdown } from "./copy.ts";
 
 export { documentImageSource } from "./images.ts";
 
+/**
+ * Pictures by id: `hook:picture/pic_…` in a document, resolved to a data URL by
+ * whichever product registered its loader. `pictureRef` is the grammar, and
+ * `PictureImage` is the picture itself.
+ */
+export {
+  PICTURE_PREFIX,
+  cachedPicture,
+  clearPictures,
+  ensurePictures,
+  pictureIdsIn,
+  pictureMissing,
+  pictureRef,
+  pictureRefFor,
+  rememberPicture,
+  setPictureLoader,
+  usePictureSource,
+} from "./pictures.ts";
+export { PictureImage } from "./PictureImage.tsx";
+export type { PictureImageProps } from "./PictureImage.tsx";
+
 export { DocumentMarkdown } from "./DocumentMarkdown.tsx";
 export type { DocumentMarkdownProps } from "./DocumentMarkdown.tsx";
 

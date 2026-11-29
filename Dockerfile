@@ -58,7 +58,8 @@ ENV PORT=5173 \
     WAITLIST_DB_PATH=/data/signups.sqlite \
     DOWNLOAD_DIR=/data/releases \
     GIT_ROOT=/data/git \
-    SYNC_ROOT=/data/sync
+    SYNC_ROOT=/data/sync \
+    WORKSPACE_PICTURES_ROOT=/data/workspace/pictures
 EXPOSE 5173
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \

@@ -48,6 +48,7 @@ mod markdown_edit;
 mod memory;
 #[cfg(feature = "desktop")]
 mod pdf;
+mod pictures;
 mod projects;
 mod preview;
 mod provider;
@@ -283,6 +284,9 @@ pub fn builder(
             commands::custom_models,
             commands::set_cloud_sync,
             commands::read_image,
+            commands::picture_data_url,
+            commands::picture_upload,
+            commands::picture_save,
             commands::open_image,
             commands::save_image_as,
             commands::save_image,

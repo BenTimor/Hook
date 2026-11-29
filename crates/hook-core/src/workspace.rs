@@ -115,6 +115,85 @@ impl WorkspaceClient {
     pub async fn delete(&self, path: &str) -> Result<Value, String> {
         self.call(reqwest::Method::DELETE, path, None).await
     }
+
+    /// Store one picture in a project, so everyone the document is shared with
+    /// can see it.
+    ///
+    /// The bytes are the body, not a JSON field: a picture is not JSON, and
+    /// base64 would add a third to every upload for nothing. The server names
+    /// it by its digest, so sending the same picture twice stores it once.
+    pub async fn upload_picture(
+        &self,
+        project: &str,
+        bytes: &[u8],
+        mime: &str,
+    ) -> Result<Value, String> {
+        let token = self
+            .auth
+            .token()
+            .ok_or_else(|| "Sign in to use Hook Workspace.".to_string())?;
+        let response = self
+            .http
+            .post(format!("{}/projects/{project}/pictures", self.base))
+            .bearer_auth(token)
+            .header(reqwest::header::CONTENT_TYPE, mime)
+            // A picture is megabytes, which the tools' own 30 seconds does not
+            // always cover on the way up.
+            .timeout(Duration::from_secs(120))
+            .body(bytes.to_vec())
+            .send()
+            .await
+            .map_err(|error| format!("Could not reach the workspace service: {error}"))?;
+        let status = response.status().as_u16();
+        let value = response
+            .json::<Value>()
+            .await
+            .unwrap_or_else(|_| json!({}));
+        if (200..300).contains(&status) {
+            return Ok(value);
+        }
+        Err(value
+            .get("error")
+            .and_then(|error| error.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("The workspace service refused that picture.")
+            .to_string())
+    }
+
+    /// A picture by id alone: the server knows which project it belongs to and
+    /// checks this person's role in it, so a reader never has to name one.
+    pub async fn fetch_picture(&self, id: &str) -> Result<(Vec<u8>, String), String> {
+        let token = self
+            .auth
+            .token()
+            .ok_or_else(|| "Sign in to use Hook Workspace.".to_string())?;
+        if !crate::pictures::is_picture_id(id) {
+            return Err("That is not a picture id.".to_string());
+        }
+        let response = self
+            .http
+            .get(format!("{}/pictures/{id}", self.base))
+            .bearer_auth(token)
+            .timeout(Duration::from_secs(120))
+            .send()
+            .await
+            .map_err(|error| format!("Could not reach the workspace service: {error}"))?;
+        if !response.status().is_success() {
+            return Err(format!("The account does not have a picture {id}."));
+        }
+        let mime = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .filter(|value| value.starts_with("image/"))
+            .unwrap_or("image/png")
+            .to_string();
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|error| format!("The picture did not arrive: {error}"))?;
+        Ok((bytes.to_vec(), mime))
+    }
 }
 
 /// The tool schemas the chat agent sees when Workspace is available.

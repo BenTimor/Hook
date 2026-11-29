@@ -311,6 +311,15 @@ export const api = {
       ? invoke<string>("read_image", { chatId, attachmentId })
       : mock.readImage(chatId, attachmentId),
 
+  /**
+   * Any picture Hook holds, by its id: the one address a document, a chat reply
+   * and a tool call share. This machine first, then the account's documents.
+   */
+  pictureDataUrl: (pictureId: string): Promise<string | undefined> =>
+    isTauri()
+      ? invoke<string>("picture_data_url", { pictureId }).catch(() => undefined)
+      : Promise.resolve(undefined),
+
   openImage: (chatId: string, attachmentId: string): Promise<void> =>
     isTauri()
       ? invoke<void>("open_image", { chatId, attachmentId })

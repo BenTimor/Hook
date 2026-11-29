@@ -1071,6 +1071,43 @@ export async function openExternal(url: string): Promise<void> {
   await invoke("open_url", { url });
 }
 
+/** A picture Hook holds, named the way every product names one. */
+export interface StoredPicture {
+  id: string;
+  mime: string;
+  width: number;
+  height: number;
+  bytes: number;
+}
+
+/**
+ * A picture by id, as a data URL. This machine first, then the document's
+ * project on the account — the same call every surface that draws a document
+ * makes (`setPictureLoader` in @hook/markdown).
+ */
+export async function pictureDataUrl(pictureId: string): Promise<string | undefined> {
+  if (!isTauri()) return undefined;
+  try {
+    return await invoke<string>("picture_data_url", { pictureId });
+  } catch {
+    // A picture that is not here and not in the account is drawn as its
+    // caption; a promise rejected into a render would only break the page.
+    return undefined;
+  }
+}
+
+/**
+ * Store a picture in a project and answer its id. The Markdown then carries
+ * `hook:picture/pic_…`, never the bytes: a document stays the size of text.
+ */
+export async function pictureUpload(
+  projectId: string,
+  dataUrl: string,
+): Promise<StoredPicture> {
+  if (!isTauri()) throw new Error("Adding pictures needs the Hook app.");
+  return invoke<StoredPicture>("picture_upload", { projectId, dataUrl });
+}
+
 /** The answer to "export this window as a PDF". Mirrors `PdfExport` in hook-core. */
 export interface PdfExport {
   /** The file that was written, when one was. */

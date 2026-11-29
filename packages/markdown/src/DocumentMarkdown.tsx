@@ -12,6 +12,8 @@ import {
 } from "./math.ts";
 import { documentBreaks, documentDirectives } from "./remark.ts";
 import { documentImageSource } from "./images.ts";
+import { pictureRef } from "./pictures.ts";
+import { PictureImage } from "./PictureImage.tsx";
 import { readDocumentMeta } from "./meta.ts";
 
 /**
@@ -104,6 +106,10 @@ export const DocumentMarkdown = memo(function DocumentMarkdown({
         );
       },
       img({ alt, src }) {
+        // A picture Hook holds: the id is the whole address, and the bytes come
+        // from the picture store — this machine's, or the document's project.
+        const id = typeof src === "string" ? pictureRef(src) : null;
+        if (id) return <PictureImage id={id} alt={alt} className="hook-doc-image" loading={imageLoading} />;
         const source = typeof src === "string" ? documentImageSource(src) : undefined;
         if (!source) return <span>{alt || "Image"}</span>;
         return (
@@ -134,7 +140,7 @@ export const DocumentMarkdown = memo(function DocumentMarkdown({
         components={components}
         urlTransform={(url, key, node) =>
           key === "src" && node.tagName === "img"
-            ? documentImageSource(url) ?? ""
+            ? pictureRef(url) ?? documentImageSource(url) ?? ""
             : defaultUrlTransform(url)
         }
       >

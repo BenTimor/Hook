@@ -11,8 +11,16 @@ import "./styles/index.css";
 // (`.shell`) only repeats the same flex layout.
 import "../../workspace/src/styles/index.css";
 
+import { setPictureLoader } from "@hook/markdown";
+
 import App from "./App";
+import { api } from "./lib/bridge";
 import { isMac } from "./lib/utils";
+
+// Pictures by id everywhere in this window: a document's page, a chat reply,
+// and the side panel. The Workspace half imported above draws through the same
+// loader, because it is the same module.
+setPictureLoader(api.pictureDataUrl);
 
 // The macOS window keeps its native title bar and traffic lights as an overlay
 // (tauri.macos.conf.json), so the CSS hides the Windows buttons and leaves the

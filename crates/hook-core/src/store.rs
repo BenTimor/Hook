@@ -153,6 +153,27 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// The pictures a conversation shows, by id: what deleting it may be able to
+/// forget.
+fn shown_pictures(chat: &Chat) -> Vec<String> {
+    chat.messages
+        .iter()
+        .flat_map(|message| message.attachments.iter())
+        .flat_map(|attachment| {
+            let mut ids = Vec::new();
+            if crate::pictures::is_picture_id(&attachment.id) {
+                ids.push(attachment.id.clone());
+            }
+            if let Some(id) = crate::pictures::picture_id(attachment) {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            ids
+        })
+        .collect()
+}
+
 impl Message {
     pub fn new(role: &str, content: &str, status: &str) -> Self {
         Self {
@@ -414,6 +435,8 @@ pub fn truncate(s: &str, max_chars: usize) -> String {
 
 pub struct Store {
     root: PathBuf,
+    /// Every picture this computer holds, whatever put it there.
+    pictures: crate::pictures::PictureStore,
     cache: Mutex<Option<Vec<ChatMeta>>>,
     /// Chats changed since the last upload, plus the ones the user restored.
     dirty: Mutex<Dirty>,
@@ -440,11 +463,18 @@ impl Store {
         fs::create_dir_all(root.join("trash")).map_err(|e| format!("create trash dir: {e}"))?;
         fs::create_dir_all(root.join("images")).map_err(|e| format!("create images dir: {e}"))?;
         Ok(Self {
+            pictures: crate::pictures::PictureStore::new(&root),
             root,
             cache: Mutex::new(None),
             dirty: Mutex::new(Dirty::default()),
             writes: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// The pictures this computer holds, shared by every conversation and every
+    /// document that names one.
+    pub fn pictures(&self) -> &crate::pictures::PictureStore {
+        &self.pictures
     }
 
     /// The slot a chat is written through. Cloned out of the map so the map's
@@ -792,6 +822,18 @@ impl Store {
         if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
             return Err("The synced picture has an unusable size.".into());
         }
+        if crate::pictures::is_picture_id(&attachment.id) {
+            // The account names a picture by its digest, and so does this
+            // machine: bytes that do not answer to their id are not written
+            // under it.
+            let picture = self.pictures.put(bytes, Some(&attachment.mime))?;
+            if picture.id != attachment.id {
+                return Err("The synced picture does not match its id.".into());
+            }
+            return Ok(());
+        }
+        // A chat written before pictures had one home: the attachment's own
+        // file name in the chat's folder is where its devices expect it.
         let file = if is_safe_file(&attachment.file) {
             attachment.file.clone()
         } else {
@@ -832,7 +874,7 @@ impl Store {
     /// Project folders are left alone; they are the user's own files.
     pub fn quarantine(&self, dest: &Path) -> Result<(), String> {
         fs::create_dir_all(dest).map_err(|e| format!("create account folder: {e}"))?;
-        for name in ["chats", "trash", "images"] {
+        for name in ["chats", "trash", "images", "pictures"] {
             let from = self.root.join(name);
             let to = dest.join(name);
             if !from.is_dir() {
@@ -848,6 +890,10 @@ impl Store {
     }
 
     /// Store encoded bytes as a picture that belongs to `chat_id`.
+    ///
+    /// The bytes are not stored per chat: every picture lives once, in
+    /// [`Store::pictures`], under the id the bytes name. The attachment is the
+    /// chat's list of which pictures it shows.
     pub fn save_image(
         &self,
         chat_id: &str,
@@ -860,31 +906,15 @@ impl Store {
         if !is_safe_id(chat_id) {
             return Err("Invalid chat id".into());
         }
-        if data.is_empty() {
-            return Err("The image is empty.".into());
-        }
-        if data.len() > MAX_IMAGE_BYTES {
-            return Err(format!(
-                "That image is {:.1} MB; the limit is {} MB.",
-                data.len() as f64 / 1_048_576.0,
-                MAX_IMAGE_BYTES / 1_048_576
-            ));
-        }
-        let ext = extension_for(mime)?;
-        let dir = self.image_dir(chat_id);
-        fs::create_dir_all(&dir).map_err(|e| format!("create image dir: {e}"))?;
-
-        let id = format!("img_{}", uuid::Uuid::new_v4().simple());
-        let file = format!("{id}.{ext}");
-        write_atomic(&dir.join(&file), data)?;
-
+        let picture = self.pictures.put(data, Some(mime))?;
         Ok(Attachment {
-            id,
-            file,
-            mime: mime.to_string(),
-            width,
-            height,
-            bytes: data.len() as u64,
+            id: picture.id.clone(),
+            file: format!("{}.{}", picture.id, extension_for(&picture.mime)?),
+            mime: picture.mime,
+            // A caller that did not measure the bytes (`0`) still gets a hint.
+            width: if width > 0 { width } else { picture.width },
+            height: if height > 0 { height } else { picture.height },
+            bytes: picture.bytes,
             kind: kind.map(str::to_string),
             sha256: Some(sha256_hex(data)),
         })
@@ -948,12 +978,18 @@ impl Store {
         self.save_image(chat_id, mime, &data, width, height, kind)
     }
 
-    /// Read a stored picture back as a data URL for the UI.
     /// The file behind an attachment, so it can be read, copied or handed to
     /// the OS.
+    ///
+    /// A picture is looked up in the shared picture folder first. A chat from
+    /// before pictures had one home keeps its own copy under
+    /// `<data>/images/<chat>/`, and that is still read.
     pub fn image_file(&self, chat_id: &str, attachment_id: &str) -> Result<PathBuf, String> {
         if !is_safe_id(chat_id) || !is_safe_id(attachment_id) {
             return Err("Invalid image id".into());
+        }
+        if let Some(path) = self.pictures.path(attachment_id) {
+            return Ok(path);
         }
         let dir = self.image_dir(chat_id);
         let prefix = format!("{attachment_id}.");
@@ -1001,6 +1037,10 @@ impl Store {
         }
         let slot = self.write_slot(id);
         let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let shown = self
+            .load(id)
+            .map(|chat| shown_pictures(&chat))
+            .unwrap_or_default();
         let from = self.chat_path(id);
         let to = self.root.join("trash").join(format!("{id}.json"));
         fs::rename(&from, &to).map_err(|e| format!("delete chat: {e}"))?;
@@ -1010,7 +1050,34 @@ impl Store {
         }
         drop(guard);
         self.mark_dirty(id);
+        self.prune_pictures(shown);
         Ok(())
+    }
+
+    /// Forget the pictures a deleted chat showed, unless another conversation
+    /// still shows one of them.
+    ///
+    /// A document that uses a picture is safe: its copy is in the document's
+    /// project on the account, and the next read fetches it again. What this
+    /// stops is the other half — a decade of screenshots from deleted chats
+    /// filling the folder with pictures nothing can ever name.
+    fn prune_pictures(&self, candidates: Vec<String>) {
+        if candidates.is_empty() {
+            return;
+        }
+        let mut keep: HashSet<String> = HashSet::new();
+        if let Ok(metas) = self.list() {
+            for meta in metas {
+                if let Ok(chat) = self.load(&meta.id) {
+                    keep.extend(shown_pictures(&chat));
+                }
+            }
+        }
+        for id in candidates {
+            if !keep.contains(&id) {
+                self.pictures.remove(&id);
+            }
+        }
     }
 
     pub fn restore(&self, id: &str) -> Result<ChatMeta, String> {
@@ -1101,9 +1168,9 @@ fn is_safe_id(id: &str) -> bool {
 
 /// Hard cap for one picture. Bigger than any screenshot or phone photo needs
 /// to be after the UI has downscaled it.
-const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 
-fn extension_for(mime: &str) -> Result<&'static str, String> {
+pub(crate) fn extension_for(mime: &str) -> Result<&'static str, String> {
     match mime {
         "image/png" => Ok("png"),
         "image/jpeg" | "image/jpg" => Ok("jpg"),
@@ -1113,7 +1180,7 @@ fn extension_for(mime: &str) -> Result<&'static str, String> {
     }
 }
 
-fn mime_for_path(path: &Path) -> Result<&'static str, String> {
+pub(crate) fn mime_for_path(path: &Path) -> Result<&'static str, String> {
     match path
         .extension()
         .and_then(|e| e.to_str())
@@ -1659,7 +1726,26 @@ mod tests {
         // Unknown ids and refused inputs never guess.
         assert!(store.read_image(&id, "img_nope").is_err());
         assert!(store.save_image("../escape", "image/png", PNG, 1, 1, None).is_err());
-        assert!(store.save_image(&id, "image/tiff", PNG, 1, 1, None).is_err());
+        assert!(store.save_image(&id, "image/png", b"not a picture", 1, 1, None).is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_picture_is_one_file_however_many_chats_show_it() {
+        let root = std::env::temp_dir().join(format!("hook-img-one-{}", uuid::Uuid::new_v4()));
+        let store = Store::new(root.clone()).unwrap();
+        let first = Chat::new();
+        let second = Chat::new();
+
+        let a = store.save_image(&first.meta.id, "image/png", PNG, 1, 1, Some("user")).unwrap();
+        let b = store.save_image(&second.meta.id, "image/png", PNG, 1, 1, Some("user")).unwrap();
+        // The id is the picture: two conversations showing the same bytes is one
+        // picture, not two copies of it.
+        assert_eq!(a.id, b.id);
+        assert!(a.id.starts_with(crate::pictures::PREFIX));
+        assert!(store.pictures().has(&a.id));
+        assert_eq!(store.image_file(&second.meta.id, &b.id).unwrap(), store.image_file(&first.meta.id, &a.id).unwrap());
 
         let _ = std::fs::remove_dir_all(&root);
     }

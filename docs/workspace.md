@@ -138,9 +138,14 @@ rows written before this rule are adopted when the service starts.
   Give the callout one more colon than the sample needs.
   Use **Add image** in a document or task description to insert a web image or
   select a PNG, JPEG, GIF, or WebP file. You can also paste an image from the
-  clipboard or drop an image file onto the editor. Embedded images sync with
-  the Markdown and count toward its 512 KB limit. Large files are
-  resized to fit, and animated GIFs may become still images when resized.
+  clipboard or drop an image file onto the editor. A picture you add is stored
+  in the document's project and the Markdown keeps its id
+  (`![caption](hook:picture/pic_…)`), so the text stays the size of text, the
+  picture is the same picture in every document and chat that names it, and the
+  people the document is shared with see it too. Large files are resized before
+  they are uploaded; animated GIFs may become still images when resized. An
+  older document whose picture is a `data:` URL still draws it —
+  [Pictures](pictures.md) has the whole model.
   In the formatted editor, Backspace and Delete remove an adjacent image as a unit.
   Hover over a web link for its address and open action, or Ctrl-click it to open.
   Document options also offers Markdown source editing, Export as PDF and

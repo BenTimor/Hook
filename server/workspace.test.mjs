@@ -31,6 +31,7 @@ async function setup(t) {
     WAITLIST_SESSION_SECRET: "s".repeat(48),
     GIT_ROOT: join(directory, "git"),
     SYNC_ROOT: join(directory, "sync"),
+    WORKSPACE_PICTURES_ROOT: join(directory, "pictures"),
   });
   app.use("/api", api.router);
 
@@ -78,7 +79,7 @@ async function setup(t) {
     rmSync(directory, { recursive: true, force: true });
   });
 
-  return { request, directory };
+  return { request, directory, origin };
 }
 
 /** Owner creates a project and adds an editor by email; the editor accepts. */
@@ -1443,4 +1444,75 @@ test("a task description written with HTML is rewritten too", async (t) => {
   const row = db.prepare("SELECT description FROM ws_tasks WHERE id = ?").get(task.body.task.id);
   db.close();
   assert.equal(row.description, ":underline[careful]");
+});
+
+// ── Pictures in documents ───────────────────────────────────────────────────
+
+/** 1x1 PNG: the smallest picture a browser will draw. */
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+async function upload(origin, path, token, bytes, type = "image/png") {
+  const response = await fetch(`${origin}/api/ws${path}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": type },
+    body: bytes,
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+async function picture(origin, id, token) {
+  const response = await fetch(`${origin}/api/ws/pictures/${id}`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  return {
+    status: response.status,
+    type: response.headers.get("content-type"),
+    bytes: Buffer.from(await response.arrayBuffer()),
+  };
+}
+
+test("a picture lives in the document's project, for the people in it", async (t) => {
+  const { request, origin } = await setup(t);
+  const project = await sharedProject(request);
+
+  const stored = await upload(origin, `/projects/${project.id}/pictures`, OWNER, PNG);
+  assert.equal(stored.status, 201);
+  const id = stored.body.picture.id;
+  assert.match(id, /^pic_[0-9a-f]{24}$/);
+  assert.equal(stored.body.picture.mime, "image/png");
+  assert.equal(stored.body.picture.size, PNG.length);
+
+  // The id is the picture: the same bytes again are the same picture, and a
+  // second member uploading it does not make a second one.
+  const again = await upload(origin, `/projects/${project.id}/pictures`, EDITOR, PNG);
+  assert.equal(again.body.picture.id, id);
+
+  // The owner and the editor read it; someone outside the project does not,
+  // even though they have an account and the id.
+  for (const token of [OWNER, EDITOR]) {
+    const found = await picture(origin, id, token);
+    assert.equal(found.status, 200);
+    assert.match(found.type, /^image\/png/);
+    assert.deepEqual(found.bytes, PNG);
+  }
+  assert.equal((await picture(origin, id, OUTSIDER)).status, 404);
+  assert.equal((await picture(origin, "pic_000000000000000000000000", OWNER)).status, 404);
+  assert.equal((await picture(origin, "not-an-id", OWNER)).status, 400);
+});
+
+test("only a picture is stored, and only by someone who may write", async (t) => {
+  const { request, origin } = await setup(t);
+  const project = await sharedProject(request);
+
+  const notAPicture = await upload(origin, `/projects/${project.id}/pictures`, OWNER, Buffer.from("hello"), "image/png");
+  assert.equal(notAPicture.status, 400);
+
+  const outsider = await upload(origin, `/projects/${project.id}/pictures`, OUTSIDER, PNG);
+  assert.equal(outsider.status, 403);
+
+  const empty = await upload(origin, `/projects/${project.id}/pictures`, OWNER, Buffer.alloc(0));
+  assert.equal(empty.status, 400);
 });

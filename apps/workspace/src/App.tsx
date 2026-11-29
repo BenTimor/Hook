@@ -13,6 +13,8 @@ import { DocumentMarkdown } from "@hook/markdown";
 
 import { api, exportPdf, onAuthEvent, openExternal, type AuthView } from "./lib/bridge";
 import { chatTransport, setChatContext } from "./lib/chatTransport";
+import { ensurePictures, pictureIdsIn } from "@hook/markdown";
+
 import { laidOut, pageHeightIn, picturesReady, printDialog } from "./lib/pdf";
 import { rememberOpened } from "./lib/projectShortcuts";
 import type { DocumentMeta } from "./lib/types";
@@ -511,9 +513,14 @@ function DocumentPage({
     if (exporting) return;
     setOptionsOpen(false);
     setExporting(true);
-    setPrintCopy(editor.current?.markdown() ?? loaded.markdown ?? "");
+    const markdown = editor.current?.markdown() ?? loaded.markdown ?? "";
+    setPrintCopy(markdown);
     try {
       await laidOut();
+      // A picture in a document is an id, not bytes: fetch the ids this sheet
+      // names before anything is measured, or the page is laid out around
+      // captions and comes out shorter than the document.
+      await ensurePictures(pictureIdsIn(markdown));
       await picturesReady();
       // One page as tall as the document, in inches — `null` when there is
       // nothing to measure and the writer should keep its sheets.

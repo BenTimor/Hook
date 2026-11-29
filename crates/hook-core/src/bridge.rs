@@ -335,9 +335,10 @@ async fn dispatch(state: Arc<AppState>, chat_id: String, name: String, args: Val
         // `workspace_preview` answer with the entity and change nothing.
         return crate::turn::workspace_tool(&state, &chat_id, &name, &args).await;
     }
-    // A picture is a request to an endpoint and then a message in this chat:
-    // the agent made it, the user reads it here, and the next request carries it.
-    if crate::tools::IMAGE_TOOLS.contains(&name.as_str()) {
+    // A picture is a request to an endpoint, a document edit or a message in
+    // this chat: the agent made it, the user reads it here, and the next request
+    // carries it. `pictures` is one id for every image, wherever it is used.
+    if crate::tools::IMAGE_TOOLS.contains(&name.as_str()) || crate::pictures::handles(&name) {
         return crate::turn::run_picture_tool(&state, &chat_id, &name, &args).await;
     }
     // A browser call and an agent call answer from somewhere else: the browser

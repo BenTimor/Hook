@@ -391,7 +391,7 @@ pub fn definitions() -> Value {
                             "type": "array",
                             "items": { "type": "string" },
                             "maxItems": 10,
-                            "description": "Pictures to work from, at most 10. `#3` is the third picture in this conversation (they are numbered from 1 in the order they appear, and every picture tool says which number it was given), `#last` is the newest one, and anything else is the path of an image file on this computer. Use this to change, extend or restyle a picture instead of describing it again from scratch."
+                            "description": "Pictures to work from, at most 10. `#3` is the third picture in this conversation (they are numbered from 1 in the order they appear, and every picture tool says which number it was given), `#last` is the newest one, a `pic_…` id is any picture Hook holds (one from a document, one a tool listed), and anything else is the path of an image file on this computer. Use this to change, extend or restyle a picture instead of describing it again from scratch."
                         },
                         "save_to": { "type": "string", "description": "A folder or a file path on this computer to also write the picture to, e.g. 'C:/Users/me/Desktop/cover.png'. Omit to leave it in the conversation only." },
                         "attach": { "type": "boolean", "description": "Whether the picture belongs in this conversation. Default true. Use false when the user only asked for a file." }
@@ -656,6 +656,7 @@ pub fn direct_bridge_definitions(
     }
     if caps.workspace_tools {
         out.extend(crate::workspace::definitions());
+        out.extend(crate::pictures::definitions());
     }
     // A coding agent that can look at the page it just built — and click it —
     // is worth more than one that cannot. Offered on the same rule the chat

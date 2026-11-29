@@ -28,7 +28,12 @@ same crate without a window, uses `$XDG_DATA_HOME` (or
                            listed in projects.json and deleted after seven days
                            (the project's git repository on the account is what
                            holds its code after that)
-  images\<chat id>\        pictures attached to messages (bytes on disk)
+  pictures\                every picture this computer holds, one file per
+                           picture named by its id (`pic_….png`); a chat, a
+                           document and a tool call all name the same file
+                           (see docs/pictures.md)
+  images\<chat id>\        pictures of a chat written before they had one home;
+                           still read, never written
   settings.json            projects folder, memory switch, the advanced-mode
                            fallback, and a personal model endpoint and key if
                            one was entered (0600 on Unix). A paid account with

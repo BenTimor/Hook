@@ -36,7 +36,10 @@ import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { ArrowLeftRight, Bold, Italic, Underline, Highlighter, Heading1, Heading2, Heading3, Info, Link, List, ListOrdered, ListTodo, Quote, Code, CodeXml, Strikethrough, Minus, Table2, Undo2, Redo2, ALargeSmall, ImagePlus } from "lucide-react";
 
 import { openExternal } from "../lib/bridge";
-import { documentImageSource, embedDocumentImage } from "../lib/documentImages";
+import { documentImageSource, embedDocumentImage, prepareDocumentImage } from "../lib/documentImages";
+import { cachedPicture, ensurePictures, pictureRef, pictureRefFor, rememberPicture } from "@hook/markdown";
+import { isTauri } from "@hook/ui";
+import { pictureUpload } from "../lib/bridge";
 
 /**
  * The document editor.
@@ -87,7 +90,8 @@ export function DocumentEditor({
 }: {
   /** Reaches the buffer for a copy nothing else can take: "Export as PDF". */
   ref?: Ref<DocumentEditorHandle>;
-  document: { id: string; markdown?: string };
+  /** The document; `projectId` is what a new picture is uploaded into. */
+  document: { id: string; projectId?: string; markdown?: string };
   raw: boolean;
   readOnly: boolean;
   /** Increment to save the current buffer now (used after a conflict choice). */
@@ -351,12 +355,39 @@ export function DocumentEditor({
     try {
       const blocks: string[] = [];
       if (files.length) {
+        // A picture goes to the document's project and the Markdown keeps its
+        // id, so the text stays text and the picture is one picture everywhere.
+        // Without a project (a build with no account) the old inline data URL
+        // is still the only place to put it.
+        const projectId = document.projectId;
         let embeddedLength = 0;
         for (const file of files) {
-          const source = await embedDocumentImage(file);
-          if (view.current !== editor) return;
-          embeddedLength += source.length;
-          if (embeddedLength > MAX_MARKDOWN_BYTES) throw imageSizeError();
+          let source: string;
+          if (projectId && isTauri()) {
+            const dataUrl = await prepareDocumentImage(file);
+            if (view.current !== editor) return;
+            try {
+              const picture = await pictureUpload(projectId, dataUrl);
+              // The widget draws it on the next frame: the bytes are already in
+              // this window, so there is nothing to fetch by id.
+              rememberPicture(picture.id, dataUrl);
+              source = pictureRefFor(picture.id);
+            } catch {
+              // No picture store to put it in — an account service older than
+              // this app, or no connection. The document keeps the picture the
+              // way it always did rather than refusing to add it, and the next
+              // add against a current service writes an id again.
+              source = await embedDocumentImage(file);
+              if (view.current !== editor) return;
+              embeddedLength += source.length;
+              if (embeddedLength > MAX_MARKDOWN_BYTES) throw imageSizeError();
+            }
+          } else {
+            source = await embedDocumentImage(file);
+            if (view.current !== editor) return;
+            embeddedLength += source.length;
+            if (embeddedLength > MAX_MARKDOWN_BYTES) throw imageSizeError();
+          }
           blocks.push(imageMarkdown(source, alt || file.name));
         }
       } else {
@@ -579,8 +610,11 @@ export function DocumentEditor({
 // ── Widgets ──────────────────────────────────────────────────────────────────
 
 class DocumentImageWidget extends WidgetType {
-  constructor(readonly source: string, readonly alt: string) { super(); }
-  eq(other: DocumentImageWidget) { return this.source === other.source && this.alt === other.alt; }
+  /** `picture` is set for a reference; `source` for an address or an old data URL. */
+  constructor(readonly source: string, readonly alt: string, readonly picture: string | null = null) { super(); }
+  eq(other: DocumentImageWidget) {
+    return this.source === other.source && this.alt === other.alt && this.picture === other.picture;
+  }
   toDOM() {
     const wrapper = document.createElement("span");
     wrapper.className = "ws-document-image";
@@ -591,8 +625,32 @@ class DocumentImageWidget extends WidgetType {
     image.addEventListener("error", () => {
       wrapper.textContent = this.alt ? `Image unavailable: ${this.alt}` : "Image unavailable";
     });
-    image.src = this.source;
-    wrapper.append(image);
+    if (!this.picture) {
+      image.src = this.source;
+      wrapper.append(image);
+      return wrapper;
+    }
+    // A picture by id: draw it from the cache, and fill this widget in when it
+    // arrives. The widget owns its element, so nothing has to redraw the
+    // document to show it.
+    const draw = (source: string | undefined) => {
+      if (!source) {
+        wrapper.textContent = this.alt ? `Image unavailable: ${this.alt}` : "Image unavailable";
+        return;
+      }
+      wrapper.textContent = "";
+      image.src = source;
+      wrapper.append(image);
+    };
+    const known = cachedPicture(this.picture);
+    if (known) {
+      draw(known);
+      return wrapper;
+    }
+    wrapper.textContent = this.alt || "Loading picture…";
+    void ensurePictures([this.picture]).then(() => {
+      if (wrapper.isConnected) draw(cachedPicture(this.picture as string));
+    });
     return wrapper;
   }
 }
@@ -642,6 +700,10 @@ class CalloutTitleWidget extends WidgetType {
 }
 
 function imageWidget({ src, alt }: { src: string; alt: string }) {
+  // A picture Hook holds is addressed by id; anything else is an address or a
+  // data URL an older document embedded.
+  const id = pictureRef(src);
+  if (id) return new DocumentImageWidget("", alt, id);
   const source = documentImageSource(src);
   return source ? new DocumentImageWidget(source, alt) : null;
 }

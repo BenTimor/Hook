@@ -1,5 +1,5 @@
 import { memo, useMemo, type ComponentPropsWithoutRef } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import {
@@ -7,9 +7,11 @@ import {
   documentBreaks,
   documentDirectives,
   MATH_REHYPE,
+  PictureImage,
   mathFractions,
   mathProse,
   normalizeDisplayMath,
+  pictureRef,
   remarkDirective,
   remarkMath,
 } from "@hook/markdown";
@@ -92,6 +94,14 @@ function MarkdownImpl({ content, streaming = false }: Props) {
           </a>
         );
       },
+      // A reply can show any picture Hook holds by id — one from this
+      // conversation, one from a document, one an agent just made. The id is
+      // the address; the product's picture loader is where the bytes come from.
+      img({ alt, src }: ComponentPropsWithoutRef<"img">) {
+        const id = typeof src === "string" ? pictureRef(src) : null;
+        if (id) return <PictureImage id={id} alt={alt} className="md-picture" />;
+        return <img src={src} alt={alt ?? ""} referrerPolicy="no-referrer" />;
+      },
     };
   }, [streaming]);
 
@@ -105,6 +115,13 @@ function MarkdownImpl({ content, streaming = false }: Props) {
         remarkPlugins={remarkPlugins as never}
         rehypePlugins={rehypePlugins}
         components={components}
+        // A picture reference is Hook's own address: it reaches the `img` above
+        // unchanged, and never the network.
+        urlTransform={(url, key, node) =>
+          key === "src" && node.tagName === "img" && pictureRef(url)
+            ? url
+            : defaultUrlTransform(url)
+        }
       >
         {source}
       </ReactMarkdown>

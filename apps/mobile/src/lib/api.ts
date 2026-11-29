@@ -307,6 +307,12 @@ export const mobile = {
       ? invoke<string>("read_image", { chatId, file })
       : Promise.resolve(""),
 
+  /** Any picture Hook holds, by id: a document's picture on a phone. */
+  pictureDataUrl: (pictureId: string): Promise<string | undefined> =>
+    isTauri()
+      ? invoke<string>("picture_data_url", { pictureId }).catch(() => undefined)
+      : Promise.resolve(undefined),
+
   /** A finished turn and a coding-agent note both arrive here. */
   onChatEvent: (listener: (chatId: string, event: StreamEvent) => void): (() => void) =>
     isTauri()

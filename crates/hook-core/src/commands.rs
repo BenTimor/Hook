@@ -1503,6 +1503,79 @@ pub fn read_image(
     state.store.read_image(&chat_id, &attachment_id)
 }
 
+/// A picture by id, as a data URL: the one thing a window needs to draw one.
+///
+/// This machine first, then the account's documents. A picture in a document is
+/// stored by the Workspace service in the document's project, so a reader on a
+/// computer that never saw the original still draws it — and the copy is kept
+/// here afterwards, which is what lets the editor and an export work offline.
+#[tauri::command]
+pub async fn picture_data_url(
+    state: State<'_, Arc<AppState>>,
+    picture_id: String,
+) -> Result<String, String> {
+    if let Ok(url) = state.store.pictures().data_url(&picture_id) {
+        return Ok(url);
+    }
+    let (bytes, mime) = state.workspace.fetch_picture(&picture_id).await?;
+    let stored = state.store.pictures().put(&bytes, Some(&mime))?;
+    Ok(format!(
+        "data:{};base64,{}",
+        stored.mime,
+        crate::store::base64_encode(&bytes)
+    ))
+}
+
+/// Put a picture the window holds into a document's project, and answer the id
+/// the Markdown should carry.
+///
+/// The window never uploads on its own: the bytes are kept here too, so the
+/// picture is on this computer for the editor, the preview and an export, even
+/// though what everyone else reads comes from the account.
+#[tauri::command]
+pub async fn picture_upload(
+    state: State<'_, Arc<AppState>>,
+    project_id: String,
+    data_url: String,
+) -> Result<crate::pictures::Picture, String> {
+    let declared = data_url
+        .split_once(':')
+        .and_then(|(_, rest)| rest.split_once(';'))
+        .map(|(mime, _)| mime.to_string());
+    let bytes = crate::store::base64_decode(&data_url)?;
+    let picture = state.store.pictures().put(&bytes, declared.as_deref())?;
+    state
+        .workspace
+        .upload_picture(&project_id, &bytes, &picture.mime)
+        .await?;
+    Ok(picture)
+}
+
+/// Write a picture in the shared store where the user points — a folder or a
+/// full file name. Answers the path written, which is not always the one asked
+/// for: nothing is ever overwritten.
+#[tauri::command]
+pub async fn picture_save(
+    state: State<'_, Arc<AppState>>,
+    picture_id: String,
+    target: String,
+) -> Result<String, String> {
+    let (picture, bytes) = crate::pictures::load(&state, None, &picture_id).await?;
+    let image = crate::imagegen::Generated {
+        bytes,
+        mime: picture.mime.clone(),
+        width: picture.width,
+        height: picture.height,
+    };
+    let target = std::path::PathBuf::from(target);
+    let name = target
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(&picture.id)
+        .to_string();
+    crate::imagegen::save_copy(&target, &image, &name, 0).map(|path| path.display().to_string())
+}
+
 /// Hand a stored picture to whatever the OS opens images with. The copy in
 /// `%TEMP%` keeps the viewer working even if the chat is deleted afterwards, and
 /// gives it a sensible file name.

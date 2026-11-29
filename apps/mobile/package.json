@@ -21,6 +21,7 @@
     "@fontsource-variable/jetbrains-mono": "catalog:",
     "@fontsource-variable/instrument-sans": "catalog:",
     "@hook/chat": "workspace:*",
+    "@hook/markdown": "workspace:*",
     "@hook/ui": "workspace:*",
     "@tauri-apps/api": "catalog:",
     "lucide-react": "catalog:",

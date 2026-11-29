@@ -621,6 +621,25 @@ textarea {
 
 .hook-doc-image { max-width: 100%; max-height: 480px; border-radius: 8px; }
 
+/* A picture a document names by id, before its bytes arrive — or when they
+   cannot be. It is the caption, so the page never collapses around a hole and
+   a reader can tell what belongs there. */
+.hook-picture-pending {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  color: var(--ink-3);
+  font-size: 0.92em;
+}
+
+/* A picture in a reply: the same picture a document draws, at the bubble's
+   width. */
+.md-picture { max-width: 100%; max-height: 420px; border-radius: 10px; }
+
 .hook-doc-checkbox { margin-inline-end: 4px; }
 
 /* The same box the editor draws line by line: a sage edge and a wash of the

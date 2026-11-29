@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
 
-import { Router, json } from "express";
+import { Router, json, raw } from "express";
 
 import { rewriteLegacyMarkup } from "./document-markup.mjs";
 import { requireApiUser } from "./tokens.mjs";
+import { createPictures } from "./pictures.mjs";
 
 /**
  * Hook Workspace: projects, folders, boards, tasks, comments, documents and the
@@ -595,7 +596,9 @@ export function createWorkspaceRouter({ db, env = {} }) {
   adoptMarkdownDirectives(db);
   const router = Router();
   // Documents are up to 512 KB of Markdown; everything else is much smaller.
+  // A picture's bytes are not JSON, so the upload route reads them raw.
   router.use(json({ limit: "1mb" }));
+  const pictures = createPictures({ db, env });
   const limit = { ...LIMITS, ...(env.WORKSPACE_LIMITS ?? {}) };
 
   const member = (projectId, subject) =>
@@ -2024,6 +2027,43 @@ export function createWorkspaceRouter({ db, env = {} }) {
       hasMore,
       changes,
     });
+  });
+
+  // ── Pictures ──────────────────────────────────────────────────────────────
+
+  // A document references a picture by id; the bytes live in the document's
+  // project, so everyone the document is shared with sees it (server/pictures.mjs).
+  router.post(
+    "/projects/:id/pictures",
+    raw({ type: ["image/*", "application/octet-stream"], limit: "9mb" }),
+    (req, res) => {
+      const projectId = req.params.id;
+      const who = actor(req, res, projectId, "write");
+      if (!who) return;
+      const bytes = Buffer.isBuffer(req.body) ? req.body : null;
+      if (!bytes || !bytes.length) {
+        return badRequest(res, "Send the picture's bytes as the request body.");
+      }
+      const result = pictures.put({ project: projectId, subject: who.subject, bytes });
+      if (result.error) return badRequest(res, result.error, result.code ?? "invalid_picture");
+      res.status(201).json({ picture: result.picture });
+    },
+  );
+
+  // Reading needs no project: the picture knows its own, and this person's role
+  // in it is the whole answer. That is what lets a document's picture resolve
+  // from a window that only has the Markdown.
+  router.get("/pictures/:id", (req, res) => {
+    const result = requireApiUser(db, req, res);
+    if (!result) return;
+    const subject = result.google_subject;
+    const found = pictures.read(req.params.id, (projectId) => Boolean(member(projectId, subject)));
+    if (found.error) {
+      return res
+        .status(found.status ?? 404)
+        .json({ error: { message: found.error, type: "invalid_request_error", code: "not_found" } });
+    }
+    res.type(found.picture.mime).send(found.bytes);
   });
 
   return { router, schema: SCHEMA };
