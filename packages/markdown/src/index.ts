@@ -4,8 +4,28 @@ export type { Rule, RuleScope } from "./rules.ts";
 export { parseInline, blockConstructs, blockTitle, firstLine, readTree } from "./parse.ts";
 export type { Construct, DocumentBlock, MdastNode } from "./parse.ts";
 
-export { declaredDirection, readDocumentMeta } from "./meta.ts";
+export { declaredDirection, declaredPages, metaLine, metaPages, readDocumentMeta } from "./meta.ts";
 export type { DocumentMeta, TextDirection } from "./meta.ts";
+
+/**
+ * Pages: the paper a document is laid out on (`::meta{pages=a4}`), the
+ * `::pagebreak` marker, and where a page fills up by itself.
+ */
+export {
+  PAGE_BREAK_NAME,
+  PAPERS,
+  PX_PER_MM,
+  PAGE_MARGIN_BLOCK_MM,
+  PAGE_MARGIN_INLINE_MM,
+  PAGE_SEAM_PX,
+  isPageBreakLine,
+  pageBreakLine,
+  pageBreakMarks,
+  pageMetrics,
+} from "./pages.ts";
+export type { PageMetrics, PageSize, Paper } from "./pages.ts";
+export { pageStarts } from "./pagination.ts";
+export type { PagePlan, PageSource } from "./pagination.ts";
 
 /**
  * What Copy puts on the clipboard for a reply: the message, without the
@@ -70,11 +90,14 @@ export {
   constructsBetween,
   decorationsFor,
   documentDirection,
+  documentPages,
+  insertPageBreak,
   linkAt,
   livePreview,
   protectMeta,
   repairTransaction,
   setDocumentDirection,
+  setDocumentPages,
   toggleDirection,
   wrapBlock,
 } from "./live.ts";

@@ -18,8 +18,11 @@ const reference = readFileSync(
 );
 
 function spelled(rule: (typeof RULES)[number]): boolean {
+  // A bare rule is one line of its own — `::pagebreak` — not a fence around a
+  // body, so the reference spells it with two colons.
+  const fence = rule.bare ? "::" : ":::";
   return rule.names.some((name) =>
-    rule.scope === "inline" ? reference.includes(`:${name}[`) : reference.includes(`:::${name}`),
+    rule.scope === "inline" ? reference.includes(`:${name}[`) : reference.includes(`${fence}${name}`),
   );
 }
 

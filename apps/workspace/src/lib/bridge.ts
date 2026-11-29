@@ -1125,14 +1125,19 @@ export interface PdfExport {
  *
  * The page is what prints, not what is being edited: the caller puts the
  * document on the sheet first (`pdf.ts`), the print stylesheet decides the
- * rest, and `pageHeight` — one page's height in inches, margins included — is
- * what makes it one page instead of a stack. `null` leaves the sheets to the
- * writer.
+ * rest, and `page` is the paper — one page's width, and its height when the
+ * sheet is one page as tall as the document (margins included, in inches).
+ * `heightIn: null` leaves the height to the writer, which is what a document
+ * laid out as pages wants: the paper is a fixed size and its own breaks cut it.
  */
 export async function exportPdf(
   suggestedName: string,
-  pageHeight: number | null,
+  page: { widthIn: number; heightIn: number | null },
 ): Promise<PdfExport> {
   if (!isTauri()) return { path: null, direct: false };
-  return invoke<PdfExport>("export_pdf", { suggestedName, pageHeight });
+  return invoke<PdfExport>("export_pdf", {
+    suggestedName,
+    pageWidth: page.widthIn,
+    pageHeight: page.heightIn,
+  });
 }

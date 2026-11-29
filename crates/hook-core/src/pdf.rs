@@ -15,8 +15,11 @@
 //! A document leaves as one page as tall as the sheet, not as a stack of sheets
 //! cut at the fold: the window measures the printed copy and hands its height
 //! over ([`page_height`]), so the PDF reads the way the document scrolls in
-//! Workspace. A sheet that cannot be one page of paper — an empty one, or one
-//! longer than a PDF page can be — keeps the ordinary sheets.
+//! Workspace. A document laid out as pages is the exception: its paper is a
+//! fixed size (`::meta{pages=a4}`), the window names it ([`page_width`]), and
+//! its own page breaks cut the sheets. A sheet that cannot be one page of paper
+//! — an empty one, or one longer than a PDF page can be — keeps the ordinary
+//! sheets.
 //!
 //! The page is white and nothing else: the window paints a background colour
 //! behind its page and WebView2 paints it onto the paper too, so the bands
@@ -47,8 +50,9 @@ const MAX_STEM_BYTES: usize = 120;
 ///
 /// Ours rather than the runtime's, because the window measured the sheet at
 /// this width (`apps/workspace/src/lib/pdf.ts`, `SHEET`): a page of another
-/// width would be measured from a layout nobody will read.
-#[cfg(windows)]
+/// width would be measured from a layout nobody will read. A document laid out
+/// as pages names its own paper instead, and that is what [`page_width`] hands
+/// back.
 const PAGE_WIDTH_IN: f64 = 8.5;
 
 /// The shortest page the writer is asked for, in inches.
@@ -75,6 +79,18 @@ pub fn page_height(sheet: Option<f64>) -> Option<f64> {
     (MIN_PAGE_HEIGHT_IN..=MAX_PAGE_HEIGHT_IN)
         .contains(&inches)
         .then_some(inches)
+}
+
+/// The width of the paper, in inches: what the window asked for, or ours.
+///
+/// A width outside what paper can be is a unit mistake rather than a page, so
+/// the sheet falls back to the width the window's measurement was taken at —
+/// the file still opens, where a refusal would leave the person with nothing.
+pub fn page_width(sheet: Option<f64>) -> f64 {
+    sheet
+        .filter(|inches| inches.is_finite())
+        .filter(|inches| (MIN_PAGE_HEIGHT_IN..=MAX_PAGE_HEIGHT_IN).contains(inches))
+        .unwrap_or(PAGE_WIDTH_IN)
 }
 
 /// The file name to suggest for a document: its title, without the characters
@@ -121,18 +137,20 @@ pub fn file_name(title: &str) -> String {
 pub async fn write(
     webview: tauri::Webview,
     target: PathBuf,
+    width: Option<f64>,
     sheet: Option<f64>,
 ) -> Result<(), String> {
     use std::sync::mpsc;
     use std::time::Duration;
 
     let page = page_height(sheet);
+    let paper = page_width(width);
     let path = target.to_string_lossy().to_string();
     let (tx, rx) = mpsc::channel::<Result<(), String>>();
     let failure = tx.clone();
     webview
         .with_webview(move |platform| {
-            if let Err(error) = start(platform, path, page, tx) {
+            if let Err(error) = start(platform, path, paper, page, tx) {
                 let _ = failure.send(Err(error));
             }
         })
@@ -153,6 +171,7 @@ pub async fn write(
 pub async fn write(
     _webview: tauri::Webview,
     _target: PathBuf,
+    _width: Option<f64>,
     _sheet: Option<f64>,
 ) -> Result<(), String> {
     Err("This platform cannot write a PDF without the print dialog.".into())
@@ -165,6 +184,7 @@ pub async fn write(
 fn start(
     platform: tauri::webview::PlatformWebview,
     path: String,
+    width: f64,
     page: Option<f64>,
     done: std::sync::mpsc::Sender<Result<(), String>>,
 ) -> Result<(), String> {
@@ -182,9 +202,10 @@ fn start(
 
     // Backgrounds on: a callout's wash and a table's heading are part of the
     // page. No header and footer: the sheet is the document, not a browser
-    // printout with a URL under it. The width is ours for the reason
-    // `PAGE_WIDTH_IN` gives, and the height is the sheet the window measured —
-    // one page for the whole document, unless it was handed `None`.
+    // printout with a URL under it. The width is the window's — the paper it
+    // measured at, or the page a document named — and the height is the sheet
+    // the window measured: one page for the whole document, unless it was
+    // handed `None` (a document laid out as pages, which cuts its own).
     let environment: ICoreWebView2Environment6 = platform
         .environment()
         .cast()
@@ -194,7 +215,7 @@ fn start(
     unsafe {
         let _ = settings.SetShouldPrintBackgrounds(true);
         let _ = settings.SetShouldPrintHeaderAndFooter(false);
-        let _ = settings.SetPageWidth(PAGE_WIDTH_IN);
+        let _ = settings.SetPageWidth(width);
         if let Some(height) = page {
             let _ = settings.SetPageHeight(height);
         }
@@ -248,7 +269,7 @@ fn start(
 
 #[cfg(test)]
 mod tests {
-    use super::{file_name, page_height};
+    use super::{file_name, page_height, page_width};
 
     #[test]
     fn a_sheet_is_one_page_as_tall_as_it_is() {
@@ -278,8 +299,21 @@ mod tests {
     }
 
     #[test]
-    fn a_title_becomes_a_file_name() {
-        assert_eq!(file_name("Q3 plan"), "Q3 plan.pdf");
+    fn the_paper_is_the_one_the_window_named() {
+        // A4 is 8.27in wide and Letter 8.5in: a document laid out as pages says
+        // which, and the writer draws that paper.
+        assert!((page_width(Some(210.0 / 25.4)) - 8.267716535433072).abs() < 1e-9);
+        assert_eq!(page_width(Some(8.5)), 8.5);
+        // Nothing named, or a number that is not paper: the width the window
+        // measured at, never a page nobody laid out.
+        assert_eq!(page_width(None), 8.5);
+        assert_eq!(page_width(Some(f64::NAN)), 8.5);
+        assert_eq!(page_width(Some(0.0)), 8.5);
+        assert_eq!(page_width(Some(900.0)), 8.5);
+    }
+
+    #[test]
+    fn a_title_becomes_a_file_name() {        assert_eq!(file_name("Q3 plan"), "Q3 plan.pdf");
         assert_eq!(file_name("  Roadmap 2026  "), "Roadmap 2026.pdf");
         // The characters a path cannot hold become dashes; the rest is the
         // author's words, spaces and all.

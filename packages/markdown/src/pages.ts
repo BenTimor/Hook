@@ -1,0 +1,128 @@
+/**
+ * Pages: the paper a document can be laid out on, and the marker that starts a
+ * new one.
+ *
+ * A document is one endless column unless its metadata line says otherwise
+ * (`::meta{pages=a4}`, see `meta.ts`). Pages are a layout over the same
+ * Markdown, never a second storage format: the text is untouched by the switch,
+ * and a `::pagebreak` on its own line is what says "the next thing is on a new
+ * page" — the word a person places by hand and an agent can write.
+ *
+ * The numbers live here because four things have to agree about them: the
+ * editor's page frame, the print stylesheet, the PDF writer and the read view
+ * that draws the seam. Millimetres in, CSS pixels out: paper is measured in
+ * millimetres and a window in pixels at 96 dpi, which is also the unit the PDF
+ * writer speaks once it is divided by 25.4.
+ */
+
+export type PageSize = "a4" | "letter";
+
+/** A sheet of paper, in the units paper comes in. */
+export interface Paper {
+  key: PageSize;
+  /** What a person calls it, on the switch that turns pages on. */
+  label: string;
+  widthMm: number;
+  heightMm: number;
+}
+
+/**
+ * The two papers Hook offers. A4 is the default because it is what the rest of
+ * the world prints on (Word's default everywhere except the US, Canada and a
+ * few others): 210 × 297 mm against Letter's 216 × 279 mm, which is the same
+ * width and a shorter page. Letter stays for the people who print on it.
+ */
+export const PAPERS: Record<PageSize, Paper> = {
+  a4: { key: "a4", label: "A4", widthMm: 210, heightMm: 297 },
+  letter: { key: "letter", label: "Letter", widthMm: 215.9, heightMm: 279.4 },
+};
+
+/** The margin a page keeps top and bottom, and the one it keeps at its sides. */
+export const PAGE_MARGIN_BLOCK_MM = 18;
+export const PAGE_MARGIN_INLINE_MM = 16;
+
+/**
+ * The strip of canvas between two sheets, in CSS pixels: everything a reader
+ * sees of the gap. The margins either side of it are paper, so a page looks as
+ * tall as it prints instead of as tall as its words.
+ */
+export const PAGE_SEAM_PX = 26;
+
+/** CSS pixels in a millimetre: 96 dpi, which is what a `mm` in CSS means. */
+export const PX_PER_MM = 96 / 25.4;
+
+/** A page as the editor, the stylesheet and the writer all need it. */
+export interface PageMetrics {
+  size: PageSize;
+  /** The sheet, paper and all. */
+  widthPx: number;
+  heightPx: number;
+  /** The column the words get on that sheet. */
+  contentWidthPx: number;
+  contentHeightPx: number;
+  /**
+   * Everything between one page's last line and the next page's first: the two
+   * margins (paper) and the seam between the sheets (canvas). The editor's
+   * bands are this tall, and its measurements take this much back off, so a
+   * page boundary never depends on the bands above it.
+   */
+  bandPx: number;
+  /** The visible gap: the canvas strip between two sheets. */
+  seamPx: number;
+  marginBlockPx: number;
+  marginInlinePx: number;
+}
+
+/** The pixel numbers for one paper. Whole pixels: a half pixel of gap repeats. */
+export function pageMetrics(size: PageSize): PageMetrics {
+  const paper = PAPERS[size];
+  const marginBlockPx = Math.round(PAGE_MARGIN_BLOCK_MM * PX_PER_MM);
+  const marginInlinePx = Math.round(PAGE_MARGIN_INLINE_MM * PX_PER_MM);
+  return {
+    size,
+    widthPx: Math.round(paper.widthMm * PX_PER_MM),
+    heightPx: Math.round(paper.heightMm * PX_PER_MM),
+    contentWidthPx: Math.round(paper.widthMm * PX_PER_MM - 2 * PAGE_MARGIN_INLINE_MM * PX_PER_MM),
+    contentHeightPx: Math.round(paper.heightMm * PX_PER_MM - 2 * PAGE_MARGIN_BLOCK_MM * PX_PER_MM),
+    bandPx: 2 * marginBlockPx + PAGE_SEAM_PX,
+    seamPx: PAGE_SEAM_PX,
+    marginBlockPx,
+    marginInlinePx,
+  };
+}
+
+/** The word the dialect uses for a break, and the editor writes. */
+export const PAGE_BREAK_NAME = "pagebreak";
+
+/** A line that is nothing but a page break, as the dialect writes it. */
+const BREAK_LINE = /^ {0,3}::pagebreak[ \t]*$/;
+
+/** Whether a line on its own is the page break marker. */
+export function isPageBreakLine(text: string): boolean {
+  return BREAK_LINE.test(text);
+}
+
+/** The marker itself, for the editor to write and the docs to show. */
+export function pageBreakLine(): string {
+  return `::${PAGE_BREAK_NAME}`;
+}
+
+/**
+ * The page breaks a document holds, as a person or an agent reading the text
+ * sees them: the line number of each marker, and the first words under it.
+ *
+ * Nothing here is a guess about layout — this is the explicit half. The breaks
+ * a page fills up with by itself are the editor's business, and never written
+ * into the document.
+ */
+export function pageBreakMarks(markdown: string): { line: number; startsWith: string }[] {
+  const lines = markdown.split(/\r?\n/);
+  const marks: { line: number; startsWith: string }[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    if (!isPageBreakLine(lines[index])) continue;
+    let next = index + 1;
+    while (next < lines.length && !lines[next].trim()) next += 1;
+    marks.push({ line: index + 1, startsWith: (lines[next] ?? "").trim().slice(0, 80) });
+  }
+  return marks;
+}

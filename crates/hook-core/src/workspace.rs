@@ -300,7 +300,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "workspace_documents",
-            "Markdown documents in a project. The Markdown is the document. To change part of one, use `edit`: it names a section or an exact run of text and rewrites only that, so a long document never has to be retyped. `outline` lists the headings, and `get` with a `section` returns just that part. `update` replaces the whole body and carries the revision you read; a stale one is refused with the current copy so you can re-apply the change. Hook's own formatting — colour, highlight, underline, keys and the callout boxes — is a directive syntax on top of Markdown and never inline HTML: read `document_markdown` before you style anything.",
+            "Markdown documents in a project. The Markdown is the document. To change part of one, use `edit`: it names a section or an exact run of text and rewrites only that, so a long document never has to be retyped. `outline` lists the headings, and `get` with a `section` returns just that part. `update` replaces the whole body and carries the revision you read; a stale one is refused with the current copy so you can re-apply the change. Hook's own formatting — colour, highlight, underline, keys and the callout boxes — is a directive syntax on top of Markdown and never inline HTML: read `document_markdown` before you style anything. A document can be laid out as pages of A4 or Letter (`::meta{pages=a4}` on its first line) with `::pagebreak` between them; `get` and `outline` report the paper and where every break falls. Turning pages on re-lays out the whole document, so read it back and check that nothing reads badly across a page.",
             json!({
                 "type": "object",
                 "properties": {
@@ -386,7 +386,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "document_markdown",
-            "The exact syntax of Hook's document Markdown, on demand: the colour, highlight, underline and key directives, the callout blocks and how they nest, where each is allowed, what stays literal, the traps, the document direction (`::meta{direction=rtl}` and the `:::rtl` block), and the one document option that is not Markdown (title). Call it before you style a document, a task description or a comment, or when you are not sure whether something is allowed. Plain Markdown and plain prose need no lookup.",
+            "The exact syntax of Hook's document Markdown, on demand: the colour, highlight, underline and key directives, the callout blocks and how they nest, where each is allowed, what stays literal, the traps, the document direction (`::meta{direction=rtl}` and the `:::rtl` block), pages (`::meta{pages=a4}` and the `::pagebreak` marker), and the one document option that is not Markdown (title). Call it before you style a document, a task description or a comment, or when you are not sure whether something is allowed. Plain Markdown and plain prose need no lookup.",
             json!({ "type": "object", "properties": {} }),
         ),
         tool(
@@ -857,6 +857,7 @@ async fn documents(client: &WorkspaceClient, args: &Value) -> ToolResult {
                 "title": document["title"],
                 "rev": document["rev"],
                 "lines": markdown.lines().count(),
+                "pages": page_layout(markdown),
                 "sections": outline(&found, markdown),
             });
             // The outline is the map, not the document: a heading per row, and
@@ -869,7 +870,9 @@ async fn documents(client: &WorkspaceClient, args: &Value) -> ToolResult {
         "get" => {
             let (id, document) = read_document(client, args).await?;
             let Some(spec) = string(args, "section") else {
-                return Ok(json!({ "document": document }));
+                let markdown = document["markdown"].as_str().unwrap_or_default();
+                let pages = page_layout(markdown);
+                return Ok(json!({ "document": document, "pages": pages }));
             };
             let markdown = document["markdown"].as_str().unwrap_or_default();
             let found = markdown_edit::sections(markdown);
@@ -909,6 +912,54 @@ async fn documents(client: &WorkspaceClient, args: &Value) -> ToolResult {
 /// How many headings `outline` returns. Reached only by a generated document;
 /// the count of what was left out is always reported.
 const OUTLINE_CAP: usize = 200;
+
+/// A line that is a page break and nothing else: `::pagebreak`, as the dialect
+/// writes it.
+fn is_page_break(line: &str) -> bool {
+    line.trim() == "::pagebreak"
+}
+
+/// What a document says about being laid out as pages: the paper it names, and
+/// where every break it holds falls. Read-only, and read from the text — a page
+/// that simply filled up is the editor's layout, not something the text says.
+fn page_layout(markdown: &str) -> Value {
+    let lines: Vec<&str> = markdown.lines().collect();
+    let paper = lines
+        .first()
+        .filter(|line| line.trim_start().starts_with("::meta{"))
+        .and_then(|line| {
+            let at = line.find("pages=")?;
+            let word: String = line[at + "pages=".len()..]
+                .trim_start_matches('"')
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric())
+                .collect();
+            matches!(word.as_str(), "a4" | "letter").then_some(word)
+        });
+    let breaks: Vec<Value> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| is_page_break(line))
+        .map(|(index, _)| {
+            let mut next = index + 1;
+            while next < lines.len() && lines[next].trim().is_empty() {
+                next += 1;
+            }
+            let starts_with: String = lines
+                .get(next)
+                .map(|line| line.trim().chars().take(80).collect())
+                .unwrap_or_default();
+            json!({ "page": index + 1, "line": index + 1, "startsWith": starts_with })
+        })
+        .collect();
+    // The count is what a reader aims at: one more than the breaks, because the
+    // text before the first break is a page too.
+    json!({
+        "paper": paper,
+        "pageCount": breaks.len() + 1,
+        "breaks": breaks,
+    })
+}
 
 /// The document behind an id, and the id itself. `get` hands back the shape the
 /// server sent; every other reader wants the row.
@@ -1794,6 +1845,23 @@ mod tests {
         assert!(document_fields(&json!({ "markdown": "y" })).get("title").is_none());
         // An empty markdown is a write, not an omission.
         assert_eq!(document_fields(&json!({ "markdown": "" }))["markdown"], "");
+    }
+
+    #[test]
+    fn a_document_says_where_its_pages_break() {
+        let pages = page_layout("::meta{pages=a4}\n# One\n\n::pagebreak\n\n## Two\ntext");
+        assert_eq!(pages["paper"], "a4");
+        assert_eq!(pages["pageCount"], 2);
+        assert_eq!(pages["breaks"][0]["startsWith"], "## Two");
+        // One endless column: no paper, and a marker still says where a page
+        // will start once pages are turned on.
+        let column = page_layout("# One\n\n::pagebreak\n\ntext");
+        assert!(column["paper"].is_null());
+        assert_eq!(column["pageCount"], 2);
+        // A paper Hook does not know is no paper at all, and a marker inside a
+        // sentence is the words it is.
+        assert!(page_layout("::meta{pages=a3}\nx")["paper"].is_null());
+        assert_eq!(page_layout("see ::pagebreak here")["breaks"].as_array().unwrap().len(), 0);
     }
 
     #[test]

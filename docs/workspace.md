@@ -148,6 +148,23 @@ rows written before this rule are adopted when the service starts.
   they are uploaded; animated GIFs may become still images when resized. An
   older document whose picture is a `data:` URL still draws it —
   [Pictures](pictures.md) has the whole model.
+  A document is one endless column unless its first line says otherwise. The
+  **A4 / Scroll** button on the document's bar is that setting: it writes
+  `::meta{pages=a4}` (or `pages=letter`) into the Markdown, so the paper travels
+  with the text and an agent can read it. Pages are a layout over the same
+  Markdown — turning them on moves no words — and a page that fills up is a
+  sheet as tall as the paper, followed by a thin seam and the next sheet,
+  measured from the editor's own lines. A page that ends three lines in is still
+  a whole sheet, so the document looks the way its PDF shows it. `::pagebreak`
+  on a line of its own starts a page exactly there, in the editor, in a preview
+  and in the PDF; the toolbar's page-break button writes it at the caret's line.
+  The switch warns before it turns pages on: the document is laid out again, and
+  turning pages off does not bring the page boundaries back. The choice is per
+  document (there is no project-wide default), and the bar shows which mode is
+  on without opening anything. A half-width surface — the chat's side panel, the
+  phone sheet — reads the document as one column and draws each break as the
+  same seam; a PDF of a paginated document is as many A4 (or Letter) pages as
+  the document says.
   In the formatted editor, Backspace and Delete remove an adjacent image as a unit.
   Hover over a web link for its address and open action, or Ctrl-click it to open.
   Document options also offers Markdown source editing, Export as PDF and
@@ -157,7 +174,9 @@ rows written before this rule are adopted when the service starts.
   draws the sheet — WebView2's `PrintToPdf` straight into a file the person
   names, the system print dialog everywhere else. The file is **one page as tall
   as the document**, so it reads the way the document scrolls in Workspace, on a
-  plain white sheet with no Hook canvas behind it. Only the silent writer can be
+  plain white sheet with no Hook canvas behind it — unless the document is laid
+  out as pages, which prints its own paper and cuts the sheets at its breaks.
+  Only the silent writer can be
   told how tall a page is: the system print dialog — the export on a platform
   without one — keeps its own sheets, and so does a document longer than a PDF
   page can be (200 inches). The toolbar's direction button

@@ -225,3 +225,12 @@ test("a slash is a fraction, and \\frac is the same thing", async () => {
   assert.match(slash, /<mfrac>/);
   assert.equal(strip(slash), strip(frac));
 });
+
+test("a page break starts a page even against the line above it", async () => {
+  // Written without blank lines, the marker is still a block: a page break is
+  // not a line of the paragraph it follows.
+  assert.equal(
+    await render("one\n::pagebreak\ntwo"),
+    '<p>one</p>\n<div class="hook-pagebreak"></div>\n<p>two</p>',
+  );
+});

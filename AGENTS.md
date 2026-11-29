@@ -422,7 +422,21 @@ bash.
   `packages/ui/src/tokens.css` and `docs/document-markdown.md` are the only
   three files a new rule touches: the last is the syntax a model reads through
   the `document_markdown` tool, embedded into `hook-core` by `include_str!`, and
-  `reference.test.ts` fails when a registered rule is missing from it. A picture
+  `reference.test.ts` fails when a registered rule is missing from it. Pages are
+  the same setting as the direction, on the same line and in the same place:
+  `pages.ts` has the paper (`::meta{pages=a4|letter}`), the `::pagebreak`
+  marker and the one geometry the editor, the print stylesheet and the PDF
+  writer share, and `pagination.ts` is where a page fills up — a pure function
+  over line heights, so the editor feeds it CodeMirror's geometry and the tests
+  feed it numbers: it adds up line *heights*, never positions, so the bands it
+  draws cannot move their own boundaries. `apps/workspace/src/lib/paged.ts`
+  draws them — a `StateField` of page starts plus a block widget each, made of
+  the two margins in paper with `PAGE_SEAM_PX` of canvas between them, so every
+  page looks as tall as it prints — and fills the last sheet with the content's
+  own bottom padding (`--page-tail`). A block decoration has to come from a state
+  field, never a plugin. The mode is per document and visible in the bar; a
+  narrow read surface (the dock, the phone) draws the same seam and stays one
+  column. A picture
   a document names by id (`hook:picture/pic_…`) is not a rule: `pictures.ts` is
   its grammar and the one cache every surface draws from, and each product
   registers a loader at startup (`setPictureLoader`. `apps/{chat,workspace,mobile}
@@ -653,12 +667,12 @@ Changing one side of a boundary is the most common way to break this repo.
   A command that only the phone has still goes in `hook-core` (it is the same
   account code) and its `Capabilities` decide whether the prompt mentions it.
 - **Saving a page as a PDF (or printing one):** `crates/hook-core/src/pdf.rs`
-  (the file name, the white page and the one-page height, and WebView2's
-  `PrintToPdf` on Windows; elsewhere `DIRECT` is false and the window falls back
-  to the system print dialog, which is where "Save as PDF" lives) →
+  (the file name, the white page, the page's width and its one-page height, and
+  WebView2's `PrintToPdf` on Windows; elsewhere `DIRECT` is false and the window
+  falls back to the system print dialog, which is where "Save as PDF" lives) →
   `commands::export_pdf` in the handler → `bridge.ts` (`exportPdf`) →
   `apps/workspace/src/lib/pdf.ts` (the print copy, the frame and picture waits,
-  and the sheet's measured height) → the product's print stylesheet
+  and the sheet's measured height or its paper) → the product's print stylesheet
   (`apps/workspace/src/styles/index.css`, `@media print`) → the menu item.
   What prints is never the editor: CodeMirror only holds the lines it is
   showing, so a document is drawn once by `DocumentMarkdown` into `.ws-print`
@@ -669,7 +683,12 @@ Changing one side of a boundary is the most common way to break this repo.
   The sheet is **one page as tall as the document**, not a stack cut at the fold:
   the window lays the print copy out off screen at the page's own width
   (`.ws-print[data-measure]`) and hands that height to the writer, which sets it
-  as the page's height. The height crosses that boundary in **inches** — the
+  as the page's height. A document laid out as pages is the exception, and the
+  reason the width crosses the same boundary: `pdf.ts::paperSheet` names the
+  paper, `withPaper` puts the matching `@page` rule in for the dialog, and the
+  writer is handed `heightIn: null` so the document's own `break-after: page`
+  cuts the sheets (`.ws-print[data-pages] .hook-pagebreak`).
+  The height crosses that boundary in **inches** — the
   unit the print settings speak, because the measurement is the only part that
   knows about pixels — and the writer refuses anything outside 1–200 inches.
   That floor is not decoration: a page a fraction of an inch tall used to be

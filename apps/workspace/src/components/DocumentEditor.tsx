@@ -4,12 +4,18 @@ import { Dialog, TextFieldDialog } from "@hook/ui";
 import {
   applyRule,
   documentDirection,
+  documentPages,
+  insertPageBreak,
   linkAt,
   livePreview,
+  pageMetrics,
+  readDocumentMeta,
   renderMath,
   ruleFor,
+  setDocumentPages,
   toggleDirection,
   wrapBlock,
+  type PageSize,
   type Rule,
   type TextDirection,
 } from "@hook/markdown";
@@ -33,10 +39,11 @@ import {
 import { history, historyKeymap, indentWithTab, defaultKeymap, undo, redo } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
-import { ArrowLeftRight, Bold, Italic, Underline, Highlighter, Heading1, Heading2, Heading3, Info, Link, List, ListOrdered, ListTodo, Quote, Code, CodeXml, Strikethrough, Minus, Table2, Undo2, Redo2, ALargeSmall, ImagePlus } from "lucide-react";
+import { ArrowLeftRight, Bold, Italic, Underline, Highlighter, Heading1, Heading2, Heading3, Info, Link, List, ListOrdered, ListTodo, Quote, Code, CodeXml, Strikethrough, Minus, Table2, Undo2, Redo2, ALargeSmall, ImagePlus, SeparatorHorizontal } from "lucide-react";
 
 import { openExternal } from "../lib/bridge";
 import { documentImageSource, embedDocumentImage, prepareDocumentImage } from "../lib/documentImages";
+import { pageBreaks, pageOf, pagedEditor } from "../lib/paged";
 import { cachedPicture, ensurePictures, pictureRef, pictureRefFor, rememberPicture } from "@hook/markdown";
 import { isTauri } from "@hook/ui";
 import { pictureUpload } from "../lib/bridge";
@@ -54,6 +61,11 @@ import { pictureUpload } from "../lib/bridge";
 export interface DocumentEditorHandle {
   /** The buffer as it is right now, unsaved edits included. */
   markdown: () => string;
+  /**
+   * Lay the document out as pages on this paper, or back into one column. It is
+   * an edit like any other — the metadata line — so it saves itself.
+   */
+  setPages: (size: PageSize | null) => void;
 }
 
 const MAX_MARKDOWN_BYTES = 512 * 1024;
@@ -86,6 +98,7 @@ export function DocumentEditor({
   forceSave = 0,
   onChange,
   onSave,
+  onPages,
   compact = false,
 }: {
   /** Reaches the buffer for a copy nothing else can take: "Export as PDF". */
@@ -98,12 +111,17 @@ export function DocumentEditor({
   forceSave?: number;
   onChange: (dirty: boolean) => void;
   onSave: (markdown: string) => Promise<boolean>;
+  /** The paper the document was just laid out as, or null for one column. */
+  onPages?: (size: PageSize | null) => void;
   compact?: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
   // The document's own text direction, from its `::meta{direction=…}` line: it
   // is part of the Markdown, so it is saved with it and needs no column.
   const [direction, setDirection] = useState<TextDirection>("ltr");
+  // The paper it is laid out on, from the same line — `null` is one column.
+  const [pages, setPages] = useState<PageSize | null>(null);
+  const [pageLabel, setPageLabel] = useState("");
   const [imageOpen, setImageOpen] = useState(false);
   const [imageUrl, setImageUrl] = useState("");
   const [imageAlt, setImageAlt] = useState("");
@@ -120,12 +138,19 @@ export function DocumentEditor({
   const pendingImages = useRef<{ editor: EditorView; position: number } | null>(null);
   const rawCompartment = useRef(new Compartment());
   const directionCompartment = useRef(new Compartment());
+  const pageCompartment = useRef(new Compartment());
   const saveRef = useRef(onSave);
   const changeRef = useRef(onChange);
+  const pagesCallback = useRef(onPages);
   const directionRef = useRef(direction);
+  const pagesRef = useRef(pages);
+  const rawRef = useRef(raw);
   saveRef.current = onSave;
   changeRef.current = onChange;
+  pagesCallback.current = onPages;
   directionRef.current = direction;
+  pagesRef.current = pages;
+  rawRef.current = raw;
 
   // A document swap replaces the whole state; the same document re-rendering
   // must not reset the cursor.
@@ -137,12 +162,17 @@ export function DocumentEditor({
   // 900 ms save has not sent yet.
   useImperativeHandle(ref, () => ({
     markdown: () => view.current?.state.doc.toString() ?? initial.current,
+    setPages: (size: PageSize | null) => {
+      const editor = view.current;
+      if (!editor || editor.state.readOnly) return;
+      editor.dispatch(setDocumentPages(editor.state, size));
+      editor.focus();
+    },
   }), []);
 
   useEffect(() => {
     initial.current = document.markdown ?? "";
   }, [documentId, document.markdown]);
-
   useEffect(() => {
     if (!colorMenu) return;
     const close = (event: PointerEvent) => {
@@ -178,6 +208,7 @@ export function DocumentEditor({
 
   useEffect(() => {
     if (!host.current) return;
+    const setup = readDocumentMeta(initial.current);
     const state = EditorState.create({
       doc: initial.current,
       extensions: [
@@ -195,6 +226,7 @@ export function DocumentEditor({
         directionCompartment.current.of(
           EditorView.contentAttributes.of({ dir: direction }),
         ),
+        pageCompartment.current.of(pagedExtensions(raw || !setup.pages ? null : setup.pages)),
         EditorView.editable.of(!readOnly),
         EditorState.readOnly.of(readOnly),
         placeholder(readOnly ? "This document is empty." : compact ? "Add a description…" : "Start writing your document…"),
@@ -229,6 +261,18 @@ export function DocumentEditor({
           // document's direction under the editor; follow it.
           const next = documentDirection(update.state);
           if (next !== directionRef.current) setDirection(next);
+          // The same line says whether it is pages, and on what paper.
+          const nextPages = documentPages(update.state);
+          if (nextPages !== pagesRef.current) {
+            pagesRef.current = nextPages;
+            setPages(nextPages);
+            setPageLabel("");
+            pagesCallback.current?.(nextPages);
+          }
+          if (pagesRef.current && !rawRef.current) {
+            const at = pageOf(update.state.field(pageBreaks, false), update.state.selection.main.head);
+            setPageLabel(`Page ${at.page} of ${at.total}`);
+          }
         }),
         EditorView.theme({
           "&": { height: "100%", fontSize: "15px" },
@@ -252,6 +296,8 @@ export function DocumentEditor({
     // A document swap brings its own direction with it.
     directionRef.current = documentDirection(state);
     setDirection(directionRef.current);
+    pagesRef.current = setup.pages;
+    setPages(setup.pages);
     return () => {
       if (compact && scheduleTimer.current !== null) {
         window.clearTimeout(scheduleTimer.current);
@@ -303,6 +349,19 @@ export function DocumentEditor({
     });
   }, [direction]);
 
+  // Turning pages on or off replaces the paper under the document: the bands
+  // between pages, the page's own measure, and the measurement that puts one
+  // where the last page filled up. The text is not touched — and the source
+  // view is the text, so it has no paper under it at all.
+  useEffect(() => {
+    const instance = view.current;
+    if (!instance) return;
+    instance.dispatch({
+      effects: pageCompartment.current.reconfigure(pagedExtensions(raw ? null : pages)),
+    });
+    if (raw) setPageLabel("");
+  }, [pages, raw]);
+
   const openLink = (editor: EditorView) => {
     if (editor.state.readOnly) return;
     const { from, to } = editor.state.selection.main;
@@ -343,6 +402,7 @@ export function DocumentEditor({
     { label: "Inline code", Icon: Code, run: (editor: EditorView) => toggleWrap(editor, "`") },
     { label: "Code block", Icon: CodeXml, run: insertCodeBlock },
     { label: "Divider", Icon: Minus, run: (editor: EditorView) => insertBlock(editor, "---") },
+    { label: "Page break", Icon: SeparatorHorizontal, run: (editor: EditorView) => { editor.dispatch(insertPageBreak(editor.state)); return true; } },
     { label: "Table", Icon: Table2, run: (editor: EditorView) => insertBlock(editor, "| Column 1 | Column 2 |\n| --- | --- |\n|  |  |") },
     { label: "Callout", Icon: Info, run: insertCallout },
   ];
@@ -421,10 +481,14 @@ export function DocumentEditor({
     }
   };
 
+  // A task description is never printed as pages, so its editor offers no page
+  // break: a marker there would mean nothing to anybody.
+  const shown = compact ? tools.filter((tool) => tool.label !== "Page break") : tools;
+
   return (
     <div className={compact ? "ws-editor-shell ws-editor-compact" : "ws-editor-shell"}>
       <div className="ws-editor-toolbar" role="toolbar" aria-label="Document formatting">
-        {tools.map(({ label, Icon, run }) => (
+        {shown.map(({ label, Icon, run }) => (
           <button key={label} className="ws-editor-tool" type="button" title={label} aria-label={label} disabled={readOnly}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => { if (view.current) { run(view.current); if (label !== "Link") view.current.focus(); } }}>
@@ -453,6 +517,11 @@ export function DocumentEditor({
             <ArrowLeftRight aria-hidden="true" />
             <span>{direction === "rtl" ? "RTL" : "LTR"}</span>
           </button>
+        ) : null}
+        {pages && pageLabel ? (
+          <span className="ws-editor-pages" aria-live="polite" title="The page the caret is on">
+            {pageLabel}
+          </span>
         ) : null}
         <button ref={colorButton} type="button" className="ws-editor-tool ws-color-trigger" aria-label="Text color" title="Text color" aria-expanded={Boolean(colorMenu)} disabled={readOnly}
           onMouseDown={(event) => event.preventDefault()}
@@ -855,6 +924,28 @@ const formattedExtensions = [
   tablePreview,
   linkHover,
 ];
+
+/**
+ * The paper under the document, or nothing at all for one scrolling column.
+ *
+ * The size is a CSS concern (`.cm-editor[data-pages]` in `index.css`), so the
+ * attribute and the measuring extension are the whole of it here; the text is
+ * untouched either way.
+ */
+function pagedExtensions(size: PageSize | null) {
+  if (!size) return [];
+  const paper = pageMetrics(size);
+  return [
+    pagedEditor({
+      size,
+      contentHeightPx: paper.contentHeightPx,
+      marginPx: paper.marginBlockPx,
+      seamPx: paper.seamPx,
+      bandPx: paper.bandPx,
+    }),
+    EditorView.editorAttributes.of({ "data-pages": size }),
+  ];
+}
 
 function buildTables(state: EditorState): DecorationSet {
   const builder = new RangeSetBuilder<Decoration>();

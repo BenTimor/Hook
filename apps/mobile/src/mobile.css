@@ -343,6 +343,9 @@ body {
   border: 0;
   box-shadow: none;
   padding: 0;
+  /* The sheet has no card of its own: the padding a page-break seam bleeds past
+     is the body's, `14px 16px 24px` below. */
+  --hook-page-bleed: 16px;
 }
 
 .sheet-body .hook-doc {

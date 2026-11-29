@@ -24,8 +24,10 @@ import {
   isMetaLine,
   metaDirection,
   metaLine,
+  metaPages,
   type TextDirection,
 } from "./meta.ts";
+import { pageBreakLine, type PageSize } from "./pages.ts";
 
 /**
  * The live editor's half of the dialect.
@@ -78,10 +80,12 @@ const HEADING = /^(#{1,6})\s+/;
 const DIVIDER = /^ {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/;
 const LIST = /^([-*+]\s+|\d+\.\s+)/;
 const FENCE = /^ {0,3}:{3,}/;
+/** A marker rule written on one line of its own: `::pagebreak`. */
+const MARKER = /^ {0,3}::([A-Za-z][\w-]*)[ \t]*$/;
 const BLOCK_OPEN = /^( {0,3})(:{3,})([A-Za-z][\w-]*)(?:\[([^\]\n]*)\])?\s*$/;
 const BLOCK_CLOSE = /^( {0,3})(:{3,})\s*$/;
 
-type LineKind = "blank" | "divider" | "heading" | "list" | "fence" | "plain";
+type LineKind = "blank" | "divider" | "heading" | "list" | "fence" | "marker" | "plain";
 
 interface LineShape {
   /** Length of the leading `>` markers, so a quoted paragraph joins up. */
@@ -114,6 +118,8 @@ function shape(text: string): LineShape {
   const quote = quotePrefix(text);
   const inner = text.slice(quote);
   if (!inner.trim()) return { quote, kind: "blank", content: text.length, level: 0 };
+  // A bare marker is a block of its own, never a line of the paragraph above it.
+  if (markerRule(inner)) return { quote, kind: "marker", content: text.length, level: 0 };
   if (DIVIDER.test(inner)) return { quote, kind: "divider", content: quote, level: 0 };
   const heading = HEADING.exec(inner);
   if (heading) return { quote, kind: "heading", content: quote + heading[0].length, level: heading[1].length };
@@ -322,6 +328,13 @@ function spanAt(spans: readonly BlockSpan[], number: number): BlockSpan | null {
   return found;
 }
 
+/** The bare marker rule a line is, if it is one: `::pagebreak`. */
+function markerRule(text: string): Rule | null {
+  const marker = MARKER.exec(text);
+  const rule = marker ? ruleFor(marker[1], "block") : null;
+  return rule?.bare ? rule : null;
+}
+
 // ── Decorations ──────────────────────────────────────────────────────────────
 
 function isCode(state: EditorState, position: number): boolean {
@@ -449,6 +462,16 @@ export function decorationsFor(
 
       if (isCode(state, line.from)) {
         mark(line.from, "cm-code-block-line");
+        number += 1;
+        continue;
+      }
+
+      // A page break is a marker on a line of its own: hidden like the metadata
+      // line, drawn as the edge it is. Where the pages are laid out it is the
+      // bottom of one page; where they are not, it is a seam in the column.
+      if (info.kind === "marker") {
+        mark(line.from, "cm-pagebreak");
+        add(line.from, line.to, hide, true);
         number += 1;
         continue;
       }
@@ -887,6 +910,56 @@ export function documentDirection(state: EditorState): TextDirection {
   return metaDirection(state.doc.line(1).text) ?? "ltr";
 }
 
+/** The paper the document is laid out on, or null for one endless column. */
+export function documentPages(state: EditorState): PageSize | null {
+  return metaPages(state.doc.line(1).text);
+}
+
+/**
+ * Write the metadata line — the top line is the document's whole setting.
+ *
+ * The line carries what it is told and nothing else, so turning pages on does
+ * not invent a direction, and flipping the direction does not turn pages off.
+ * With neither setting left the line goes, taking its line break with it, so a
+ * document that has gone back to plain left-to-right scrolling keeps its first
+ * line as text.
+ */
+function writeDocumentMeta(
+  state: EditorState,
+  next: { direction: TextDirection | null; pages: PageSize | null },
+): TransactionSpec {
+  const doc = state.doc;
+  const first = doc.line(1);
+  const present = isMetaLine(first.text);
+  const text = next.direction || next.pages ? metaLine(next) : null;
+
+  if (text === null) {
+    if (!present) return { changes: [] };
+    const to = doc.length > first.to ? first.to + 1 : first.to;
+    const removed = to - first.from;
+    return {
+      changes: { from: first.from, to },
+      selection: EditorSelection.cursor(Math.max(0, state.selection.main.head - removed)),
+      userEvent: "hook.page-mode",
+    };
+  }
+  if (present) {
+    return {
+      changes: { from: first.from, to: first.to, insert: text },
+      userEvent: "hook.page-mode",
+    };
+  }
+  // Always with a line break after it: the line is invisible, so the caret and
+  // the first typed word belong on the line under it.
+  const insert = `${text}\n`;
+  return {
+    changes: { from: 0, insert },
+    selection: EditorSelection.cursor(state.selection.main.head + insert.length),
+    scrollIntoView: true,
+    userEvent: "hook.page-mode",
+  };
+}
+
 /**
  * Change the document's default direction: the metadata line goes in at the
  * top, or comes out on the way back to left to right.
@@ -895,33 +968,60 @@ export function documentDirection(state: EditorState): TextDirection {
  * tell this deliberate write from a person typing at the start of the document.
  */
 export function setDocumentDirection(state: EditorState, direction: TextDirection): TransactionSpec {
-  const doc = state.doc;
-  const first = doc.line(1);
-  const current = metaDirection(first.text);
-  if (direction === "rtl") {
-    if (current !== null) {
-      return {
-        changes: { from: first.from, to: first.to, insert: metaLine("rtl") },
-        userEvent: "hook.direction",
-      };
-    }
-    // Always with a line break after it: the line is invisible, so the caret
-    // and the first typed word belong on the line under it.
-    const insert = `${metaLine("rtl")}\n`;
-    return {
-      changes: { from: 0, insert },
-      selection: EditorSelection.cursor(state.selection.main.head + insert.length),
-      scrollIntoView: true,
-      userEvent: "hook.direction",
-    };
+  return writeDocumentMeta(state, {
+    direction: direction === "rtl" ? "rtl" : null,
+    pages: documentPages(state),
+  });
+}
+
+/**
+ * Lay the document out as pages on `size` paper, or put it back into one
+ * scrolling column with `null`.
+ *
+ * Nothing but the metadata line changes: the words, the paragraphs and every
+ * `::pagebreak` stay exactly where they were. What changes is how a reader
+ * walks the document — and that is not reversible line for line, because the
+ * pages a page fills up with are laid out again from the text each time.
+ */
+export function setDocumentPages(state: EditorState, size: PageSize | null): TransactionSpec {
+  return writeDocumentMeta(state, {
+    direction: metaDirection(state.doc.line(1).text),
+    pages: size,
+  });
+}
+
+/**
+ * The toolbar's page break: a marker on a line of its own, where the caret is.
+ *
+ * The break falls on a line, not inside one: a caret at the start of a line
+ * puts the marker above it, so that line begins the next page, and a caret
+ * anywhere else puts it after the line, so what follows moves. Nothing already
+ * written is moved between paragraphs, so a break can be placed and taken back
+ * without touching the words.
+ */
+export function insertPageBreak(state: EditorState): TransactionSpec {
+  const selection = state.selection.main;
+  const line = state.doc.lineAt(selection.from);
+  if (markerRule(line.text)) return { changes: [] };
+  const marker = pageBreakLine();
+
+  let insert: string;
+  let at: number;
+  if (!line.text.trim()) {
+    insert = `${marker}\n`;
+    at = line.from;
+  } else if (selection.empty && selection.from === line.from && !isMetaLine(line.text)) {
+    insert = `${marker}\n\n`;
+    at = line.from;
+  } else {
+    insert = `\n\n${marker}\n`;
+    at = line.to;
   }
-  if (current === null) return { changes: [] };
-  const to = doc.length > first.to ? first.to + 1 : first.to;
-  const removed = to - first.from;
   return {
-    changes: { from: first.from, to },
-    selection: EditorSelection.cursor(Math.max(0, state.selection.main.head - removed)),
-    userEvent: "hook.direction",
+    changes: { from: at, insert },
+    selection: EditorSelection.cursor(at + insert.length),
+    scrollIntoView: true,
+    userEvent: "input",
   };
 }
 

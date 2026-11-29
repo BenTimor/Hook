@@ -9,9 +9,12 @@ import {
   applyRule,
   decorationsFor,
   documentDirection,
+  documentPages,
+  insertPageBreak,
   protectMeta,
   repairTransaction,
   setDocumentDirection,
+  setDocumentPages,
   settle,
   settleSelection,
   toggleDirection,
@@ -59,6 +62,11 @@ function lineClasses(state: EditorState, options: LiveOptions = {}): Map<number,
 
 function stateFor(doc: string, from = 0, to = from): EditorState {
   return EditorState.create({ doc, selection: { anchor: from, head: to } });
+}
+
+/** The document a toolbar action produces, as text. */
+function applied(state: EditorState, spec: ReturnType<typeof setDocumentPages>): string {
+  return state.update(spec).state.doc.toString();
 }
 
 function remove(
@@ -647,4 +655,57 @@ test("a price is not a formula in the editor either", () => {
   const state = EditorState.create({ doc: "it costs $5 and the rest $10" });
   const { widgets } = maths(state);
   assert.equal(widgets.length, 0);
+});
+
+test("a page break is hidden and its line is marked", () => {
+  const state = stateFor("one\n::pagebreak\ntwo");
+  const classes = lineClasses(state);
+  assert.ok(classes.get(2)?.includes("cm-pagebreak"), "the marker's line carries the class");
+  // The word itself is never on the page: the line is the break.
+  assert.ok(
+    hidden(state).some((range) => range.from === 4 && range.to === 15),
+    "the marker is hidden",
+  );
+  // A `::pagebreak` inside a sentence is prose, and stays visible.
+  const prose = stateFor("see ::pagebreak here");
+  assert.equal(lineClasses(prose).get(1), undefined);
+});
+
+test("the pages setting is written and kept beside the direction", () => {
+  const plain = stateFor("one");
+  const paged = applied(plain, setDocumentPages(plain, "a4"));
+  assert.equal(paged, "::meta{pages=a4}\none");
+  const after = stateFor(paged);
+  assert.equal(documentPages(after), "a4");
+  assert.equal(documentDirection(after), "ltr");
+
+  // A direction written later keeps the paper, and one line carries both.
+  const flipped = stateFor(applied(after, setDocumentDirection(after, "rtl")));
+  assert.equal(documentDirection(flipped), "rtl");
+  assert.equal(documentPages(flipped), "a4");
+  assert.equal(flipped.doc.line(1).text, "::meta{direction=rtl pages=a4}");
+
+  // Back to one column keeps the direction.
+  const merged = stateFor(applied(flipped, setDocumentPages(flipped, null)));
+  assert.equal(documentPages(merged), null);
+  assert.equal(documentDirection(merged), "rtl");
+
+  // Nothing left to say: the line goes, and the first sentence is the first line.
+  assert.equal(applied(merged, setDocumentDirection(merged, "ltr")), "one");
+});
+
+test("the page-break button writes a marker where a page can start", () => {
+  // At the start of a line, the marker goes above it: that line starts the page.
+  const atStart = stateFor("one\ntwo");
+  assert.equal(applied(atStart, insertPageBreak(atStart)), "::pagebreak\n\none\ntwo");
+  // In the middle of a line, the break falls after the line: nothing already
+  // written is moved between paragraphs.
+  const inside = stateFor("one\ntwo", 5);
+  assert.equal(applied(inside, insertPageBreak(inside)), "one\ntwo\n\n::pagebreak\n");
+  // A marker is never doubled.
+  const marker = stateFor("::pagebreak\ntwo");
+  assert.equal(applied(marker, insertPageBreak(marker)), "::pagebreak\ntwo");
+  // Above the metadata line is not a place a page can start.
+  const meta = stateFor("::meta{pages=a4}\none");
+  assert.equal(applied(meta, insertPageBreak(meta)), "::meta{pages=a4}\n\n::pagebreak\n\none");
 });

@@ -19,7 +19,14 @@
  *    falls back to the print dialog, where "Save as PDF" is the operating
  *    system's own choice — and where the sheets are its own too, because a
  *    dialog cannot be told how tall a page is.
+ *
+ * A document laid out as pages (`::meta{pages=a4}`) is the one case where the
+ * height is not measured: the paper is a fixed size, so the writer is told the
+ * page and the document's own `break-after: page` does the cutting. The sheet
+ * is then as many pages as the document says, on the paper it named.
  */
+
+import { PAPERS, type PageSize } from "@hook/markdown";
 
 /** CSS pixels in an inch: paper is measured in inches, a window in pixels. */
 const PX_PER_INCH = 96;
@@ -41,6 +48,33 @@ export const SHEET = {
   marginBlockMm: 18,
   marginInlineMm: 16,
 } as const;
+
+/** The paper a paginated document is written on, in the units the writer takes. */
+export function paperSheet(size: PageSize): { widthIn: number; heightIn: number } {
+  const paper = PAPERS[size];
+  return {
+    widthIn: paper.widthMm / MM_PER_INCH,
+    heightIn: paper.heightMm / MM_PER_INCH,
+  };
+}
+
+/**
+ * The print dialog's paper, for the length of one export.
+ *
+ * `@page` cannot be scoped to an element, so the page size a document asks for
+ * has to be a rule of its own: it goes in while the window prints and comes out
+ * again after, and the window's ordinary printing is unchanged. The silent
+ * writer is told the same numbers directly (`paperSheet`).
+ */
+export function withPaper(size: PageSize): () => void {
+  const paper = PAPERS[size];
+  const style = document.createElement("style");
+  style.textContent =
+    `@page { size: ${paper.widthMm}mm ${paper.heightMm}mm;` +
+    ` margin: ${SHEET.marginBlockMm}mm ${SHEET.marginInlineMm}mm; }`;
+  document.head.append(style);
+  return () => style.remove();
+}
 
 /** Two frames: the print copy is in the page and has been laid out. */
 export function laidOut(): Promise<void> {

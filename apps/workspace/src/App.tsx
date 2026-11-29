@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Check, Code2, FileDown, MessageCircleMore, MoreHorizontal, Trash2, X } from "lucide-react";
+import { ArrowLeft, Check, Code2, FileDown, FileText, MessageCircleMore, MoreHorizontal, Trash2, X } from "lucide-react";
 import {
+  Dialog,
   SignInCard,
   TextFieldDialog,
   WindowControls,
@@ -9,13 +10,13 @@ import {
   useWindowState,
 } from "@hook/ui";
 import { ChatDock } from "@hook/chat";
-import { DocumentMarkdown } from "@hook/markdown";
+import { DocumentMarkdown, PAPERS, pageMetrics, readDocumentMeta, type PageSize } from "@hook/markdown";
 
 import { api, exportPdf, onAuthEvent, openExternal, type AuthView } from "./lib/bridge";
 import { chatTransport, setChatContext } from "./lib/chatTransport";
 import { ensurePictures, pictureIdsIn } from "@hook/markdown";
 
-import { laidOut, pageHeightIn, picturesReady, printDialog } from "./lib/pdf";
+import { laidOut, pageHeightIn, paperSheet, picturesReady, printDialog, withPaper } from "./lib/pdf";
 import { rememberOpened } from "./lib/projectShortcuts";
 import type { DocumentMeta } from "./lib/types";
 import { useWorkspaceStore } from "./store/useWorkspaceStore";
@@ -441,6 +442,12 @@ function DocumentPage({
   const [epoch, setEpoch] = useState(0);
   const [forceSave, setForceSave] = useState(0);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  // The paper the document is laid out on, from its own `::meta{pages=…}` line:
+  // null is one endless column, which is what every document starts as.
+  const [pages, setPages] = useState<PageSize | null>(null);
+  // The paper the switch was asked for, waiting for the person to accept what
+  // pages do to the document's structure.
+  const [pagesAsk, setPagesAsk] = useState<PageSize | null>(null);
   // The copy on its way to a PDF. Null except while the export runs: the page
   // that prints is this one, drawn on its own (`pdf.ts`).
   const [printCopy, setPrintCopy] = useState<string | null>(null);
@@ -490,6 +497,7 @@ function DocumentPage({
       baseRev.current = document.rev;
       setLoaded(document);
       setTitle(document.title);
+      setPages(readDocumentMeta(document.markdown ?? "").pages);
     });
     return () => {
       alive = false;
@@ -523,6 +531,10 @@ function DocumentPage({
     setExporting(true);
     const markdown = editor.current?.markdown() ?? loaded.markdown ?? "";
     setPrintCopy(markdown);
+    // A document laid out as pages prints on the paper it named, at the page's
+    // own size: its `::pagebreak` markers do the cutting, and the dialog's page
+    // setup has to agree or the sheets come out the wrong shape.
+    const paper = pages ? withPaper(pages) : null;
     try {
       await laidOut();
       // A picture in a document is an id, not bytes: fetch the ids this sheet
@@ -530,10 +542,15 @@ function DocumentPage({
       // captions and comes out shorter than the document.
       await ensurePictures(pictureIdsIn(markdown));
       await picturesReady();
-      // One page as tall as the document, in inches — `null` when there is
-      // nothing to measure and the writer should keep its sheets.
-      const pageHeight = sheet.current ? await pageHeightIn(sheet.current) : null;
-      const result = await exportPdf(title.trim() || "Document", pageHeight);
+      let result;
+      if (pages) {
+        result = await exportPdf(title.trim() || "Document", { ...paperSheet(pages), heightIn: null });
+      } else {
+        // One page as tall as the document, in inches — `null` when there is
+        // nothing to measure and the writer should keep its sheets.
+        const pageHeight = sheet.current ? await pageHeightIn(sheet.current) : null;
+        result = await exportPdf(title.trim() || "Document", { widthIn: 8.5, heightIn: pageHeight });
+      }
       // A platform with a silent writer has written the file, or the person
       // cancelled the dialog. Without one, the system's print dialog is where
       // "Save as PDF" lives.
@@ -543,6 +560,7 @@ function DocumentPage({
         error instanceof Error ? error.message : "Could not export this document as a PDF.",
       );
     } finally {
+      paper?.();
       setExporting(false);
       setPrintCopy(null);
     }
@@ -570,6 +588,33 @@ function DocumentPage({
           {!dirty && <Check aria-hidden="true" />}
           {dirty ? "Saving…" : "Saved"}
         </span>
+        {/* The page mode is visible without opening anything: it is what a
+            reader is looking at. Pressing it switches, and turning pages on
+            asks first — the document is laid out again, and that cannot be
+            undone line for line. */}
+        <button
+          type="button"
+          className="ws-document-pages"
+          data-pages={pages ?? "scroll"}
+          disabled={readOnly || exporting}
+          aria-pressed={Boolean(pages)}
+          title={
+            readOnly
+              ? pages
+                ? `Laid out as ${PAPERS[pages].label} pages`
+                : "One scrolling column"
+              : pages
+                ? `Laid out as ${PAPERS[pages].label} pages — press for one column`
+                : "One scrolling column — press to lay it out as pages"
+          }
+          onClick={() => {
+            if (pages) editor.current?.setPages(null);
+            else setPagesAsk("a4");
+          }}
+        >
+          <FileText aria-hidden="true" />
+          <span>{pages ? PAPERS[pages].label : "Scroll"}</span>
+        </button>
         {raw && (
           <button type="button" className="ws-source-indicator" onClick={() => setRaw(false)} title="Return to the formatted document">
             <Code2 aria-hidden="true" /> <span>Markdown</span><span className="ws-source-return">Back to document</span>
@@ -661,14 +706,76 @@ function DocumentPage({
           }
           return false;
         }}
+        onPages={setPages}
       />
+
+      {/* Turning a document into pages: the layout is recomputed from the text
+          and the page boundaries it had are not kept, which is not something
+          to do to a document someone is halfway through reading. */}
+      <Dialog
+        open={pagesAsk !== null}
+        title="Lay this document out as pages?"
+        onClose={() => setPagesAsk(null)}
+        footer={
+          <>
+            <button type="button" className="btn btn-ghost" onClick={() => setPagesAsk(null)}>Cancel</button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                const size = pagesAsk ?? "a4";
+                setPagesAsk(null);
+                editor.current?.setPages(size);
+              }}
+            >
+              Use pages
+            </button>
+          </>
+        }
+      >
+        <p>
+          The document is laid out again from its text: paragraphs, tables and
+          pictures are cut into pages of fixed size, so where a page ends is not
+          where it ended before. Some sections may straddle a page.
+        </p>
+        <p>
+          Your words are untouched — only the metadata line at the top changes,
+          and `::pagebreak` markers already in the text stay where they are.
+          Turning pages off puts the document back into one column, but the page
+          boundaries it filled up with are not restored.
+        </p>
+        <div className="ws-pages-choice" role="radiogroup" aria-label="Paper size">
+          {(Object.keys(PAPERS) as PageSize[]).map((size) => (
+            <button
+              key={size}
+              type="button"
+              role="radio"
+              aria-checked={pagesAsk === size}
+              className="ws-pages-option"
+              data-selected={pagesAsk === size}
+              onClick={() => setPagesAsk(size)}
+            >
+              <strong>{PAPERS[size].label}</strong>
+              <small>
+                {Math.round(pageMetrics(size).widthPx / 96 * 25.4)} × {""}
+                {Math.round(pageMetrics(size).heightPx / 96 * 25.4)} mm
+                {size === "a4" ? " · the default" : " · US and Canada"}
+              </small>
+            </button>
+          ))}
+        </div>
+        <p className="ws-pages-hint">
+          To start a page exactly where you want one, put <code>::pagebreak</code> on
+          a line of its own — the toolbar's page-break button writes it.
+        </p>
+      </Dialog>
 
       {/* The sheet, and only the sheet: `index.css` hides the window in the
           print media and shows this. It is mounted for the length of the
           export, so nothing is drawn twice while a person is writing. */}
       {printCopy !== null &&
         createPortal(
-          <div className="ws-print" ref={sheet}>
+          <div className="ws-print" ref={sheet} data-pages={pages ?? undefined}>
             <DocumentMarkdown markdown={printCopy} imageLoading="eager" />
           </div>,
           document.body,

@@ -126,8 +126,8 @@ function rewrite(parent: MdastNode, source: string) {
             : { className: rule.className },
         };
         // A direction wrapper is not a box: it flips what it holds and has no
-        // heading of its own.
-        if (rule.dir) break;
+        // heading of its own, and a bare marker has no body to head either.
+        if (rule.dir || rule.bare) break;
         ensureTitle(node, rule);
         break;
       }

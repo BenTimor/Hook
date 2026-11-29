@@ -1710,6 +1710,7 @@ pub async fn export_pdf(
     app: AppHandle,
     webview: tauri::Webview,
     suggested_name: String,
+    page_width: Option<f64>,
     page_height: Option<f64>,
 ) -> Result<crate::pdf::PdfExport, String> {
     use tauri_plugin_dialog::DialogExt;
@@ -1735,7 +1736,7 @@ pub async fn export_pdf(
         return Ok(dismissed);
     };
     let target = chosen.into_path().map_err(|e| e.to_string())?;
-    crate::pdf::write(webview, target.clone(), page_height).await?;
+    crate::pdf::write(webview, target.clone(), page_width, page_height).await?;
     Ok(crate::pdf::PdfExport {
         path: Some(target.to_string_lossy().to_string()),
         direct: true,

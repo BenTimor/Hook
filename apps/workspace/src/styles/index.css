@@ -2794,6 +2794,40 @@
 }
 .ws-document-state svg { width: 14px; height: 14px; color: var(--sage); }
 
+/* The page mode, on the document's own bar: what the reader is looking at,
+   and the switch for the other thing. Never behind a menu — a document that is
+   pages looks like pages, and one that is a column says so. */
+.ws-document-pages {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ws-document-pages svg { width: 13px; height: 13px; }
+.ws-document-pages:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
+.ws-document-pages[data-pages="a4"],
+.ws-document-pages[data-pages="letter"] { border-color: transparent; background: var(--accent-soft); color: var(--accent); }
+.ws-document-pages:disabled { opacity: 0.55; cursor: default; }
+.ws-document-pages:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* The sheet a document can be laid out on, in the window's own bar: two papers
+   and the one that is chosen. */
+.ws-pages-choice { display: flex; gap: 8px; margin: 14px 0 4px; }
+.ws-pages-option { display: grid; flex: 1; gap: 3px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 9px; text-align: start; }
+.ws-pages-option strong { font-size: 12.5px; font-weight: 600; }
+.ws-pages-option small { color: var(--ink-3); font-size: 11px; }
+.ws-pages-option[data-selected="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.ws-pages-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ws-pages-hint { color: var(--ink-3); font-size: 11.5px; }
+.ws-pages-hint code { padding: 1px 4px; border-radius: 4px; background: rgba(var(--ink-rgb), 0.07); font-family: var(--font-mono); font-size: 0.92em; }
+
 .ws-document-state[data-dirty="true"] {
   color: var(--ink-3);
 }
@@ -2846,6 +2880,8 @@
 .ws-editor-tool:disabled { opacity: 0.4; cursor: default; }
 .ws-editor-direction { display: inline-flex; width: auto; flex: 0 0 auto; gap: 5px; padding: 0 9px; font-size: 9.5px; font-weight: 700; letter-spacing: 0.05em; }
 .ws-editor-direction svg { width: 14px; height: 14px; }
+/* The page the caret is on, while the document is pages. */
+.ws-editor-pages { margin-inline-start: auto; padding-inline-start: 8px; color: var(--ink-3); font-size: 11px; white-space: nowrap; }
 .ws-image-form { display: grid; gap: 12px; }
 .ws-image-form input[type="file"] { width: 100%; }
 .ws-image-error { margin: 0; padding: 8px 16px; color: var(--ink-2); }
@@ -2997,6 +3033,65 @@
   font-size: 0.88em;
 }
 
+/* ── Pages ──────────────────────────────────────────────────────────────────
+   A document can be laid out as pages of paper instead of one endless column
+   (`::meta{pages=a4}`). The paper is CSS millimetres, the same numbers the
+   print stylesheet and `pdf.ts` use, so what a page holds on screen is what it
+   holds on paper.
+
+   The bands between pages are CodeMirror block widgets (`paged.ts`): a band as
+   tall as the two margins it stands in for, painted in the editor's canvas so
+   the sheet appears to end and start again. Its width is stolen back from the
+   content's own padding, or the canvas would stop at the text column and leave
+   strips of paper at the edges. */
+.cm-editor[data-pages] {
+  --page-margin-inline: 16mm;
+  --page-margin-block: 18mm;
+}
+.cm-editor[data-pages] .cm-scroller {
+  padding: 24px 0 40px;
+  background: var(--canvas);
+}
+.cm-editor[data-pages] .cm-content {
+  max-width: none;
+  box-sizing: border-box;
+  /* CodeMirror's scroller is a flex row and its content grows: without this a
+     page would be as wide as the window, which is the one thing a page is not. */
+  flex: 0 0 auto;
+  margin: 0 auto;
+  padding-inline: var(--page-margin-inline);
+  padding-block: var(--page-margin-block);
+  /* The last page is a whole sheet: the paper it is short of is this bottom
+     padding, set by `paged.ts` as `--page-tail`. */
+  padding-block-end: calc(var(--page-margin-block) + var(--page-tail, 0px));
+  background: var(--ivory);
+  box-shadow: 0 0 0 1px var(--line), 0 10px 26px rgba(30, 39, 29, 0.09);
+}
+.cm-editor[data-pages="a4"] .cm-content { width: 210mm; }
+.cm-editor[data-pages="letter"] .cm-content { width: 215.9mm; }
+
+/* The band between two sheets, in three pieces: the page's bottom margin, the
+   seam, and the next page's top margin. Only the seam is canvas — the margins
+   are paper, which is what makes a page look like the sheet it prints on. */
+.cm-page-band {
+  margin-inline: calc(-1 * var(--page-margin-inline));
+  pointer-events: none;
+  user-select: none;
+}
+.cm-page-band-margin { background: var(--ivory); }
+.cm-page-band-seam {
+  box-sizing: border-box;
+  background: var(--canvas);
+  border-block: 1px solid var(--line-strong);
+}
+
+/* A `::pagebreak`, drawn as the edge it is: hidden in the text like the
+   metadata line, with a seam where the page ends. Where the pages are laid out
+   the band is that edge; where they are not, this seam is what says a break is
+   here at all. */
+.cm-pagebreak { font-size: 0; line-height: 9px; }
+.cm-pagebreak::after { content: ""; display: block; margin-block: 4px; border-top: 1px dashed var(--line-strong); }
+
 /* ── The document as a PDF ──────────────────────────────────────────────────
    "Export as PDF" prints the window, and a page of prose must not arrive with
    a sidebar and a toolbar on it. The sheet is not the editor either: CodeMirror
@@ -3079,6 +3174,25 @@
     color: var(--ink);
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+  }
+
+  /* A document laid out as pages prints its own paper: the sheet is the width
+     of the page (the page's margins are `@page`'s), and every `::pagebreak`
+     ends a page. `pdf.ts::withPaper` sets the page size the dialog would
+     otherwise guess, and the writer is told the same numbers. */
+  .ws-print[data-pages] {
+    max-width: none;
+  }
+  .ws-print[data-pages] .hook-pagebreak {
+    break-after: page;
+    margin: 0;
+    border: 0;
+    height: 0;
+    background: none;
+  }
+  .ws-print[data-pages] .hook-pagebreak:last-child {
+    /* A break at the very end would print a blank sheet after it. */
+    break-after: auto;
   }
 
   /* The margins, in the one place both writers read them: the system print

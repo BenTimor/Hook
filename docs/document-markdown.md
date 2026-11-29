@@ -174,6 +174,66 @@ line on the top of a reply sets the whole message.
 A reply's Copy button leaves the markers out: they are structure, not text, so
 what is pasted is the message with its plain Markdown and no `:::rtl` fences.
 
+## Pages and page breaks
+
+A document is one endless column unless it says otherwise. The metadata line at
+its top can lay it out as pages of a standard paper:
+
+```markdown
+::meta{pages=a4}
+# Quarterly report
+```
+
+- `pages=a4` (210 × 297 mm) or `pages=letter` (216 × 279 mm). A4 is the default
+  in the editor and what most of the world prints on; any other word here means
+  one scrolling column, not a broken document.
+- The measure is the paper's, not the window's, so what fits on a page on screen
+  is what fits on the page that prints.
+- Turning pages on changes nothing in the text: the words, the paragraphs and
+  every break stay exactly where they were. The pages in between are laid out
+  from the text each time, so editing can move where a page ends — and turning
+  pages off again does not put the old boundaries back.
+- Reading surfaces that are too narrow for a page (the chat's side panel, the
+  phone) draw the document as one column and show the breaks as seams.
+
+`::pagebreak` on a line of its own starts a new page, the way a page break in a
+word processor does:
+
+```markdown
+## Quarter one
+
+::pagebreak
+
+## Quarter two
+```
+
+- It is a marker, not a divider: no blank lines are needed to make a page, and
+  `---` is still just a line across the page.
+- It has to be the whole line, at the top level of the document — not inside a
+  sentence, a list, a callout or a table.
+- A break written here is exact: the page ends there on screen, in the preview
+  and in the PDF. A page that fills up by itself breaks wherever the text runs
+  out, and a line that does not fit — a heading, a table, a picture — moves down
+  to the next page rather than hanging over the edge.
+- In a document that is not laid out as pages the marker draws a seam in the
+  column, so a break written today still means the same thing tomorrow.
+
+**Switching a document to pages — for the agent.** It is one line at the top of
+the Markdown, and it is worth a moment's thought before writing it:
+
+- The document is laid out again from the text, so a reader who knows it as one
+  column will find it cut into pages somewhere else. Long tables, tall pictures
+  and round-numbered sections can end up straddling a page. The person reading
+  gets no warning from the app when the text changes under them.
+- Write `::meta{pages=a4}` (or `pages=letter`) as the first line, keeping any
+  `direction=` it already has, and add `::pagebreak` lines where a page should
+  start.
+- Then read the document back and check it: `get` reports each page break and
+  the words that follow it, and `outline` reports the same for the whole
+  document. Move a break if a section is split somewhere that reads badly.
+- Never do it silently in the middle of another edit: say that the document is
+  now laid out as pages, and which paper.
+
 ## Where the syntax works
 
 - Inline rules work anywhere text does: paragraphs, headings, list items, table

@@ -4,14 +4,17 @@
  * An inline rule is a word typed between a colon and brackets — `:red[text]` —
  * and a block rule is the same word on a fenced line — `:::note[Title]`. A
  * block rule may also only set a direction (`:::rtl`), which is why the entry
- * can carry `dir` instead of a heading. Adding a rule is the whole job: the
- * live editor, the read-only renderer, a chat reply and the toolbar all read
- * this table, so a new parser cannot drift between them.
+ * can carry `dir` instead of a heading, or be a bare marker on one line of its
+ * own (`::pagebreak`). Adding a rule is the whole job: the live editor, the
+ * read-only renderer, a chat reply and the toolbar all read this table, so a
+ * new parser cannot drift between them.
  *
  * Never map a rule to `style`, to a handler or to raw HTML. The read view draws
  * the element and the class below and nothing else, which is what lets documents
  * be shared without a sanitizer.
  */
+
+import { PAGE_BREAK_NAME } from "./pages.ts";
 
 export type RuleScope = "inline" | "block";
 
@@ -32,6 +35,12 @@ export interface Rule {
    * a box. It carries `dir` on the read view and no heading: `:::rtl` … `:::`.
    */
   dir?: "ltr" | "rtl";
+  /**
+   * A marker written on one line of its own — `::pagebreak` — instead of a
+   * fence around a body. It has no closing fence, no heading and no label, and
+   * the editor draws it as the edge it is.
+   */
+  bare?: boolean;
 }
 
 const COLORS: Rule[] = ["red", "green", "blue", "purple"].map((name) => ({
@@ -72,6 +81,14 @@ export const RULES: readonly Rule[] = [
     family: "direction",
     dir: direction,
   })),
+  {
+    names: [PAGE_BREAK_NAME],
+    scope: "block",
+    element: "div",
+    className: "hook-pagebreak",
+    family: "pagebreak",
+    bare: true,
+  },
 ];
 
 const BY_NAME = new Map<string, Rule>();

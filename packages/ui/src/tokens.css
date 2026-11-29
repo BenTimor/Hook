@@ -517,6 +517,40 @@ textarea {
   border-top: 1px solid var(--line-strong);
 }
 
+/* A page break (`::pagebreak`): a seam on screen, the end of a sheet on paper.
+   A read view that is not laid out as pages still has to say the break is
+   there — a document may be read as one column — and the printed one is cut
+   where the marker sits, which is the whole point of the marker.
+
+   The seam is the same one the Workspace editor draws between two pages: a
+   strip of canvas the height of `PAGE_SEAM_PX` in `pages.ts`, with a hairline
+   along each page's edge. Change one, change the other.
+
+   A document usually sits inside a padded card (the preview panel's page, the
+   phone's sheet), and a seam that stopped at the text column would read as a
+   floating bar. The surface that owns the padding names it in
+   `--hook-page-bleed` — the strip is wider by exactly that, so it reaches the
+   paper's edges and nothing else. A surface that sets nothing keeps the strip
+   inside its column. */
+.hook-pagebreak {
+  box-sizing: border-box;
+  height: 26px;
+  margin: 20px calc(-1 * var(--hook-page-bleed, 0px));
+  border: 0;
+  border-block: 1px solid var(--line-strong);
+  background: var(--canvas);
+}
+
+@media print {
+  .hook-pagebreak {
+    margin: 0;
+    border: 0;
+    height: 0;
+    background: none;
+    break-after: page;
+  }
+}
+
 .hook-doc table {
   width: 100%;
   margin: 0 0 16px;
