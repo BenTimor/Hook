@@ -8,7 +8,14 @@ export interface ChatToolCall {
 
 export interface ChatMessage {
   id: string;
-  role: "user" | "assistant" | "system" | "tool" | "compaction" | "picture";
+  role:
+    | "user"
+    | "assistant"
+    | "system"
+    | "tool"
+    | "compaction"
+    | "picture"
+    | "question";
   content: string;
   status?: string;
   error?: string | null;
@@ -25,6 +32,54 @@ export interface ChatMessage {
    * message; the `content` above is the caption under them.
    */
   attachments?: ChatAttachmentLike[];
+  /** Set on `role: "question"`: the card the agent asked, and its answer. */
+  question?: ChatQuestionnaire;
+}
+
+/** One written choice a question offers, with what it means. */
+export interface ChatQuestionOption {
+  label: string;
+  description?: string;
+}
+
+/**
+ * One question the agent asked. With `options` it is a radio list, or a
+ * checkbox list when `multi` is set; without them it is a free-text box.
+ */
+export interface ChatQuestion {
+  question: string;
+  /** A chip above the question: `Database`, `Scope`. */
+  header?: string;
+  options: ChatQuestionOption[];
+  multi?: boolean;
+}
+
+/** What the reader gave for one question. */
+export interface ChatQuestionAnswer {
+  /** Chosen option labels: one for a radio question, any for checkboxes. */
+  selected?: string[];
+  /** What they typed instead of, or as well as, an option. */
+  text?: string;
+  /** A note beside the answer. */
+  note?: string;
+}
+
+/** Everything one questionnaire came back with. */
+export interface ChatQuestionAnswers {
+  /** One per question, in the order they were asked. */
+  answers: ChatQuestionAnswer[];
+  /** The note that belongs to the whole questionnaire. */
+  note?: string;
+}
+
+/**
+ * A `role: "question"` message: what the agent asked, and — once the reader
+ * submitted — what they said. The message's `status` says which it is:
+ * `waiting`, `answered`, `declined` or `expired`.
+ */
+export interface ChatQuestionnaire {
+  questions: ChatQuestion[];
+  answers?: ChatQuestionAnswers;
 }
 
 /** The bits of an attachment this surface reads; a product has the rest. */

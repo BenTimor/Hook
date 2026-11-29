@@ -40,6 +40,10 @@ pub struct AppState {
     /// The assistant message a directly-driven coding agent is still writing.
     /// Only this process can finish it; see `coding.rs`.
     pub coding: crate::coding::CodingState,
+    /// The questions an agent is blocked on right now. A question is a message
+    /// in the chat; this is the parked tool call waiting for its answer, and it
+    /// is the only place an answer can be delivered — see `question.rs`.
+    pub questions: Arc<crate::question::QuestionDesk>,
     /// The compiled-in harness config (provider, model, auth origin).
     pub cfg: Arc<config::HarnessConfig>,
     /// The signed-in account and its API token.

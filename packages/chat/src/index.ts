@@ -5,6 +5,8 @@ export { highlight } from "./highlight";
 export { openExternal } from "./open";
 export { CompactionItem } from "./CompactionItem";
 export { MessageItem } from "./MessageItem";
+export { QuestionItem } from "./QuestionItem";
+export type { QuestionItemProps } from "./QuestionItem";
 export { Thread } from "./Thread";
 export { WorkGroup, ReasoningStepView, ToolStepView } from "./WorkSteps";
 export { buildBlocks, toolStepFromTranscript } from "./turns";
@@ -57,6 +59,7 @@ export type {
   AnswerWorkPart,
   CompactionBlock,
   MessageBlock,
+  QuestionBlock,
   ThreadBlock,
 } from "./turns";
 export type { ComposerProps } from "./Composer";
@@ -76,6 +79,11 @@ export type {
 export type {
   ChatCompaction,
   ChatMessage,
+  ChatQuestion,
+  ChatQuestionAnswer,
+  ChatQuestionAnswers,
+  ChatQuestionnaire,
+  ChatQuestionOption,
   ChatToolCall,
   DraftImage,
   SlashCommand,

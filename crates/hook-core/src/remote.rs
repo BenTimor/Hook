@@ -157,6 +157,15 @@ struct CodingAnswerParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct QuestionParams {
+    chat_id: String,
+    message_id: String,
+    #[serde(default)]
+    answers: crate::question::IncomingAnswers,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CodingCompactParams {
     chat_id: String,
     #[serde(default)]
@@ -212,6 +221,10 @@ pub async fn handle(
         "coding.stop" => coding_stop(state, decode(params)?),
         "coding.compact" => coding_compact(state, decode(params)?),
         "coding.answer" => coding_answer(state, decode(params)?),
+        // The card a turn is parked on, answered from the device the user is
+        // holding. The host owns the turn, so the host applies the answer.
+        "question.answer" => question_answer(state, decode(params)?),
+        "question.decline" => question_decline(state, decode(params)?),
         "coding.rename" => coding_rename(state, decode(params)?),
         "coding.delete" => coding_delete(state, decode(params)?),
         // A browser is a thing this machine has, so these run here and nowhere
@@ -920,6 +933,35 @@ fn coding_stop(state: &Arc<AppState>, params: ChatParams) -> Result<Value, RpcFa
     host_chat(state, &chat)?;
     mark_remote(state, chat_id);
     crate::coding::stop(state, chat_id);
+    Ok(json!({ "chatId": chat_id }))
+}
+
+/// Answer the question a turn is parked on, from the device the user is
+/// holding. The host owns the turn, so the host applies the answer; the
+/// controller only learns about it through the chat it is subscribed to.
+fn question_answer(state: &Arc<AppState>, params: QuestionParams) -> Result<Value, RpcFailure> {
+    let chat_id = params.chat_id.trim();
+    let chat = state
+        .store
+        .load(chat_id)
+        .map_err(|_| fail("unknown_chat", "No such conversation on this machine."))?;
+    host_chat(state, &chat)?;
+    mark_remote(state, chat_id);
+    crate::question::answer(state, chat_id, params.message_id.trim(), params.answers)
+        .map_err(|error| fail("answer_failed", error))?;
+    Ok(json!({ "chatId": chat_id }))
+}
+
+fn question_decline(state: &Arc<AppState>, params: QuestionParams) -> Result<Value, RpcFailure> {
+    let chat_id = params.chat_id.trim();
+    let chat = state
+        .store
+        .load(chat_id)
+        .map_err(|_| fail("unknown_chat", "No such conversation on this machine."))?;
+    host_chat(state, &chat)?;
+    mark_remote(state, chat_id);
+    crate::question::decline(state, chat_id, params.message_id.trim())
+        .map_err(|error| fail("answer_failed", error))?;
     Ok(json!({ "chatId": chat_id }))
 }
 

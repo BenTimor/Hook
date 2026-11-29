@@ -11,10 +11,11 @@ import { ArrowDown } from "lucide-react";
 
 import { CompactionItem } from "./CompactionItem";
 import { MessageItem } from "./MessageItem";
+import { QuestionItem } from "./QuestionItem";
 import { TurnActivity } from "./TurnActivity";
 import { WorkGroup } from "./WorkSteps";
 import { buildBlocks, type AnswerTextPart } from "./turns";
-import type { ChatMessage } from "./types";
+import type { ChatMessage, ChatQuestionAnswers } from "./types";
 import "./chat.css";
 
 export interface ThreadProps<M extends ChatMessage> {
@@ -43,6 +44,14 @@ export interface ThreadProps<M extends ChatMessage> {
   onRegenerate?: () => void;
   onEdit?: (id: string, text: string) => void;
   onReport?: (message: M) => void;
+  /**
+   * The reader answered a question the agent asked. Without it the card is
+   * read-only: a product that cannot reach the host says where to answer
+   * instead of drawing inputs whose answers would go nowhere.
+   */
+  onAnswer?: (message: M, answers: ChatQuestionAnswers) => void;
+  /** The reader skipped the questions. */
+  onDecline?: (message: M) => void;
   renderExtras?: (message: M) => ReactNode;
   /**
    * The reader scrolled the conversation down with their own finger. A phone
@@ -69,6 +78,8 @@ export function Thread<M extends ChatMessage>({
   onRegenerate,
   onEdit,
   onReport,
+  onAnswer,
+  onDecline,
   renderExtras,
   onScrollDown,
   className,
@@ -162,6 +173,9 @@ export function Thread<M extends ChatMessage>({
     const users = new Set<string>();
     let sent = false;
     for (const block of blocks) {
+      // A question is the one thing the reader must not miss: the turn is
+      // waiting on it, so a new card comes into view like a sent message does.
+      if (block.type === "question" && !knownUsers.current.has(block.key)) sent = true;
       if (block.type !== "message") continue;
       const role = block.message.role;
       if (role !== "user" && role !== "picture") continue;
@@ -224,6 +238,17 @@ export function Thread<M extends ChatMessage>({
         {blocks.map((block) => {
           if (block.type === "compaction") {
             return <CompactionItem key={block.key} message={block.message} />;
+          }
+
+          if (block.type === "question") {
+            return (
+              <QuestionItem
+                key={block.key}
+                message={block.message}
+                onAnswer={onAnswer}
+                onDecline={onDecline}
+              />
+            );
           }
 
           if (block.type === "message") {

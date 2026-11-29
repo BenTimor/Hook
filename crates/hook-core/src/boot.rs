@@ -240,6 +240,7 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
         streams: Arc::new(Mutex::new(HashMap::new())),
         turns: crate::turn::TurnState::default(),
         coding: crate::coding::CodingState::default(),
+        questions: Arc::new(crate::question::QuestionDesk::new()),
         cfg: cfg.clone(),
         auth: auth.clone(),
         sync: sync.clone(),

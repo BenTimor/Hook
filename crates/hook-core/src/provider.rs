@@ -34,7 +34,9 @@ impl CancelToken {
         self.flag.load(Ordering::SeqCst)
     }
 
-    async fn wait(&self) {
+    /// Wait until someone cancels. Cancel-safe enough for a `select!`: the
+    /// permit is stored, so a cancel that lands first still wins.
+    pub(crate) async fn wait(&self) {
         if self.is_cancelled() {
             return;
         }

@@ -130,6 +130,11 @@ const DEFAULT_SYSTEM_PROMPT: &str = "You are Hook's chat agent, running inside H
 - You cannot edit a picture in place. Make the new version from the old one with `references`, and say in one line what changed.
 - Then describe what you made in one plain line - what it shows, and where it is if you saved it. Do not guess at details you cannot see: `look_at_picture` opens a picture, and it is the only way to know what is really in one.
 
+## Asking the user
+- `ask_user_question` is how you ask: one call holds every question you need, and the turn waits in the conversation until they submit. Use it for a decision that is theirs - which approach, which name, whether something should be deleted, a detail only they know - and not for something a tool can tell you.
+- Give a question written choices when the real options are few: a short label and one line saying what it means or what it costs. Leave the choices out when the answer is naturally a sentence. The card adds its own free-text choice and a note, so never write 'Other' as an option.
+- Ask everything together, in one call, never one question per message, and never the same thing twice. If they skip it, decide, say what you assumed in one line, and carry on.
+
 ## Style
 - Be concise and concrete. Markdown is fine.
 - Hook's directive syntax works in the answer itself: `:::warning[Title]` for a callout, `:red[word]` for a phrase, `:mark[…]` and `:kbd[Ctrl+S]`. Use it sparingly — a callout for something that will cost time if it is missed, colour for a word or two — never as decoration, and the reply must still read as plain prose with the styling stripped.
@@ -1018,7 +1023,7 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
                         let result = if call.name == "set_title" {
                             ToolOutcome::text(title_tool_in_store(&state, &chat_id, &call.arguments))
                         } else {
-                            run_tool(&state, &chat_id, call, user_initiated).await
+                            run_tool(&state, &chat_id, call, user_initiated, &cancel).await
                         };
                         let mut message = Message::new("tool", &result.text, "complete");
                         message.tool_call_id = Some(call.id.clone());
@@ -1753,6 +1758,9 @@ pub(crate) fn activity_label(name: &str, arguments: &str) -> Option<String> {
 
     let label: String = match name {
         "no_update" => return None,
+        // The turn is not doing anything any more: it is waiting for the reader,
+        // and the card above says what for.
+        "ask_user_question" => "Waiting for your answer…".into(),
         "set_title" => match text("title") {
             Some(title) => format!("Naming this conversation “{}”…", short(title, 42)),
             None => "Naming this conversation…".into(),
@@ -2055,9 +2063,15 @@ async fn run_tool(
     chat_id: &str,
     call: &ToolCallRecord,
     user_initiated: bool,
+    cancel: &crate::provider::CancelToken,
 ) -> ToolOutcome {
     let args = serde_json::from_str::<serde_json::Value>(&call.arguments)
         .unwrap_or_else(|_| json!({}));
+    // The turn parks here until the answer arrives: a question is the one tool
+    // that waits for a person, and Stop reaches it through the turn's token.
+    if call.name == crate::question::TOOL {
+        return ToolOutcome::text(crate::question::ask_tool(state, chat_id, &args, Some(cancel)).await);
+    }
     if call.name == "web_search" {
         return ToolOutcome::text(web_search(state, &args).await);
     }

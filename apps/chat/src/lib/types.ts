@@ -1,5 +1,22 @@
-export type Role = "user" | "assistant" | "system" | "tool" | "compaction" | "picture";
-export type MessageStatus = "complete" | "streaming" | "error" | "aborted";
+export type Role =
+  | "user"
+  | "assistant"
+  | "system"
+  | "tool"
+  | "compaction"
+  | "picture"
+  | "question";
+export type MessageStatus =
+  | "complete"
+  | "streaming"
+  | "error"
+  | "aborted"
+  // The four states of a `role: "question"` message: the only one that takes an
+  // answer is `waiting`, and only while a turn is parked on it.
+  | "waiting"
+  | "answered"
+  | "declined"
+  | "expired";
 
 export interface Usage {
   promptTokens: number;
@@ -16,6 +33,7 @@ export interface ToolCall {
 // the lightbox cannot disagree about what an attachment is.
 export type { ChatAttachment as Attachment } from "@hook/chat";
 import type { ChatAttachment as Attachment } from "@hook/chat";
+import type { ChatQuestionnaire } from "@hook/chat";
 
 /** A picture the user has staged in the composer, before sending. */
 export interface DraftImage {
@@ -41,7 +59,19 @@ export interface Message {
   attachments?: Attachment[];
   /** Set on `role: "compaction"`: what the summary folded away. */
   compaction?: Compaction;
+  /** Set on `role: "question"`: what the agent asked, and the answer. */
+  question?: ChatQuestionnaire;
 }
+
+// The question shape is shared with the surface that draws it, so the card and
+// the message cannot disagree about what a question is.
+export type {
+  ChatQuestion as Question,
+  ChatQuestionAnswer as QuestionAnswer,
+  ChatQuestionAnswers as QuestionAnswers,
+  ChatQuestionnaire as QuestionCard,
+  ChatQuestionOption as QuestionOption,
+} from "@hook/chat";
 
 /** What one compaction folded: the summary itself is the message's content. */
 export interface Compaction {

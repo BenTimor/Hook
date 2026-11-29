@@ -1354,8 +1354,12 @@ function registerBridgeTools(pi) {
             // Projects, memory and Workspace are local or a single request to
             // Hook's own service. A browser call can sit on a page's network for
             // up to 90 seconds (`browser.rs`, CDP_WAIT), so this budget has to
-            // outlast the slowest tool, not the fastest.
-            signal: AbortSignal.timeout(120_000),
+            // outlast the slowest tool, not the fastest. A question is different
+            // in kind: it waits for a person, so it has no budget at all and the
+            // Stop button is what ends it.
+            ...(name === "ask_user_question"
+              ? {}
+              : { signal: AbortSignal.timeout(120_000) }),
           });
           const text = await response.text();
           if (!response.ok) {

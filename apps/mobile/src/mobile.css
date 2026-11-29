@@ -2130,3 +2130,64 @@ body {
     transition: none;
   }
 }
+
+/* The question card on a phone. The thread is full width and the reader's
+   thumb is at the bottom, so the card keeps its options large enough to hit and
+   its footer buttons sit at the end. */
+.conversation .q-card {
+  padding: 13px 13px 12px;
+  border-radius: 15px;
+}
+
+.conversation .q-text {
+  font-size: 15px;
+}
+
+.conversation .q-opt {
+  padding: 11px 12px;
+}
+
+.conversation .q-label {
+  font-size: 14.5px;
+}
+
+.conversation .q-desc {
+  font-size: 12.5px;
+}
+
+.conversation .q-input,
+.conversation .q-note-input {
+  font-size: 16px; /* 16px keeps iOS from zooming the page on focus */
+}
+
+.conversation .q-actions {
+  gap: 8px;
+}
+
+.conversation .q-nav .pill-btn {
+  min-height: 38px;
+  padding-inline: 16px;
+}
+
+.conversation .q-link {
+  min-height: 38px;
+  font-size: 13.5px;
+}
+
+/* There is no hover on a phone, so the way back to a question is always shown. */
+.conversation .q-review-row {
+  padding: 11px 8px;
+}
+
+.conversation .q-review-change {
+  opacity: 1;
+  font-size: 12.5px;
+}
+
+.conversation .q-review-a {
+  font-size: 14.5px;
+}
+
+.conversation .q-review-q {
+  font-size: 13px;
+}

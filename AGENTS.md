@@ -201,6 +201,19 @@ bash.
   frames that carry it into a chat, `memory_search`, and per-account files in
   the shared `%APPDATA%\app.hook\memory\` folder.
 - `crates/hook-core/src/tools.rs` — chat-agent tool schemas and implementations.
+- `crates/hook-core/src/question.rs` — the agent stopping to ask. One tool,
+  `ask_user_question`, carries one to six questions in one call: a radio list, a
+  checkbox list, or no options at all for a free-text answer. Every list ends in
+  the card's own "Something else" (the model may not write an "Other" option),
+  every question takes a note, and the card takes one note for all of it.
+  The question *is* a message (`role: "question"`, `status: waiting`), so the
+  thread draws it and the chat keeps the record after the answer; the parked tool
+  is a oneshot in `QuestionDesk`, which only exists in this process, so a
+  question whose turn died reads `expired` instead of answerable. `ask_tool` is
+  the one door for both drivers — the chat agent's turn and a directly-driven
+  `pi` over `bridge.rs` (where the guard gives that call no fetch timeout) —
+  and `answer_question` / `question.answer` are the two ways in. `docs/questions.md`
+  is the whole story.
 - `crates/hook-core/src/browser.rs` — reading a tab, from anywhere, and doing
   something to it. A page belongs to a machine, so the browser tools are machine
   operations like the agent ones and take a `machine`; the machine with the
@@ -376,6 +389,9 @@ bash.
   the prompt always says that the final message is the complete answer, so the
   same reply works in both views. A direct coding chat opts out (`finalOnly`)
   because its engine is not given that rule.
+  `QuestionItem.tsx` is the agent's question: a card that is its own thread block
+  in both views (radio list, checkboxes, free text, a note per question, one
+  Submit), because the turn is parked on it — see `docs/questions.md`.
   `apps/chat/src/components/{Thread,Composer}.tsx` are the thin store adapters;
   a product supplies the pictures (`renderExtras`) and what Report means
   (`onReport`). A `compaction` message is hidden and drawn by `CompactionItem` in
@@ -912,6 +928,21 @@ Changing one side of a boundary is the most common way to break this repo.
   because a `tool` message is text-only for every provider. A `PROJECT_TOOLS`
   member is left out of the direct bridge: the engine's own `read` already opens
   pictures there.
+- **The agent asking the user something:** `question.rs` (`Question`,
+  `Questionnaire`, `parse`, `ask_tool`, `envelope`, the statuses) → the tool
+  schema in `tools.rs` (`question_definition`) and the `## Asking the user`
+  prompt section in `turn.rs` → `run_tool` in `turn.rs` (the turn's own token is
+  what Stop cancels) and `bridge.rs` (a direct coding agent has no token;
+  `question::close_chat` is its stop) → `commands.rs` (`answer_question`,
+  `decline_question`) + `generate_handler!` → `bridge.ts` / `types.ts` /
+  `mock.ts` → `packages/chat/src/{QuestionItem.tsx,Thread.tsx,turns.ts,types.ts}`
+  (its own block in *both* views, because the turn is parked on it) → the
+  product adapters (`apps/chat`, `apps/mobile`, `ChatTransport.answerQuestion`
+  for the docks) → `remote.rs` (`question.answer`, `question.decline`) for a
+  controller answering a host's card. Every new question kind is a change in
+  four places, and `docs/questions.md` lists them. A question message is never
+  replayed to the model (`build_history` has no arm for it): the *tool result*
+  is the envelope, and the answer is in it.
 - **New kind of memory, or a change to how it reaches a chat:**
   `memory.rs` (store, caps, frames) → `turn.rs` (`ensure_memory_frames`,
   `activity_label`, the `## Memory` prompt section) → the tool schemas in

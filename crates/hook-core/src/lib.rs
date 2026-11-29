@@ -51,6 +51,7 @@ mod pdf;
 mod pictures;
 mod projects;
 mod preview;
+mod question;
 mod provider;
 mod relay;
 mod remote;
@@ -305,6 +306,8 @@ pub fn builder(
             commands::agent_transcript,
             commands::stop_chat_agents,
             commands::answer_coding_agent,
+            commands::answer_question,
+            commands::decline_question,
             commands::create_coding_chat,
             commands::set_coding_chat_folder,
             commands::create_remote_coding_chat,

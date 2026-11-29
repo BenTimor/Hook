@@ -327,6 +327,12 @@ async fn refuse(stream: &mut tokio::net::TcpStream, status: u16, message: &str) 
 /// ones whose answer comes from a browser or from another machine; everything
 /// else is blocking file work, kept off the reactor.
 async fn dispatch(state: Arc<AppState>, chat_id: String, name: String, args: Value) -> String {
+    // A question blocks until the user answers it, and a direct coding agent is
+    // the one driver with no turn token: the card is closed by the chat's stop
+    // path instead (`question::close_chat`).
+    if name == crate::question::TOOL {
+        return crate::question::ask_tool(&state, &chat_id, &args, None).await;
+    }
     if crate::workspace::handles(&name) {
         // The chat agent's turn and a direct coding agent reach Hook Workspace
         // through the same door, so a preview asked for here opens the panel

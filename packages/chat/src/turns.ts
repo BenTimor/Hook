@@ -48,10 +48,22 @@ export interface CompactionBlock<M extends ChatMessage> {
   message: M;
 }
 
+/**
+ * A question the agent asked. It stands on its own in the conversation, in
+ * both views: the turn is parked on it, so hiding it behind the simple view
+ * would leave the reader with nothing to answer.
+ */
+export interface QuestionBlock<M extends ChatMessage> {
+  type: "question";
+  key: string;
+  message: M;
+}
+
 export type ThreadBlock<M extends ChatMessage> =
   | MessageBlock<M>
   | AnswerBlock<M>
-  | CompactionBlock<M>;
+  | CompactionBlock<M>
+  | QuestionBlock<M>;
 
 interface BuildOptions {
   /** Advanced mode: hidden tool traffic and intermediate messages are shown. */
@@ -105,6 +117,11 @@ export function buildBlocks<M extends ChatMessage>(
           message.role !== "compaction",
       )
       .map((message): ThreadBlock<M> => {
+        // A question waits for the reader: it is its own block, and the card is
+        // the only thing that can answer it.
+        if (message.role === "question") {
+          return { type: "question", key: message.id, message };
+        }
         // A picture stands on its own, like something the user said: it is the
         // whole message, and the caption is the line under it.
         if (message.role === "user" || message.role === "picture") {
@@ -151,6 +168,13 @@ export function buildBlocks<M extends ChatMessage>(
     if (message.role === "compaction") {
       flush(false);
       blocks.push({ type: "compaction", key: message.id, message });
+      continue;
+    }
+    // A question neither belongs to the turn above it nor ends one: the turn is
+    // parked on it, and both views draw it where it was asked.
+    if (message.role === "question") {
+      flush(false);
+      blocks.push({ type: "question", key: message.id, message });
       continue;
     }
     if (message.role === "user" || message.role === "picture") {

@@ -1233,6 +1233,7 @@ mod tests {
             kind: None,
             attachments: Vec::new(),
             compaction: None,
+            question: None,
         };
         let json = message_json(&message);
         assert_eq!(json["reasoning"], "the file is in src");

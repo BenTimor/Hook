@@ -451,3 +451,54 @@
   width: 12px;
   height: 12px;
 }
+
+/* The question card at 380px: the panel is narrow, so the padding comes in and
+   the footer stacks. Nothing about the card's behaviour changes — the dock can
+   answer a question wherever its transport can reach the turn. */
+.dock .q-card {
+  padding: 12px 12px 11px;
+  border-radius: 14px;
+}
+
+.dock .q-card[data-settled="true"] {
+  padding: 10px 12px;
+}
+
+.dock .q-text {
+  font-size: 13.5px;
+}
+
+.dock .q-list,
+.dock .q-settled {
+  gap: 14px;
+}
+
+.dock .q-opt {
+  padding: 8px 9px;
+  gap: 8px;
+}
+
+.dock .q-label {
+  font-size: 13px;
+}
+
+.dock .q-desc {
+  font-size: 12px;
+}
+
+.dock .q-actions {
+  gap: 6px;
+}
+
+/* Two arrows at 380px: the labels are what has to give, not the buttons. */
+.dock .q-nav .pill-btn {
+  padding-inline: 10px;
+}
+
+.dock .q-review-row {
+  padding: 7px 6px;
+}
+
+.dock .q-review-change {
+  opacity: 1;
+}

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { DraftImage } from "@hook/chat";
+import type { ChatQuestionAnswers, DraftImage } from "@hook/chat";
 
 import { mobile } from "../lib/api";
 import type {
@@ -79,6 +79,10 @@ interface MobileState {
   removeChat: (id: string) => Promise<void>;
   send: () => Promise<void>;
   stop: () => Promise<void>;
+  /** Answer a question the agent is parked on; the turn carries on by itself. */
+  answerQuestion: (messageId: string, answers: ChatQuestionAnswers) => Promise<void>;
+  /** Skip the questions: the agent decides and carries on. */
+  declineQuestion: (messageId: string) => Promise<void>;
   setPreviewOpen: (open: boolean) => void;
   setAdvanced: (enabled: boolean) => Promise<void>;
   /** The account-wide switch; the desktop flips the same one. */
@@ -394,6 +398,18 @@ export const useMobileChat = create<MobileState>((set, get) => ({
     const chatId = get().activeId;
     if (!chatId) return;
     await mobile.stopStream(chatId).catch(() => undefined);
+  },
+
+  async answerQuestion(messageId, answers) {
+    const chatId = get().activeId;
+    if (!chatId) return;
+    await mobile.answerQuestion(chatId, messageId, answers);
+  },
+
+  async declineQuestion(messageId) {
+    const chatId = get().activeId;
+    if (!chatId) return;
+    await mobile.declineQuestion(chatId, messageId);
   },
 
   setPreviewOpen(open) {

@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { isTauri } from "@hook/ui";
 
 import { demo } from "./demo";
+import type { ChatQuestionAnswers } from "@hook/chat";
 import type {
   AppInfo,
   AuthView,
@@ -216,6 +217,21 @@ export const mobile = {
   editMessage: (chatId: string, messageId: string, text: string): Promise<void> =>
     isTauri()
       ? invoke<void>("edit_message", { chatId, messageId, text })
+      : demo.noop(),
+
+  /** Answer a question the agent asked; the turn is parked on it. */
+  answerQuestion: (
+    chatId: string,
+    messageId: string,
+    answers: ChatQuestionAnswers,
+  ): Promise<void> =>
+    isTauri()
+      ? invoke<void>("answer_question", { chatId, messageId, answers })
+      : demo.noop(),
+
+  declineQuestion: (chatId: string, messageId: string): Promise<void> =>
+    isTauri()
+      ? invoke<void>("decline_question", { chatId, messageId })
       : demo.noop(),
 
   getSettings: (): Promise<SettingsView> =>

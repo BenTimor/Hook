@@ -6,7 +6,7 @@ import { Composer } from "./Composer";
 import { greeting } from "./greeting";
 import { ReportDialog } from "./ReportDialog";
 import { Thread } from "./Thread";
-import type { ChatMessage } from "./types";
+import type { ChatMessage, ChatQuestionAnswers } from "./types";
 import "./dock.css";
 
 export interface DockChat {
@@ -21,7 +21,14 @@ export interface DockChat {
 }
 
 export interface DockMessage extends ChatMessage {
-  role: "user" | "assistant" | "system" | "tool" | "compaction" | "picture";
+  role:
+    | "user"
+    | "assistant"
+    | "system"
+    | "tool"
+    | "compaction"
+    | "picture"
+    | "question";
 }
 
 export interface DockEvent {
@@ -70,6 +77,18 @@ export interface ChatTransport {
    * rather than shown and broken.
    */
   report?(input: DockReport): Promise<void>;
+  /**
+   * Answer a question the agent asked in this conversation. The turn is parked
+   * on it, so this is what resumes it. A product that cannot reach the host a
+   * conversation belongs to leaves it out, and the card says where to answer.
+   */
+  answerQuestion?(
+    chatId: string,
+    messageId: string,
+    answers: ChatQuestionAnswers,
+  ): Promise<void>;
+  /** Skip the questions: the agent decides and carries on. */
+  declineQuestion?(chatId: string, messageId: string): Promise<void>;
 }
 
 /**
@@ -482,6 +501,32 @@ export function ChatDock({
           streamReasoning={streamReasoning}
           activity={activity ?? undefined}
           showDetails={showDetails}
+          onAnswer={
+            transport.answerQuestion
+              ? (message, answers) => {
+                  const chatId = activeRef.current;
+                  if (!chatId) return;
+                  void transport.answerQuestion?.(chatId, message.id, answers).catch((failure: unknown) => {
+                    setError(
+                      failure instanceof Error ? failure.message : String(failure),
+                    );
+                  });
+                }
+              : undefined
+          }
+          onDecline={
+            transport.declineQuestion
+              ? (message) => {
+                  const chatId = activeRef.current;
+                  if (!chatId) return;
+                  void transport.declineQuestion?.(chatId, message.id).catch((failure: unknown) => {
+                    setError(
+                      failure instanceof Error ? failure.message : String(failure),
+                    );
+                  });
+                }
+              : undefined
+          }
           onReport={
             transport.report
               ? (message) => {

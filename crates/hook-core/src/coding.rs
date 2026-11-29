@@ -350,6 +350,9 @@ fn start(
 /// Stop the run in this conversation. The Stop button means the whole tree, and
 /// the chat has to say so even when the engine never answers the abort.
 pub fn stop(state: &Arc<AppState>, chat_id: &str) {
+    // A question the agent is parked on can never reach it now: close the card
+    // before the process goes, so nothing is left looking answerable.
+    crate::question::close_chat(state, chat_id);
     if let Some(info) = state.agents.for_chat(chat_id) {
         if info.is_live() {
             let _ = state.agents.stop(&info.id);

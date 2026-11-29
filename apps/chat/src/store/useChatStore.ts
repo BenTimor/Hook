@@ -19,6 +19,7 @@ import type {
   Message,
   PreviewView,
   RemoteTarget,
+  QuestionAnswers,
   SettingsView,
   SlashCommand,
   StreamEvent,
@@ -97,6 +98,10 @@ interface ChatStore {
   stop: () => Promise<void>;
   regenerate: () => Promise<void>;
   edit: (messageId: string, text: string) => Promise<void>;
+  /** Answer a question the agent is parked on. The turn carries on by itself. */
+  answerQuestion: (messageId: string, answers: QuestionAnswers) => Promise<void>;
+  /** Skip the questions: the agent decides and carries on. */
+  declineQuestion: (messageId: string) => Promise<void>;
   rename: (id: string, title: string) => Promise<void>;
   togglePin: (id: string) => Promise<void>;
   remove: (id: string) => Promise<void>;
@@ -893,6 +898,28 @@ export const useChatStore = create<ChatStore>((set, get) => {
       if (!activeId) return;
       try {
         await api.editMessage(activeId, messageId, text);
+      } catch (error) {
+        toast.error(textOf(error));
+      }
+    },
+
+    answerQuestion: async (messageId, answers) => {
+      const { activeId } = get();
+      if (!activeId) return;
+      try {
+        await api.answerQuestion(activeId, messageId, answers);
+      } catch (error) {
+        // The card stays as it is and says nothing was applied: a question
+        // whose turn is over must not look answered.
+        toast.error(textOf(error));
+      }
+    },
+
+    declineQuestion: async (messageId) => {
+      const { activeId } = get();
+      if (!activeId) return;
+      try {
+        await api.declineQuestion(activeId, messageId);
       } catch (error) {
         toast.error(textOf(error));
       }

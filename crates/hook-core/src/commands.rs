@@ -1037,6 +1037,69 @@ pub async fn answer_coding_agent(
     crate::coding::answer(state.inner(), &chat_id, &answer)
 }
 
+/// Answer a question the agent asked. The answer releases the parked turn, so
+/// the conversation carries on by itself — there is no message to send as well.
+#[tauri::command]
+pub async fn answer_question(
+    state: State<'_, Arc<AppState>>,
+    chat_id: String,
+    message_id: String,
+    answers: crate::question::IncomingAnswers,
+) -> Result<(), String> {
+    let chat = state.store.load(&chat_id)?;
+    if chat.meta.remote {
+        // The card belongs to a conversation another machine owns, and so does
+        // the turn parked on it.
+        let device = chat
+            .meta
+            .device_id
+            .clone()
+            .ok_or("This conversation does not know which machine owns it.")?;
+        crate::session::remote_rpc(
+            state.inner(),
+            &device,
+            "question.answer",
+            serde_json::json!({
+                "chatId": chat_id,
+                "messageId": message_id,
+                "answers": answers,
+            }),
+            Duration::from_secs(20),
+        )
+        .await?;
+        return Ok(());
+    }
+    crate::question::answer(state.inner(), &chat_id, &message_id, answers).map(|_| ())
+}
+
+/// Skip a question: the agent is told nobody answered, and carries on with what
+/// it has instead of being left waiting forever.
+#[tauri::command]
+pub async fn decline_question(
+    state: State<'_, Arc<AppState>>,
+    chat_id: String,
+    message_id: String,
+) -> Result<(), String> {
+    let chat = state.store.load(&chat_id)?;
+    if chat.meta.remote {
+        let device = chat
+            .meta
+            .device_id
+            .clone()
+            .ok_or("This conversation does not know which machine owns it.")?;
+        crate::session::remote_rpc(
+            state.inner(),
+            &device,
+            "question.decline",
+            serde_json::json!({ "chatId": chat_id, "messageId": message_id }),
+            Duration::from_secs(20),
+        )
+        .await?;
+        return Ok(());
+    }
+    crate::question::decline(state.inner(), &chat_id, &message_id).map(|_| ())
+}
+
 /// Remote control is a paid feature and needs the account-wide sync switch.
 /// The server enforces the same rule on the relay and the preview routes; this
 /// is the sentence a window can show without a round trip.

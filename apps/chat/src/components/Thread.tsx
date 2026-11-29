@@ -31,6 +31,8 @@ export function Thread() {
   );
   const regenerate = useChatStore((s) => s.regenerate);
   const edit = useChatStore((s) => s.edit);
+  const answerQuestion = useChatStore((s) => s.answerQuestion);
+  const declineQuestion = useChatStore((s) => s.declineQuestion);
   // A coding agent's replies come from the folder, and its conversation is the
   // engine's own session: there is nothing for Hook to regenerate or rewrite.
   const coding = useChatStore((s) =>
@@ -52,6 +54,8 @@ export function Thread() {
         onRegenerate={coding ? undefined : () => void regenerate()}
         onEdit={coding ? undefined : (id, text) => void edit(id, text)}
         onReport={setReporting}
+        onAnswer={(message, answers) => void answerQuestion(message.id, answers)}
+        onDecline={(message) => void declineQuestion(message.id)}
         renderExtras={(message) => <MessageImages message={message} />}
       />
       {reporting && activeId ? (

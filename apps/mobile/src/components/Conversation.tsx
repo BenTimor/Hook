@@ -27,6 +27,8 @@ export function Conversation() {
   const preview = useMobileChat((s) => s.preview);
   const setPreviewOpen = useMobileChat((s) => s.setPreviewOpen);
   const back = useMobileChat((s) => s.back);
+  const answerQuestion = useMobileChat((s) => s.answerQuestion);
+  const declineQuestion = useMobileChat((s) => s.declineQuestion);
   const showDetails = useMobileChat((s) => Boolean(s.settings?.advancedMode));
 
   const [reporting, setReporting] = useState<Message | null>(null);
@@ -64,6 +66,8 @@ export function Conversation() {
         showDetails={showDetails}
         finalOnly={!coding}
         onReport={setReporting}
+        onAnswer={(message, answers) => void answerQuestion(message.id, answers)}
+        onDecline={(message) => void declineQuestion(message.id)}
         renderExtras={(message) => (
           <MessageImages
             chatId={activeId}

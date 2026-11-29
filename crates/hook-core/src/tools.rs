@@ -85,7 +85,7 @@ pub const IMAGE_TOOLS: [&str; 2] = ["generate_image", "attach_image"];
 /// directly: it organises projects and delegates all code work to a coding
 /// agent, then reports back in prose.
 pub fn definitions() -> Value {
-    json!([
+    let mut tools = json!([
         {
             "type": "function",
             "function": {
@@ -425,7 +425,63 @@ pub fn definitions() -> Value {
                 "parameters": { "type": "object", "properties": {}, "additionalProperties": false }
             }
         }
-    ])
+    ]);
+    // `ask_user_question` is written on its own: one more level inside this
+    // literal reaches `json!`'s recursion limit, and the tool is long enough to
+    // deserve its own paragraph.
+    if let Some(list) = tools.as_array_mut() {
+        list.insert(1, question_definition());
+    }
+    tools
+}
+
+/// The one tool whose answer comes from the person reading, not from a store:
+/// written choices with a description, checkboxes, or a plain sentence. The
+/// shape is `question::Question`; `docs/questions.md` is the reference.
+fn question_definition() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": "ask_user_question",
+            "description": "Ask the user a question, or several at once, and wait for their answer. Use it when the next step is their decision rather than yours: which of two approaches, which name, which folder, whether to delete something, a detail only they know. A question can offer written choices (a radio list, or checkboxes when multiSelect is true) or no choices at all for a free-text answer; the card always offers 'Something else' and a note, so never write those as options. Ask everything you need in one call - the user answers them together and submits once - instead of one question per message. Do not ask what a tool can tell you, and do not ask a question whose answer would not change what you do next.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "questions": {
+                        "type": "array",
+                        "description": "One to six questions, asked together in one card.",
+                        "minItems": 1,
+                        "maxItems": 6,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "question": { "type": "string", "description": "The question itself, as a person reads it, ending in '?'." },
+                                "header": { "type": "string", "description": "Two or three words naming the decision, drawn as a chip: 'Database', 'Folder', 'Scope'." },
+                                "options": {
+                                    "type": "array",
+                                    "description": "The written choices, two to eight. Leave it out for a free-text question.",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "label": { "type": "string", "description": "The choice itself, one to five words." },
+                                            "description": { "type": "string", "description": "One line saying what it means or what it costs: the part that makes choosing possible." }
+                                        },
+                                        "required": ["label"],
+                                        "additionalProperties": false
+                                    }
+                                },
+                                "multiSelect": { "type": "boolean", "description": "True for checkboxes (any number of choices); false or omitted for a single choice." }
+                            },
+                            "required": ["question"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["questions"],
+                "additionalProperties": false
+            }
+        }
+    })
 }
 
 /// A browser, on the machine that has one.
@@ -1843,6 +1899,26 @@ mod tests {
     }
 
     #[test]
+    fn the_question_tool_says_what_a_question_may_carry() {
+        let definitions = definitions();
+        let tool = definitions
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["function"]["name"] == "ask_user_question")
+            .expect("ask_user_question is advertised");
+        let questions = &tool["function"]["parameters"]["properties"]["questions"];
+        assert_eq!(questions["minItems"], 1);
+        assert_eq!(questions["maxItems"], 6);
+        let option = &questions["items"]["properties"]["options"]["items"];
+        assert_eq!(option["required"], json!(["label"]));
+        // The card appends its own free-text row, so the schema must not invite
+        // the model to write one as an option.
+        let description = tool["function"]["description"].as_str().unwrap();
+        assert!(description.contains("Something else"), "{description}");
+    }
+
+    #[test]
     fn a_direct_agent_gets_the_chat_agents_tools_but_no_subagents() {
         let cfg = crate::config::get().expect("config");
         let defs = direct_bridge_definitions(cfg, crate::Capabilities::chat(), true);
@@ -1867,6 +1943,9 @@ mod tests {
             "read_page",
             "run_js",
             "browser_cdp",
+            // A coding agent the user talks to directly has to be able to stop
+            // and ask, exactly as the chat agent does.
+            "ask_user_question",
         ] {
             assert!(names.contains(&expected), "{expected} missing");
         }

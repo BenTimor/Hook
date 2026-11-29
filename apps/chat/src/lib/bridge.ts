@@ -19,6 +19,7 @@ import type {
   MemoryView,
   PreviewEvent,
   PreviewView,
+  QuestionAnswers,
   RemoteFolders,
   RemoteProject,
   RemoteTarget,
@@ -349,6 +350,22 @@ export const api = {
     isTauri()
       ? invoke<void>("edit_message", { chatId, messageId, text })
       : streamMock("edit_message", { chatId, messageId, text }).then(() => undefined),
+
+  /** Answer a question the agent asked. The turn is already waiting on it. */
+  answerQuestion: (
+    chatId: string,
+    messageId: string,
+    answers: QuestionAnswers,
+  ): Promise<void> =>
+    isTauri()
+      ? invoke<void>("answer_question", { chatId, messageId, answers })
+      : streamMock("answer_question", { chatId, messageId, answers }).then(() => undefined),
+
+  /** Skip the questions: the agent decides and carries on. */
+  declineQuestion: (chatId: string, messageId: string): Promise<void> =>
+    isTauri()
+      ? invoke<void>("decline_question", { chatId, messageId })
+      : streamMock("decline_question", { chatId, messageId }).then(() => undefined),
 
   stopStream: (chatId: string): Promise<void> =>
     isTauri()

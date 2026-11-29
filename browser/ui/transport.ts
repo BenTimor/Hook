@@ -26,10 +26,17 @@ import type { ChatMessage, ChatSummary, HookPageHandler } from "./mojom";
 const POLL_MS = 350;
 
 function toMessage(message: ChatMessage): DockMessage {
+  // A question keeps the turn parked until it is answered, and answering one
+  // needs the host's own loopback route — which this dock does not have a
+  // binding for. Rather than draw a form whose Submit goes nowhere, the row
+  // says where the answer is, and the desktop window draws the real card.
+  const asking = message.role === "question";
   return {
     id: message.id,
-    role: message.role as DockMessage["role"],
-    content: message.content,
+    role: (asking ? "assistant" : message.role) as DockMessage["role"],
+    content: asking
+      ? "The agent is waiting for an answer to a question. Answer it in Hook on the computer running this conversation."
+      : message.content,
     status: message.status,
     hidden: message.hidden,
     error: message.error || null,

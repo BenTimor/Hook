@@ -1661,3 +1661,414 @@
   font-size: 12px;
   color: var(--ink-3);
 }
+
+/* ── The agent's question ──────────────────────────────────────────────── */
+
+/* A card in the conversation, where the turn stopped to ask. It is not a
+   bubble: the reader answers it, so it is a form, and it says what it wants. */
+.q-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px 13px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-panel);
+  background: var(--panel-strong);
+  box-shadow: var(--shadow-sm);
+}
+
+/* Answered: the record of the question, not a form any more. */
+.q-card[data-settled="true"] {
+  gap: 9px;
+  padding: 11px 14px 12px;
+  background: var(--panel);
+  box-shadow: none;
+}
+
+.q-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* The stamp is deliberately quiet: the question is the loud part. */
+.q-stamp {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.045em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.q-count,
+.q-step {
+  font-size: 11.5px;
+  color: var(--ink-4);
+  font-variant-numeric: tabular-nums;
+}
+
+.q-list,
+.q-settled {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.q-settled {
+  gap: 11px;
+}
+
+.q-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.q-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.q-chip {
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.015em;
+}
+
+.q-text {
+  margin: 0;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.q-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* A row is a whole button: the label and its description are one target, and
+   the mark is drawn rather than a native input, so the two sizes of the panel
+   look the same. */
+.q-opt {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-row);
+  background: var(--ivory);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.q-opt:hover:not(:disabled) {
+  border-color: rgba(var(--accent-rgb), 0.34);
+}
+
+.q-opt[data-selected] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.q-opt:disabled {
+  cursor: default;
+}
+
+.q-mark {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--ivory);
+  color: var(--ivory);
+}
+
+.q-mark[data-multi] {
+  border-radius: 5px;
+}
+
+.q-opt[data-selected] .q-mark {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.q-mark svg {
+  width: 11px;
+  height: 11px;
+}
+
+.q-opt-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.q-label {
+  font-size: 13.5px;
+  line-height: 1.35;
+  color: var(--ink);
+}
+
+.q-desc {
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--ink-3);
+}
+
+/* The box a chosen "Something else" opens, and the only field a free-text
+   question has. */
+.q-input,
+.q-note-input {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-row);
+  background: var(--ivory);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.q-note-input {
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.q-input:focus,
+.q-note-input:focus {
+  outline: none;
+  border-color: rgba(var(--accent-rgb), 0.42);
+}
+
+.q-add-note {
+  align-self: flex-start;
+  padding: 1px 0;
+  border: none;
+  background: none;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.q-add-note:hover:not(:disabled) {
+  color: var(--accent);
+}
+
+.q-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 11px;
+  border-top: 1px solid var(--line-soft);
+}
+
+/* Skip on the left, the arrows on the right: the card is a form with two
+   directions, and the forward one is the one the eye lands on. */
+.q-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.q-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+.q-nav .pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.q-nav .pill-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* Skipping is not one of the two directions: it is quieter than both. */
+.q-link {
+  padding: 2px 0;
+  border: none;
+  background: none;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.q-link:hover {
+  color: var(--accent);
+}
+
+.q-hint {
+  min-width: 0;
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.q-hint-only {
+  margin: 0;
+}
+
+/* The answer, read back after it was submitted. */
+.q-reply {
+  margin: 0;
+  color: var(--accent);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.q-none {
+  margin: 0;
+  color: var(--ink-4);
+  font-size: 13px;
+  font-style: italic;
+}
+
+.q-note-line {
+  margin: 2px 0 0;
+  color: var(--ink-3);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.q-note-line > span {
+  margin-inline-end: 6px;
+  color: var(--ink-4);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.045em;
+  text-transform: uppercase;
+}
+
+/* ── The card's own steps ───────────────────────────────────────────────── */
+
+/* One thin line saying how far into the questionnaire the reader is: it moves
+   with the step, so the last question is a full bar and the review step keeps
+   it full. */
+.q-progress {
+  height: 3px;
+  border-radius: 999px;
+  background: var(--line-soft);
+  overflow: hidden;
+}
+
+.q-progress i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: inline-size 180ms var(--ease);
+}
+
+/* The last step: what was answered, and the one note that covers all of it.
+   Each row goes back to its question, so a wrong answer is one click away. */
+.q-review {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.q-review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.q-review-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-row);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.q-review-row:hover {
+  border-color: var(--line-soft);
+  background: var(--ivory);
+}
+
+.q-review-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.q-review-q {
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--ink-3);
+}
+
+.q-review-a {
+  font-size: 13.5px;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.q-review-none {
+  font-size: 12.5px;
+  color: var(--ink-4);
+  font-style: italic;
+}
+
+/* The word only appears where the eye already is, so a list of rows does not
+   read as a list of links. */
+.q-review-change {
+  flex: 0 0 auto;
+  padding-top: 1px;
+  font-size: 11.5px;
+  color: var(--accent);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.q-review-row:hover .q-review-change,
+.q-review-row:focus-visible .q-review-change {
+  opacity: 1;
+}

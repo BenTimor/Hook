@@ -25,6 +25,7 @@ obvious fix is sometimes wrong.
 | [Hook Workspace](workspace.md) | Projects, boards, tasks, documents, roadmaps, roles, and the service behind them |
 | [Hook on a phone](mobile.md) | Hook: the same account and the same chat surface, with no folder and no local engine |
 | [Pictures](pictures.md) | One id per picture: where the bytes live, how a document references one, and the agent's `pictures` tool |
+| [Questions](questions.md) | The agent stopping to ask: written choices, free text, notes, and the turn that waits for the answer |
 
 ## How it works
 

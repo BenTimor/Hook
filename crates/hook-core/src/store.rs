@@ -95,6 +95,11 @@ pub struct Message {
     /// becomes a chat's preview; the thread draws it in advanced mode only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction: Option<Compaction>,
+    /// Set on `role: "question"`: what the agent asked, and — once it is
+    /// answered — what the user said. The message is the card the thread draws,
+    /// and it is `waiting` only while a turn is parked on it (`question.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<crate::question::Questionnaire>,
 }
 
 /// How much context one compaction took away. Token counts are estimates
@@ -192,6 +197,7 @@ impl Message {
             kind: None,
             attachments: Vec::new(),
             compaction: None,
+            question: None,
         }
     }
 

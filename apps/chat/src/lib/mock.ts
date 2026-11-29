@@ -96,6 +96,42 @@ $$
 
 So halving the rail's height is worth more than any other change.`;
 
+/**
+ * The card the demo asks when a message contains "question": one of each shape
+ * the agent can ask for, so `pnpm dev` shows the whole surface — radio list,
+ * free text, checkboxes, a note per question and the card's own note.
+ */
+const DEMO_QUESTION = {
+  questions: [
+    {
+      question: "Which database should the cache use?",
+      header: "Storage",
+      options: [
+        { label: "Postgres", description: "One server you already run; familiar tooling." },
+        { label: "SQLite", description: "No server at all; one file per project." },
+      ],
+    },
+    {
+      question: "Anything the cache must keep when it restarts?",
+      options: [],
+    },
+    {
+      question: "Which parts ship first?",
+      header: "Rollout",
+      multiSelect: true,
+      options: [
+        { label: "Search", description: "The heaviest read path." },
+        { label: "Boards", description: "Read on every board open." },
+        { label: "Documents", description: "Read once, then edited." },
+      ],
+    },
+  ],
+};
+
+/** What the demo says once the card is answered. */
+const ANSWERED_REPLY =
+  "Noted. I will put the cache behind a flag, start with Search, and keep the taxonomy tokens across a restart.";
+
 function msg(role: "user" | "assistant", content: string, at: number): Message {
   return { id: id("m"), role, content, createdAt: at, status: "complete" };
 }
@@ -945,6 +981,23 @@ export const mock = {
       chat.messages = chat.messages.slice(0, index);
       chat.messages.push(msg("user", String(args.text ?? ""), Date.now()));
       reply = REPLY;
+    } else if (command === "answer_question" || command === "decline_question") {
+      if (!chatId) throw "Chat not found";
+      chat = chats[chatId];
+      if (!chat) throw "Chat not found";
+      const messageId = String(args.messageId ?? "");
+      const asked = chat.messages.find((message) => message.id === messageId);
+      if (!asked || asked.role !== "question") {
+        throw "That question is no longer waiting for an answer.";
+      }
+      asked.status = command === "answer_question" ? "answered" : "declined";
+      if (asked.question && command === "answer_question") {
+        asked.question = {
+          ...asked.question,
+          answers: args.answers as Message["question"] extends { answers?: infer A } ? A : never,
+        };
+      }
+      reply = ANSWERED_REPLY;
     }
 
     if (!chat) throw "Chat not found";
@@ -956,6 +1009,25 @@ export const mock = {
     if (target.meta.title === "Untitled" && lastUser.trim()) {
       target.meta.title = lastUser.trim().replace(/[\r\n]+/g, " ").slice(0, 60);
     }
+    // Design-time path: a message containing "question" gets the real card, in
+    // the state the backend asks it, so the surface can be looked at without a
+    // model that decides to ask something.
+    if (command === "send_message" && /question/i.test(lastUser)) {
+      target.messages.push({
+        id: id("m"),
+        role: "question",
+        content: "",
+        createdAt: Date.now(),
+        status: "waiting",
+        question: DEMO_QUESTION,
+      });
+      target.meta.updatedAt = Date.now();
+      rehash(target);
+      onEvent({ kind: "started", messages: clone(target.messages), meta: clone(target.meta) });
+      onEvent({ kind: "activity", label: "Waiting for your answer…" });
+      return target.meta.id;
+    }
+
     const assistant: Message = {
       id: id("m"),
       role: "assistant",

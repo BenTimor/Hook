@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isTauri } from "@hook/ui";
 import type {
+  ChatQuestionAnswers,
   ChatTransport,
   DockChat,
   DockEvent,
@@ -106,6 +107,24 @@ export const chatTransport: ChatTransport = {
   async stop(chatId: string): Promise<void> {
     if (!isTauri()) return;
     await invoke("stop_stream", { chatId });
+  },
+
+  /**
+   * Answer a question the chat agent asked. The turn is parked on it on
+   * whichever machine owns the conversation, and the command routes there.
+   */
+  async answerQuestion(
+    chatId: string,
+    messageId: string,
+    answers: ChatQuestionAnswers,
+  ): Promise<void> {
+    if (!isTauri()) return;
+    await invoke("answer_question", { chatId, messageId, answers });
+  },
+
+  async declineQuestion(chatId: string, messageId: string): Promise<void> {
+    if (!isTauri()) return;
+    await invoke("decline_question", { chatId, messageId });
   },
 
   /**
