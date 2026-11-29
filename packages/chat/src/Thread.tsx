@@ -93,6 +93,12 @@ export function Thread<M extends ChatMessage>({
   const selfTop = useRef(-1);
   const lastTop = useRef(0);
   const jumping = useRef(false);
+  // A jump we wrote is in flight until this frame ends. Its scroll event is
+  // delivered after the render that produced it, and a busy turn can grow the
+  // thread in between — so that event has to be read as ours, never as the
+  // reader leaving the bottom. See `onScroll`.
+  const pinning = useRef(false);
+  const pinFrame = useRef(0);
   const knownUsers = useRef<Set<string>>(new Set());
   const [atBottom, setAtBottom] = useState(true);
 
@@ -103,6 +109,11 @@ export function Thread<M extends ChatMessage>({
     el.scrollTop = el.scrollHeight;
     selfTop.current = el.scrollTop;
     lastTop.current = el.scrollTop;
+    pinning.current = true;
+    window.cancelAnimationFrame(pinFrame.current);
+    pinFrame.current = window.requestAnimationFrame(() => {
+      pinning.current = false;
+    });
     setAtBottom(true);
   }, []);
 
@@ -162,7 +173,10 @@ export function Thread<M extends ChatMessage>({
     // keyboard opens. A reader who was at the bottom should stay there; one
     // who had scrolled up must not be dragged down.
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      window.cancelAnimationFrame(pinFrame.current);
+    };
   }, [pin]);
 
   useEffect(() => {
@@ -217,15 +231,21 @@ export function Thread<M extends ChatMessage>({
     const previous = lastTop.current;
     lastTop.current = top;
     const bottom = el.scrollHeight - top - el.clientHeight < 72;
-    // Our own pinning lands here too. Reading it as the reader scrolling down
-    // would close their keyboard every time a reply grew.
-    const ours = Math.abs(top - selfTop.current) < 4;
-    if (!jumping.current) {
-      stick.current = bottom;
-      setAtBottom(bottom);
+    // Our own pinning lands here too, and a reply has usually grown underneath
+    // it by the time this event arrives: the position is the one we wrote, but
+    // the bottom is further down than it was, so `bottom` is false. Reading
+    // that as the reader scrolling up would unpin the thread — the rest of the
+    // reply then streams in off screen until they scroll down by hand. Our own
+    // jump teaches nothing, except that we are still at the end when we are.
+    const ours = pinning.current && Math.abs(top - selfTop.current) < 4;
+    if (jumping.current) return;
+    if (ours) {
+      if (bottom) setAtBottom(true);
+      return;
     }
-    if (jumping.current || ours || !onScrollDown) return;
-    if (top > previous + 12) onScrollDown();
+    stick.current = bottom;
+    setAtBottom(bottom);
+    if (onScrollDown && top > previous + 12) onScrollDown();
   };
 
   return (

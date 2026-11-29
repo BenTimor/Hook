@@ -381,7 +381,14 @@ bash.
   for …"); the store hands it the labels and it owns the pacing. `Thread` also
   owns the arrow back to the last message (`.thread-jump`): it is drawn only
   while the reader is up in history, and `onScrollDown` — a scroll the reader
-  made, never one of our own pins — is how a phone knows to drop its keyboard. In advanced
+  made, never one of our own pins — is how a phone knows to drop its keyboard.
+  Being pinned to the last message is `stick`, and the trap that keeps costing
+  it is that a pin's own scroll event is delivered *after* the next render has
+  often grown the thread: measured against the new height the event says "not
+  at the bottom", so reading it as the reader scrolling up unpins us and the
+  rest of a reply streams in off screen (`pinning`/`pinFrame` in `onScroll` —
+  a jump we wrote teaches nothing, and it is never a reason to stop following).
+  In advanced
   mode `Thread` keeps a turn in reading order (`turns.ts`): each message the
   model wrote, with one fold of thinking and tool calls between the messages,
   drawn by `WorkSteps.tsx`, so the conversation and the coding-agent inspector
