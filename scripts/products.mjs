@@ -96,15 +96,18 @@ export function appInputs(product) {
     `${product.dir}/src-tauri/Cargo.toml`,
     `${product.dir}/src-tauri/build.rs`,
     `${product.dir}/src-tauri/tauri.conf.json`,
-    // The chat app's platform configs override the base one (bundle targets, the
-    // macOS window and the Windows-only git resource), so a change there changes
-    // the build. Other products do not have them yet.
+    // Platform configs override the base one (bundle targets, the macOS window,
+    // the Windows-only git resource), so a change there changes the build. The
+    // Workspace product has only the macOS override; its base is the Windows
+    // configuration.
     ...(product.id === "chat"
       ? [
           `${product.dir}/src-tauri/tauri.windows.conf.json`,
           `${product.dir}/src-tauri/tauri.macos.conf.json`,
         ]
-      : []),
+      : product.id === "workspace"
+        ? [`${product.dir}/src-tauri/tauri.macos.conf.json`]
+        : []),
     `${product.dir}/src-tauri/capabilities`,
     `${product.dir}/src-tauri/icons`,
     `${product.dir}/src-tauri/src`,

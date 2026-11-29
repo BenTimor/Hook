@@ -40,8 +40,11 @@ macOS build is separate work; `pnpm release` still means the Windows index.
 The macOS chat window also carries Workspace: `apps/chat/src/WorkspaceView.tsx`
 renders the Workspace product's own tree (`apps/workspace/src/App.tsx` exports
 `Workspace`) inside the chat window, with a Chat/Workspace switch at the top of
-each rail. The standalone Workspace installer and the phone app are unchanged;
-their platform support is as before.
+each rail. The standalone Workspace product also builds natively on macOS now
+(`apps/workspace/src-tauri/tauri.macos.conf.json`; `pnpm --dir apps/workspace
+run app:bundle` produces an unsigned `Hook Workspace.app`/`.dmg`), with native
+traffic lights and no bundled engine or MinGit — `Capabilities::workspace` hosts
+no agents, so the macOS bundle sets `resources: []`. The phone app is unchanged.
 
 Shared, and the reason the products look and behave alike:
 

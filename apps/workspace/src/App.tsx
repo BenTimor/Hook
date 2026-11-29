@@ -31,6 +31,7 @@ import { WorkspaceSettings } from "./components/WorkspaceSettings";
 
 export default function App() {
   const maximized = useWindowState();
+  const isMac = document.documentElement.dataset.platform === "mac";
   const [auth, setAuth] = useState<AuthView | null>(null);
 
   useEffect(() => {
@@ -44,7 +45,14 @@ export default function App() {
   if (!auth.signedIn) {
     return <SignIn auth={auth} setAuth={setAuth} maximized={maximized} />;
   }
-  return <Workspace auth={auth} setAuth={setAuth} maximized={maximized} />;
+  return (
+    <Workspace
+      auth={auth}
+      setAuth={setAuth}
+      maximized={maximized}
+      windowControls={!isMac}
+    />
+  );
 }
 
 const EMPTY: never[] = [];
@@ -678,11 +686,12 @@ function SignIn({
   setAuth: (view: AuthView) => void;
   maximized: boolean;
 }) {
+  const isMac = document.documentElement.dataset.platform === "mac";
   return (
     <div className="shell ws-signin-shell" data-maximized={maximized}>
       <header className="ws-drag" data-tauri-drag-region>
         <span className="ws-drag-title">Hook Workspace</span>
-        <WindowControls />
+        {isMac ? null : <WindowControls />}
       </header>
       <main className="ws-signin">
         <SignInCard

@@ -20,8 +20,10 @@ roles and `/api/ws` calls, rendered by `apps/chat/src/WorkspaceView.tsx` from
 the `Workspace` component this app exports. It is not a Mac-only copy and there
 is no second backend. Switching to Chat hides the view but not the store, so
 the open project, board or document returns where it was. The standalone
-installer above remains the Windows product; a macOS window uses the system's
-traffic lights, so the chat window's chrome is the only one drawn.
+installer above remains the Windows product, and the same UI also builds as a
+standalone macOS app/DMG (`pnpm --dir apps/workspace run app:bundle`, unsigned,
+native traffic lights, no bundled engine or MinGit); a macOS window uses the
+system's traffic lights, so the chat window's chrome is the only one drawn.
 
 Home surfaces pending invitations before the getting-started actions, with the
 project name, inviter profile when available, and Accept/Decline buttons. Accept

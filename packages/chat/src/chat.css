@@ -632,7 +632,10 @@
 .composer-row .send-btn {
   position: static;
   flex: 0 0 auto;
-  margin-bottom: 2px;
+  /* The row is bottom-aligned so a growing textarea never lifts the button;
+     at rest the field is one line tall (14.8px × 1.55 + 9 + 8 padding), and
+     half of what the 30px button leaves over is what centres it. */
+  margin-bottom: calc((14.8px * 1.55 + 17px - 30px) / 2);
 }
 
 .attach-btn {
@@ -642,7 +645,8 @@
   justify-content: center;
   width: 30px;
   height: 30px;
-  margin-bottom: 2px;
+  /* Centred on the field's one line, the same as the send button. */
+  margin-bottom: calc((14.8px * 1.55 + 17px - 30px) / 2);
   border-radius: 50%;
   color: var(--ink-3);
   transition: background 140ms, color 140ms;

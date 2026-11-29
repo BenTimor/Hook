@@ -665,6 +665,23 @@
   }
 }
 
+/* ── macOS native chrome ──────────────────────────────────────────────── */
+
+/* The macOS window draws its own frame and traffic lights (the overlay title
+   bar in `tauri.macos.conf.json`), so the CSS shell gives up its rounded card
+   and the rail clears the top-left where the lights sit. */
+[data-platform="mac"] .shell {
+  border-radius: 0;
+}
+
+[data-platform="mac"] .ws-rail {
+  padding-top: 38px;
+}
+
+[data-platform="mac"] .ws-drag {
+  padding-left: 84px;
+}
+
 /* Sign-in */
 .ws-signin-shell {
   flex-direction: column;
