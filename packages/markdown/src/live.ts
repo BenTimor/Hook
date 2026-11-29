@@ -1,6 +1,8 @@
 import {
   EditorSelection,
   EditorState,
+  StateEffect,
+  StateField,
   Transaction,
   type Extension,
   type Range,
@@ -76,9 +78,14 @@ const hide = Decoration.replace({});
  */
 const SOURCE = Decoration.mark({ class: "cm-math-source", bidiIsolate: Direction.LTR });
 
-const HEADING = /^(#{1,6})\s+/;
+const HEADING = /^( {0,3})(#{1,6})[ \t]+/;
 const DIVIDER = /^ {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/;
-const LIST = /^([-*+]\s+|\d+\.\s+)/;
+/**
+ * A list item: its indentation, its marker, and an optional GFM task box.
+ * Indentation is part of the match because it is what makes one item a child
+ * of the one above it, and because the formatted editor hides all of it.
+ */
+const LIST = /^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+)(\[[ xX]\](?:[ \t]+|$))?/;
 const FENCE = /^ {0,3}:{3,}/;
 /** A marker rule written on one line of its own: `::pagebreak`. */
 const MARKER = /^ {0,3}::([A-Za-z][\w-]*)[ \t]*$/;
@@ -86,6 +93,16 @@ const BLOCK_OPEN = /^( {0,3})(:{3,})([A-Za-z][\w-]*)(?:\[([^\]\n]*)\])?\s*$/;
 const BLOCK_CLOSE = /^( {0,3})(:{3,})\s*$/;
 
 type LineKind = "blank" | "divider" | "heading" | "list" | "fence" | "marker" | "plain";
+
+interface ListShape {
+  /** Width of the indentation before the marker, a tab counted to the stop. */
+  indent: number;
+  /** `-`, `*`, `+`, or the digits and punctuation of an ordered item. */
+  marker: string;
+  ordered: boolean;
+  /** A GFM task box, open or done. */
+  task: "open" | "done" | null;
+}
 
 interface LineShape {
   /** Length of the leading `>` markers, so a quoted paragraph joins up. */
@@ -95,6 +112,15 @@ interface LineShape {
   content: number;
   /** Heading level, when it is one. */
   level: number;
+  /** What kind of list item this is, when it is one. */
+  list?: ListShape;
+}
+
+/** A tab counts to the next four-column stop, so nested items line up. */
+function indentWidth(text: string): number {
+  let width = 0;
+  for (const character of text) width += character === "\t" ? 4 - (width % 4) : 1;
+  return width;
 }
 
 /** Strip the blockquote markers the way CommonMark does, up to three spaces in. */
@@ -122,11 +148,71 @@ function shape(text: string): LineShape {
   if (markerRule(inner)) return { quote, kind: "marker", content: text.length, level: 0 };
   if (DIVIDER.test(inner)) return { quote, kind: "divider", content: quote, level: 0 };
   const heading = HEADING.exec(inner);
-  if (heading) return { quote, kind: "heading", content: quote + heading[0].length, level: heading[1].length };
+  if (heading) return { quote, kind: "heading", content: quote + heading[0].length, level: heading[2].length };
   if (FENCE.test(inner)) return { quote, kind: "fence", content: quote, level: 0 };
   const list = LIST.exec(inner);
-  if (list) return { quote, kind: "list", content: quote + list[0].length, level: 0 };
+  if (list) {
+    const box = list[4];
+    return {
+      quote,
+      kind: "list",
+      content: quote + list[0].length,
+      level: 0,
+      list: {
+        indent: indentWidth(list[1]),
+        marker: list[2],
+        ordered: /^\d/.test(list[2]),
+        task: box ? (/[xX]/.test(box) ? "done" : "open") : null,
+      },
+    };
+  }
   return { quote, kind: "plain", content: quote, level: 0 };
+}
+
+/**
+ * The nesting level of every list item in a document.
+ *
+ * A level is a place in the stack of indents above an item, not the number of
+ * spaces: two documents can indent by two spaces and four and still nest the
+ * same way. A blank line keeps the stack (a loose list is still one list), and
+ * anything that is not a list ends it.
+ */
+const listCache = new WeakMap<Text, Map<number, number>>();
+
+function listLevels(doc: Text): Map<number, number> {
+  const cached = listCache.get(doc);
+  if (cached) return cached;
+  const levels = new Map<number, number>();
+  const stack: number[] = [];
+  for (let number = 1; number <= doc.lines; number += 1) {
+    const info = shape(doc.line(number).text);
+    if (info.kind === "blank") continue;
+    if (info.kind !== "list" || !info.list) {
+      stack.length = 0;
+      continue;
+    }
+    const indent = info.list.indent;
+    while (stack.length > 0 && indent < stack[stack.length - 1]) stack.pop();
+    if (stack.length === 0 || indent > stack[stack.length - 1]) stack.push(indent);
+    levels.set(number, stack.length - 1);
+  }
+  listCache.set(doc, levels);
+  return levels;
+}
+
+/** The words a bulleted item draws at each nesting level, cycling. */
+const BULLETS = ["•", "◦", "▪"] as const;
+
+/** What a list item draws instead of its Markdown marker. */
+function listMarker(item: ListShape, level: number): string {
+  if (item.task) return item.task === "done" ? "☑" : "☐";
+  if (item.ordered) return item.marker;
+  return BULLETS[level % BULLETS.length];
+}
+
+/** The indentation width of a line, for the bullet marker its level uses. */
+function bulletMarkerAt(indent: number): string {
+  return ["-", "*", "+"][Math.floor(indent / 2) % 3];
 }
 
 function continues(previous: string, next: string): boolean {
@@ -338,9 +424,23 @@ function markerRule(text: string): Rule | null {
 // ── Decorations ──────────────────────────────────────────────────────────────
 
 function isCode(state: EditorState, position: number): boolean {
-  let node = syntaxTree(state).resolveInner(position, 1);
-  while (node.parent && node.name !== "FencedCode" && node.name !== "CodeBlock") node = node.parent;
-  return node.name === "FencedCode" || node.name === "CodeBlock";
+  const line = state.doc.lineAt(position);
+  // An indented code block starts after its indentation, so the line's own
+  // start resolves to the Document above it. Probe the first real character
+  // as well, and the line's start for a fence.
+  const indent = /^[ \t]*/.exec(line.text)?.[0].length ?? 0;
+  const probes = [
+    line.from + indent,
+    Math.min(line.from + indent + 1, line.to),
+    Math.min(line.from + 1, line.to),
+    position,
+  ];
+  for (const probe of probes) {
+    let node = syntaxTree(state).resolveInner(probe, 1);
+    while (node.parent && node.name !== "FencedCode" && node.name !== "CodeBlock") node = node.parent;
+    if (node.name === "FencedCode" || node.name === "CodeBlock") return true;
+  }
+  return false;
 }
 
 export function decorationsFor(
@@ -354,6 +454,7 @@ export function decorationsFor(
   const sources: Range<Decoration>[] = [];
   const lineClasses = new Map<number, string[]>();
   const lineDirections = new Map<number, string>();
+  const lineAttributes = new Map<number, Record<string, string>>();
 
   const add = (from: number, to: number, decoration: Decoration, replace = false) => {
     if (from < 0 || to > doc.length || from > to) return;
@@ -547,6 +648,22 @@ export function decorationsFor(
         for (let inner = unit.first; inner <= unit.last; inner += 1) mark(doc.line(inner).from, "cm-quote");
       }
       add(line.from, line.from + info.quote, hide, true);
+      if (info.list) {
+        // The item's own marker is structure, not text: the line draws a real
+        // bullet (or number, or checkbox) through `::before`, so the Markdown
+        // never shows through. A deeper item draws a different bullet.
+        add(line.from + info.quote, line.from + info.content, hide, true);
+        const level = listLevels(doc).get(number) ?? 0;
+        mark(
+          line.from,
+          "cm-list",
+          `cm-list-level-${level % BULLETS.length}`,
+          info.list.task ? "cm-list-task" : info.list.ordered ? "cm-list-number" : "cm-list-bullet",
+        );
+        const attributes = lineAttributes.get(line.from) ?? {};
+        attributes["data-list-marker"] = listMarker(info.list, level);
+        lineAttributes.set(line.from, attributes);
+      }
       if (span) {
         for (let inner = unit.first; inner <= unit.last; inner += 1) {
           const at = doc.line(inner).from;
@@ -561,10 +678,15 @@ export function decorationsFor(
 
   for (const [position, classes] of lineClasses) {
     const dir = lineDirections.get(position);
+    const attributes = { ...(lineAttributes.get(position) ?? {}) };
+    if (dir) attributes.dir = dir;
     add(
       position,
       position,
-      Decoration.line({ class: classes.join(" "), attributes: dir ? { dir } : undefined }),
+      Decoration.line({
+        class: classes.join(" "),
+        attributes: Object.keys(attributes).length > 0 ? attributes : undefined,
+      }),
     );
   }
 
@@ -846,6 +968,30 @@ function edgeAt(state: EditorState, position: number): Edge | null {
   return null;
 }
 
+/**
+ * A caret never rests before a line's marker either.
+ *
+ * The heading's `## `, a list item's bullet and a quote's `>` are structure the
+ * formatted view hides, so the first stop on the line is the text they mark.
+ * Coming from the line above lands there; a left press at that stop crosses to
+ * the end of the line above, exactly as it crosses an inline marker.
+ */
+function settleBlock(state: EditorState, previous: number, next: number): number {
+  const doc = state.doc;
+  const line = doc.lineAt(next);
+  const info = shape(line.text);
+  let start: number | null = null;
+  if (info.kind === "heading" || info.kind === "list") start = line.from + info.content;
+  else if (info.quote > 0) start = line.from + info.quote;
+  if (start === null || next >= start) return next;
+
+  const meta = metaEnd(doc);
+  const floor = meta === null ? 0 : Math.min(meta + 1, doc.length);
+  const within = previous >= line.from && previous <= line.to;
+  if (within && previous >= start && line.from - 1 >= floor) return line.from - 1;
+  return start;
+}
+
 export function settle(state: EditorState, previous: number, next: number): number {
   let position = next;
   // The metadata line has no stops at all: anywhere on or before it is the same
@@ -853,6 +999,7 @@ export function settle(state: EditorState, previous: number, next: number): numb
   // aiming at.
   const meta = metaEnd(state.doc);
   if (meta !== null) position = Math.max(position, Math.min(meta + 1, state.doc.length));
+  position = settleBlock(state, previous, position);
   for (let guard = 0; guard < 12; guard += 1) {
     const edge = edgeAt(state, position);
     if (!edge) return position;
@@ -874,6 +1021,10 @@ export function settle(state: EditorState, previous: number, next: number): numb
  */
 export function settleSelection(transaction: Transaction): Transaction | TransactionSpec {
   if (transaction.docChanged) return transaction;
+  // The toolbar's own move — stepping out of a run so the next word is plain —
+  // is a deliberate stop; the caret settles markers for arrows and clicks, not
+  // for a toggle that just said "stop here".
+  if (transaction.isUserEvent("hook.format")) return transaction;
   const selection = transaction.newSelection;
   if (selection.ranges.length !== 1) return transaction;
   const range = selection.main;
@@ -1105,67 +1256,901 @@ export function protectMeta(transaction: Transaction): Transaction | readonly Tr
 // ── Toolbar ──────────────────────────────────────────────────────────────────
 
 /**
- * Wrap the selection in a rule, or remove the rules of its family.
- *
- * The edit is one replacement of the affected region, so a single undo puts the
- * document back, and applying a colour to a coloured run replaces the run
- * instead of nesting a second one.
+ * What an inline format writes. Markdown's own words (`**`, `*`, `~~`, `` ` ``)
+ * and a directive (`:mark[`) are the same thing to the toolbar: a pair of
+ * markers that turn a family on, and whose removal turns it off.
  */
-export function applyRule(state: EditorState, rule: Rule | null, family: string): TransactionSpec | null {
-  const selection = state.selection.main;
+export interface InlineFormat {
+  /** The family a toggle turns on and off (`bold`, `underline`, `color`, …). */
+  family: string;
+  /** Markup written before the text. */
+  open: string;
+  /** Markup written after it. */
+  close: string;
+  /** The dialect rule this writes, when it is not Markdown's own syntax. */
+  rule?: Rule;
+}
+
+/** The four formats Markdown itself spells. */
+export const MARK_FORMATS = {
+  bold: { family: "bold", open: "**", close: "**" },
+  italic: { family: "italic", open: "*", close: "*" },
+  strike: { family: "strike", open: "~~", close: "~~" },
+  code: { family: "code", open: "`", close: "`" },
+} as const satisfies Record<string, InlineFormat>;
+
+/** The same shape for a dialect rule, so one toggle serves both grammars. */
+export function ruleFormat(rule: Rule): InlineFormat {
+  return { family: rule.family, open: `:${canonical(rule)}[`, close: "]", rule };
+}
+
+/** Whether a run is the exact format a button writes, not merely its family. */
+function sameFormat(construct: Construct, format: InlineFormat): boolean {
+  if (!format.rule) return construct.rule === undefined;
+  return construct.rule !== undefined && canonical(construct.rule) === canonical(format.rule);
+}
+
+/** The family a parsed run belongs to, from its class or its rule. */
+const MARKDOWN_FAMILIES: Record<string, string> = {
+  "cm-strong": "bold",
+  "cm-em": "italic",
+  "cm-strike": "strike",
+  "cm-code": "code",
+};
+
+function constructFamily(construct: Construct): string | null {
+  if (construct.rule) return construct.rule.family;
+  return construct.className ? MARKDOWN_FAMILIES[construct.className] ?? null : null;
+}
+
+/**
+ * A position moved off a line's hidden block marker, to the first visible
+ * character. A selection that begins before `## ` or `- ` (select-all, a drag
+ * from the margin) must not wrap the marker into the run.
+ */
+function visibleOffset(state: EditorState, position: number): number {
+  const line = state.doc.lineAt(position);
+  const info = shape(line.text);
+  const start =
+    info.kind === "heading" || info.kind === "list"
+      ? line.from + info.content
+      : line.from + info.quote;
+  return position < start ? start : position;
+}
+
+/**
+ * A selection with the space around it left out of the run.
+ *
+ * Emphasis cannot start or end with a space (`** word**` shows its markers), so
+ * selecting a word and the space beside it formats the word, and the space
+ * stays plain.
+ */
+function trimRange(state: EditorState, from: number, to: number): { from: number; to: number } {
   const doc = state.doc;
-  const targets = constructsBetween(state, selection.from, selection.to).filter(
-    (construct) => construct.rule?.family === family,
+  let start = from;
+  let end = to;
+  while (start < end && /\s/.test(doc.sliceString(start, start + 1))) start += 1;
+  while (end > start && /\s/.test(doc.sliceString(end - 1, end))) end -= 1;
+  return { from: start, to: end };
+}
+
+/** Runs of one inline family that touch a range, in document order. */
+function familyConstructs(
+  state: EditorState,
+  from: number,
+  to: number,
+  family: string,
+): Construct[] {
+  return constructsBetween(state, from, to)
+    .filter((construct) => construct.kind === "style" && constructFamily(construct) === family)
+    .sort((left, right) => left.from - right.from || left.to - right.to);
+}
+
+/** The innermost run of a family the caret is on (its ends included). */
+function familyConstructAt(state: EditorState, position: number, family: string): Construct | null {
+  const doc = state.doc;
+  let found: Construct | null = null;
+  const nearby = familyConstructs(
+    state,
+    Math.max(0, position - 1),
+    Math.min(doc.length, position + 1),
+    family,
   );
-  if (!rule && targets.length === 0) return null;
-
-  const cuts: Removed[] = [];
-  for (const target of targets) {
-    cuts.push({ from: target.from, to: target.openTo });
-    cuts.push({ from: target.closeFrom, to: target.to });
+  for (const construct of nearby) {
+    if (construct.openTo <= position && position <= construct.closeFrom) {
+      if (!found || construct.from >= found.from) found = construct;
+    }
   }
-  cuts.sort((left, right) => left.from - right.from);
+  return found;
+}
 
-  const regionFrom = Math.min(selection.from, cuts.length > 0 ? cuts[0].from : selection.from);
-  const regionTo = Math.max(selection.to, cuts.length > 0 ? cuts[cuts.length - 1].to : selection.to);
+/** A run of the family that ends exactly where the caret is. */
+function familyEndingAt(state: EditorState, position: number, family: string): Construct | null {
+  for (const construct of familyConstructs(state, Math.max(0, position - 1), position, family)) {
+    if (construct.to === position) return construct;
+  }
+  return null;
+}
 
-  // The kept pieces of the region, so the selection maps into the new text.
-  const keep: Removed[] = [];
+/** A run of the family that starts exactly where the caret is. */
+function familyStartingAt(state: EditorState, position: number, family: string): Construct | null {
+  for (const construct of familyConstructs(state, position, Math.min(state.doc.length, position + 1), family)) {
+    if (construct.from === position) return construct;
+  }
+  return null;
+}
+
+/**
+ * Whether a range is already entirely inside one family.
+ *
+ * The content is what counts, not the markers: selecting a word inside
+ * `**word**` is selecting the format. A selection that covers a whole run,
+ * markers included, is the same answer — the person selected the formatting.
+ */
+function coveredByFamily(state: EditorState, from: number, to: number, family: string): boolean {
+  if (from >= to) return false;
+  const constructs = familyConstructs(state, from, to, family);
+  if (constructs.some((construct) => from >= construct.from && to <= construct.to)) return true;
+  let cursor = from;
+  for (const construct of constructs) {
+    if (construct.closeFrom <= from) continue;
+    if (construct.openTo > cursor) return false;
+    cursor = Math.max(cursor, construct.closeFrom);
+    if (cursor >= to) return true;
+  }
+  return cursor >= to;
+}
+
+/**
+ * Take a family off a range, keeping the formatting around it.
+ *
+ * A selection that is the whole run loses both markers. A selection inside it
+ * closes the run at its start and opens it again at its end, so the words on
+ * either side keep what they had; a selection that starts or ends at the run's
+ * edge simply loses that edge. The transaction is one edit, so one undo puts it
+ * back, and no marker is ever written twice.
+ */
+function removeInlineFamily(
+  state: EditorState,
+  family: string,
+  from: number,
+  to: number,
+  caret: number | null,
+): TransactionSpec {
+  const doc = state.doc;
+  const constructs = familyConstructs(state, from, to, family);
+  const changes: { from: number; to?: number; insert?: string }[] = [];
+  // A marker cannot sit on either side of a space and still mean emphasis:
+  // `**hello **` does not close. When a split lands beside whitespace, the
+  // whitespace goes with the plain part and the marker moves to the word.
+  const closeAt = (position: number, openTo: number) => {
+    let at = position;
+    while (at > openTo && /\s/.test(doc.sliceString(at - 1, at))) at -= 1;
+    return at;
+  };
+  const openAt = (position: number, closeFrom: number) => {
+    let at = position;
+    while (at < closeFrom && /\s/.test(doc.sliceString(at, at + 1))) at += 1;
+    return at;
+  };
+  for (const construct of constructs) {
+    const openText = doc.sliceString(construct.from, construct.openTo);
+    const closeText = doc.sliceString(construct.closeFrom, construct.to);
+    if (from <= construct.openTo && to >= construct.closeFrom) {
+      changes.push({ from: construct.from, to: construct.openTo });
+      changes.push({ from: construct.closeFrom, to: construct.to });
+      continue;
+    }
+    if (from <= construct.openTo) {
+      changes.push({ from: construct.from, to: construct.openTo });
+    } else {
+      const at = closeAt(from, construct.openTo);
+      if (at > construct.openTo) changes.push({ from: at, insert: closeText });
+      else changes.push({ from: construct.from, to: construct.openTo });
+    }
+    if (to >= construct.closeFrom) {
+      changes.push({ from: construct.closeFrom, to: construct.to });
+    } else {
+      const at = openAt(to, construct.closeFrom);
+      if (at < construct.closeFrom) changes.push({ from: at, insert: openText });
+      else changes.push({ from: construct.closeFrom, to: construct.to });
+    }
+  }
+  if (changes.length === 0) return { changes: [] };
+  changes.sort(
+    (left, right) =>
+      left.from - right.from || (left.to ?? left.from) - (right.to ?? right.from),
+  );
+  const unique = changes.filter((change, index) => {
+    const previous = changes[index - 1];
+    return (
+      !previous ||
+      previous.from !== change.from ||
+      (previous.to ?? previous.from) !== (change.to ?? change.from)
+    );
+  });
+  const changeSet = state.changes(unique);
+  const selection =
+    caret === null
+      ? EditorSelection.range(changeSet.mapPos(from, -1), changeSet.mapPos(to, -1))
+      : EditorSelection.cursor(changeSet.mapPos(caret, -1));
+  return { changes: changeSet, selection, scrollIntoView: true, userEvent: "hook.format" };
+}
+
+/**
+ * The visible slices of a range, one per block.
+ *
+ * A paragraph is one block even when it spans lines, so emphasis may cross its
+ * soft breaks. A heading, a list item and a blank line are blocks of their own,
+ * which is why a format applied across them writes one run per block instead of
+ * one run spanning a marker: Markdown has no emphasis across a block boundary,
+ * and the markers of a run that tried would show as text.
+ */
+function blockSlices(state: EditorState, from: number, to: number): { from: number; to: number }[] {
+  const doc = state.doc;
+  const slices: { from: number; to: number }[] = [];
+  const lastNumber = doc.lineAt(to).number;
+  let number = doc.lineAt(from).number;
+  // The metadata line is the document's setting, never text a format wraps.
+  if (number === 1 && isMetaLine(doc.line(1).text)) {
+    if (doc.lines === 1) return slices;
+    number = 2;
+  }
+  while (number <= lastNumber) {
+    const unit = readUnit(doc, number);
+    const firstLine = doc.line(unit.first);
+    const lastLine = doc.line(unit.last);
+    const info = shape(firstLine.text);
+    const contentStart =
+      info.kind === "heading" || info.kind === "list"
+        ? firstLine.from + info.content
+        : firstLine.from + info.quote;
+    let start = Math.max(from, contentStart);
+    let end = Math.min(to, lastLine.to);
+    while (start < end && /\s/.test(doc.sliceString(start, start + 1))) start += 1;
+    while (end > start && /\s/.test(doc.sliceString(end - 1, end))) end -= 1;
+    if (end > start) slices.push({ from: start, to: end });
+    number = unit.last + 1;
+  }
+  return slices;
+}
+
+/**
+ * Whether a range is already all in one family, across blocks too.
+ *
+ * A blank line or a list marker between two runs is not inside either one, so
+ * the contiguous test alone says no; the visible slices are what the person
+ * selected, and if each of them is already formatted the answer is yes.
+ */
+function fullyCovered(state: EditorState, from: number, to: number, family: string): boolean {
+  if (coveredByFamily(state, from, to, family)) return true;
+  if (state.doc.lineAt(from).number === state.doc.lineAt(to).number) return false;
+  const slices = blockSlices(state, from, to);
+  return (
+    slices.length > 1 &&
+    slices.every((slice) => coveredByFamily(state, slice.from, slice.to, family))
+  );
+}
+
+/**
+ * Put a format on a range as one run.
+ *
+ * Every run of the same family that the range touches is folded in first, so a
+ * second pair can never be nested around an existing one: the words become one
+ * run of the format, which is what pressing the button a second time then
+ * takes off. The whole edit is one replacement, hence one undo step.
+ */
+function wrapInline(
+  state: EditorState,
+  from: number,
+  to: number,
+  format: InlineFormat,
+): TransactionSpec {
+  const doc = state.doc;
+  // A range across block boundaries is formatted one block at a time; a range
+  // inside one block (even a paragraph across several lines) is one run.
+  if (doc.lineAt(from).number !== doc.lineAt(to).number) {
+    const slices = blockSlices(state, from, to);
+    if (slices.length !== 1 || slices[0].from !== from || slices[0].to !== to) {
+      const changes: { from: number; to: number; insert: string }[] = [];
+      for (const slice of slices) {
+        const spec = wrapInline(state, slice.from, slice.to, format);
+        const change = spec.changes as { from?: number; to?: number; insert?: string };
+        if (typeof change.from !== "number") continue;
+        changes.push({
+          from: change.from,
+          to: change.to ?? change.from,
+          insert: change.insert ?? "",
+        });
+      }
+      if (changes.length === 0) return { changes: [] };
+      changes.sort((left, right) => left.from - right.from || left.to - right.to);
+      const changeSet = state.changes(changes);
+      return {
+        changes: changeSet,
+        selection: EditorSelection.range(changeSet.mapPos(from, -1), changeSet.mapPos(to, -1)),
+        scrollIntoView: true,
+        userEvent: "hook.format",
+      };
+    }
+  }
+
+  // A format never wraps the document's metadata line.
+  if (isMetaLine(doc.lineAt(from).text)) return { changes: [] };
+
+  const targets = familyConstructs(state, from, to, format.family);
+  let regionFrom = from;
+  let regionTo = to;
+  for (const construct of targets) {
+    regionFrom = Math.min(regionFrom, construct.from);
+    regionTo = Math.max(regionTo, construct.to);
+  }
+  const cuts: Removed[] = [];
+  for (const construct of targets) {
+    cuts.push({ from: construct.from, to: construct.openTo });
+    cuts.push({ from: construct.closeFrom, to: construct.to });
+  }
+  cuts.sort((left, right) => left.from - right.from || left.to - right.to);
+
+  let text = "";
   let cursor = regionFrom;
   for (const cut of cuts) {
     if (cut.to <= cursor) continue;
-    if (cut.from > cursor) keep.push({ from: cursor, to: cut.from });
+    if (cut.from > cursor) text += doc.sliceString(cursor, cut.from);
     cursor = Math.max(cursor, cut.to);
   }
-  if (cursor < regionTo) keep.push({ from: cursor, to: regionTo });
+  if (cursor < regionTo) text += doc.sliceString(cursor, regionTo);
 
-  const offsetIn = (offset: number) => {
-    let length = 0;
-    for (const piece of keep) {
-      if (offset <= piece.to) return length + Math.max(0, offset - piece.from);
-      length += piece.to - piece.from;
-    }
-    return length;
+  // Inline code has to be fenced by more backticks than its own text holds, or
+  // the first run inside it would close the code and leak the rest as markers.
+  let open = format.open;
+  let close = format.close;
+  if (format.family === "code") {
+    const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+    open = "`".repeat(longest + 1);
+    close = open;
+  }
+  const insert = `${open}${text}${close}`;
+  return {
+    changes: { from: regionFrom, to: regionTo, insert },
+    selection: EditorSelection.range(
+      regionFrom + open.length,
+      regionFrom + open.length + text.length,
+    ),
+    scrollIntoView: true,
+    userEvent: "hook.format",
   };
+}
 
+// A format waiting for text, kept by the editor rather than written into the
+// buffer: an armed format writes nothing, so no empty marker pair can leak
+// before the first character arrives.
+interface PendingFormat {
+  family: string;
+  open: string;
+  close: string;
+}
+
+export const setPendingFormat = StateEffect.define<readonly PendingFormat[]>();
+
+export const pendingFormats = StateField.define<readonly PendingFormat[]>({
+  create: () => [],
+  update(value, transaction) {
+    for (const effect of transaction.effects) {
+      if (effect.is(setPendingFormat)) return effect.value;
+    }
+    // Moving the caret reads the formatting under it; it does not keep a
+    // keyboard toggle armed from somewhere else.
+    if (transaction.docChanged || transaction.selection) return [];
+    return value;
+  },
+});
+
+/**
+ * The transaction filter that writes an armed format around the next typing.
+ *
+ * The markers and the characters are one transaction, so Undo takes both back
+ * in one step, and the live preview hides them from the first frame.
+ */
+function applyPendingFormat(
+  transaction: Transaction,
+): Transaction | readonly TransactionSpec[] {
+  const pending = transaction.startState.field(pendingFormats, false);
+  if (!pending || pending.length === 0 || !transaction.docChanged) return transaction;
+  if (!transaction.isUserEvent("input")) return transaction;
+  // Another filter (the run-edge one) already decided the format for this edit.
+  if (transaction.effects.some((effect) => effect.is(setPendingFormat))) return transaction;
+
+  let from = -1;
+  let to = -1;
   let text = "";
-  for (const piece of keep) text += doc.sliceString(piece.from, piece.to);
-  let start = offsetIn(selection.from);
-  let end = offsetIn(selection.to);
-  if (start > end) [start, end] = [end, start];
-
-  if (rule) {
-    const open = `:${canonical(rule)}[`;
-    text = text.slice(0, start) + open + text.slice(start, end) + "]" + text.slice(end);
-    start += open.length;
-    end += open.length;
+  let insertions = 0;
+  transaction.changes.iterChanges((_fromA, _toA, fromB, toB, inserted) => {
+    insertions += 1;
+    from = fromB;
+    to = toB;
+    text = inserted.toString();
+  });
+  // A keystroke is one insertion. Anything else (a paste carrying a block, a
+  // several-range edit) is left as the person's own text.
+  if (insertions !== 1 || !text || from < 0) return transaction;
+  // A line break spends the arm: the next line starts plain.
+  if (/[\r\n]/.test(text)) return transaction;
+  // A space is plain itself, but it does not disarm the format: the person is
+  // still writing in it, and the next word is where the markers belong.
+  if (!text.trim()) {
+    return [transaction, { sequential: true, effects: setPendingFormat.of(pending) }];
   }
 
+  const open = pending.map((item) => item.open).join("");
+  const close = [...pending].reverse().map((item) => item.close).join("");
+  return [
+    transaction,
+    {
+      sequential: true,
+      changes: [
+        { from, insert: open },
+        { from: to, insert: close },
+      ],
+      selection: EditorSelection.cursor(to + open.length),
+      effects: setPendingFormat.of([]),
+      scrollIntoView: true,
+    },
+  ];
+}
+
+/** Families whose delimiter cannot touch a space: Markdown's own emphasis. */
+const EMPHASIS_FAMILIES = new Set(["bold", "italic", "strike"]);
+
+/**
+ * Whitespace typed at the edge of a bold (or italic, or struck) run.
+ *
+ * `**x **` is not emphasis: a closing delimiter cannot sit after a space, and
+ * the moment a person hits space the markers would flash as text. The space
+ * belongs outside the run, and the run stays armed for the next word — so the
+ * next word is bold too, without a second pair written beside the first.
+ * At the start of a run the space goes before the opening marker instead.
+ */
+function applyRunEdge(
+  transaction: Transaction,
+): Transaction | TransactionSpec | readonly TransactionSpec[] {
+  if (!transaction.docChanged || !transaction.isUserEvent("input")) return transaction;
+  const start = transaction.startState;
+  const selection = start.selection.main;
+  if (!selection.empty) return transaction;
+
+  let text = "";
+  let insertions = 0;
+  transaction.changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => {
+    insertions += 1;
+    text = inserted.toString();
+  });
+  if (insertions !== 1 || !text || /[\r\n]/.test(text) || text.trim()) return transaction;
+
+  const caret = selection.from;
+  const nearby = constructsBetween(
+    start,
+    Math.max(0, caret - 1),
+    Math.min(start.doc.length, caret + 1),
+  ).filter((construct) => construct.kind === "style");
+  const event = transaction.annotation(Transaction.userEvent);
+  const annotations = event ? [Transaction.userEvent.of(event)] : undefined;
+
+  // The end first: a run whose closing markup starts exactly at the caret.
+  let ending: Construct | null = null;
+  for (const construct of nearby) {
+    const family = constructFamily(construct);
+    if (!family || !EMPHASIS_FAMILIES.has(family)) continue;
+    if (construct.closeFrom !== caret) continue;
+    if (!ending || construct.from > ending.from) ending = construct;
+  }
+  if (ending) {
+    const family = constructFamily(ending);
+    const open = start.doc.sliceString(ending.from, ending.openTo);
+    const close = start.doc.sliceString(ending.closeFrom, ending.to);
+    const pending = start.field(pendingFormats, false) ?? [];
+    const spec: TransactionSpec = {
+      changes: { from: ending.to, insert: text },
+      selection: EditorSelection.single(ending.to + text.length),
+      annotations,
+      // An armed format is what the person chose; the run's own family is the
+      // fallback when they were simply typing at its end.
+      effects: pending.length
+        ? [setPendingFormat.of(pending)]
+        : family
+          ? [setPendingFormat.of([{ family, open, close }])]
+          : [],
+      scrollIntoView: transaction.scrollIntoView,
+    };
+    return spec;
+  }
+
+  // The start: a run whose opening markup ends exactly at the caret.
+  let starting: Construct | null = null;
+  for (const construct of nearby) {
+    const family = constructFamily(construct);
+    if (!family || !EMPHASIS_FAMILIES.has(family)) continue;
+    if (construct.openTo !== caret) continue;
+    if (!starting || construct.from < starting.from) starting = construct;
+  }
+  if (starting) {
+    const spec: TransactionSpec = {
+      changes: { from: starting.from, insert: text },
+      // The opening marker moved right by the space; the caret stays inside.
+      selection: EditorSelection.single(starting.openTo + text.length),
+      annotations,
+      scrollIntoView: transaction.scrollIntoView,
+    };
+    return spec;
+  }
+  return transaction;
+}
+
+/**
+ * The editor extension that makes an empty caret's format work: the pending
+ * state, the filter that wraps the first typed text, and the one that keeps a
+ * space typed at a run's edge from putting a marker next to it. It belongs in
+ * source mode too, where the markers are visible by design.
+ */
+export function formatAssist(): Extension {
+  return [
+    pendingFormats,
+    // The live preview's filters may run first; they only steer a person's own
+    // edits, so wrapping the typed text here is still one transaction (and one
+    // undo step) either way.
+    EditorState.transactionFilter.of(applyPendingFormat),
+    // Added last, so it runs first: a space at a run's edge moves before the
+    // pending filter decides whether to write a marker pair.
+    EditorState.transactionFilter.of(applyRunEdge),
+  ];
+}
+
+/**
+ * What the toolbar should draw as pressed: the format at the caret or in the
+ * selection, plus any format armed for the next typing.
+ */
+export function activeFormats(state: EditorState): ReadonlySet<string> {
+  const active = new Set<string>();
+  const pending = state.field(pendingFormats, false) ?? [];
+  for (const item of pending) active.add(item.family);
+
+  const selection = state.selection.main;
+  const start = visibleOffset(state, Math.min(selection.from, selection.to));
+  const end = Math.max(start, visibleOffset(state, Math.max(selection.from, selection.to)));
+  const visible = trimRange(state, start, end);
+  const from = visible.from;
+  const to = visible.to;
+  const families = new Set<string>();
+  for (const construct of constructsBetween(state, from, to)) {
+    if (construct.className === "cm-link") {
+      active.add("link");
+      continue;
+    }
+    const family = constructFamily(construct);
+    if (family) families.add(family);
+  }
+  // A selection that is only partly formatted is not "bold" for the toolbar:
+  // pressing the button would add the format to the rest, not take it off.
+  for (const family of families) {
+    if (selection.empty || fullyCovered(state, from, to, family)) {
+      active.add(family);
+    }
+  }
+
+  const first = state.doc.lineAt(from);
+  const last = state.doc.lineAt(to > from ? to - 1 : to);
+  const infos: LineShape[] = [];
+  for (let number = first.number; number <= last.number; number += 1) {
+    infos.push(shape(state.doc.line(number).text));
+  }
+  // A line inside a fence or an indented code block is code, whatever it
+  // starts with; the line buttons have nothing to say about it.
+  if (!isCode(state, from)) {
+    if (infos.length > 0 && infos.every((info) => info.kind === "heading")) {
+      const level = infos[0].level;
+      if (infos.every((info) => info.level === level)) active.add(`heading${level}`);
+    }
+    if (infos.every((info) => !!info.list && !info.list.ordered && !info.list.task)) {
+      active.add("bullet");
+    }
+    if (infos.every((info) => !!info.list?.ordered && !info.list.task)) active.add("number");
+    if (infos.every((info) => !!info.list?.task)) active.add("check");
+    if (infos.every((info) => info.quote > 0)) active.add("quote");
+  }
+  return active;
+}
+
+/**
+ * Turn a format on or off at an empty caret.
+ *
+ * A run under the caret is kept: pressing the format there finishes the run,
+ * stepping the caret out after its closing marker so the next character is
+ * plain. Another rule in the same family is replaced when `replaceDifferent`
+ * is set (a colour chosen inside another colour). A caret just outside a run
+ * of the exact format moves to its content edge, so typing extends that run
+ * instead of writing a second pair. Otherwise the format is armed for the next
+ * typed text.
+ */
+function toggleAtCaret(
+  state: EditorState,
+  format: InlineFormat,
+  replaceDifferent: boolean,
+): TransactionSpec {
+  const selection = state.selection.main;
+  const caret = visibleOffset(state, selection.from);
+  const pending = state.field(pendingFormats, false) ?? [];
+  if (pending.some((item) => item.family === format.family && item.open === format.open)) {
+    return {
+      effects: setPendingFormat.of(pending.filter((item) => item.family !== format.family)),
+    };
+  }
+
+  const enclosing = familyConstructAt(state, caret, format.family);
+  if (enclosing) {
+    // A caret inside a run toggles the *typing* state, not the words already
+    // there: the run stays, and the caret steps out after its closing marker
+    // so the next character is plain. Selecting the words is how a person
+    // takes the format off them.
+    if (sameFormat(enclosing, format)) {
+      return {
+        selection: EditorSelection.cursor(enclosing.to),
+        userEvent: "hook.format",
+      };
+    }
+    if (replaceDifferent) {
+      return wrapInline(state, enclosing.openTo, enclosing.closeFrom, format);
+    }
+    return removeInlineFamily(
+      state,
+      format.family,
+      enclosing.openTo,
+      enclosing.closeFrom,
+      caret,
+    );
+  }
+
+  // A caret just outside a run of the same format inherits it by moving to the
+  // content edge (the markers are hidden, so the caret looks still). Two pairs
+  // written side by side would merge into one run with the middle markers
+  // showing as text; there is no reason to write them.
+  const ending = familyEndingAt(state, caret, format.family);
+  if (ending && sameFormat(ending, format)) {
+    return { selection: EditorSelection.cursor(ending.closeFrom) };
+  }
+  const starting = familyStartingAt(state, caret, format.family);
+  if (starting && sameFormat(starting, format)) {
+    return { selection: EditorSelection.cursor(starting.openTo) };
+  }
   return {
-    changes: { from: regionFrom, to: regionTo, insert: text },
-    selection: EditorSelection.range(regionFrom + start, regionFrom + end),
+    selection: EditorSelection.cursor(caret),
+    effects: setPendingFormat.of([
+      ...pending.filter((item) => item.family !== format.family),
+      { family: format.family, open: format.open, close: format.close },
+    ]),
+  };
+}
+
+/**
+ * Turn an inline format on or off.
+ *
+ * With a selection: a range already in the family loses it; anything else
+ * becomes one run of it. With an empty caret: the run under the caret is
+ * finished — its words stay formatted and the next typing is plain — an armed
+ * format is disarmed, and otherwise the format waits for the next typed text
+ * (`formatAssist` writes it then). Nothing is ever written into the buffer just
+ * to be deleted again.
+ */
+export function toggleInline(state: EditorState, format: InlineFormat): TransactionSpec {
+  const selection = state.selection.main;
+  if (selection.empty) return toggleAtCaret(state, format, false);
+  const start = visibleOffset(state, Math.min(selection.from, selection.to));
+  const end = Math.max(start, visibleOffset(state, Math.max(selection.from, selection.to)));
+  const visible = trimRange(state, start, end);
+  if (visible.from === visible.to) return { changes: [] };
+  if (fullyCovered(state, visible.from, visible.to, format.family)) {
+    return removeInlineFamily(state, format.family, visible.from, visible.to, null);
+  }
+  return wrapInline(state, visible.from, visible.to, format);
+}
+
+/**
+ * Apply a dialect rule, or take its family off.
+ *
+ * `null` removes the colour (or other family) around the selection; a rule
+ * replaces another member of its family instead of nesting. An empty caret arms
+ * the format for the next typed text (or finishes the run it is already in)
+ * rather than writing `:mark[]` into the document.
+ */
+export function applyRule(state: EditorState, rule: Rule | null, family: string): TransactionSpec | null {
+  const selection = state.selection.main;
+  const start = visibleOffset(state, Math.min(selection.from, selection.to));
+  const end = Math.max(start, visibleOffset(state, Math.max(selection.from, selection.to)));
+  const visible = trimRange(state, start, end);
+  const from = visible.from;
+  const to = visible.to;
+  if (!rule) {
+    if (selection.empty) {
+      const enclosing = familyConstructAt(state, visibleOffset(state, selection.from), family);
+      if (!enclosing) return null;
+      return removeInlineFamily(
+        state,
+        family,
+        enclosing.openTo,
+        enclosing.closeFrom,
+        visibleOffset(state, selection.from),
+      );
+    }
+    if (from === to || familyConstructs(state, from, to, family).length === 0) return null;
+    return removeInlineFamily(state, family, from, to, null);
+  }
+
+  if (selection.empty) return toggleAtCaret(state, ruleFormat(rule), true);
+  if (from === to) return { changes: [] };
+
+  const targets = familyConstructs(state, from, to, family);
+  const same =
+    targets.length > 0 &&
+    fullyCovered(state, from, to, family) &&
+    targets.every(
+      (construct) =>
+        construct.rule !== undefined && canonical(construct.rule) === canonical(rule),
+    );
+  if (same) return removeInlineFamily(state, family, from, to, null);
+  return wrapInline(state, from, to, ruleFormat(rule));
+}
+
+// ── Line formats ─────────────────────────────────────────────────────────────
+
+export type LinePrefix =
+  | "heading1"
+  | "heading2"
+  | "heading3"
+  | "bullet"
+  | "number"
+  | "check"
+  | "quote";
+
+/**
+ * Apply (or take off) a line's format for every line in the selection.
+ *
+ * A heading, a list item and a quote are one marker at the start of the line;
+ * a second press removes exactly that marker and nothing else. A bulleted item
+ * writes `-`, `*` or `+` by its nesting depth, so an indented list keeps its
+ * levels distinct in the source as well as on screen. Every change is one
+ * transaction, so Undo takes the whole list back at once.
+ */
+export function toggleLinePrefix(state: EditorState, kind: LinePrefix): TransactionSpec {
+  const selection = state.selection.main;
+  const doc = state.doc;
+  const first = doc.lineAt(selection.from);
+  const last = doc.lineAt(selection.to > selection.from ? selection.to - 1 : selection.to);
+  const lines = [];
+  for (let number = first.number; number <= last.number; number += 1) lines.push(doc.line(number));
+
+  const level = kind === "heading1" ? 1 : kind === "heading2" ? 2 : kind === "heading3" ? 3 : 0;
+  const has = (info: LineShape): boolean => {
+    if (kind === "quote") return info.quote > 0;
+    if (kind === "bullet") return !!info.list && !info.list.ordered && !info.list.task;
+    if (kind === "number") return !!info.list?.ordered && !info.list.task;
+    if (kind === "check") return !!info.list?.task;
+    return info.kind === "heading" && info.level === level;
+  };
+  const remove = lines.every((line) => has(shape(line.text)));
+
+  const changes: { from: number; to?: number; insert?: string }[] = [];
+  lines.forEach((line, index) => {
+    const info = shape(line.text);
+    if (kind === "quote") {
+      if (remove) {
+        if (info.quote > 0) changes.push({ from: line.from, to: line.from + info.quote });
+      } else if (info.quote === 0) {
+        changes.push({ from: line.from, insert: "> " });
+      }
+      return;
+    }
+
+    // The marker sits after the quote and the indentation, so a list inside a
+    // quote stays inside it and an indented item keeps its depth. A heading is
+    // the exception: four spaces of indentation is a code block in Markdown, so
+    // a heading written on an indented line drops the indent and stands at the
+    // top level of its quote.
+    const headingLine = kind === "heading1" || kind === "heading2" || kind === "heading3";
+    const base = line.from + info.quote;
+    const body = line.text.slice(info.quote);
+    const lead = /^[ \t]*/.exec(body)?.[0] ?? "";
+    const at = headingLine ? base : base + lead.length;
+    const marked = info.kind === "heading" || info.kind === "list";
+    const markerEnd = headingLine
+      ? marked
+        ? Math.max(at, line.from + info.content)
+        : base + lead.length
+      : marked
+        ? Math.max(at, line.from + info.content)
+        : at;
+
+    if (remove) {
+      if (markerEnd > at) changes.push({ from: at, to: markerEnd });
+      return;
+    }
+    const prefix =
+      kind === "bullet"
+        ? `${bulletMarkerAt(indentWidth(lead))} `
+        : kind === "number"
+          ? `${index + 1}. `
+          : kind === "check"
+            ? "- [ ] "
+            : `${"#".repeat(level)} `;
+    changes.push({ from: at, to: markerEnd, insert: prefix });
+  });
+
+  if (changes.length === 0) return { changes: [] };
+  changes.sort((left, right) => left.from - right.from || (left.to ?? left.from) - (right.to ?? right.from));
+  const changeSet = state.changes(changes);
+  return {
+    changes: changeSet,
+    selection:
+      selection.empty
+        ? EditorSelection.cursor(changeSet.mapPos(selection.from, 1))
+        : EditorSelection.range(changeSet.mapPos(selection.from, 1), changeSet.mapPos(selection.to, -1)),
     scrollIntoView: true,
-    userEvent: "input",
+    userEvent: "hook.format",
+  };
+}
+
+/**
+ * Enter inside a heading, without losing the heading.
+ *
+ * At the start a paragraph opens above the heading; at the end one opens below;
+ * in the middle the line splits into two headings of the same level, with the
+ * marker repeated on the new line; an empty heading becomes a plain paragraph.
+ * Returns `null` on every other line, so Enter keeps its ordinary meaning.
+ */
+export function enterHeading(state: EditorState): TransactionSpec | null {
+  if (state.readOnly) return null;
+  if (state.selection.ranges.length !== 1) return null;
+  const selection = state.selection.main;
+  if (!selection.empty) return null;
+  const line = state.doc.lineAt(selection.from);
+  const info = shape(line.text);
+  if (info.kind !== "heading") return null;
+  if (isCode(state, line.from)) return null;
+
+  const contentStart = line.from + info.content;
+  const text = line.text.slice(info.content);
+  if (!text.trim()) {
+    // There is no heading to keep: the marker goes and a plain line stays.
+    return {
+      changes: { from: line.from, to: contentStart, insert: "" },
+      selection: EditorSelection.cursor(line.from),
+      scrollIntoView: true,
+      userEvent: "hook.format",
+    };
+  }
+  if (selection.from <= contentStart) {
+    return {
+      changes: { from: line.from, insert: "\n" },
+      selection: EditorSelection.cursor(line.from),
+      scrollIntoView: true,
+      userEvent: "hook.format",
+    };
+  }
+  if (selection.from >= line.to) {
+    return {
+      changes: { from: line.to, insert: "\n" },
+      selection: EditorSelection.cursor(line.to + 1),
+      scrollIntoView: true,
+      userEvent: "hook.format",
+    };
+  }
+  // The same prefix the line already has, quote included: the second half is a
+  // heading of the same level, not a paragraph under one.
+  const prefix = line.text.slice(0, info.content);
+  const insert = `\n${prefix}`;
+  return {
+    changes: { from: selection.from, insert },
+    selection: EditorSelection.cursor(selection.from + insert.length),
+    scrollIntoView: true,
+    userEvent: "hook.format",
   };
 }
 

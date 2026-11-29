@@ -6,18 +6,26 @@ import { history, undo } from "@codemirror/commands";
 import { Direction, WidgetType } from "@codemirror/view";
 
 import {
+  MARK_FORMATS,
+  activeFormats,
   applyRule,
   decorationsFor,
   documentDirection,
   documentPages,
+  enterHeading,
+  formatAssist,
   insertPageBreak,
+  livePreview,
   protectMeta,
   repairTransaction,
+  ruleFormat,
   setDocumentDirection,
   setDocumentPages,
   settle,
   settleSelection,
   toggleDirection,
+  toggleInline,
+  toggleLinePrefix,
   wrapBlock,
   type LiveOptions,
 } from "./live.ts";
@@ -343,6 +351,24 @@ test("a colour replaces a colour instead of nesting", () => {
   assert.equal(state.update(spec).state.doc.toString(), ":green[hello]");
 });
 
+test("a colour chosen at a caret inside another replaces it", () => {
+  const state = stateFor(":red[hello]", 5);
+  const spec = applyRule(state, ruleFor("green", "inline"), "color");
+  assert.ok(spec);
+  assert.equal(state.update(spec).state.doc.toString(), ":green[hello]");
+});
+
+test("a second armed colour replaces the first", () => {
+  let state = formatState("", 0);
+  state = state.update(toggleInline(state, ruleFormat(ruleFor("red", "inline")!))).state;
+  state = state.update(toggleInline(state, ruleFormat(ruleFor("green", "inline")!))).state;
+  state = state.update({
+    changes: { from: 0, insert: "x" },
+    userEvent: "input.type",
+  }).state;
+  assert.equal(state.doc.toString(), ":green[x]");
+});
+
 test("default removes the run under the cursor", () => {
   const text = "a :red[hello] b";
   const state = stateFor(text, 9);
@@ -361,13 +387,441 @@ test("a rule wraps a plain selection and keeps it selected", () => {
   assert.equal(next.sliceDoc(next.selection.main.from, next.selection.main.to), "there");
 });
 
-test("a rule applies to a bare cursor", () => {
-  const state = stateFor("hello", 5);
+test("a rule with a bare cursor waits for the next typed text", () => {
+  let state = EditorState.create({
+    doc: "hello",
+    selection: { anchor: 5 },
+    extensions: [formatAssist()],
+  });
   const spec = applyRule(state, ruleFor("kbd", "inline"), "kbd");
   assert.ok(spec);
-  const next = state.update(spec).state;
-  assert.equal(next.doc.toString(), "hello:kbd[]");
-  assert.equal(next.selection.main.from, 10);
+  state = state.update(spec).state;
+  assert.equal(state.doc.toString(), "hello", "nothing is written before a character arrives");
+  assert.ok(activeFormats(state).has("kbd"));
+  state = state.update({
+    changes: { from: 5, insert: "x" },
+    userEvent: "input.type",
+  }).state;
+  assert.equal(state.doc.toString(), "hello:kbd[x]");
+  assert.ok(hidden(state).some((range) => state.doc.sliceString(range.from, range.to) === ":kbd["));
+});
+
+// ── Inline formats ────────────────────────────────────────────────────────────
+
+/** A state with the editor's format assist installed. */
+function formatState(doc: string, from = 0, to = from): EditorState {
+  return EditorState.create({
+    doc,
+    selection: { anchor: from, head: to },
+    extensions: [formatAssist(), livePreview(), history()],
+  });
+}
+
+test("bold applied to a selection can be taken off again", () => {
+  const start = "hello world";
+  const state = formatState(start, 6, 11);
+  const on = state.update(toggleInline(state, MARK_FORMATS.bold)).state;
+  assert.equal(on.doc.toString(), "hello **world**");
+  assert.ok(activeFormats(on).has("bold"));
+  // The markers are hidden, so the page shows only the words.
+  const covered = hidden(on).map((range) => on.doc.sliceString(range.from, range.to));
+  assert.deepEqual(covered, ["**", "**"]);
+  const off = on.update(toggleInline(on, MARK_FORMATS.bold)).state;
+  assert.equal(off.doc.toString(), start);
+  assert.ok(!activeFormats(off).has("bold"));
+});
+
+test("italic, struck and code toggle the same way", () => {
+  for (const [format, text] of [
+    [MARK_FORMATS.italic, "a *word* b"],
+    [MARK_FORMATS.strike, "a ~~word~~ b"],
+    [MARK_FORMATS.code, "a `word` b"],
+  ] as const) {
+    const start = "a word b";
+    const state = formatState(start, 2, 6);
+    const on = state.update(toggleInline(state, format)).state;
+    assert.equal(on.doc.toString(), text);
+    const off = on.update(toggleInline(on, format)).state;
+    assert.equal(off.doc.toString(), start);
+  }
+});
+
+test("a dialect rule toggles through the same button path", () => {
+  const state = formatState("hello world", 6, 11);
+  const format = ruleFormat(ruleFor("underline", "inline")!);
+  const on = state.update(toggleInline(state, format)).state;
+  assert.equal(on.doc.toString(), "hello :underline[world]");
+  assert.ok(activeFormats(on).has("underline"));
+  const off = on.update(toggleInline(on, format)).state;
+  assert.equal(off.doc.toString(), "hello world");
+  assert.ok(!activeFormats(off).has("underline"));
+});
+
+test("bold on a Hebrew word keeps its markers out of the text", () => {
+  const text = "::meta{direction=rtl}\nשלום עולם";
+  const start = text.length - "עולם".length;
+  const state = formatState(text, start, text.length);
+  const on = state.update(toggleInline(state, MARK_FORMATS.bold)).state;
+  assert.equal(documentDirection(on), "rtl");
+  assert.equal(on.doc.toString(), `${text.slice(0, start)}**עולם**`);
+  // The markers are hidden, so the run reads in the document's own direction.
+  assert.deepEqual(
+    hidden(on)
+      .map((range) => on.doc.sliceString(range.from, range.to))
+      .filter((text) => text === "**"),
+    ["**", "**"],
+  );
+  assert.deepEqual(
+    marks(on)
+      .filter((range) => range.className === "cm-strong")
+      .map((range) => on.doc.sliceString(range.from, range.to)),
+    ["עולם"],
+  );
+  const off = on.update(toggleInline(on, MARK_FORMATS.bold)).state;
+  assert.equal(off.doc.toString(), text);
+});
+
+test("pressing bold twice with an empty caret writes nothing", () => {
+  let state = formatState("hello", 5);
+  state = state.update(toggleInline(state, MARK_FORMATS.bold)).state;
+  assert.equal(state.doc.toString(), "hello");
+  assert.ok(activeFormats(state).has("bold"), "the format is armed");
+  state = state.update(toggleInline(state, MARK_FORMATS.bold)).state;
+  assert.equal(state.doc.toString(), "hello");
+  assert.ok(!activeFormats(state).has("bold"), "the second press disarms it");
+});
+
+test("an armed format wraps the first typed text and Undo takes both back", () => {
+  let state = formatState("", 0);
+  state = state.update(toggleInline(state, MARK_FORMATS.bold)).state;
+  state = state.update({ changes: { from: 0, insert: "x" }, userEvent: "input.type" }).state;
+  assert.equal(state.doc.toString(), "**x**");
+  assert.equal(state.selection.main.head, 3, "the caret stays inside the run");
+  // The caret is in the run now, so the format is still reported at the caret.
+  assert.ok(activeFormats(state).has("bold"));
+  const stopped = state.update(toggleInline(state, MARK_FORMATS.bold)).state;
+  assert.equal(stopped.doc.toString(), "**x**", "the run stays; only typing stops");
+  assert.equal(stopped.selection.main.head, 5, "the caret is after the closing markers");
+  const undone: EditorState[] = [];
+  undo({ state, dispatch: (transaction) => undone.push(transaction.state) });
+  assert.equal(undone[0]?.doc.toString(), "", "one undo step, no marker left behind");
+});
+
+test("removing the format from part of a run keeps the rest bold", () => {
+  const state = formatState("**hello world**", 2, 7);
+  const next = state.update(toggleInline(state, MARK_FORMATS.bold)).state;
+  assert.equal(next.doc.toString(), "hello **world**");
+  // The rest still reads bold; the selected word is plain.
+  const shown = hidden(next).map((range) => next.doc.sliceString(range.from, range.to));
+  assert.deepEqual(shown, ["**", "**"]);
+  assert.deepEqual(
+    marks(next).filter((range) => range.className === "cm-strong").map((range) => next.doc.sliceString(range.from, range.to)),
+    ["world"],
+  );
+});
+
+test("a selection's surrounding spaces stay out of the run", () => {
+  const state = formatState("hello world", 5, 11);
+  const on = state.update(toggleInline(state, MARK_FORMATS.bold)).state;
+  assert.equal(on.doc.toString(), "hello **world**");
+  const off = on.update(toggleInline(on, MARK_FORMATS.bold)).state;
+  assert.equal(off.doc.toString(), "hello world");
+});
+
+test("a format is never nested a second time", () => {
+  // A selection that includes both formatted and plain words becomes one run,
+  // not `**bold****new**`.
+  const state = formatState("**bold** and new", 2, 16);
+  const next = state.update(toggleInline(state, MARK_FORMATS.bold)).state;
+  assert.equal(next.doc.toString(), "**bold and new**");
+  assert.equal((next.doc.toString().match(/\*\*/g) ?? []).length, 2);
+});
+
+test("a format across blocks writes one run per block", () => {
+  const text = "first\n\nsecond";
+  const state = formatState(text, 0, text.length);
+  const on = state.update(toggleInline(state, MARK_FORMATS.bold)).state;
+  assert.equal(on.doc.toString(), "**first**\n\n**second**");
+  assert.deepEqual(
+    marks(on)
+      .filter((range) => range.className === "cm-strong")
+      .map((range) => on.doc.sliceString(range.from, range.to)),
+    ["first", "second"],
+  );
+  assert.ok(activeFormats(on).has("bold"), "the whole selection is bold");
+  const off = on.update(toggleInline(on, MARK_FORMATS.bold)).state;
+  assert.equal(off.doc.toString(), text);
+});
+
+test("a format across a document leaves the metadata line alone", () => {
+  const text = "::meta{direction=rtl}\nשלום\n\nעולם";
+  const state = formatState(text, 0, text.length);
+  const on = state.update(toggleInline(state, MARK_FORMATS.bold)).state;
+  assert.equal(on.doc.toString(), "::meta{direction=rtl}\n**שלום**\n\n**עולם**");
+});
+
+test("a selection over a heading marker never wraps the marker", () => {
+  const state = formatState("## Title", 0, 8);
+  const on = state.update(toggleInline(state, MARK_FORMATS.bold)).state;
+  assert.equal(on.doc.toString(), "## **Title**");
+  assert.ok(activeFormats(on).has("bold"));
+  const off = on.update(toggleInline(on, MARK_FORMATS.bold)).state;
+  assert.equal(off.doc.toString(), "## Title");
+});
+
+test("the toolbar knows which format sits at the caret", () => {
+  assert.ok(activeFormats(formatState("**bold**", 4)).has("bold"));
+  assert.ok(activeFormats(formatState("*italic*", 3)).has("italic"));
+  assert.ok(activeFormats(formatState("~~gone~~", 4)).has("strike"));
+  assert.ok(activeFormats(formatState("`code`", 3)).has("code"));
+  assert.ok(activeFormats(formatState("## Title", 4)).has("heading2"));
+  assert.ok(activeFormats(formatState("- item", 3)).has("bullet"));
+  assert.ok(activeFormats(formatState("1. item", 4)).has("number"));
+  assert.ok(activeFormats(formatState("- [ ] task", 6)).has("check"));
+  assert.ok(activeFormats(formatState("> quoted", 4)).has("quote"));
+  assert.ok(!activeFormats(formatState("plain", 2)).has("bold"));
+  // Partly formatted is not pressed: the button would add the rest, not remove.
+  assert.ok(!activeFormats(formatState("**bold** and plain", 2, 16)).has("bold"));
+});
+
+test("an empty caret inside a run stops the format without taking the text off", () => {
+  const state = formatState("a **bold** word", 6);
+  assert.ok(activeFormats(state).has("bold"));
+  const next = state.update(toggleInline(state, MARK_FORMATS.bold)).state;
+  assert.equal(next.doc.toString(), "a **bold** word", "the run stays");
+  assert.equal(next.selection.main.head, 10, "the caret is after the closing markers");
+  assert.ok(!activeFormats(next).has("bold"), "the toolbar is no longer pressed");
+  // Typing there is plain: the run is behind the caret, not being replaced.
+  const typed = next.update({
+    changes: { from: 10, insert: "X" },
+    userEvent: "input.type",
+  }).state;
+  assert.equal(typed.doc.toString(), "a **bold**X word");
+});
+
+test("the stop is the same for italic and underline", () => {
+  const italic = formatState("a *word* b", 4);
+  const stopped = italic.update(toggleInline(italic, MARK_FORMATS.italic)).state;
+  assert.equal(stopped.doc.toString(), "a *word* b");
+  assert.equal(stopped.doc.sliceString(stopped.selection.main.head - 1, stopped.selection.main.head), "*");
+
+  const underline = formatState("a :u[word] b", 5);
+  const stopU = underline.update(
+    toggleInline(underline, ruleFormat(ruleFor("underline", "inline")!)),
+  ).state;
+  assert.equal(stopU.doc.toString(), "a :u[word] b");
+  assert.equal(stopU.doc.sliceString(stopU.selection.main.head - 1, stopU.selection.main.head), "]");
+});
+
+test("a space at the end of a bold run stays out of it", () => {
+  let state = formatState("", 0);
+  state = state.update(toggleInline(state, MARK_FORMATS.bold)).state;
+  state = state.update({
+    changes: { from: 0, insert: "x" },
+    userEvent: "input.type",
+  }).state;
+  assert.equal(state.doc.toString(), "**x**");
+  // The keystroke is at the content end; the space goes after the closing
+  // markers, so `**x **` (which would show its markers) is never written.
+  state = state.update({
+    changes: { from: state.selection.main.head, insert: " " },
+    userEvent: "input.type",
+  }).state;
+  assert.equal(state.doc.toString(), "**x** ");
+  assert.equal(state.selection.main.head, 6);
+  assert.ok(activeFormats(state).has("bold"), "the format stays armed for the next word");
+  const hiddenMarkers = hidden(state)
+    .map((range) => state.doc.sliceString(range.from, range.to))
+    .filter((text) => text === "**");
+  assert.deepEqual(hiddenMarkers, ["**", "**"], "no extra marker pair is visible");
+  state = state.update({
+    changes: { from: 6, insert: "y" },
+    userEvent: "input.type",
+  }).state;
+  assert.equal(state.doc.toString(), "**x** **y**");
+  // And pressing bold again stops the next word.
+  state = state.update(toggleInline(state, MARK_FORMATS.bold)).state;
+  assert.equal(state.doc.toString(), "**x** **y**");
+});
+
+test("a space at the end of an italic run stays out of it", () => {
+  let state = formatState("*x*", 2);
+  state = state.update({
+    changes: { from: 2, insert: " " },
+    userEvent: "input.type",
+  }).state;
+  assert.equal(state.doc.toString(), "*x* ");
+  assert.ok(activeFormats(state).has("italic"));
+});
+
+test("a space at the end of an underline run stays inside its directive", () => {
+  let state = formatState(":u[x]", 4);
+  state = state.update({
+    changes: { from: 4, insert: " " },
+    userEvent: "input.type",
+  }).state;
+  assert.equal(state.doc.toString(), ":u[x ]");
+});
+
+test("a space at the start of a bold run goes before its marker", () => {
+  let state = formatState("**x**", 2);
+  state = state.update({
+    changes: { from: 2, insert: " " },
+    userEvent: "input.type",
+  }).state;
+  assert.equal(state.doc.toString(), " **x**");
+  assert.equal(state.selection.main.head, 3, "the caret is inside, before the word");
+});
+
+test("a caret just after a run extends it instead of writing a second pair", () => {
+  // `**x**` + `**y**` would be `**x****y**`, whose middle markers show as text.
+  let state = formatState("**x**", 5);
+  state = state.update(toggleInline(state, MARK_FORMATS.bold)).state;
+  state = state.update({
+    changes: { from: state.selection.main.head, insert: "y" },
+    userEvent: "input.type",
+  }).state;
+  assert.equal(state.doc.toString(), "**xy**");
+  assert.deepEqual(
+    hidden(state)
+      .map((range) => state.doc.sliceString(range.from, range.to))
+      .filter((text) => text === "**"),
+    ["**", "**"],
+  );
+});
+
+test("a caret just before a run extends it to the left", () => {
+  let state = formatState("**x**", 0);
+  state = state.update(toggleInline(state, MARK_FORMATS.bold)).state;
+  state = state.update({
+    changes: { from: state.selection.main.head, insert: "y" },
+    userEvent: "input.type",
+  }).state;
+  assert.equal(state.doc.toString(), "**yx**");
+});
+
+// ── Bulleted lists and headings ──────────────────────────────────────────────
+
+/** The line attributes the live preview gives each line. */
+function lineAttributes(state: EditorState): Map<number, Record<string, string>> {
+  const attributes = new Map<number, Record<string, string>>();
+  const { all } = decorationsFor(state, [{ from: 0, to: state.doc.length }]);
+  for (let number = 1; number <= state.doc.lines; number += 1) {
+    const line = state.doc.line(number);
+    all.between(line.from, line.to || line.from + 1, (from, to, decoration) => {
+      if (from !== to || from !== line.from) return;
+      const values = decoration.spec.attributes as Record<string, string> | undefined;
+      if (values) attributes.set(number, values);
+    });
+  }
+  return attributes;
+}
+
+test("the bullet button makes real list items with a marker per level", () => {
+  // A selection of an indented list keeps each level: the source uses a
+  // different marker word, and the page draws a different bullet shape.
+  const text = "one\n  two\n    three";
+  const state = formatState(text, 0, text.length);
+  const listed = state.update(toggleLinePrefix(state, "bullet")).state;
+  assert.equal(listed.doc.toString(), "- one\n  * two\n    + three");
+
+  const classes = lineClasses(listed);
+  assert.match(classes.get(1) ?? "", /cm-list-level-0/);
+  assert.match(classes.get(2) ?? "", /cm-list-level-1/);
+  assert.match(classes.get(3) ?? "", /cm-list-level-2/);
+  const markers = lineAttributes(listed);
+  assert.equal(markers.get(1)?.["data-list-marker"], "•");
+  assert.equal(markers.get(2)?.["data-list-marker"], "◦");
+  assert.equal(markers.get(3)?.["data-list-marker"], "▪");
+  for (const bullet of markers.values()) assert.notEqual(bullet["data-list-marker"], "-");
+  // The Markdown marker itself is hidden, never drawn.
+  const covered = hidden(listed).map((range) => listed.doc.sliceString(range.from, range.to));
+  for (const marker of ["-", "*", "+"]) {
+    assert.ok(covered.some((text) => text.trim() === marker), `${marker} is hidden`);
+  }
+
+  // A second press takes the list off, and one Undo step would too.
+  const back = listed.update(toggleLinePrefix(listed, "bullet")).state;
+  assert.equal(back.doc.toString(), text);
+});
+
+test("a bullet list selection of several lines has one item per line", () => {
+  const text = "one\ntwo\nthree";
+  const state = formatState(text, 0, text.length);
+  const listed = state.update(toggleLinePrefix(state, "bullet")).state;
+  assert.equal(listed.doc.toString(), "- one\n- two\n- three");
+  const back = listed.update(toggleLinePrefix(listed, "bullet")).state;
+  assert.equal(back.doc.toString(), text);
+  // One Undo is the same as the second press.
+  const undone: EditorState[] = [];
+  undo({ state: listed, dispatch: (transaction) => undone.push(transaction.state) });
+  assert.equal(undone[0]?.doc.toString(), text);
+});
+
+test("Enter at the start of a heading opens a paragraph above it", () => {
+  const state = formatState("## Title", 3);
+  const next = state.update(enterHeading(state)!).state;
+  assert.equal(next.doc.toString(), "\n## Title");
+  assert.equal(next.selection.main.head, 0, "the caret is on the new paragraph");
+});
+
+test("Enter at the end of a heading opens a paragraph below it", () => {
+  const state = formatState("## Title", 8);
+  const next = state.update(enterHeading(state)!).state;
+  assert.equal(next.doc.toString(), "## Title\n");
+  assert.equal(next.selection.main.head, 9, "the caret is on the new line");
+});
+
+test("Enter in the middle of a heading splits it without losing the level", () => {
+  const state = formatState("## Title", 5);
+  const next = state.update(enterHeading(state)!).state;
+  assert.equal(next.doc.toString(), "## Ti\n## tle");
+  assert.equal(activeFormats(next).has("heading2"), true);
+});
+
+test("one Undo takes the heading split back", () => {
+  const text = "## Title";
+  const state = formatState(text, 5);
+  const split = state.update(enterHeading(state)!).state;
+  const undone: EditorState[] = [];
+  undo({ state: split, dispatch: (transaction) => undone.push(transaction.state) });
+  assert.equal(undone[0]?.doc.toString(), text);
+});
+
+test("Enter on an empty heading makes it a plain paragraph", () => {
+  const state = formatState("## ", 3);
+  const next = state.update(enterHeading(state)!).state;
+  assert.equal(next.doc.toString(), "");
+  assert.ok(!activeFormats(next).has("heading2"));
+});
+
+test("a heading keeps its level in a right-to-left document", () => {
+  const text = "::meta{direction=rtl}\n## שלום";
+  // Line 2 starts at 22 and its text at 25; the caret splits the word in two.
+  const state = formatState(text, 27);
+  const next = state.update(enterHeading(state)!).state;
+  assert.equal(next.doc.toString(), "::meta{direction=rtl}\n## של\n## ום");
+  // The inserted prefix is at the logical start of the new line, and the line
+  // still reads right to left.
+  assert.equal(next.doc.line(3).text.startsWith("## "), true);
+});
+
+test("the caret never stops before a heading's or a list item's marker", () => {
+  const text = "one\n## Title";
+  const state = stateFor(text, 4);
+  // Coming from above lands at the text, not before the hidden `## `.
+  assert.equal(settle(state, 0, 4), 7);
+  // A left press at that stop crosses the marker to the end of the line above.
+  assert.equal(settle(state, 7, 6), 3);
+  // The first line has nowhere to cross to, so the stop holds.
+  const first = stateFor("## Title", 0);
+  assert.equal(settle(first, 3, 2), 3);
+  // A bullet is structure the same way.
+  const list = stateFor("- item", 0);
+  assert.equal(settle(list, -1, 0), 2);
+  // Typing there keeps the heading and the list item.
+  assert.equal(write(text, { from: 7, insert: "X" }), "one\n## XTitle");
+  assert.equal(write("- item", { from: 2, insert: "X" }), "- Xitem");
 });
 
 test("the callout button fences the selection as the body", () => {

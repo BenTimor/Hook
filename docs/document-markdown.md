@@ -18,6 +18,35 @@ colour or a key in an answer draws exactly as it does on a page.
 document cannot contain elements, and `<u>x</u>` is shown as the text it is. Never
 write `<span>`, `<u>`, `<mark>` or `<br>` and expect formatting.
 
+## How the formatted editor shows it
+
+The formatted editor has one model: **the markers are structure, not text**. A
+construct the buffer really holds draws as the thing it means — bold words, a
+heading, a list line with a dot — and its Markdown markers stay hidden. There is
+no in-between state where half-written markers flash on screen: a format button
+with no selection waits for the next typed word instead of writing an empty pair,
+and pressing it again finishes the run — the words already written stay
+formatted, and the next text is plain. Selecting words is how you take their
+format off.
+
+A space typed at the edge of bold, italic or struck text stays outside the run,
+so `**x **` (which would show its markers) is never written; the run stays
+armed for the next word. The result reads as bold words separated by plain
+spaces.
+
+Source mode is the deliberate exception: it shows the raw Markdown and lets you
+edit it directly.
+
+- A heading's markers are hidden. Enter at its start opens a paragraph above it,
+  at its end a paragraph below it, and in the middle splits it into two headings
+  of the same level; Enter on an empty heading turns it back into a paragraph.
+- A list item draws its own bullet — a different shape at each nesting level — or
+  its number, or a checkbox. The `- `, `1. ` or `- [ ] ` it is written with is
+  never drawn as text.
+- The toolbar's format buttons show as pressed when the caret or selection has
+  that format, and the shortcut that toggles a format never writes a marker just
+  to remove it again. Undo takes a whole toggle back in one step.
+
 ## What Markdown already does
 
 | Write | You get |

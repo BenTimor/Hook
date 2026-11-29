@@ -86,19 +86,26 @@ export {
 } from "./math.ts";
 
 export {
+  MARK_FORMATS,
+  activeFormats,
   applyRule,
   constructsBetween,
   decorationsFor,
   documentDirection,
   documentPages,
+  enterHeading,
+  formatAssist,
   insertPageBreak,
   linkAt,
   livePreview,
   protectMeta,
   repairTransaction,
+  ruleFormat,
   setDocumentDirection,
   setDocumentPages,
   toggleDirection,
+  toggleInline,
+  toggleLinePrefix,
   wrapBlock,
 } from "./live.ts";
-export type { LiveDecorations, LiveOptions } from "./live.ts";
+export type { InlineFormat, LinePrefix, LiveDecorations, LiveOptions } from "./live.ts";

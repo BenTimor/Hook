@@ -2,9 +2,13 @@ import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "reac
 import { createPortal } from "react-dom";
 import { Dialog, TextFieldDialog } from "@hook/ui";
 import {
+  MARK_FORMATS,
+  activeFormats,
   applyRule,
   documentDirection,
   documentPages,
+  enterHeading,
+  formatAssist,
   insertPageBreak,
   linkAt,
   livePreview,
@@ -12,9 +16,14 @@ import {
   readDocumentMeta,
   renderMath,
   ruleFor,
+  ruleFormat,
   setDocumentPages,
   toggleDirection,
+  toggleInline,
+  toggleLinePrefix,
   wrapBlock,
+  type InlineFormat,
+  type LinePrefix,
   type PageSize,
   type Rule,
   type TextDirection,
@@ -56,6 +65,15 @@ import { pictureUpload } from "../lib/bridge";
  * "Live preview" is a layer of decorations over that buffer: headings, bold,
  * inline code and links are styled, with their markup hidden in the formatted
  * editor. Source mode removes the layer; the text is untouched.
+ *
+ * **The model is "markers hidden", not "markers shown".** The formatted view
+ * hides the markers of every construct the buffer really holds, the way a word
+ * processor does; it never writes a partial marker (an empty `****`, a lone
+ * `-`). A format with no selection arms the format for the next typed text, and
+ * pressing it again finishes that run instead of taking the words already
+ * written out of it; a selection applies or removes the whole construct. Each
+ * edit is one transaction. Source mode is the deliberate exception, where the
+ * raw Markdown is the text on screen.
  */
 
 export interface DocumentEditorHandle {
@@ -122,6 +140,11 @@ export function DocumentEditor({
   // The paper it is laid out on, from the same line — `null` is one column.
   const [pages, setPages] = useState<PageSize | null>(null);
   const [pageLabel, setPageLabel] = useState("");
+  // What the toolbar should draw as pressed, from the caret and any armed
+  // format. A string key keeps a keystroke that changes nothing from
+  // re-rendering the editor.
+  const [active, setActive] = useState("");
+  const activeKey = useRef("");
   const [imageOpen, setImageOpen] = useState(false);
   const [imageUrl, setImageUrl] = useState("");
   const [imageAlt, setImageAlt] = useState("");
@@ -206,6 +229,13 @@ export function DocumentEditor({
     }, 900);
   };
 
+  const refreshActive = (state: EditorState) => {
+    const next = [...activeFormats(state)].sort().join(" ");
+    if (next === activeKey.current) return;
+    activeKey.current = next;
+    setActive(next);
+  };
+
   useEffect(() => {
     if (!host.current) return;
     const setup = readDocumentMeta(initial.current);
@@ -213,11 +243,12 @@ export function DocumentEditor({
       doc: initial.current,
       extensions: [
         history(),
+        formatAssist(),
         keymap.of([
-          { key: "Mod-b", run: (target) => toggleWrap(target, "**") },
-          { key: "Mod-i", run: (target) => toggleWrap(target, "*") },
+          { key: "Mod-b", run: (target) => runFormat(target, MARK_FORMATS.bold) },
+          { key: "Mod-i", run: (target) => runFormat(target, MARK_FORMATS.italic) },
           { key: "Mod-k", run: (target) => { openLink(target); return true; } },
-          { key: "Mod-u", run: (target) => markSelection(target, "underline") },
+          { key: "Mod-u", run: (target) => runRuleFormat(target, "underline") },
           ...defaultKeymap,
           ...historyKeymap,
           indentWithTab,
@@ -251,6 +282,9 @@ export function DocumentEditor({
           },
         }),
         EditorView.updateListener.of((update: ViewUpdate) => {
+          // A dispatch can be an arming effect with no text and no selection,
+          // so any transaction refreshes the pressed state — a scroll does not.
+          if (update.transactions.length > 0) refreshActive(update.state);
           const pending = pendingImages.current;
           if (update.docChanged && pending?.editor === update.view) {
             pending.position = update.changes.mapPos(pending.position, 1);
@@ -293,6 +327,7 @@ export function DocumentEditor({
     });
     const instance = new EditorView({ state, parent: host.current });
     view.current = instance;
+    refreshActive(state);
     // A document swap brings its own direction with it.
     directionRef.current = documentDirection(state);
     setDirection(directionRef.current);
@@ -383,23 +418,29 @@ export function DocumentEditor({
     setLinkOpen(true);
   };
 
-  const tools = [
+  const tools: {
+    label: string;
+    Icon: typeof Undo2;
+    /** The `activeFormats` key this button draws as pressed. */
+    format?: string;
+    run: (editor: EditorView) => boolean;
+  }[] = [
     { label: "Undo", Icon: Undo2, run: undo },
     { label: "Redo", Icon: Redo2, run: redo },
-    { label: "Heading 1", Icon: Heading1, run: (editor: EditorView) => toggleLinePrefix(editor, "heading1") },
-    { label: "Heading 2", Icon: Heading2, run: (editor: EditorView) => toggleLinePrefix(editor, "heading2") },
-    { label: "Heading 3", Icon: Heading3, run: (editor: EditorView) => toggleLinePrefix(editor, "heading3") },
-    { label: "Bold", Icon: Bold, run: (editor: EditorView) => toggleWrap(editor, "**") },
-    { label: "Italic", Icon: Italic, run: (editor: EditorView) => toggleWrap(editor, "*") },
-    { label: "Underline", Icon: Underline, run: (editor: EditorView) => markSelection(editor, "underline") },
-    { label: "Highlight", Icon: Highlighter, run: (editor: EditorView) => markSelection(editor, "mark") },
-    { label: "Strikethrough", Icon: Strikethrough, run: (editor: EditorView) => toggleWrap(editor, "~~") },
-    { label: "Link", Icon: Link, run: (editor: EditorView) => { openLink(editor); return true; } },
-    { label: "Bulleted list", Icon: List, run: (editor: EditorView) => toggleLinePrefix(editor, "bullet") },
-    { label: "Numbered list", Icon: ListOrdered, run: (editor: EditorView) => toggleLinePrefix(editor, "number") },
-    { label: "Checklist", Icon: ListTodo, run: (editor: EditorView) => toggleLinePrefix(editor, "check") },
-    { label: "Quote", Icon: Quote, run: (editor: EditorView) => toggleLinePrefix(editor, "quote") },
-    { label: "Inline code", Icon: Code, run: (editor: EditorView) => toggleWrap(editor, "`") },
+    { label: "Heading 1", Icon: Heading1, format: "heading1", run: runLine("heading1") },
+    { label: "Heading 2", Icon: Heading2, format: "heading2", run: runLine("heading2") },
+    { label: "Heading 3", Icon: Heading3, format: "heading3", run: runLine("heading3") },
+    { label: "Bold", Icon: Bold, format: "bold", run: (editor) => runFormat(editor, MARK_FORMATS.bold) },
+    { label: "Italic", Icon: Italic, format: "italic", run: (editor) => runFormat(editor, MARK_FORMATS.italic) },
+    { label: "Underline", Icon: Underline, format: "underline", run: (editor) => runRuleFormat(editor, "underline") },
+    { label: "Highlight", Icon: Highlighter, format: "mark", run: (editor) => runRuleFormat(editor, "mark") },
+    { label: "Strikethrough", Icon: Strikethrough, format: "strike", run: (editor) => runFormat(editor, MARK_FORMATS.strike) },
+    { label: "Link", Icon: Link, format: "link", run: (editor: EditorView) => { openLink(editor); return true; } },
+    { label: "Bulleted list", Icon: List, format: "bullet", run: runLine("bullet") },
+    { label: "Numbered list", Icon: ListOrdered, format: "number", run: runLine("number") },
+    { label: "Checklist", Icon: ListTodo, format: "check", run: runLine("check") },
+    { label: "Quote", Icon: Quote, format: "quote", run: runLine("quote") },
+    { label: "Inline code", Icon: Code, format: "code", run: (editor) => runFormat(editor, MARK_FORMATS.code) },
     { label: "Code block", Icon: CodeXml, run: insertCodeBlock },
     { label: "Divider", Icon: Minus, run: (editor: EditorView) => insertBlock(editor, "---") },
     { label: "Page break", Icon: SeparatorHorizontal, run: (editor: EditorView) => { editor.dispatch(insertPageBreak(editor.state)); return true; } },
@@ -484,12 +525,13 @@ export function DocumentEditor({
   // A task description is never printed as pages, so its editor offers no page
   // break: a marker there would mean nothing to anybody.
   const shown = compact ? tools.filter((tool) => tool.label !== "Page break") : tools;
+  const pressed = new Set(active.split(" ").filter(Boolean));
 
   return (
     <div className={compact ? "ws-editor-shell ws-editor-compact" : "ws-editor-shell"}>
       <div className="ws-editor-toolbar" role="toolbar" aria-label="Document formatting">
-        {shown.map(({ label, Icon, run }) => (
-          <button key={label} className="ws-editor-tool" type="button" title={label} aria-label={label} disabled={readOnly}
+        {shown.map(({ label, Icon, format, run }) => (
+          <button key={label} className={`ws-editor-tool${format && pressed.has(format) ? " is-active" : ""}`} type="button" title={label} aria-label={label} aria-pressed={format ? pressed.has(format) : undefined} disabled={readOnly}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => { if (view.current) { run(view.current); if (label !== "Link") view.current.focus(); } }}>
             <Icon aria-hidden="true" />
@@ -523,7 +565,7 @@ export function DocumentEditor({
             {pageLabel}
           </span>
         ) : null}
-        <button ref={colorButton} type="button" className="ws-editor-tool ws-color-trigger" aria-label="Text color" title="Text color" aria-expanded={Boolean(colorMenu)} disabled={readOnly}
+        <button ref={colorButton} type="button" className={`ws-editor-tool ws-color-trigger${pressed.has("color") ? " is-active" : ""}`} aria-label="Text color" title="Text color" aria-expanded={Boolean(colorMenu)} aria-pressed={pressed.has("color")} disabled={readOnly}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
             if (colorMenu) { setColorMenu(null); return; }
@@ -603,6 +645,13 @@ export function DocumentEditor({
           if (event.key !== "Enter" || event.shiftKey || event.ctrlKey || event.metaKey ||
               event.altKey || event.nativeEvent.isComposing || !editor ||
               event.target !== editor.contentDOM) return;
+          const heading = raw ? null : enterHeading(editor.state);
+          if (heading) {
+            event.preventDefault();
+            event.stopPropagation();
+            editor.dispatch(heading);
+            return;
+          }
           if (continueList(editor)) {
             event.preventDefault();
             event.stopPropagation();
@@ -983,8 +1032,24 @@ function applyToSelection(editor: EditorView, rule: Rule | null, family: string)
   return true;
 }
 
-function markSelection(editor: EditorView, family: string): boolean {
-  return applyToSelection(editor, ruleFor(family, "inline"), family);
+function runFormat(view: EditorView, format: InlineFormat): boolean {
+  if (view.state.readOnly) return false;
+  view.dispatch(toggleInline(view.state, format));
+  return true;
+}
+
+function runRuleFormat(view: EditorView, family: string): boolean {
+  const rule = ruleFor(family, "inline");
+  return rule ? runFormat(view, ruleFormat(rule)) : false;
+}
+
+/** A line-format button: headings, lists and quotes. */
+function runLine(kind: LinePrefix) {
+  return (view: EditorView): boolean => {
+    if (view.state.readOnly) return false;
+    view.dispatch(toggleLinePrefix(view.state, kind));
+    return true;
+  };
 }
 
 function markColor(editor: EditorView, color: string): boolean {
@@ -1006,67 +1071,6 @@ function webLinkUrl(destination: string): URL | null {
   } catch {
     return null;
   }
-}
-
-function toggleWrap(view: EditorView, marker: string, endMarker = marker): boolean {
-  if (view.state.readOnly) return false;
-  const { from, to } = view.state.selection.main;
-  const text = view.state.sliceDoc(from, to);
-  const before = view.state.sliceDoc(Math.max(0, from - marker.length), from);
-  const after = view.state.sliceDoc(to, to + endMarker.length);
-  if (before === marker && after === endMarker) {
-    view.dispatch({
-      changes: [
-        { from: from - marker.length, to: from },
-        { from: to, to: to + endMarker.length },
-      ],
-      selection: { anchor: from - marker.length, head: to - marker.length },
-    });
-    return true;
-  }
-  if (text.startsWith(marker) && text.endsWith(endMarker) && text.length > marker.length + endMarker.length) {
-    view.dispatch({
-      changes: { from, to, insert: text.slice(marker.length, -endMarker.length) },
-    });
-    return true;
-  }
-  view.dispatch({
-    changes: [
-      { from, insert: marker },
-      { from: to, insert: endMarker },
-    ],
-    selection: { anchor: from + marker.length, head: to + marker.length },
-  });
-  return true;
-}
-
-function toggleLinePrefix(view: EditorView, kind: "heading1" | "heading2" | "heading3" | "bullet" | "number" | "check" | "quote"): boolean {
-  if (view.state.readOnly) return false;
-  const { from, to } = view.state.selection.main;
-  const first = view.state.doc.lineAt(from);
-  const last = view.state.doc.lineAt(to > from ? to - 1 : to);
-  const patterns = { heading1: /^#{1,6}\s+/, heading2: /^#{1,6}\s+/, heading3: /^#{1,6}\s+/, bullet: /^[-*+]\s+(?!\[[ xX]\]\s)/, number: /^\d+\.\s+/, check: /^[-*+]\s+\[[ xX]\]\s+/, quote: /^>\s+/ };
-  const prefix = { heading1: "# ", heading2: "## ", heading3: "### ", bullet: "- ", number: "1. ", check: "- [ ] ", quote: "> " };
-  const lines = Array.from({ length: last.number - first.number + 1 }, (_, index) => view.state.doc.line(first.number + index));
-  const heading = kind.startsWith("heading");
-  const remove = lines.every((line) => heading ? line.text.startsWith(prefix[kind]) : patterns[kind].test(line.text));
-  const changes = lines.map((line, index) => {
-    const match = patterns[kind].exec(line.text);
-    const insert = kind === "number" ? `${index + 1}. ` : prefix[kind];
-    if (remove) return { from: line.from, to: line.from + match![0].length, insert: "" };
-    if (kind === "bullet" || kind === "number" || kind === "check") {
-      const existing = /^\s*(?:[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+)/.exec(line.text);
-      return { from: line.from, to: line.from + (existing?.[0].length ?? 0), insert };
-    }
-    if (match && !heading) return { from: line.from, to: line.from, insert: "" };
-    return { from: line.from, to: line.from + (heading && match ? match[0].length : 0), insert };
-  });
-  const changeSet = view.state.changes(changes);
-  view.dispatch({
-    changes: changeSet,
-    selection: from === to ? { anchor: changeSet.mapPos(from, 1) } : undefined,
-  });
-  return true;
 }
 
 function continueList(view: EditorView): boolean {
