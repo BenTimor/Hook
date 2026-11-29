@@ -269,7 +269,10 @@ rows written before this rule are adopted when the service starts.
   the panel is too narrow for a ring. A board preview follows the board's
   default view unless the agent names one with `view` or narrows it with its own
   `filters`; the panel shows the view's name and "N of M tasks", so a partial
-  answer is never mistaken for the whole board.
+  answer is never mistaken for the whole board. Either kind of conversation opens
+  it: the chat agent's turn and a directly-driven coding agent both call
+  `turn::workspace_tool`, which is the tool plus the panel half, so a preview
+  asked for from a coding chat appears exactly as it does from the chat agent.
 - **Folders are rows, not a client feature.** A folder carries a name, an
   optional parent and a position; a board, a document, a roadmap or a
   brainstorm carries a `folderId`. Deleting a folder deletes what it holds ׳’ג‚¬ג€ nested folders, boards with their

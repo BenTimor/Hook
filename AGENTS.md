@@ -331,12 +331,18 @@ bash.
   commands from opening a console in Windows desktop builds.
 - `crates/hook-core/src/{preview,runtime,guard}.rs` — loopback preview server,
   engine lookup, and the guard extension (`resources/hook-guard.mjs`, embedded
-  with `include_str!`; edit the `.mjs`). A Workspace entity in the panel is
-  re-read (`PreviewManager::refresh_workspace`) after any `workspace_*` write,
-  from the chat agent's turn and from a direct agent's bridge alike, so an edit
-  is on screen without closing and reopening the document. A refresh never opens
-  a panel the reader hid (`open: false`); `show_workspace` is what opens it the
-  first time.
+  with `include_str!`; edit the `.mjs`). A `workspace_*` call reaches the panel
+  through one door, `turn::workspace_tool` — the tool plus its panel half — and
+  that is what both drivers call: the chat agent's turn and a direct coding agent
+  over `bridge.rs`. A call that asks for a preview is shown by
+  `show_workspace_preview` (`show_workspace`, which opens the panel); a write the
+  panel already shows is re-read (`PreviewManager::refresh_workspace`) from
+  either driver, so an edit is on screen without closing and reopening the
+  document. A refresh never opens a panel the reader hid (`open: false`);
+  `show_workspace` is what opens it the first time. Calling
+  `workspace::execute` directly skips both — that is how a `workspace_preview`
+  asked for from a direct chat used to answer with the entity and change
+  nothing.
 - `crates/hook-core/src/{provider,import,update,reports}.rs` — SSE client
   (`ProviderTarget` resolves each turn to Hook's proxy or the user's own
   endpoint), the ChatGPT/Claude export readers, the release index and update

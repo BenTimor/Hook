@@ -1539,30 +1539,54 @@ fn non_empty(value: String) -> Option<String> {
     }
 }
 
-/// Run a `workspace_*` call and put anything it asks to preview in the panel.
-async fn run_workspace_tool(state: &AppState, chat_id: &str, name: &str, args: &Value) -> String {
+/// Run a `workspace_*` call for a conversation: the tool's answer, with the
+/// panel half applied.
+///
+/// Both drivers of a conversation call this — the chat agent's own turn, and a
+/// directly-driven coding agent, whose tools arrive over `bridge.rs`. It used to
+/// be the turn's step alone, which is why a `workspace_preview` asked for from a
+/// direct chat answered with the entity while the panel never changed: the
+/// answer looked like a preview and nothing was shown.
+pub async fn workspace_tool(state: &AppState, chat_id: &str, name: &str, args: &Value) -> String {
     let raw = crate::workspace::execute(&state.workspace, chat_id, name, args).await;
-    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
-        return raw;
-    };
-    let Some(preview) = value.get("preview") else {
-        // A write the panel is showing belongs on screen as it happens: the
-        // reader should not have to close the document and open it again.
-        workspace_changed(state, chat_id, args, &raw).await;
-        return raw;
-    };
-    let parts = preview_parts(preview);
+    if let Some(answer) =
+        show_workspace_preview(&state.preview, &state.capabilities, chat_id, &raw)
+    {
+        return answer;
+    }
+    // A write the panel is showing belongs on screen as it happens: the reader
+    // should not have to close the document and open it again.
+    workspace_changed(state, chat_id, args, &raw).await;
+    raw
+}
+
+/// The panel half of a `workspace_*` answer: show what the call asked to
+/// preview.
+///
+/// `Some(answer)` when the call carried a preview — either because the panel now
+/// shows it, or because this product has no panel to show it in. `None` when it
+/// carried none, and the caller still has a refresh to consider.
+fn show_workspace_preview(
+    preview: &crate::preview::PreviewManager,
+    capabilities: &crate::Capabilities,
+    chat_id: &str,
+    raw: &str,
+) -> Option<String> {
+    let value = serde_json::from_str::<Value>(raw).ok()?;
+    let parts = preview_parts(value.get("preview")?);
     let kind = parts.kind.as_str();
 
-    if !state.capabilities.preview_workspace {
-        return json!({
-            "shown": false,
-            "reason": "This window has no preview panel.",
-            "hint": "Answer with a short summary instead.",
-        })
-        .to_string();
+    if !capabilities.preview_workspace {
+        return Some(
+            json!({
+                "shown": false,
+                "reason": "This window has no preview panel.",
+                "hint": "Answer with a short summary instead.",
+            })
+            .to_string(),
+        );
     }
-    state.preview.show_workspace(
+    preview.show_workspace(
         chat_id,
         kind,
         &parts.title,
@@ -1577,15 +1601,17 @@ async fn run_workspace_tool(state: &AppState, chat_id: &str, name: &str, args: &
         parts.ideas,
     );
     let hint = "The panel is already open. Do not say so in your reply. Make sure your final message contains the complete answer, with all the details the user needs.";
-    json!({
-        "shown": true,
-        "kind": kind,
-        "title": parts.title,
-        // The panel is the confirmation. The last message still has to carry
-        // the answer, because that is what every view reads.
-        "hint": hint,
-    })
-    .to_string()
+    Some(
+        json!({
+            "shown": true,
+            "kind": kind,
+            "title": parts.title,
+            // The panel is the confirmation. The last message still has to
+            // carry the answer, because that is what every view reads.
+            "hint": hint,
+        })
+        .to_string(),
+    )
 }
 
 /// One `workspace_preview` answer, taken apart.
@@ -2064,7 +2090,7 @@ async fn run_tool(
     // The family is defined by what `workspace::execute` answers, not by the
     // name's prefix: `document_markdown` is part of it.
     if crate::workspace::handles(&call.name) {
-        return ToolOutcome::text(run_workspace_tool(state, chat_id, &call.name, &args).await);
+        return ToolOutcome::text(workspace_tool(state, chat_id, &call.name, &args).await);
     }
     ToolOutcome::text(
         tools::execute_async(
@@ -3128,6 +3154,57 @@ mod tests {
             cloud_sync: Some(true),
             advanced_mode: None,
         }
+    }
+
+    /// The panel half of a `workspace_*` answer, without a whole app around it:
+    /// a direct coding agent reaches this through `bridge::dispatch`, the chat
+    /// agent through `workspace_tool`, and this is what both get.
+    #[test]
+    fn a_workspace_preview_opens_the_panel_and_says_so() {
+        let seen: Arc<Mutex<Vec<crate::preview::PreviewView>>> = Arc::new(Mutex::new(Vec::new()));
+        let collected = seen.clone();
+        let preview = crate::preview::PreviewManager::new(Arc::new(move |event| {
+            if let crate::preview::PreviewEvent::Open(view) = event {
+                collected.lock().unwrap().push(view);
+            }
+        }));
+        let mut capabilities = crate::Capabilities::chat();
+        let answer = json!({
+            "preview": {
+                "kind": "task",
+                "task": { "id": "tk_1", "title": "A task" },
+                "comments": [],
+            }
+        })
+        .to_string();
+
+        let shown = show_workspace_preview(&preview, &capabilities, "c1", &answer)
+            .expect("an answer for a preview");
+        let shown: Value = serde_json::from_str(&shown).unwrap();
+        assert_eq!(shown["shown"], true);
+        assert_eq!(shown["kind"], "task");
+        assert_eq!(shown["title"], "A task");
+        // The panel holds the entity, so a write from either driver re-reads it.
+        assert_eq!(
+            preview.workspace_target(),
+            Some(("c1".to_string(), "task".to_string(), "tk_1".to_string()))
+        );
+        assert!(
+            seen.lock().unwrap()[0].open,
+            "a preview asked for is what opens the panel"
+        );
+
+        // A product with no panel says so instead of promising one.
+        capabilities.preview_workspace = false;
+        let refused = show_workspace_preview(&preview, &capabilities, "c2", &answer)
+            .expect("an answer either way");
+        let refused: Value = serde_json::from_str(&refused).unwrap();
+        assert_eq!(refused["shown"], false);
+        assert_eq!(seen.lock().unwrap().len(), 1, "nothing was shown");
+
+        // A call that carried no preview is not this function's business: the
+        // caller still has a refresh to consider.
+        assert!(show_workspace_preview(&preview, &capabilities, "c1", "{\"tasks\":[]}").is_none());
     }
 
     #[test]

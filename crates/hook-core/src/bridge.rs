@@ -328,10 +328,12 @@ async fn refuse(stream: &mut tokio::net::TcpStream, status: u16, message: &str) 
 /// else is blocking file work, kept off the reactor.
 async fn dispatch(state: Arc<AppState>, chat_id: String, name: String, args: Value) -> String {
     if crate::workspace::handles(&name) {
-        let raw = crate::workspace::execute(&state.workspace, &chat_id, &name, &args).await;
-        // A coding agent's edit lands in the same panel the chat agent's does.
-        crate::turn::workspace_changed(&state, &chat_id, &args, &raw).await;
-        return raw;
+        // The chat agent's turn and a direct coding agent reach Hook Workspace
+        // through the same door, so a preview asked for here opens the panel
+        // exactly as it does there: `workspace_tool` is the tool plus the panel
+        // half. Handing the call straight to `workspace::execute` made
+        // `workspace_preview` answer with the entity and change nothing.
+        return crate::turn::workspace_tool(&state, &chat_id, &name, &args).await;
     }
     // A picture is a request to an endpoint and then a message in this chat:
     // the agent made it, the user reads it here, and the next request carries it.
