@@ -1,0 +1,20 @@
+# Line endings are LF in this repository, on every machine and through every
+# tool. A working copy that arrives with CRLF is normalised on `git add`, so a
+# CRLF file cannot be committed again — a Python text-mode write on Windows
+# (open(path, "w")) and PowerShell's Set-Content both do that silently, and the
+# result is a whole-file diff that hides the real change.
+#
+# A tree that already drifted is repaired once with `git add --renormalize .`,
+# whose diff must be empty apart from line endings: `git diff HEAD~1 -w --stat`.
+* text=auto eol=lf
+
+# Real binaries: never normalised, never diffed line by line.
+*.png binary
+*.ico binary
+*.icns binary
+*.gif binary
+*.mp4 binary
+
+# A patch is applied byte for byte, so its endings are part of the content and
+# git must not rewrite them. `diff` keeps it reviewable as text.
+*.patch -text diff
