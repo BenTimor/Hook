@@ -12,7 +12,7 @@ import {
 } from "./math.ts";
 import { documentBreaks, documentDirectives } from "./remark.ts";
 import { documentImageSource } from "./images.ts";
-import { pictureRef } from "./pictures.ts";
+import { documentImageUrl, pictureRef } from "./pictures.ts";
 import { PictureImage } from "./PictureImage.tsx";
 import { readDocumentMeta } from "./meta.ts";
 
@@ -140,7 +140,7 @@ export const DocumentMarkdown = memo(function DocumentMarkdown({
         components={components}
         urlTransform={(url, key, node) =>
           key === "src" && node.tagName === "img"
-            ? pictureRef(url) ?? documentImageSource(url) ?? ""
+            ? documentImageUrl(url, documentImageSource)
             : defaultUrlTransform(url)
         }
       >

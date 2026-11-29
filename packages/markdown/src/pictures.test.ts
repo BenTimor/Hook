@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import { documentImageSource } from "./images.ts";
 import {
   clearPictures,
+  documentImageUrl,
   ensurePictures,
   pictureIdsIn,
   pictureMissing,
@@ -37,6 +39,29 @@ test("only a picture reference is a picture", () => {
   assert.equal(pictureRef("hook:picture/pic_ABCDEF0123456789abcdef01"), null);
   assert.equal(pictureRef("hook:picture/pic_0123456789abcdef0123456"), null);
   assert.equal(pictureRef("hook:picture/../../etc/passwd"), null);
+});
+
+test("a document image keeps its reference, and refuses everything else", () => {
+  // The reference must survive the address filter **as the address**: the
+  // element it becomes is what resolves the id. Handing on the bare id left the
+  // picture as its caption in every preview panel, the phone and a PDF.
+  assert.equal(
+    documentImageUrl(`hook:picture/${ID}`, documentImageSource),
+    `hook:picture/${ID}`,
+  );
+  assert.equal(
+    documentImageUrl("https://example.com/a.png", documentImageSource),
+    "https://example.com/a.png",
+  );
+  assert.equal(
+    documentImageUrl(`data:image/png;base64,${"A".repeat(4)}`, documentImageSource),
+    `data:image/png;base64,${"A".repeat(4)}`,
+  );
+  // An id on its own is not an address, and neither is a scheme the window must
+  // never load.
+  assert.equal(documentImageUrl(ID, documentImageSource), "");
+  assert.equal(documentImageUrl("javascript:alert(1)", documentImageSource), "");
+  assert.equal(documentImageUrl("hook:picture/../secret", documentImageSource), "");
 });
 
 test("a page says which pictures it is about to draw", () => {

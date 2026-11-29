@@ -39,6 +39,20 @@ export function pictureRefFor(id: string): string {
   return `${PICTURE_PREFIX}${id}`;
 }
 
+/**
+ * The address an `<img>` in a document may carry.
+ *
+ * A picture reference passes through **unchanged** — the element it becomes
+ * (`PictureImage`) is what turns the id into bytes. Handing on the id alone
+ * would leave the component with a `src` it does not recognise, which is how a
+ * picture in a document's preview turned into its caption. Everything else is
+ * the old filter: an absolute web address or an embedded picture, or nothing.
+ */
+export function documentImageUrl(source: string, embed: (value: string) => string | undefined): string {
+  if (pictureRef(source)) return source;
+  return embed(source) ?? "";
+}
+
 type Loader = (id: string) => Promise<string | undefined>;
 
 let loader: Loader | null = null;

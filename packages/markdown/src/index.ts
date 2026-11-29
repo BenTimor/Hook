@@ -24,6 +24,7 @@ export {
   PICTURE_PREFIX,
   cachedPicture,
   clearPictures,
+  documentImageUrl,
   ensurePictures,
   pictureIdsIn,
   pictureMissing,
