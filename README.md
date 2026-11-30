@@ -66,7 +66,9 @@ builds on both; Hook Workspace remains Windows-only, and the phone app ships thr
 ```bash
 cp harness.config.ci.toml harness.config.toml   # required before any cargo build
 pnpm install
-pnpm app          # a real window, hot reload, its own debug data folder
+pnpm app          # production backend, a real window, hot reload
+pnpm app:dev      # local backend on 127.0.0.1:5174
+pnpm workspace:dev # Workspace against the same local backend
 ```
 
 The debug data folder is `%APPDATA%\hook-dev\` on Windows and

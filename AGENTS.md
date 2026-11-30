@@ -26,8 +26,8 @@ single pnpm + Cargo workspace.
 
 | Product | Code | Dev | Build | Deploy |
 | --- | --- | --- | --- | --- |
-| **Hook** (AI chat + coding agents) | `apps/chat/` | `pnpm app` | `pnpm app:build` / `pnpm app:portable` | `pnpm release` |
-| **Hook Workspace** (projects, boards, tasks, docs) | `apps/workspace/` | `pnpm workspace:app` | `pnpm workspace:app:build` | `pnpm release` |
+| **Hook** (AI chat + coding agents) | `apps/chat/` | `pnpm app:dev` | `pnpm app:build` / `pnpm app:portable` | `pnpm release` |
+| **Hook Workspace** (projects, boards, tasks, docs) | `apps/workspace/` | `pnpm workspace:dev` | `pnpm workspace:app:build` | `pnpm release` |
 | **Hook** (phone: chat + Workspace, no coding agents) | `apps/mobile/` | `pnpm mobile:android` / `pnpm mobile:ios` | `pnpm mobile:build` | App Store Connect / Play Console |
 | Landing page | `waitlist/` | `pnpm waitlist:dev` → :5173 | `pnpm waitlist:build` → `dist-waitlist/` | `.github/workflows/deploy-waitlist.yml`, on a `deploy-*` tag |
 | Account service | `server/` | `pnpm waitlist:start` | Docker image | `scripts/deploy-waitlist.sh` |
@@ -75,9 +75,11 @@ pnpm install                     # once: with missing links tsc blames a source
                                  # file (TS2307) instead of node_modules
 cp harness.config.ci.toml harness.config.toml  # required before any cargo build
 pnpm dev                          # chat UI in a plain browser (mock backend)
-pnpm app                          # chat product: real Tauri window, hot reload
-pnpm workspace:dev                # Workspace UI in a plain browser
-pnpm workspace:app                # Workspace: real Tauri window
+pnpm app                          # chat product: production backend, hot reload
+pnpm app:dev                      # chat product: local backend on :5174
+pnpm workspace:dev                # Workspace: local backend on :5174
+pnpm workspace:web                # Workspace UI in a plain browser (mock backend)
+pnpm workspace:app                # Workspace: production backend
 pnpm mobile:dev                   # phone UI in a plain browser (mock backend)
 pnpm mobile:android               # phone product on an emulator or device
 pnpm mobile:ios                   # phone product on a simulator or iPhone (Vite dev server)
@@ -133,6 +135,16 @@ pnpm browser:test
 # Offline chat against a fake OpenAI-compatible endpoint on :8787
 pnpm mock
 ```
+
+The `:dev` app commands (`pnpm app:dev`, `pnpm workspace:dev`) run
+`scripts/backend-mode.mjs`: they build from a local-backend
+`harness.config.toml`, set `HOOK_DATA_DIR` to `%TEMP%\hook-local-<product>`, and
+use `http://127.0.0.1:5174` with the seeded local token. The local account
+service must already be running. Override with `HOOK_LOCAL_API` or
+`HOOK_LOCAL_TOKEN`. The non-`:dev` app and build commands restore
+`harness.config.production.toml` and leave `HOOK_DATA_DIR` unset. Both config
+files are gitignored; `harness.config.production.toml` is the saved production
+copy, not a committed template. `pnpm workspace:web` is the old browser UI.
 
 A **debug build** (`pnpm app`, `cargo run`) keeps its data in
 `%APPDATA%\hook-dev\<identifier>`, one folder deeper than an installed product's,

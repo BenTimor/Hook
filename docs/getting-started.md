@@ -30,6 +30,21 @@ missing file is a compile error by design.
 `~/Library/Application Support/hook-dev/` on macOS) and is signed out the first
 time it starts. See [Where the data lives](data-layout.md).
 
+With the local account service on `http://127.0.0.1:5174`:
+
+```bash
+pnpm app:dev          # chat app, local backend
+pnpm workspace:dev    # Workspace, local backend
+```
+
+The `:dev` commands save the current `harness.config.toml` as
+`harness.config.production.toml`, point the build at the local service, and keep
+their data in `%TEMP%\hook-local-<product>` (or the platform's temp directory).
+The commands without `:dev` restore the production config and use the normal
+debug data folder. Set `HOOK_LOCAL_API` or `HOOK_LOCAL_TOKEN` if the local
+service uses a different address or token. The local service must already be
+running.
+
 No API key yet? Use the bundled mock provider:
 
 ```bash
@@ -48,7 +63,8 @@ pnpm git           # Windows only: fetch the bundled MinGit (macOS uses system g
 pnpm app:build     # chat app: NSIS installer on Windows, unsigned .app/.dmg on macOS
 pnpm app:portable  # portable folder for the chat app, zipped (Windows)
 
-pnpm workspace:app         # Hook Workspace dev window
+pnpm workspace:dev         # Hook Workspace, local backend
+pnpm workspace:app         # Hook Workspace, production backend
 pnpm workspace:app:build   # Hook Workspace NSIS installer (its own engine copy)
 ```
 
