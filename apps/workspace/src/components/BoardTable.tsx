@@ -1,10 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { GripVertical, Plus, Trash2 } from "lucide-react";
 
 import { firstLine } from "@hook/markdown";
 
 import type { Board, BoardFilterRule, Column, Task } from "../lib/types";
-import { seedFromFilters } from "../lib/boardFilters";
+import { filterTasks, isRuleActive, seedFromFilters, type EffectiveWeekStart } from "../lib/boardFilters";
 import { pendingPeople, taskAssignees } from "../lib/people";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
 import { AssigneesPicker } from "./AssigneesPicker";
@@ -96,14 +96,29 @@ function ProgressCell({
  * input that saves on blur. The grip on the left reorders the rows, which is
  * the same `position` the board view sorts by — the two views never disagree.
  */
+const WIDTHS_KEY = "hook.workspace.board.widths";
+type Widths = Record<string, number>;
+
+function readWidths(boardId: string): Widths {
+  try {
+    const all = JSON.parse(localStorage.getItem(WIDTHS_KEY) ?? "{}") as Record<string, Widths>;
+    return all[boardId] ?? {};
+  } catch {
+    return {};
+  }
+}
 export function BoardTable({
   board,
   tasks,
   filters = [],
+  weekStart,
+  onFilteredOut,
 }: {
   board: Board;
   tasks: Task[];
   filters?: BoardFilterRule[];
+  weekStart?: EffectiveWeekStart;
+  onFilteredOut?: () => void;
 }) {
   const openTask = useWorkspaceStore((state) => state.openTask);
   const createTask = useWorkspaceStore((state) => state.createTask);
@@ -119,6 +134,7 @@ export function BoardTable({
   const invited = pendingPeople(members, pending);
   const activeTaskId = useWorkspaceStore((state) => state.activeTaskId);
 
+  const [widths, setWidths] = useState<Widths>(() => readWidths(board.id));
   const [dragId, setDragId] = useState<string | null>(null);
   const dragRef = useRef<string | null>(null);
   const skipClick = useRef(false);
@@ -130,6 +146,16 @@ export function BoardTable({
   const quickCancelled = useRef(false);
   const table = useRef<HTMLDivElement>(null);
   const rowTops = useRef(new Map<string, number>());
+
+  useEffect(() => {
+    try {
+      const all = JSON.parse(localStorage.getItem(WIDTHS_KEY) ?? "{}") as Record<string, Widths>;
+      all[board.id] = widths;
+      localStorage.setItem(WIDTHS_KEY, JSON.stringify(all));
+    } catch {
+      // A full quota must not stop the table from working.
+    }
+  }, [board.id, widths]);
 
   // A short FLIP animation after a drop: rows slide from their old position to
   // the new one instead of jumping.
@@ -159,9 +185,29 @@ export function BoardTable({
   const firstStatus = status?.options?.[0]?.id ?? "";
 
   const grid = {
-    gridTemplateColumns: `minmax(240px, 1.7fr) ${columns
-      .map(() => "minmax(132px, 0.7fr)")
+    gridTemplateColumns: `${widths.title ?? 280}px ${columns
+      .map((column) => `minmax(${widths[column.id] ?? 170}px, 1fr)`)
       .join(" ")}`,
+  };
+
+  const startResize = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    id: string,
+    current: number,
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const startX = event.clientX;
+    const move = (next: PointerEvent) => {
+      const width = Math.max(90, Math.min(520, current + next.clientX - startX));
+      setWidths((values) => ({ ...values, [id]: Math.round(width) }));
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
   };
 
   const drop = (targetId: string | null, after: boolean) => {
@@ -207,6 +253,13 @@ export function BoardTable({
     quickSaving.current = false;
     setQuickBusy(false);
     if (created) setQuickTitle(null);
+    if (
+      created &&
+      filters.some(isRuleActive) &&
+      filterTasks([created], board.columns, filters, { weekStart }).length === 0
+    ) {
+      onFilteredOut?.();
+    }
   };
 
   const setField = (task: Task, column: Column, value: unknown) => {
@@ -285,13 +338,47 @@ export function BoardTable({
     >
       <div className="ws-table" ref={table}>
         <div className="ws-thead" style={grid}>
-          <span className="ws-th ws-th-title">Task</span>
+          <span className="ws-th ws-th-title">
+            Task
+            <button
+              type="button"
+              className="ws-col-resizer"
+              aria-label="Resize task column"
+              title="Drag to resize"
+              onPointerDown={(event) => startResize(event, "title", widths.title ?? 280)}
+              onKeyDown={(event) => {
+                if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                event.preventDefault();
+                const delta = event.key === "ArrowRight" ? 16 : -16;
+                setWidths((values) => ({
+                  ...values,
+                  title: Math.max(160, Math.min(520, (values.title ?? 280) + delta)),
+                }));
+              }}
+            />
+          </span>
           {columns.map((column) => (
             <span
               className={`ws-th${column.type === "checkbox" ? " ws-th-check" : ""}`}
               key={column.id}
             >
               {column.name}
+              <button
+                type="button"
+                className="ws-col-resizer"
+                aria-label={`Resize ${column.name} column`}
+                title="Drag to resize"
+                onPointerDown={(event) => startResize(event, column.id, widths[column.id] ?? 170)}
+                onKeyDown={(event) => {
+                  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                  event.preventDefault();
+                  const delta = event.key === "ArrowRight" ? 16 : -16;
+                  setWidths((values) => ({
+                    ...values,
+                    [column.id]: Math.max(110, Math.min(520, (values[column.id] ?? 170) + delta)),
+                  }));
+                }}
+              />
             </span>
           ))}
         </div>

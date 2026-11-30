@@ -1,32 +1,40 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, Layers, Pencil, Plus, Star, Trash2 } from "lucide-react";
+import { Check, ChevronDown, Layers, Pencil, Plus, Share2, Star, Trash2 } from "lucide-react";
 
-import type { Board } from "../lib/types";
+import type { Board, BoardView } from "../lib/types";
 
-/**
- * The board's saved views, where they are chosen and where they are made.
- *
- * A view is a preset of what is shown, not a separate place: switching one is
- * a filter change, never a navigation. The star is the board's default - the
- * view a fresh window opens on - and it is stored on the board so every device
- * opens the board the same way.
- */
+type Scope = "personal" | "shared" | null;
+
 export function BoardViewsMenu({
   board,
+  personalViews,
   activeId,
+  activeScope,
+  dirty,
   canEdit,
+  canSetDefault,
   onSelect,
   onSaveAs,
+  onSave,
+  onRevert,
+  onShare,
   onRename,
   onSetDefault,
   onDelete,
 }: {
   board: Board;
+  personalViews: BoardView[];
   activeId: string | null;
+  activeScope: Scope;
+  dirty: boolean;
   canEdit: boolean;
+  canSetDefault: boolean;
   onSelect: (id: string | null) => void;
   onSaveAs: (name: string) => void;
+  onSave: () => void;
+  onRevert: () => void;
+  onShare: (id: string) => void;
   onRename: (id: string, name: string) => void;
   onSetDefault: (id: string | null) => void;
   onDelete: (id: string) => void;
@@ -41,8 +49,11 @@ export function BoardViewsMenu({
   const [renameDraft, setRenameDraft] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
 
-  const views = board.views ?? [];
-  const active = views.find((view) => view.id === activeId) ?? null;
+  const sharedViews = board.views ?? [];
+  const active =
+    personalViews.find((view) => view.id === activeId) ??
+    sharedViews.find((view) => view.id === activeId) ??
+    null;
   const activeName = active?.name ?? "All tasks";
 
   useEffect(() => {
@@ -82,11 +93,11 @@ export function BoardViewsMenu({
   const show = () => {
     const rect = trigger.current?.getBoundingClientRect();
     if (!rect) return;
-    const width = 280;
+    const width = 300;
     const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
-    const top = window.innerHeight - rect.bottom < 360 && rect.top > 380
-      ? rect.top - 370
-      : Math.min(rect.bottom + 8, window.innerHeight - 360);
+    const top = window.innerHeight - rect.bottom < 390 && rect.top > 410
+      ? rect.top - 400
+      : Math.min(rect.bottom + 8, window.innerHeight - 390);
     setPosition({ top: Math.max(12, top), left });
     setCreating(false);
     setRenaming(null);
@@ -120,6 +131,7 @@ export function BoardViewsMenu({
       >
         <Layers aria-hidden="true" />
         <span className="ws-view-trigger-name">{activeName}</span>
+        {dirty ? <span className="ws-view-dirty" title="Modified view" /> : null}
         <ChevronDown className="ws-view-chevron" aria-hidden="true" />
       </button>
 
@@ -134,9 +146,7 @@ export function BoardViewsMenu({
             >
               <div className="ws-view-menu-head">
                 <span>Views</span>
-                <span className="ws-view-menu-hint">
-                  {views.length === 0 ? "Filter and hide columns, then save it" : `${views.length} saved`}
-                </span>
+                <span className="ws-view-menu-hint">Saved for you or shared with the project</span>
               </div>
 
               <div className="ws-view-list">
@@ -152,71 +162,131 @@ export function BoardViewsMenu({
                     {!activeId ? <Check /> : null}
                   </span>
                 </button>
-                {views.map((view) => (
-                  <div className="ws-view-row-wrap" key={view.id}>
-                    {renaming === view.id ? (
-                      <form
-                        className="ws-view-rename"
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          commitRename(view.id);
+
+                {personalViews.length > 0 ? (
+                  <div className="ws-view-section">
+                    <span className="ws-view-section-label">My views</span>
+                    {personalViews.map((view) => (
+                      <ViewRow
+                        key={view.id}
+                        view={view}
+                        active={view.id === activeId}
+                        renaming={renaming === view.id}
+                        renameDraft={renameDraft}
+                        onRenameDraft={setRenameDraft}
+                        onCommitRename={() => commitRename(view.id)}
+                        onCancelRename={() => setRenaming(null)}
+                        onSelect={() => choose(view.id)}
+                        onBeginRename={() => {
+                          setRenameDraft(view.name);
+                          setRenaming(view.id);
                         }}
-                      >
-                        <input
-                          autoFocus
-                          value={renameDraft}
-                          maxLength={40}
-                          aria-label="View name"
-                          onChange={(event) => setRenameDraft(event.target.value)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Escape") setRenaming(null);
+                      />
+                    ))}
+                  </div>
+                ) : null}
+
+                {sharedViews.length > 0 ? (
+                  <div className="ws-view-section">
+                    <span className="ws-view-section-label">Shared views</span>
+                    {sharedViews.map((view) =>
+                      renaming === view.id ? (
+                        <form
+                          className="ws-view-rename"
+                          key={view.id}
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            commitRename(view.id);
                           }}
-                        />
-                        <button type="submit" className="btn btn-ghost" disabled={!renameDraft.trim()}>
-                          Save
-                        </button>
-                      </form>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          className="ws-view-row"
-                          data-active={view.id === activeId}
-                          onClick={() => choose(view.id)}
                         >
-                          <span className="ws-view-row-name">{view.name}</span>
-                          <span className="ws-view-row-meta">
-                            {summaryOf(view)}
-                          </span>
-                          <span className="ws-view-row-check" aria-hidden="true">
-                            {view.id === activeId ? <Check /> : null}
-                          </span>
-                        </button>
-                        {canEdit ? (
+                          <input
+                            autoFocus
+                            value={renameDraft}
+                            maxLength={40}
+                            aria-label="View name"
+                            onChange={(event) => setRenameDraft(event.target.value)}
+                            onKeyDown={(event) => {
+                              if (event.key === "Escape") setRenaming(null);
+                            }}
+                          />
+                          <button type="submit" className="btn btn-ghost" disabled={!renameDraft.trim()}>
+                            Save
+                          </button>
+                        </form>
+                      ) : (
+                        <div className="ws-view-row-wrap" key={view.id}>
                           <button
                             type="button"
-                            className="ws-view-star"
-                            data-active={board.defaultView === view.id}
-                            title={board.defaultView === view.id ? "Clear default view" : "Make this the default view"}
-                            aria-label={board.defaultView === view.id ? `Clear ${view.name} as default view` : `Make ${view.name} the default view`}
-                            aria-pressed={board.defaultView === view.id}
-                            onClick={() => onSetDefault(board.defaultView === view.id ? null : view.id)}
+                            className="ws-view-row"
+                            data-active={view.id === activeId}
+                            onClick={() => choose(view.id)}
                           >
-                            <Star />
+                            <span className="ws-view-row-name">{view.name}</span>
+                            <span className="ws-view-row-meta">{summaryOf(view)}</span>
+                            <span className="ws-view-row-check" aria-hidden="true">
+                              {view.id === activeId ? <Check /> : null}
+                            </span>
                           </button>
-                        ) : board.defaultView === view.id ? (
-                          <span className="ws-view-star" data-active="true" title="Default view">
-                            <Star />
-                          </span>
-                        ) : null}
-                      </>
+                          {canSetDefault ? (
+                            <button
+                              type="button"
+                              className="ws-view-star"
+                              data-active={board.defaultView === view.id}
+                              title={board.defaultView === view.id ? "Clear default view" : "Make this the default view"}
+                              aria-label={board.defaultView === view.id ? `Clear ${view.name} as default view` : `Make ${view.name} the default view`}
+                              aria-pressed={board.defaultView === view.id}
+                              onClick={() => onSetDefault(board.defaultView === view.id ? null : view.id)}
+                            >
+                              <Star />
+                            </button>
+                          ) : board.defaultView === view.id ? (
+                            <span className="ws-view-star" data-active="true" title="Default view">
+                              <Star />
+                            </span>
+                          ) : null}
+                        </div>
+                      ),
                     )}
                   </div>
-                ))}
+                ) : null}
               </div>
 
-              {canEdit && active ? (
+              {active ? (
                 <div className="ws-view-actions">
+                  {dirty ? (
+                    <>
+                      <button type="button" onClick={onSave} disabled={!activeScope || (activeScope === "shared" && !canEdit)}>
+                        Save view
+                      </button>
+                      <button type="button" onClick={onRevert}>Revert</button>
+                    </>
+                  ) : null}
+                  {activeScope === "personal" ? (
+                    <button type="button" onClick={() => onShare(active.id)} disabled={!canEdit}>
+                      <Share2 aria-hidden="true" /> Share with project
+                    </button>
+                  ) : null}
+                  {creating || renaming || confirmDelete ? null : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={activeScope === "shared" && !canEdit}
+                        onClick={() => {
+                          setRenameDraft(active.name);
+                          setRenaming(active.id);
+                        }}
+                      >
+                        <Pencil aria-hidden="true" /> Rename
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDelete(active.id)}
+                        disabled={activeScope === "shared" && !canEdit}
+                      >
+                        <Trash2 aria-hidden="true" /> Delete
+                      </button>
+                    </>
+                  )}
                   {confirmDelete === active.id ? (
                     <span className="ws-view-confirm">
                       Delete “{active.name}”?
@@ -233,71 +303,51 @@ export function BoardViewsMenu({
                       </button>
                       <button type="button" onClick={() => setConfirmDelete(null)}>Keep</button>
                     </span>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRenameDraft(active.name);
-                          setRenaming(active.id);
-                        }}
-                      >
-                        <Pencil aria-hidden="true" /> Rename
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDelete(active.id)}
-                      >
-                        <Trash2 aria-hidden="true" /> Delete
-                      </button>
-                    </>
-                  )}
+                  ) : null}
                 </div>
               ) : null}
 
-              {canEdit ? (
-                creating ? (
-                  <form
-                    className="ws-view-create"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      const name = draftName.trim();
-                      if (!name) return;
-                      onSaveAs(name);
-                      setDraftName("");
-                      setCreating(false);
-                      setOpen(false);
+              {creating ? (
+                <form
+                  className="ws-view-create"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const name = draftName.trim();
+                    if (!name) return;
+                    onSaveAs(name);
+                    setDraftName("");
+                    setCreating(false);
+                    setOpen(false);
+                  }}
+                >
+                  <input
+                    autoFocus
+                    value={draftName}
+                    maxLength={40}
+                    placeholder="View name"
+                    aria-label="New view name"
+                    onChange={(event) => setDraftName(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") setCreating(false);
                     }}
-                  >
-                    <input
-                      autoFocus
-                      value={draftName}
-                      maxLength={40}
-                      placeholder="View name"
-                      aria-label="New view name"
-                      onChange={(event) => setDraftName(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Escape") setCreating(false);
-                      }}
-                    />
-                    <button type="submit" className="btn btn-ghost" disabled={!draftName.trim()}>
-                      Save
-                    </button>
-                  </form>
-                ) : (
-                  <button
-                    type="button"
-                    className="ws-view-new"
-                    onClick={() => {
-                      setDraftName(active ? `${active.name} copy` : "");
-                      setCreating(true);
-                    }}
-                  >
-                    <Plus aria-hidden="true" />
-                    {active ? "Save current as a new view" : "Save current filters as a view"}
+                  />
+                  <button type="submit" className="btn btn-ghost" disabled={!draftName.trim()}>
+                    Save
                   </button>
-                )
-              ) : null}
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  className="ws-view-new"
+                  onClick={() => {
+                    setDraftName(active ? `${active.name} copy` : "");
+                    setCreating(true);
+                  }}
+                >
+                  <Plus aria-hidden="true" />
+                  Save current as a personal view
+                </button>
+              )}
             </div>,
             document.body,
           )
@@ -306,7 +356,74 @@ export function BoardViewsMenu({
   );
 }
 
-/** What a saved view does, in as few words as the row can carry. */
+function ViewRow({
+  view,
+  active,
+  renaming,
+  renameDraft,
+  onRenameDraft,
+  onCommitRename,
+  onCancelRename,
+  onSelect,
+  onBeginRename,
+}: {
+  view: BoardView;
+  active: boolean;
+  renaming: boolean;
+  renameDraft: string;
+  onRenameDraft: (value: string) => void;
+  onCommitRename: () => void;
+  onCancelRename: () => void;
+  onSelect: () => void;
+  onBeginRename: () => void;
+}) {
+  if (renaming) {
+    return (
+      <form
+        className="ws-view-rename"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onCommitRename();
+        }}
+      >
+        <input
+          autoFocus
+          value={renameDraft}
+          maxLength={40}
+          aria-label="View name"
+          onChange={(event) => onRenameDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") onCancelRename();
+          }}
+        />
+        <button type="submit" className="btn btn-ghost" disabled={!renameDraft.trim()}>
+          Save
+        </button>
+      </form>
+    );
+  }
+  return (
+    <div className="ws-view-row-wrap">
+      <button type="button" className="ws-view-row" data-active={active} onClick={onSelect}>
+        <span className="ws-view-row-name">{view.name}</span>
+        <span className="ws-view-row-meta">{summaryOf(view)}</span>
+        <span className="ws-view-row-check" aria-hidden="true">
+          {active ? <Check /> : null}
+        </span>
+      </button>
+      <button
+        type="button"
+        className="ws-view-star"
+        title={`Rename ${view.name}`}
+        aria-label={`Rename ${view.name}`}
+        onClick={onBeginRename}
+      >
+        <Pencil />
+      </button>
+    </div>
+  );
+}
+
 function summaryOf(view: { filters: unknown[]; hiddenColumns?: string[] }): string {
   const parts = [];
   if (view.filters.length > 0) parts.push(`${view.filters.length} filter${view.filters.length === 1 ? "" : "s"}`);

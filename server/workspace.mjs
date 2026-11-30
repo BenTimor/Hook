@@ -247,6 +247,27 @@ function migrate(db) {
       seq INTEGER NOT NULL
     ) STRICT;
 
+    -- A person's own lens on a board. This is deliberately not a ws_boards
+    -- column: filters and hidden columns must never travel with the project.
+    CREATE TABLE IF NOT EXISTS ws_board_prefs (
+      subject TEXT NOT NULL,
+      board_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      rev INTEGER NOT NULL,
+      state TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      deleted_at INTEGER,
+      PRIMARY KEY (subject, board_id)
+    ) STRICT;
+
+    -- Account-wide presentation choices that are not project content.
+    CREATE TABLE IF NOT EXISTS ws_user_prefs (
+      subject TEXT PRIMARY KEY,
+      week_start TEXT NOT NULL DEFAULT 'auto'
+        CHECK (week_start IN ('auto','sunday','monday')),
+      updated_at INTEGER NOT NULL
+    ) STRICT;
+
     CREATE INDEX IF NOT EXISTS ws_roadmaps_project ON ws_roadmaps (project_id, position);
     CREATE INDEX IF NOT EXISTS ws_brainstorms_project ON ws_brainstorms (project_id, position);
     CREATE INDEX IF NOT EXISTS ws_brainstorm_ideas_brainstorm ON ws_brainstorm_ideas (brainstorm_id, position);
@@ -256,9 +277,14 @@ function migrate(db) {
     CREATE INDEX IF NOT EXISTS ws_invites_email ON ws_invites (email, status);
     CREATE INDEX IF NOT EXISTS ws_tasks_board ON ws_tasks (board_id, position);
     CREATE INDEX IF NOT EXISTS ws_comments_task ON ws_comments (task_id, created_at);
+    CREATE INDEX IF NOT EXISTS ws_board_prefs_project ON ws_board_prefs (project_id, subject);
     CREATE UNIQUE INDEX IF NOT EXISTS ws_invites_pending
       ON ws_invites (project_id, email) WHERE status = 'pending';
   `);
+  // A removed member's private lenses are kept for a re-invite, then dropped.
+  db.prepare("DELETE FROM ws_board_prefs WHERE deleted_at IS NOT NULL AND deleted_at < ?").run(
+    now() - 30 * 24 * 60 * 60 * 1000,
+  );
   // A task used to carry one assignee. The column stays for older readers;
   // `assignees` is the list every current client writes and reads.
   const taskColumns = db.prepare("PRAGMA table_info(ws_tasks)").all();
@@ -451,6 +477,7 @@ const FILTER_OPS = [
   "not_contains",
   "gt",
   "lt",
+  "between",
   "empty",
   "not_empty",
 ];
@@ -461,6 +488,7 @@ const FILTER_VALUE_OPS = new Set([
   "not_contains",
   "gt",
   "lt",
+  "between",
 ]);
 const TEXT_FILTER_TYPES = new Set([
   "text",
@@ -470,6 +498,31 @@ const TEXT_FILTER_TYPES = new Set([
   "phone",
   "title",
 ]);
+const DATE_FILTER_TYPES = new Set(["date", "datetime", "daterange", "timeline"]);
+const OPTION_FILTER_TYPES = new Set(["select", "multiselect", "status"]);
+const DATE_TOKENS = new Set(["@today", "@this_week", "@last_7_days", "@next_7_days"]);
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const LAYOUTS = new Set(["table", "board"]);
+const SORTS = new Set(["asc", "desc"]);
+
+function filterOpsFor(column) {
+  if (column.type === "title") return ["contains", "not_contains"];
+  if (TEXT_FILTER_TYPES.has(column.type)) {
+    return ["contains", "not_contains", "empty", "not_empty"];
+  }
+  if (column.type === "checkbox") return ["is"];
+  if (DATE_FILTER_TYPES.has(column.type)) {
+    return ["is", "gt", "lt", "between", "empty", "not_empty"];
+  }
+  if (OPTION_FILTER_TYPES.has(column.type) || column.type === "person") {
+    return ["is", "is_not", "empty", "not_empty"];
+  }
+  return ["is", "gt", "lt", "empty", "not_empty"];
+}
+
+function dateFilterValueIsValid(value) {
+  return ISO_DATE.test(value) || DATE_TOKENS.has(value);
+}
 
 function filterValue(value) {
   const entries = Array.isArray(value) ? value : [value];
@@ -495,7 +548,7 @@ function parseFilters(raw, columns) {
     const column = field === "title" ? { id: "title", type: "title", options: [] } : byId.get(field);
     if (!column) return null;
     const op = FILTER_OPS.includes(entry.op) ? entry.op : null;
-    if (!op) return null;
+    if (!op || !filterOpsFor(column).includes(op)) return null;
     const rule = {
       id:
         typeof entry.id === "string" && /^fl_[A-Za-z0-9_-]{1,24}$/.test(entry.id)
@@ -510,16 +563,23 @@ function parseFilters(raw, columns) {
       const value = filterValue(entry.value);
       if (value === null) return null;
       const values = Array.isArray(value) ? value : [value];
+      if (op === "between") {
+        if (!DATE_FILTER_TYPES.has(column.type) || values.length > 2) return null;
+        if (!values.every(dateFilterValueIsValid)) return null;
+      }
       // An option filter names the board's own options, so a typo is a refusal
       // rather than a filter that can never match.
-      if ((op === "is" || op === "is_not") && column.options?.length) {
-        const allowed = new Set(column.options.map((option) => option.id));
+      if ((op === "is" || op === "is_not") && OPTION_FILTER_TYPES.has(column.type)) {
+        const allowed = new Set((column.options ?? []).map((option) => option.id));
         if (!values.every((optionId) => allowed.has(optionId))) return null;
       }
       if (column.type === "checkbox" && !values.every((value) => value === "true" || value === "false")) {
         return null;
       }
       if (TEXT_FILTER_TYPES.has(column.type) && Array.isArray(value)) return null;
+      if (DATE_FILTER_TYPES.has(column.type) && op !== "between" && !values.every(dateFilterValueIsValid)) {
+        return null;
+      }
       rule.value = value;
     }
     rules.push(rule);
@@ -527,55 +587,116 @@ function parseFilters(raw, columns) {
   return rules;
 }
 
-function parseViews(raw, columns) {
-  if (!Array.isArray(raw) || raw.length > 40) return null;
+function parseViewExtras(entry, view, columns) {
   const columnIds = new Set(columns.map((column) => column.id));
+  if (entry.columnOrder !== undefined) {
+    if (!Array.isArray(entry.columnOrder)) return false;
+    view.columnOrder = [...new Set(entry.columnOrder.filter((id) => columnIds.has(id)))];
+  }
+  if (entry.hiddenColumns !== undefined) {
+    if (!Array.isArray(entry.hiddenColumns)) return false;
+    view.hiddenColumns = [...new Set(entry.hiddenColumns.filter((id) => columnIds.has(id)))];
+  }
+  if (entry.sort !== undefined) {
+    if (entry.sort === null) {
+      view.sort = null;
+    } else {
+      const field = typeof entry.sort?.field === "string" ? entry.sort.field : "";
+      const direction = typeof entry.sort?.direction === "string" ? entry.sort.direction : "";
+      if ((field !== "title" && !columnIds.has(field)) || !SORTS.has(direction)) return false;
+      view.sort = { field, direction };
+    }
+  }
+  if (entry.groupBy !== undefined) {
+    if (entry.groupBy === null) {
+      view.groupBy = null;
+    } else {
+      const column = columns.find((candidate) => candidate.id === entry.groupBy);
+      if (!column || (column.type !== "status" && column.type !== "select")) return false;
+      view.groupBy = column.id;
+    }
+  }
+  if (entry.layout !== undefined) {
+    if (!LAYOUTS.has(entry.layout)) return false;
+    view.layout = entry.layout;
+  }
+  return true;
+}
+
+function parseViews(raw, columns, idPrefix = "vw", max = 40) {
+  if (!Array.isArray(raw) || raw.length > max) return null;
   const views = [];
   const ids = new Set();
+  const idPattern = new RegExp(`^${idPrefix}_[A-Za-z0-9_-]{1,24}$`);
   for (const entry of raw) {
     if (!entry || typeof entry !== "object") return null;
     const name = text(entry.name, 40);
     if (!name) return null;
     const view = {
-      id:
-        typeof entry.id === "string" && /^vw_[A-Za-z0-9_-]{1,24}$/.test(entry.id)
-          ? entry.id
-          : newId("vw"),
+      id: typeof entry.id === "string" && idPattern.test(entry.id) ? entry.id : newId(idPrefix),
       name,
       filters: [],
       hiddenColumns: [],
     };
-    if (ids.has(view.id)) view.id = newId("vw");
+    if (ids.has(view.id)) view.id = newId(idPrefix);
     ids.add(view.id);
     if (entry.filters !== undefined) {
       const filters = parseFilters(entry.filters, columns);
       if (!filters) return null;
       view.filters = filters;
     }
-    if (entry.hiddenColumns !== undefined) {
-      if (!Array.isArray(entry.hiddenColumns)) return null;
-      view.hiddenColumns = [...new Set(entry.hiddenColumns.filter((id) => columnIds.has(id)))];
-    }
+    if (!parseViewExtras(entry, view, columns)) return null;
     views.push(view);
   }
   return views;
+}
+
+function pruneFilterValues(rule, columns) {
+  if (rule.field === "title") return rule;
+  const column = columns.find((candidate) => candidate.id === rule.field);
+  if (!column || !filterOpsFor(column).includes(rule.op)) return null;
+  if (!FILTER_VALUE_OPS.has(rule.op)) return rule;
+  const values = Array.isArray(rule.value) ? rule.value : rule.value === undefined ? [] : [rule.value];
+  let next = values;
+  if ((rule.op === "is" || rule.op === "is_not") && OPTION_FILTER_TYPES.has(column.type)) {
+    const allowed = new Set((column.options ?? []).map((option) => option.id));
+    next = values.filter((value) => allowed.has(value));
+  }
+  if (column.type === "checkbox") {
+    next = values.filter((value) => value === "true" || value === "false");
+  }
+  if (DATE_FILTER_TYPES.has(column.type) && rule.op !== "between") {
+    next = values.filter(dateFilterValueIsValid);
+  }
+  if (next.length === 0) return null;
+  return { ...rule, value: Array.isArray(rule.value) ? next : next[0] };
 }
 
 /** A column that was removed must not leave a filter pointing at nothing. */
 function pruneViews(views, columns) {
   const columnIds = new Set(columns.map((column) => column.id));
   return views.map((view) => {
-    const filters = (view.filters ?? []).filter(
-      (rule) => rule.field === "title" || columnIds.has(rule.field),
-    );
+    const filters = (view.filters ?? [])
+      .map((rule) => pruneFilterValues(rule, columns))
+      .filter(Boolean);
     const hiddenColumns = (view.hiddenColumns ?? []).filter((id) => columnIds.has(id));
-    if (
-      filters.length === (view.filters ?? []).length &&
-      hiddenColumns.length === (view.hiddenColumns ?? []).length
-    ) {
-      return view;
-    }
-    return { ...view, filters, hiddenColumns };
+    const columnOrder = (view.columnOrder ?? []).filter((id) => columnIds.has(id));
+    const sort =
+      view.sort && (view.sort.field === "title" || columnIds.has(view.sort.field))
+        ? view.sort
+        : null;
+    const group = columns.find((column) => column.id === view.groupBy);
+    const groupBy =
+      group && (group.type === "status" || group.type === "select") ? group.id : null;
+    const next = {
+      ...view,
+      filters,
+      hiddenColumns,
+      ...(view.columnOrder !== undefined ? { columnOrder } : {}),
+      ...(view.sort !== undefined ? { sort } : {}),
+      ...(view.groupBy !== undefined ? { groupBy } : {}),
+    };
+    return JSON.stringify(next) === JSON.stringify(view) ? view : next;
   });
 }
 
@@ -584,6 +705,95 @@ function parseDefaultView(value, views) {
   if (value === null || value === "") return null;
   if (typeof value !== "string" || !views.some((view) => view.id === value)) return null;
   return value;
+}
+
+function sanitizeRules(raw, columns) {
+  if (!Array.isArray(raw)) return [];
+  const rules = [];
+  const seen = new Set();
+  for (const entry of raw.slice(0, 30)) {
+    const parsed = parseFilters([entry], columns);
+    if (!parsed || parsed.length === 0) continue;
+    const rule = parsed[0];
+    if (seen.has(rule.id)) rule.id = newId("fl");
+    seen.add(rule.id);
+    rules.push(rule);
+  }
+  return rules;
+}
+
+function normalizeViewExtras(raw, columns) {
+  const out = {};
+  const holder = {};
+  if (!parseViewExtras(raw ?? {}, holder, columns)) return out;
+  for (const key of ["columnOrder", "hiddenColumns", "sort", "groupBy", "layout"]) {
+    if (holder[key] !== undefined) out[key] = holder[key];
+  }
+  return out;
+}
+
+function normalizeWorking(raw, columns) {
+  const source = raw && typeof raw === "object" ? raw : {};
+  const extras = normalizeViewExtras(source, columns);
+  return {
+    filters: sanitizeRules(source.filters, columns),
+    hiddenColumns: extras.hiddenColumns ?? [],
+    columnOrder: extras.columnOrder ?? [],
+    sort: extras.sort ?? null,
+    groupBy: extras.groupBy ?? null,
+    layout: extras.layout ?? "table",
+  };
+}
+
+function normalizePersonalViews(raw, columns) {
+  if (!Array.isArray(raw)) return [];
+  const views = [];
+  const ids = new Set();
+  for (const entry of raw.slice(0, 40)) {
+    if (!entry || typeof entry !== "object") continue;
+    const name = text(entry.name, 40);
+    if (!name) continue;
+    const id =
+      typeof entry.id === "string" && /^pv_[A-Za-z0-9_-]{1,24}$/.test(entry.id)
+        ? entry.id
+        : newId("pv");
+    if (ids.has(id)) continue;
+    ids.add(id);
+    const extras = normalizeViewExtras(entry, columns);
+    views.push({
+      id,
+      name,
+      filters: sanitizeRules(entry.filters, columns),
+      hiddenColumns: extras.hiddenColumns ?? [],
+      columnOrder: extras.columnOrder ?? [],
+      sort: extras.sort ?? null,
+      groupBy: extras.groupBy ?? null,
+      layout: extras.layout ?? "table",
+    });
+  }
+  return views;
+}
+
+function normalizePersonalState(raw, columns, sharedViews) {
+  const source = raw && typeof raw === "object" ? raw : {};
+  const views = normalizePersonalViews(source.views, columns);
+  const sharedIds = new Set((sharedViews ?? []).map((view) => view.id));
+  const requestedActive =
+    source.active && typeof source.active.viewId === "string" ? source.active.viewId : null;
+  const personalIds = new Set(views.map((view) => view.id));
+  const activeViewId =
+    requestedActive && (personalIds.has(requestedActive) || sharedIds.has(requestedActive))
+      ? requestedActive
+      : null;
+  return {
+    active: { viewId: activeViewId },
+    working: normalizeWorking(source.working, columns),
+    views,
+  };
+}
+
+function parseWeekStart(value) {
+  return value === "auto" || value === "sunday" || value === "monday" ? value : null;
 }
 
 export function createWorkspaceRouter({ db, env = {} }) {
@@ -789,6 +999,9 @@ export function createWorkspaceRouter({ db, env = {} }) {
       seq,
       id,
     );
+    // Personal lenses are not project content, but they have no meaning once
+    // the project is gone.
+    db.prepare("UPDATE ws_board_prefs SET deleted_at = ? WHERE project_id = ?").run(at, id);
     res.json({ ok: true });
   });
 
@@ -835,6 +1048,30 @@ export function createWorkspaceRouter({ db, env = {} }) {
   });
 
   // ── Members and invites ───────────────────────────────────────────────────
+
+  // Account-wide presentation choices. These are not project content, so they
+  // live outside a project and travel with the account.
+  router.get("/me/prefs", (req, res) => {
+    const result = requireApiUser(db, req, res);
+    if (!result) return;
+    const row = db.prepare("SELECT week_start FROM ws_user_prefs WHERE subject = ?").get(
+      result.google_subject,
+    );
+    res.json({ weekStart: row?.week_start ?? "auto" });
+  });
+
+  router.patch("/me/prefs", (req, res) => {
+    const result = requireApiUser(db, req, res);
+    if (!result) return;
+    const weekStart = parseWeekStart(req.body?.weekStart);
+    if (!weekStart) return badRequest(res, "Choose auto, sunday or monday.");
+    db.prepare(
+      `INSERT INTO ws_user_prefs (subject, week_start, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(subject) DO UPDATE SET week_start = excluded.week_start, updated_at = excluded.updated_at`,
+    ).run(result.google_subject, weekStart, now());
+    res.json({ weekStart });
+  });
 
   router.get("/projects/:id/members", (req, res) => {
     const id = req.params.id;
@@ -886,10 +1123,16 @@ export function createWorkspaceRouter({ db, env = {} }) {
       return forbidden(res, "Only the owner can remove a manager.");
     }
     // A tombstone, not a DELETE: the changes feed has to tell every device.
+    const at = now();
     const seq = nextSeq(db);
     db.prepare(
       "UPDATE ws_members SET deleted_at = ?, seq = ? WHERE project_id = ? AND subject = ?",
-    ).run(now(), seq, id, target);
+    ).run(at, seq, id, target);
+    // Personal lenses follow the membership. They are kept for a re-invite,
+    // but they are not readable while the person is out of the project.
+    db.prepare(
+      "UPDATE ws_board_prefs SET deleted_at = ? WHERE subject = ? AND project_id = ? AND deleted_at IS NULL",
+    ).run(at, target, id);
     res.json({ ok: true });
   });
 
@@ -1029,6 +1272,11 @@ export function createWorkspaceRouter({ db, env = {} }) {
            ON CONFLICT(project_id, subject)
            DO UPDATE SET role = excluded.role, deleted_at = NULL, seq = excluded.seq`,
         ).run(invite.project_id, subject, invite.role, at, seq);
+        // A re-invite restores the personal lenses that were kept when the
+        // membership was removed.
+        db.prepare(
+          "UPDATE ws_board_prefs SET deleted_at = NULL WHERE subject = ? AND project_id = ? AND deleted_at IS NOT NULL",
+        ).run(subject, invite.project_id);
         // Work handed to the address while the invitation was pending belongs
         // to the account now: until this moment the email was one of the
         // assignees. Each row gets its own seq so every device adopts it from
@@ -1172,9 +1420,87 @@ export function createWorkspaceRouter({ db, env = {} }) {
     res.json({ board: shapeBoard(row) });
   });
 
+  // A personal lens on a board. This route is the only one that may write
+  // filters, sort, group, hidden columns or a personal view; `/boards/:id`
+  // remains the shared board itself.
+  router.get("/boards/:id/prefs", (req, res) => {
+    const projectId = projectIdOf(req, res, "ws_boards", req.params.id);
+    if (!projectId) return;
+    const who = actor(req, res, projectId, "read");
+    if (!who) return;
+    const board = db.prepare("SELECT * FROM ws_boards WHERE id = ?").get(req.params.id);
+    const columns = JSON.parse(board.columns);
+    const sharedViews = board.views ? JSON.parse(board.views) : [];
+    const row = db
+      .prepare(
+        "SELECT rev, state FROM ws_board_prefs WHERE subject = ? AND board_id = ? AND deleted_at IS NULL",
+      )
+      .get(who.subject, req.params.id);
+    if (!row) return res.json({ state: null, rev: 0 });
+    let raw;
+    try {
+      raw = JSON.parse(row.state);
+    } catch {
+      raw = null;
+    }
+    res.json({ state: normalizePersonalState(raw, columns, sharedViews), rev: row.rev });
+  });
+
+  router.patch("/boards/:id/prefs", (req, res) => {
+    const projectId = projectIdOf(req, res, "ws_boards", req.params.id);
+    if (!projectId) return;
+    const who = actor(req, res, projectId, "read");
+    if (!who) return;
+    if (!req.body || typeof req.body.state !== "object" || req.body.state === null) {
+      return badRequest(res, "Send the board state.");
+    }
+    const rev = Number.isSafeInteger(req.body.rev) && req.body.rev >= 0 ? req.body.rev : null;
+    if (rev === null) return badRequest(res, "Send the revision you edited.");
+    const board = db.prepare("SELECT * FROM ws_boards WHERE id = ?").get(req.params.id);
+    const columns = JSON.parse(board.columns);
+    const sharedViews = board.views ? JSON.parse(board.views) : [];
+    const state = normalizePersonalState(req.body.state, columns, sharedViews);
+    const encoded = JSON.stringify(state);
+    if (encoded.length > 128 * 1024) {
+      return badRequest(res, "That board state is too large.", "board_prefs_too_large");
+    }
+    const current = db
+      .prepare(
+        "SELECT rev FROM ws_board_prefs WHERE subject = ? AND board_id = ? AND deleted_at IS NULL",
+      )
+      .get(who.subject, req.params.id);
+    const currentRev = current?.rev ?? 0;
+    if (currentRev !== rev) {
+      return res.status(409).json({
+        error: {
+          message: "This board view changed on another device. Reload before saving.",
+          type: "conflict_error",
+          code: "stale_prefs",
+        },
+        rev: currentRev,
+      });
+    }
+    const nextRev = currentRev + 1;
+    db.prepare(
+      `INSERT INTO ws_board_prefs (subject, board_id, project_id, rev, state, updated_at, deleted_at)
+       VALUES (?, ?, ?, ?, ?, ?, NULL)
+       ON CONFLICT(subject, board_id) DO UPDATE SET
+         project_id = excluded.project_id,
+         rev = excluded.rev,
+         state = excluded.state,
+         updated_at = excluded.updated_at,
+         deleted_at = NULL`,
+    ).run(who.subject, req.params.id, projectId, nextRev, encoded, now());
+    res.json({ state, rev: nextRev });
+  });
+
   router.post("/projects/:id/boards", (req, res) => {
     const id = req.params.id;
-    if (!actor(req, res, id, "write")) return;
+    const who = actor(req, res, id, "write");
+    if (!who) return;
+    if (req.body?.defaultView && who.role !== "manager" && who.role !== "owner") {
+      return forbidden(res, "Only a manager or owner can set the board's default view.");
+    }
     const name = text(req.body?.name, 80);
     if (!name) return badRequest(res, "Give the board a name (80 characters at most).");
     const description = text(req.body?.description ?? "", 2000);
@@ -1218,7 +1544,15 @@ export function createWorkspaceRouter({ db, env = {} }) {
   router.patch("/boards/:id", (req, res) => {
     const projectId = projectIdOf(req, res, "ws_boards", req.params.id);
     if (!projectId) return;
-    if (!actor(req, res, projectId, "write")) return;
+    const who = actor(req, res, projectId, "write");
+    if (!who) return;
+    if (
+      req.body?.defaultView !== undefined &&
+      who.role !== "manager" &&
+      who.role !== "owner"
+    ) {
+      return forbidden(res, "Only a manager or owner can set the board's default view.");
+    }
     const fields = {};
     if (req.body?.name !== undefined) {
       const name = text(req.body.name, 80);
@@ -1276,8 +1610,12 @@ export function createWorkspaceRouter({ db, env = {} }) {
       fields.default_view = defaultView;
     }
     // Deleting the default view drops the default with it: a board that opens
-    // on a view that is gone is a board that opens on nothing.
+    // on a view that is gone is a board that opens on nothing. Only a manager or
+    // owner may remove the default, because that is still a default decision.
     if (fields.views !== undefined && defaultView && !views.some((view) => view.id === defaultView)) {
+      if (who.role !== "manager" && who.role !== "owner") {
+        return forbidden(res, "Only a manager or owner can remove the board's default view.");
+      }
       fields.default_view = null;
     }
     res.json({ board: shapeBoard(update(db, "boards", req.params.id, fields)) });
@@ -1300,6 +1638,10 @@ export function createWorkspaceRouter({ db, env = {} }) {
         );
       }
       tombstone(db, "ws_boards", "id = ?", [req.params.id]);
+      db.prepare("UPDATE ws_board_prefs SET deleted_at = ? WHERE board_id = ?").run(
+        now(),
+        req.params.id,
+      );
     });
     res.json({ ok: true });
   });

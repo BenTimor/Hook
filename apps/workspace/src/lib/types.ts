@@ -79,6 +79,7 @@ export type FilterOp =
   | "not_contains"
   | "gt"
   | "lt"
+  | "between"
   | "empty"
   | "not_empty";
 
@@ -93,11 +94,49 @@ export interface BoardFilterRule {
  * A saved board preset: the column it hides and the tasks it keeps. Missing
  * `hiddenColumns` means every column is shown, which is the normal case.
  */
+export type BoardLayout = "table" | "board";
+
+export interface BoardSort {
+  field: string;
+  direction: "asc" | "desc";
+}
+
 export interface BoardView {
   id: string;
   name: string;
   filters: BoardFilterRule[];
   hiddenColumns?: string[];
+  columnOrder?: string[];
+  sort?: BoardSort | null;
+  groupBy?: string | null;
+  layout?: BoardLayout;
+}
+
+export interface BoardWorkingState {
+  filters: BoardFilterRule[];
+  hiddenColumns: string[];
+  columnOrder: string[];
+  sort: BoardSort | null;
+  groupBy: string | null;
+  layout: BoardLayout;
+}
+
+/** The per-user state of one board. Private views live here, not on the board. */
+export interface BoardPrefs {
+  active: { viewId: string | null };
+  working: BoardWorkingState;
+  views: BoardView[];
+}
+
+export interface BoardPrefsResponse {
+  state: BoardPrefs | null;
+  rev: number;
+}
+
+export type WeekStart = "auto" | "sunday" | "monday";
+
+export interface WorkspaceUserPrefs {
+  weekStart: WeekStart;
 }
 
 export interface Board {
@@ -107,9 +146,9 @@ export interface Board {
   name: string;
   description: string;
   columns: Column[];
-  view?: "table" | "board";
+  view?: BoardLayout;
   views?: BoardView[];
-  /** The view the board opens on; null means "All tasks". */
+  /** The shared view a fresh window opens on; null means "All tasks". */
   defaultView?: string | null;
   position: number;
   updatedAt: number;

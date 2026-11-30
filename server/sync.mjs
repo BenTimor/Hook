@@ -1219,12 +1219,14 @@ export function createSyncRouter({ env, db }) {
       // only the membership, the invitations it sent and its own invites go,
       // because other people's boards and documents must not move.
       const owned = "SELECT id FROM ws_projects WHERE owner_subject = ?";
-      for (const table of ["comments", "tasks", "documents", "boards", "folders"]) {
+      for (const table of ["comments", "tasks", "documents", "boards", "folders", "board_prefs"]) {
         db.prepare(`DELETE FROM ws_${table} WHERE project_id IN (${owned})`).run(subject);
       }
       db.prepare(`DELETE FROM ws_invites WHERE project_id IN (${owned})`).run(subject);
       db.prepare(`DELETE FROM ws_members WHERE project_id IN (${owned})`).run(subject);
       db.prepare(`DELETE FROM ws_projects WHERE owner_subject = ?`).run(subject);
+      db.prepare("DELETE FROM ws_board_prefs WHERE subject = ?").run(subject);
+      db.prepare("DELETE FROM ws_user_prefs WHERE subject = ?").run(subject);
       db.prepare("DELETE FROM ws_members WHERE subject = ?").run(subject);
       db.prepare("DELETE FROM ws_invites WHERE invited_by = ? OR email IN (SELECT lower(email) FROM waitlist_signups WHERE google_subject = ?)").run(subject, subject);
       db.exec("COMMIT");

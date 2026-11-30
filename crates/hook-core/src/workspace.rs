@@ -13,6 +13,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::{Datelike, Local, NaiveDate};
 use serde_json::{json, Value};
 
 use crate::auth::AuthStore;
@@ -235,11 +236,11 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "workspace_boards",
-            "Boards hold the tasks. A board has typed columns: exactly one `status` column (whose options are the columns of the board view) and any of text, number, date, select, person. Read a board before adding tasks so you use its real column ids. A board also has saved **views** — a preset of filters and hidden columns, plus one default view. Use `views` to read them, `create_view` / `update_view` / `delete_view` to change them, and `set_default_view` to choose the one the board opens on. Pass `view: \"none\"` to set_default_view to clear it.",
+            "Boards hold the tasks. A board has typed columns: exactly one `status` column (whose options are the columns of the board view) and any of text, number, date, select, person. Read a board before adding tasks so you use its real column ids. A board also has personal **views** — a preset of filters and hidden columns for this person — and shared project views. Use `views` to read them, `create_view` / `update_view` / `delete_view` to change one, `share_view` to copy a personal view to the project, and `set_default_view` for a shared view only. `create_view` defaults to `scope: \"personal\"`; use `scope: \"project\"` only when the user asks to share it. A board default is set by a manager or owner. Pass `view: \"none\"` to set_default_view to clear it.",
             json!({
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["list", "get", "create", "update", "delete", "views", "create_view", "update_view", "delete_view", "set_default_view"] },
+                    "action": { "type": "string", "enum": ["list", "get", "create", "update", "delete", "views", "create_view", "update_view", "delete_view", "share_view", "set_default_view"] },
                     "project": { "type": "string" },
                     "board": { "type": "string", "description": "Board id (bd_…)." },
                     "name": { "type": "string", "description": "Board name, or the name of the view being created or renamed." },
@@ -250,12 +251,17 @@ pub fn definitions() -> Vec<Value> {
                         "description": "The board's columns. Each is {name, type, options?}. One type may be \"status\"; its options become the kanban columns.",
                         "items": { "type": "object" }
                     },
-                    "view": { "type": "string", "description": "A view id (vw_…) or its name, for update_view, delete_view and set_default_view." },
+                    "view": { "type": "string", "description": "A view id (vw_…) or its name, for update_view, delete_view, share_view and set_default_view." },
                     "views": { "type": "array", "items": { "type": "object" }, "description": "For create/update: the board's saved views in full. Prefer the view actions." },
                     "defaultView": { "type": "string", "description": "For create/update: the view id the board opens on, or null." },
-                    "filters": { "type": "array", "items": { "type": "object" }, "description": "For create_view / update_view: filter rules. Each is {field, op, value}. `field` is a column id or \"title\" (the task title is the only free-text search; descriptions are not searched). `op` is is, is_not, contains, not_contains, gt, lt, empty or not_empty. `value` is a string or an array of strings (any of); omit it for empty/not_empty. Rules combine with AND." },
+                    "filters": { "type": "array", "items": { "type": "object" }, "description": "For create_view / update_view: filter rules. Each is {field, op, value}. `field` is a column id or \"title\" (the task title is the only free-text search; descriptions are not searched). `op` is is, is_not, contains, not_contains, gt, lt, between, empty or not_empty. Dates accept ISO dates or @today, @this_week, @last_7_days, @next_7_days. `value` is a string or an array of strings (any of); omit it for empty/not_empty. Rules combine with AND." },
                     "hiddenColumns": { "type": "array", "items": { "type": "string" }, "description": "For create_view / update_view: column ids this view hides. Omit to show every column." },
-                    "makeDefault": { "type": "boolean", "description": "For create_view / update_view: make this the board's default view." }
+                    "columnOrder": { "type": "array", "items": { "type": "string" }, "description": "For create_view / update_view: this person's display order of column ids." },
+                    "sort": { "type": "object", "description": "For create_view / update_view: one sort key, {field, direction}. direction is asc or desc; null means manual order." },
+                    "groupBy": { "type": "string", "description": "For create_view / update_view: a status or select column id, or null." },
+                    "layout": { "type": "string", "enum": ["table", "board"], "description": "For create_view / update_view: the view's layout." },
+                    "scope": { "type": "string", "enum": ["personal", "project"], "description": "For create_view: personal by default. project shares it with everyone and requires editor." },
+                    "makeDefault": { "type": "boolean", "description": "For a project view: make it the board's default. A personal view cannot be the default; share it first." }
                 },
                 "required": ["action"]
             }),
@@ -279,6 +285,7 @@ pub fn definitions() -> Vec<Value> {
                     "view": { "type": "string", "description": "For list: a saved view (id or name) whose filters narrow the tasks. A board's default view is not applied unless you ask for it: list reads the whole board by default." },
                     "filters": { "type": "array", "items": { "type": "object" }, "description": "For list: your own filter rules instead of a view's. Each is {field, op, value}: field is a column id or \"title\"; op is is, is_not, contains, not_contains, gt, lt, empty or not_empty; value is a string or array of strings. Rules combine with AND. An empty array means every task. In a person column, `\"me\"` is the signed-in person, so \"what is assigned to me\" is one rule and never a guess." },
                     "search": { "type": "string", "description": "For list: free text in the task title. Shorthand for a {field: \"title\", op: \"contains\"} rule." },
+                    "weekStart": { "type": "string", "enum": ["sunday", "monday"], "description": "For relative date filters: the first day of the week. Defaults to Monday in the agent; the window uses the account preference." },
                     "edits": { "type": "array", "items": { "type": "object" }, "description": "For update: change the description by the piece instead of sending it again. The same operations as `workspace_documents` (`replace`, `replace_section`, `insert_after_section`, `insert_before_section`, `delete_section`, `append`), applied to the stored description. Do not send `description` as well." }
                 },
                 "required": ["action"]
@@ -418,14 +425,15 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "workspace_preview",
-            "Show a task, board, document, roadmap or brainstorm in the user's preview panel. A roadmap draws its milestones on a timeline and a brainstorm draws its central word with the ideas around it. For a board you decide what the user sees: omit `view` and `filters` to show the board's default view (or every task when it has none), pass `view` to show one of the board's saved views, or pass `filters` to narrow it yourself. Call it as soon as you know what to show and before you write the reply: the tool result has to be followed by another message, so previewing after the answer turns that message into a redundant confirmation. The user can read it beside the chat; do not say that it is open.",
+            "Show a task, board, document, roadmap or brainstorm in the user's preview panel. A roadmap draws its milestones on a timeline and a brainstorm draws its central word with the ideas around it. For a board you decide what the user sees: omit `view` and `filters` to show the whole board (not the person's active view), pass `view` to show a saved view, or pass `filters` to narrow it yourself. Call it as soon as you know what to show and before you write the reply: the tool result has to be followed by another message, so previewing after the answer turns that message into a redundant confirmation. The user can read it beside the chat; do not say that it is open.",
             json!({
                 "type": "object",
                 "properties": {
                     "kind": { "type": "string", "enum": ["task", "document", "board", "roadmap", "brainstorm"] },
                     "id": { "type": "string" },
                     "view": { "type": "string", "description": "For a board: a saved view id or name. Its filters and hidden columns shape the preview." },
-                    "filters": { "type": "array", "items": { "type": "object" }, "description": "For a board: your own filter rules, replacing the view's. Each is {field, op, value} exactly as in workspace_tasks." }
+                    "filters": { "type": "array", "items": { "type": "object" }, "description": "For a board: your own filter rules, replacing the view's. Each is {field, op, value} exactly as in workspace_tasks." },
+                    "weekStart": { "type": "string", "enum": ["sunday", "monday"], "description": "For relative date filters on the preview; defaults to Monday in the agent." }
                 },
                 "required": ["kind", "id"]
             }),
@@ -619,75 +627,161 @@ async fn boards(client: &WorkspaceClient, args: &Value) -> ToolResult {
     }
 }
 
-/// The view half of `workspace_boards`: read the board, change one preset and
-/// write the list back. Views live inside the board row, so there is no second
-/// entity to keep in step — and the server prunes a rule whose column is gone.
+fn empty_board_state() -> Value {
+    json!({
+        "active": { "viewId": null },
+        "working": {
+            "filters": [],
+            "hiddenColumns": [],
+            "columnOrder": [],
+            "sort": null,
+            "groupBy": null,
+            "layout": "table"
+        },
+        "views": []
+    })
+}
+
+async fn board_state(client: &WorkspaceClient, board_id: &str) -> Result<(Value, i64), String> {
+    let value = client.get(&format!("/boards/{board_id}/prefs")).await?;
+    let state = value
+        .get("state")
+        .filter(|state| !state.is_null())
+        .cloned()
+        .unwrap_or_else(empty_board_state);
+    Ok((state, value["rev"].as_i64().unwrap_or(0)))
+}
+
+async fn save_board_state(
+    client: &WorkspaceClient,
+    board_id: &str,
+    state: Value,
+    rev: i64,
+) -> ToolResult {
+    client
+        .patch(&format!("/boards/{board_id}/prefs"), json!({ "state": state, "rev": rev }))
+        .await
+}
+
+fn personal_views(state: &Value) -> Vec<Value> {
+    state["views"].as_array().cloned().unwrap_or_default()
+}
+
+fn view_from_args(args: &Value, name: String) -> Result<Value, String> {
+    let mut view = json!({ "name": name, "filters": [], "hiddenColumns": [] });
+    if let Some(filters) = args.get("filters") {
+        if !filters.is_array() {
+            return Err("\"filters\" must be a list of rules.".into());
+        }
+        view["filters"] = filters.clone();
+    }
+    for key in ["hiddenColumns", "columnOrder", "sort", "groupBy", "layout"] {
+        if let Some(value) = args.get(key) {
+            view[key] = value.clone();
+        }
+    }
+    Ok(view)
+}
+
+/// The view half of `workspace_boards`: personal views live in the user's own
+/// board state, while a project view is an explicit shared copy.
 async fn board_views(client: &WorkspaceClient, args: &Value, action: String) -> ToolResult {
     let board_id = required(args, "board")?;
     let value = client.get(&format!("/boards/{board_id}")).await?;
     let board = value.get("board").cloned().unwrap_or(value);
-    let mut views = board["views"].as_array().cloned().unwrap_or_default();
+    let mut shared = board["views"].as_array().cloned().unwrap_or_default();
+    let scope = string(args, "scope").unwrap_or_else(|| "personal".to_string());
+    let (state, rev) = board_state(client, &board_id).await?;
+    let personal = personal_views(&state);
     match action.as_str() {
         "views" => Ok(json!({
             "board": board_id,
             "name": board["name"],
-            "views": views,
+            "views": shared,
+            "personalViews": personal,
             "defaultView": board["defaultView"],
+            "active": state["active"],
         })),
         "create_view" => {
             let name = required(args, "name")?;
-            if views.len() >= 40 {
-                return Err("This board already has 40 views; delete one first.".into());
-            }
-            if views.iter().any(|view| view["name"] == json!(name)) {
-                return Err(format!("This board already has a view called \"{name}\"."));
-            }
-            let mut view = json!({ "name": name, "filters": [], "hiddenColumns": [] });
-            if let Some(filters) = args.get("filters") {
-                if !filters.is_array() {
-                    return Err("\"filters\" must be a list of rules.".into());
+            let mut view = view_from_args(args, name.clone())?;
+            if scope == "project" || scope == "shared" {
+                if shared.len() >= 40 {
+                    return Err("This board already has 40 shared views; delete one first.".into());
                 }
-                view["filters"] = filters.clone();
-            }
-            if let Some(hidden) = args.get("hiddenColumns").filter(|value| value.is_array()) {
-                view["hiddenColumns"] = hidden.clone();
-            }
-            views.push(view);
-            let saved = client
-                .patch(&format!("/boards/{board_id}"), json!({ "views": views }))
-                .await?;
-            if args.get("makeDefault").and_then(Value::as_bool).unwrap_or(false) {
-                let saved_board = saved.get("board").cloned().unwrap_or_else(|| saved.clone());
-                let created = saved_board["views"]
-                    .as_array()
-                    .and_then(|views| views.iter().rev().find(|view| view["name"] == json!(name)))
-                    .cloned();
-                if let Some(id) = created.as_ref().and_then(|view| view["id"].as_str()) {
-                    return client
-                        .patch(&format!("/boards/{board_id}"), json!({ "defaultView": id }))
-                        .await;
+                if shared.iter().any(|candidate| candidate["name"] == json!(name)) {
+                    return Err(format!("This board already has a shared view called \"{name}\"."));
+                }
+                shared.push(view);
+                let saved = client
+                    .patch(&format!("/boards/{board_id}"), json!({ "views": shared }))
+                    .await?;
+                if args.get("makeDefault").and_then(Value::as_bool).unwrap_or(false) {
+                    let saved_board = saved.get("board").cloned().unwrap_or_else(|| saved.clone());
+                    let created = saved_board["views"]
+                        .as_array()
+                        .and_then(|views| views.iter().rev().find(|view| view["name"] == json!(name)))
+                        .cloned();
+                    if let Some(id) = created.as_ref().and_then(|view| view["id"].as_str()) {
+                        return client
+                            .patch(&format!("/boards/{board_id}"), json!({ "defaultView": id }))
+                            .await;
+                    }
                 }
                 return Ok(saved);
             }
-            Ok(saved)
+            if scope != "personal" {
+                return Err("View scope must be personal or project.".into());
+            }
+            if args.get("makeDefault").and_then(Value::as_bool).unwrap_or(false) {
+                return Err("A personal view cannot be the board default; share it first.".into());
+            }
+            if personal.len() >= 40 {
+                return Err("You already have 40 personal views on this board; delete one first.".into());
+            }
+            if personal.iter().any(|candidate| candidate["name"] == json!(name)) {
+                return Err(format!("You already have a personal view called \"{name}\"."));
+            }
+            view["id"] = json!(format!("pv_{}", uuid::Uuid::new_v4().simple()));
+            let mut views = personal.clone();
+            views.push(view);
+            let mut next = state.clone();
+            next["views"] = json!(views);
+            save_board_state(client, &board_id, next, rev).await
         }
         "update_view" => {
             let reference = required(args, "view")?;
-            let index = find_view_index(&views, &reference)?;
+            let in_personal = personal.iter().any(|view| {
+                view["id"].as_str() == Some(&reference)
+                    || view["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&reference))
+            });
+            if scope != "project" && scope != "shared" && in_personal {
+                let index = find_view_index(&personal, &reference)?;
+                let mut views = personal.clone();
+                if let Some(name) = string(args, "name") {
+                    views[index]["name"] = json!(name);
+                }
+                for key in ["filters", "hiddenColumns", "columnOrder", "sort", "groupBy", "layout"] {
+                    if let Some(value) = args.get(key) {
+                        if key == "filters" && !value.is_array() {
+                            return Err("\"filters\" must be a list of rules.".into());
+                        }
+                        views[index][key] = value.clone();
+                    }
+                }
+                let mut next = state.clone();
+                next["views"] = json!(views);
+                return save_board_state(client, &board_id, next, rev).await;
+            }
+            let index = find_view_index(&shared, &reference)?;
+            let mut views = shared.clone();
             if let Some(name) = string(args, "name") {
                 views[index]["name"] = json!(name);
             }
-            if let Some(filters) = args.get("filters") {
-                if !filters.is_array() {
-                    return Err("\"filters\" must be a list of rules.".into());
+            for key in ["filters", "hiddenColumns", "columnOrder", "sort", "groupBy", "layout"] {
+                if let Some(value) = args.get(key) {
+                    views[index][key] = value.clone();
                 }
-                views[index]["filters"] = filters.clone();
-            }
-            if let Some(hidden) = args.get("hiddenColumns") {
-                if !hidden.is_array() {
-                    return Err("\"hiddenColumns\" must be a list of column ids.".into());
-                }
-                views[index]["hiddenColumns"] = hidden.clone();
             }
             let mut body = json!({ "views": views });
             if args.get("makeDefault").and_then(Value::as_bool).unwrap_or(false) {
@@ -697,9 +791,36 @@ async fn board_views(client: &WorkspaceClient, args: &Value, action: String) -> 
             }
             client.patch(&format!("/boards/{board_id}"), body).await
         }
+        "share_view" => {
+            let reference = required(args, "view")?;
+            let index = find_view_index(&personal, &reference)?;
+            let mut view = personal[index].clone();
+            view["id"] = Value::Null;
+            let mut views = shared.clone();
+            views.push(view);
+            client
+                .patch(&format!("/boards/{board_id}"), json!({ "views": views }))
+                .await
+        }
         "delete_view" => {
             let reference = required(args, "view")?;
-            let index = find_view_index(&views, &reference)?;
+            let in_personal = personal.iter().any(|view| {
+                view["id"].as_str() == Some(&reference)
+                    || view["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&reference))
+            });
+            if scope != "project" && scope != "shared" && in_personal {
+                let index = find_view_index(&personal, &reference)?;
+                let mut views = personal.clone();
+                views.remove(index);
+                let mut next = state.clone();
+                next["views"] = json!(views);
+                if next["active"]["viewId"].as_str() == Some(&reference) {
+                    next["active"]["viewId"] = Value::Null;
+                }
+                return save_board_state(client, &board_id, next, rev).await;
+            }
+            let index = find_view_index(&shared, &reference)?;
+            let mut views = shared.clone();
             views.remove(index);
             client
                 .patch(&format!("/boards/{board_id}"), json!({ "views": views }))
@@ -712,8 +833,11 @@ async fn board_views(client: &WorkspaceClient, args: &Value, action: String) -> 
                     .patch(&format!("/boards/{board_id}"), json!({ "defaultView": null }))
                     .await;
             }
-            let index = find_view_index(&views, &reference)?;
-            let id = views[index]["id"].as_str().unwrap_or_default().to_string();
+            if personal.iter().any(|view| view["id"].as_str() == Some(&reference)) {
+                return Err("A personal view cannot be the board default; share it first.".into());
+            }
+            let index = find_view_index(&shared, &reference)?;
+            let id = shared[index]["id"].as_str().unwrap_or_default().to_string();
             client
                 .patch(&format!("/boards/{board_id}"), json!({ "defaultView": id }))
                 .await
@@ -1335,7 +1459,7 @@ async fn list_tasks(client: &WorkspaceClient, args: &Value) -> ToolResult {
     let board = value.get("board").cloned().unwrap_or(value);
     let columns = board_columns(&board);
     let view = match string(args, "view") {
-        Some(reference) => Some(view_by_reference(&board, &reference)?),
+        Some(reference) => Some(view_for_reference(client, &board, &reference).await?),
         None => None,
     };
     let rules = rules_for(args, view.as_ref(), &columns, client.auth.subject().as_deref())?;
@@ -1344,7 +1468,14 @@ async fn list_tasks(client: &WorkspaceClient, args: &Value) -> ToolResult {
         .await?;
     let all = tasks["tasks"].as_array().cloned().unwrap_or_default();
     let total = all.len();
-    let shown = filter_tasks(&all, &columns, &rules);
+    let week_start = match args.get("weekStart").and_then(Value::as_str) {
+        Some(value) => week_start_from(Some(value)),
+        None => {
+            let prefs = client.get("/me/prefs").await.ok();
+            week_start_from(prefs.as_ref().and_then(|prefs| prefs["weekStart"].as_str()))
+        }
+    };
+    let shown = filter_tasks(&all, &columns, &rules, week_start);
     let count = shown.len();
     let mut out = json!({ "tasks": shown, "total": total, "shown": count });
     if let Some(view) = &view {
@@ -1362,13 +1493,14 @@ struct FilterRule {
     value: Vec<String>,
 }
 
-const FILTER_OPS: [&str; 8] = [
+const FILTER_OPS: [&str; 9] = [
     "is",
     "is_not",
     "contains",
     "not_contains",
     "gt",
     "lt",
+    "between",
     "empty",
     "not_empty",
 ];
@@ -1393,7 +1525,7 @@ fn parse_filter_rules(raw: &Value) -> Result<Vec<FilterRule>, String> {
         let op = entry.get("op").and_then(Value::as_str).unwrap_or("");
         if !FILTER_OPS.contains(&op) {
             return Err(format!(
-                "Unknown filter operator \"{op}\". Use is, is_not, contains, not_contains, gt, lt, empty or not_empty."
+                "Unknown filter operator \"{op}\". Use is, is_not, contains, not_contains, gt, lt, between, empty or not_empty."
             ));
         }
         let mut value = Vec::new();
@@ -1516,18 +1648,95 @@ fn rules_for(
     Ok(rules)
 }
 
-fn filter_tasks(tasks: &[Value], columns: &[Value], rules: &[FilterRule]) -> Vec<Value> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum WeekStart {
+    Sunday,
+    Monday,
+}
+
+fn week_start_from(value: Option<&str>) -> WeekStart {
+    match value {
+        Some("sunday") => WeekStart::Sunday,
+        _ => WeekStart::Monday,
+    }
+}
+
+fn date_window(token: &str, week_start: WeekStart) -> Option<(NaiveDate, NaiveDate)> {
+    let today = Local::now().date_naive();
+    match token {
+        "@today" => Some((today, today)),
+        "@this_week" => {
+            let offset = match week_start {
+                WeekStart::Monday => today.weekday().num_days_from_monday() as i64,
+                WeekStart::Sunday => today.weekday().num_days_from_sunday() as i64,
+            };
+            let start = today - chrono::Duration::days(offset);
+            Some((start, start + chrono::Duration::days(6)))
+        }
+        "@last_7_days" => Some((today - chrono::Duration::days(6), today)),
+        "@next_7_days" => Some((today, today + chrono::Duration::days(6))),
+        _ => None,
+    }
+}
+
+fn parse_filter_date(value: &str) -> Option<NaiveDate> {
+    let date = value.get(0..10).unwrap_or(value);
+    NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()
+}
+
+fn date_rule_matches(raw: &[String], rule: &FilterRule, week_start: WeekStart) -> bool {
+    let first = raw.first().and_then(|value| parse_filter_date(value));
+    let last = raw.last().and_then(|value| parse_filter_date(value));
+    let (Some(start), Some(end)) = (first, last) else {
+        return false;
+    };
+    let window = match rule.op.as_str() {
+        "between" => {
+            if rule.value.len() == 1 {
+                date_window(&rule.value[0], week_start)
+                    .or_else(|| parse_filter_date(&rule.value[0]).map(|day| (day, day)))
+            } else {
+                let from = rule.value.first().and_then(|value| parse_filter_date(value));
+                let to = rule.value.last().and_then(|value| parse_filter_date(value));
+                match (from, to) {
+                    (Some(from), Some(to)) => Some((from, to)),
+                    _ => None,
+                }
+            }
+        }
+        _ => rule.value.first().and_then(|value| {
+            date_window(value, week_start)
+                .or_else(|| parse_filter_date(value).map(|day| (day, day)))
+        }),
+    };
+    let Some((window_start, window_end)) = window else {
+        return false;
+    };
+    match rule.op.as_str() {
+        "is" | "between" => start <= window_end && end >= window_start,
+        "gt" => start > window_end,
+        "lt" => end < window_start,
+        _ => true,
+    }
+}
+
+fn filter_tasks(
+    tasks: &[Value],
+    columns: &[Value],
+    rules: &[FilterRule],
+    week_start: WeekStart,
+) -> Vec<Value> {
     if rules.is_empty() {
         return tasks.to_vec();
     }
     tasks
         .iter()
-        .filter(|task| rules.iter().all(|rule| rule_matches(task, columns, rule)))
+        .filter(|task| rules.iter().all(|rule| rule_matches(task, columns, rule, week_start)))
         .cloned()
         .collect()
 }
 
-fn rule_matches(task: &Value, columns: &[Value], rule: &FilterRule) -> bool {
+fn rule_matches(task: &Value, columns: &[Value], rule: &FilterRule, week_start: WeekStart) -> bool {
     let column = if rule.field == "title" {
         None
     } else {
@@ -1538,6 +1747,13 @@ fn rule_matches(task: &Value, columns: &[Value], rule: &FilterRule) -> bool {
         return true;
     }
     let raw = raw_strings(task, column);
+    let date = column
+        .and_then(|column| column["type"].as_str())
+        .map(|kind| matches!(kind, "date" | "datetime" | "daterange"))
+        .unwrap_or(false);
+    if date && matches!(rule.op.as_str(), "is" | "gt" | "lt" | "between") {
+        return date_rule_matches(&raw, rule, week_start);
+    }
     match rule.op.as_str() {
         "empty" => raw.is_empty(),
         "not_empty" => !raw.is_empty(),
@@ -1654,17 +1870,20 @@ fn views_of(board: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-fn view_by_reference(board: &Value, reference: &str) -> Result<Value, String> {
-    let views = views_of(board);
-    let index = find_view_index(&views, reference)?;
-    Ok(views[index].clone())
-}
-
-fn default_board_view(board: &Value) -> Option<Value> {
-    let id = board["defaultView"].as_str()?;
-    views_of(board)
-        .into_iter()
-        .find(|view| view["id"].as_str() == Some(id))
+async fn view_for_reference(
+    client: &WorkspaceClient,
+    board: &Value,
+    reference: &str,
+) -> Result<Value, String> {
+    let shared = views_of(board);
+    if let Ok(index) = find_view_index(&shared, reference) {
+        return Ok(shared[index].clone());
+    }
+    let board_id = board["id"].as_str().unwrap_or_default();
+    let (state, _) = board_state(client, board_id).await?;
+    let personal = personal_views(&state);
+    let index = find_view_index(&personal, reference)?;
+    Ok(personal[index].clone())
 }
 
 async fn preview(client: &WorkspaceClient, args: &Value) -> ToolResult {
@@ -1691,18 +1910,24 @@ async fn preview(client: &WorkspaceClient, args: &Value) -> ToolResult {
             let board = value.get("board").cloned().unwrap_or(value);
             let columns = board_columns(&board);
             let requested = string(args, "view");
-            let view = match (&requested, args.get("filters")) {
-                (Some(reference), _) => Some(view_by_reference(&board, reference)?),
-                // Own rules replace a view's rules, so the default view's
-                // rules must not sneak back in with its hidden columns.
-                (None, Some(_)) => None,
-                (None, None) => default_board_view(&board),
+            let view = match &requested {
+                Some(reference) => Some(view_for_reference(client, &board, reference).await?),
+                // An agent's default preview is the whole board. A person's
+                // default view is a presentation choice, not a data scope.
+                None => None,
             };
             let rules = rules_for(args, view.as_ref(), &columns, client.auth.subject().as_deref())?;
             let tasks = client.get(&format!("/boards/{id}/tasks")).await?;
             let all = tasks["tasks"].as_array().cloned().unwrap_or_default();
             let total = all.len();
-            let shown = filter_tasks(&all, &columns, &rules);
+            let week_start = match args.get("weekStart").and_then(Value::as_str) {
+        Some(value) => week_start_from(Some(value)),
+        None => {
+            let prefs = client.get("/me/prefs").await.ok();
+            week_start_from(prefs.as_ref().and_then(|prefs| prefs["weekStart"].as_str()))
+        }
+    };
+            let shown = filter_tasks(&all, &columns, &rules, week_start);
             let count = shown.len();
             let hidden: Vec<&str> = view
                 .as_ref()
@@ -1773,10 +1998,10 @@ fn action(args: &Value) -> Result<String, String> {
         .get("action")
         .and_then(Value::as_str)
         .ok_or_else(|| "Missing \"action\".".to_string())?;
-    const KNOWN: [&str; 18] = [
+    const KNOWN: [&str; 19] = [
         "list", "outline", "get", "create", "update", "edit", "delete", "invite",
         "set_role", "remove", "accept", "decline", "revoke", "views", "create_view",
-        "update_view", "delete_view", "set_default_view",
+        "update_view", "delete_view", "share_view", "set_default_view",
     ];
     if KNOWN.contains(&value) {
         Ok(value.to_string())
@@ -2071,7 +2296,10 @@ mod tests {
         assert_eq!(rules[0].value, vec!["u2".to_string()]);
         // "what is assigned to me" answers with that person's work and nobody
         // else's, even when the board's owner has most of the tasks.
-        assert_eq!(titles(&filter_tasks(&sample_tasks(), &columns, &rules)), vec!["Write the docs"]);
+        assert_eq!(
+            titles(&filter_tasks(&sample_tasks(), &columns, &rules, WeekStart::Monday)),
+            vec!["Write the docs"]
+        );
 
         // A title searched for the word "me" is still a search.
         let rules = rules_for(
@@ -2114,7 +2342,7 @@ mod tests {
         let board = sample_board();
         let columns = board_columns(&board);
         let rules = parse_filter_rules(&json!([rule])).expect("the rule is valid");
-        titles(&filter_tasks(&sample_tasks(), &columns, &rules))
+        titles(&filter_tasks(&sample_tasks(), &columns, &rules, WeekStart::Monday))
             .into_iter()
             .map(str::to_string)
             .collect()
@@ -2143,7 +2371,7 @@ mod tests {
             { "field": "title", "op": "contains", "value": "chore" },
         ]))
         .unwrap();
-        assert_eq!(titles(&filter_tasks(&sample_tasks(), &columns, &rules)), vec!["Unassigned chore"]);
+        assert_eq!(titles(&filter_tasks(&sample_tasks(), &columns, &rules, WeekStart::Monday)), vec!["Unassigned chore"]);
     }
 
     #[test]
@@ -2164,7 +2392,6 @@ mod tests {
         assert_eq!(find_view_index(&views_of(&board), "my work").unwrap(), 0);
         let missing = find_view_index(&views_of(&board), "nothing").unwrap_err();
         assert!(missing.contains("My work"), "{missing}");
-        assert_eq!(default_board_view(&board).unwrap()["id"], "vw_work");
         assert_eq!(views_of(&board).len(), 2);
     }
 
@@ -2175,22 +2402,23 @@ mod tests {
             .find(|tool| tool["function"]["name"] == "workspace_boards")
             .expect("workspace_boards is advertised");
         let actions = boards["function"]["parameters"]["properties"]["action"]["enum"].to_string();
-        for action in ["create_view", "update_view", "delete_view", "set_default_view", "views"] {
+        for action in ["create_view", "update_view", "delete_view", "share_view", "set_default_view", "views"] {
             assert!(actions.contains(&format!("\"{action}\"")), "{action} is not an action");
         }
         assert!(boards["function"]["parameters"]["properties"]["hiddenColumns"].is_object());
+        assert!(boards["function"]["parameters"]["properties"]["scope"].is_object());
         let tasks = definitions()
             .into_iter()
             .find(|tool| tool["function"]["name"] == "workspace_tasks")
             .expect("workspace_tasks is advertised");
-        for key in ["view", "filters", "search"] {
+        for key in ["view", "filters", "search", "weekStart"] {
             assert!(tasks["function"]["parameters"]["properties"][key].is_object(), "{key} is missing");
         }
         let preview = definitions()
             .into_iter()
             .find(|tool| tool["function"]["name"] == "workspace_preview")
             .expect("workspace_preview is advertised");
-        for key in ["view", "filters"] {
+        for key in ["view", "filters", "weekStart"] {
             assert!(preview["function"]["parameters"]["properties"][key].is_object(), "{key} is missing");
         }
     }

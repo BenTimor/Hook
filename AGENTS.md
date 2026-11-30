@@ -1286,22 +1286,31 @@ Changing one side of a boundary is the most common way to break this repo.
   the browser's dock and the phone from disagreeing; do not add a second
   whoami that can drift from it, and never infer the reader from the data.
 - **Board views and filters:** `apps/workspace/src/lib/types.ts`
-  (`BoardFilterRule`, `BoardView`, `Board.views`/`defaultView`) →
+  (`BoardFilterRule`, `BoardView`, `Board.views`/`defaultView`, `BoardPrefs`) →
   `apps/workspace/src/lib/boardFilters.ts` (the one evaluator the window uses:
-  title is the only free-text field, rules AND, values OR) →
-  `server/workspace.mjs` (`parseViews`/`parseFilters`/`pruneViews`, the
-  `views`/`default_view` columns, and the board branch of the changes feed) →
+  title is the only free-text field, rules AND, values OR, date tokens and the
+  week-start preference) → `server/workspace.mjs` (`parseViews`/`parseFilters`/
+  `pruneViews`, `ws_board_prefs`, `GET/PATCH /boards/:id/prefs`,
+  `ws_user_prefs`, `GET/PATCH /me/prefs`, the `views`/`default_view` columns,
+  and the board branch of the changes feed) →
   `apps/workspace/src/components/{BoardViewsMenu,BoardColumnsMenu,BoardFilter}`
-  and `BoardView.tsx` (autosave into the active view; "All tasks" is the board
-  itself) → `crates/hook-core/src/workspace.rs` (`workspace_boards` view actions,
-  `workspace_tasks` `list` with `view`/`filters`/`search`, and the filtered board
-  preview; the Rust evaluator must keep the same rules as the TS one) →
+  and `BoardView.tsx` (personal working state auto-saves; saved views are
+  snapshots; All tasks is personal and wins over the board default) →
+  `crates/hook-core/src/workspace.rs` (`workspace_boards` view actions with
+  `scope: "personal" | "project"` and `share_view`, `workspace_tasks` `list`
+  with `view`/`filters`/`search`/`weekStart`, and the board preview; the Rust
+  evaluator must keep the same rules as the TS one) →
   `packages/chat/src/preview` (`view`/`total` on a board preview) →
-  `docs/workspace.md`. A filter field is a column id or `title`; a view stores
-  `hiddenColumns` (absent means all columns) and the board stores one
-  `defaultView`. The server validates a view against the columns written in the
-  same request and prunes rules for removed columns; keep that or an agent gets
-  a filter that can never match.
+  `docs/workspace.md`. A filter field is a column id or `title`; a personal or
+  shared view stores `filters`, `hiddenColumns`, `columnOrder`, one `sort`,
+  `groupBy` and `layout`. `ws_board_prefs` is keyed by subject and board and has
+  a `rev`; never put it in the board row or the project changes feed. Shared
+  views/defaultView stay on `ws_boards`; editors manage shared views and only a
+  manager/owner sets the default. Column widths are device-local. The server
+  validates a view against the columns written in the same request and prunes
+  rules for removed columns/options; keep that or an agent gets a filter that
+  can never match. The agent's reads default to the whole board, not the
+  person's active view.
 - **Board templates and property types:** a template is configuration in
   `apps/workspace/src/lib/boardTemplates.ts`; it may only suggest a name, a set
   of board columns (properties), a default view and example rows, and it creates

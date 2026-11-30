@@ -616,6 +616,105 @@ test("board views keep their filters, hidden columns and default", async (t) => 
   assert.equal(dropped.body.board.defaultView, null);
 });
 
+test("personal board state is per user, revisioned, and the default stays with managers", async (t) => {
+  const { request } = await setup(t);
+  const project = await sharedProject(request);
+  const created = await request(`/projects/${project.id}/boards`, {
+    method: "POST",
+    body: { name: "Personal board" },
+  });
+  const board = created.body.board;
+  const status = board.columns.find((column) => column.type === "status");
+  const option = status.options[0].id;
+
+  const ownerPrefs = await request(`/boards/${board.id}/prefs`);
+  assert.deepEqual(ownerPrefs.body, { state: null, rev: 0 });
+
+  const state = {
+    active: { viewId: "pv_mine" },
+    working: {
+      filters: [{ field: status.id, op: "is", value: [option] }],
+      hiddenColumns: [],
+      columnOrder: [status.id],
+      sort: { field: "title", direction: "asc" },
+      groupBy: status.id,
+      layout: "board",
+    },
+    views: [
+      {
+        id: "pv_mine",
+        name: "Mine",
+        filters: [{ field: status.id, op: "is", value: [option] }],
+        hiddenColumns: [],
+        columnOrder: [status.id],
+        sort: { field: "title", direction: "asc" },
+        groupBy: status.id,
+        layout: "board",
+      },
+    ],
+  };
+  const saved = await request(`/boards/${board.id}/prefs`, {
+    method: "PATCH",
+    token: EDITOR,
+    body: { state, rev: 0 },
+  });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.rev, 1);
+  assert.equal(saved.body.state.views[0].name, "Mine");
+
+  const editorPrefs = await request(`/boards/${board.id}/prefs`, { token: EDITOR });
+  assert.equal(editorPrefs.body.rev, 1);
+  assert.equal(editorPrefs.body.state.views[0].name, "Mine");
+
+  // The owner's lens is untouched by the editor's private state.
+  const stillOwner = await request(`/boards/${board.id}/prefs`);
+  assert.deepEqual(stillOwner.body, { state: null, rev: 0 });
+
+  const stale = await request(`/boards/${board.id}/prefs`, {
+    method: "PATCH",
+    token: EDITOR,
+    body: { state, rev: 0 },
+  });
+  assert.equal(stale.status, 409);
+
+  const shared = await request(`/boards/${board.id}`, {
+    method: "PATCH",
+    body: { views: [{ id: "vw_shared", name: "Shared", filters: [] }] },
+  });
+  assert.equal(shared.status, 200);
+  const editorDefault = await request(`/boards/${board.id}`, {
+    method: "PATCH",
+    token: EDITOR,
+    body: { defaultView: "vw_shared" },
+  });
+  assert.equal(editorDefault.status, 403);
+  const ownerDefault = await request(`/boards/${board.id}`, {
+    method: "PATCH",
+    body: { defaultView: "vw_shared" },
+  });
+  assert.equal(ownerDefault.status, 200);
+  assert.equal(ownerDefault.body.board.defaultView, "vw_shared");
+
+  const week = await request("/me/prefs", {
+    method: "PATCH",
+    token: EDITOR,
+    body: { weekStart: "sunday" },
+  });
+  assert.equal(week.status, 200);
+  assert.equal((await request("/me/prefs", { token: EDITOR })).body.weekStart, "sunday");
+  assert.equal((await request("/me/prefs")).body.weekStart, "auto");
+
+  // A removed option is dropped from personal state on the next read.
+  const changed = board.columns.map((column) =>
+    column.id === status.id
+      ? { ...column, options: column.options.filter((entry) => entry.id !== option) }
+      : column,
+  );
+  await request(`/boards/${board.id}`, { method: "PATCH", body: { columns: changed } });
+  const cleaned = await request(`/boards/${board.id}/prefs`, { token: EDITOR });
+  assert.deepEqual(cleaned.body.state.working.filters, []);
+  assert.deepEqual(cleaned.body.state.views[0].filters, []);
+});
 test("flexible properties persist their types, options, hidden state and view", async (t) => {
   const { request } = await setup(t);
   const project = await sharedProject(request);

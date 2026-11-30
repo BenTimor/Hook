@@ -2,8 +2,18 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Check, Filter, Plus, Search, X } from "lucide-react";
 
-import type { Board, BoardFilterRule, Column, FilterOp, Invite, Member } from "../lib/types";
-import { newRuleId, ruleValues, TITLE_FIELD, titleRule } from "../lib/boardFilters";
+import type { Board, BoardFilterRule, Column, FilterOp, Invite, Member, WeekStart } from "../lib/types";
+import {
+  dateTokenLabel,
+  dateWindow,
+  dateWindowLabel,
+  isDateToken,
+  newRuleId,
+  ruleValues,
+  TITLE_FIELD,
+  titleRule,
+  type EffectiveWeekStart,
+} from "../lib/boardFilters";
 import { pendingPeople, personLabel } from "../lib/people";
 import { optionColor } from "./TaskStatus";
 
@@ -24,12 +34,18 @@ export function BoardFilter({
   onChange,
   members,
   pending,
+  weekStart,
+  weekStartPreference,
+  onWeekStartChange,
 }: {
   board: Board;
   rules: BoardFilterRule[];
   onChange: (next: BoardFilterRule[]) => void;
   members: Member[];
   pending: Invite[];
+  weekStart: EffectiveWeekStart;
+  weekStartPreference: WeekStart;
+  onWeekStartChange: (next: "sunday" | "monday") => void;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -176,6 +192,9 @@ export function BoardFilter({
                   }}
                   members={members}
                   pending={pending}
+                  weekStart={weekStart}
+                  weekStartPreference={weekStartPreference}
+                  onWeekStartChange={onWeekStartChange}
                 />
               ) : adding ? (
                 <>
@@ -296,6 +315,9 @@ function ColumnFilterEditor({
   onClear,
   members,
   pending,
+  weekStart,
+  weekStartPreference,
+  onWeekStartChange,
 }: {
   column: Column;
   rule?: BoardFilterRule;
@@ -304,6 +326,9 @@ function ColumnFilterEditor({
   onClear: () => void;
   members: Member[];
   pending: Invite[];
+  weekStart: EffectiveWeekStart;
+  weekStartPreference: WeekStart;
+  onWeekStartChange: (next: "sunday" | "monday") => void;
 }) {
   const values = rule ? ruleValues(rule) : [];
   const op = rule?.op ?? defaultOp(column);
@@ -356,15 +381,21 @@ function ColumnFilterEditor({
       {choosesValues ? (
         <>
           <OpSegment
-            value={op === "is_not" ? "is_not" : op === "empty" ? "empty" : "is"}
+            value={op === "is_not" ? "is_not" : op === "not_empty" ? "not_empty" : op === "empty" ? "empty" : "is"}
             options={[
               { id: "is", label: "is" },
               { id: "is_not", label: "is not" },
               { id: "empty", label: "is empty" },
+              { id: "not_empty", label: "has a value" },
             ]}
-            onChange={(next) => onApply(next as FilterOp, next === "empty" ? undefined : values)}
+            onChange={(next) =>
+              onApply(
+                next as FilterOp,
+                next === "empty" || next === "not_empty" ? undefined : values,
+              )
+            }
           />
-          {op !== "empty" ? (
+          {op !== "empty" && op !== "not_empty" ? (
             <div className="ws-filter-options">
               {(column.options ?? []).map((option) => {
                 const active = values.includes(option.id);
@@ -397,15 +428,21 @@ function ColumnFilterEditor({
       ) : choosesPeople ? (
         <>
           <OpSegment
-            value={op === "is_not" ? "is_not" : op === "empty" ? "empty" : "is"}
+            value={op === "is_not" ? "is_not" : op === "not_empty" ? "not_empty" : op === "empty" ? "empty" : "is"}
             options={[
               { id: "is", label: "is" },
               { id: "is_not", label: "is not" },
               { id: "empty", label: "is empty" },
+              { id: "not_empty", label: "has a value" },
             ]}
-            onChange={(next) => onApply(next as FilterOp, next === "empty" ? undefined : values)}
+            onChange={(next) =>
+              onApply(
+                next as FilterOp,
+                next === "empty" || next === "not_empty" ? undefined : values,
+              )
+            }
           />
-          {op !== "empty" ? (
+          {op !== "empty" && op !== "not_empty" ? (
             <div className="ws-filter-options">
               {people.map((person) => {
                 const active = values.includes(person.value);
@@ -461,18 +498,6 @@ function ColumnFilterEditor({
               </button>
             );
           })}
-          <button
-            type="button"
-            className="ws-filter-option"
-            data-active={op === "empty"}
-            aria-pressed={op === "empty"}
-            onClick={() => onApply(op === "empty" ? "not_empty" : "empty")}
-          >
-            <span className="ws-filter-option-label">No value</span>
-            <span className="ws-filter-check" aria-hidden="true">
-              {op === "empty" || op === "not_empty" ? <Check /> : null}
-            </span>
-          </button>
         </div>
       ) : isNumber ? (
         <ValueEditor
@@ -485,22 +510,18 @@ function ColumnFilterEditor({
             { id: "gt", label: "greater than" },
             { id: "lt", label: "less than" },
             { id: "empty", label: "is empty" },
+            { id: "not_empty", label: "has a value" },
           ]}
           onApply={onApply}
         />
       ) : isDate ? (
-        <ValueEditor
+        <DateFilterEditor
           rule={rule}
           op={op}
-          inputType="date"
-          placeholder="A date"
-          ops={[
-            { id: "is", label: "on" },
-            { id: "gt", label: "after" },
-            { id: "lt", label: "before" },
-            { id: "empty", label: "is empty" },
-          ]}
           onApply={onApply}
+          weekStart={weekStart}
+          weekStartPreference={weekStartPreference}
+          onWeekStartChange={onWeekStartChange}
         />
       ) : (
         <ValueEditor
@@ -517,6 +538,167 @@ function ColumnFilterEditor({
           onApply={onApply}
         />
       )}
+    </>
+  );
+}
+
+function DateFilterEditor({
+  rule,
+  op,
+  onApply,
+  weekStart,
+  weekStartPreference,
+  onWeekStartChange,
+}: {
+  rule?: BoardFilterRule;
+  op: FilterOp;
+  onApply: (op: FilterOp, value?: string | string[]) => void;
+  weekStart: EffectiveWeekStart;
+  weekStartPreference: WeekStart;
+  onWeekStartChange: (next: "sunday" | "monday") => void;
+}) {
+  const values = rule ? ruleValues(rule) : [];
+  const token = values.length === 1 && isDateToken(values[0]) ? values[0] : null;
+  const [weekOpen, setWeekOpen] = useState(false);
+  const weekTrigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!weekOpen) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      setWeekOpen(false);
+      weekTrigger.current?.focus();
+    };
+    window.addEventListener("keydown", close, true);
+    return () => window.removeEventListener("keydown", close, true);
+  }, [weekOpen]);
+
+  const choose = (nextOp: FilterOp, value?: string | string[]) => {
+    onApply(nextOp, value);
+  };
+
+  return (
+    <>
+      <OpSegment
+        value={op}
+        options={[
+          { id: "is", label: "on" },
+          { id: "gt", label: "after" },
+          { id: "lt", label: "before" },
+          { id: "between", label: "between" },
+          { id: "empty", label: "is empty" },
+          { id: "not_empty", label: "has a value" },
+        ]}
+        onChange={(next) =>
+          choose(
+            next as FilterOp,
+            next === "empty" || next === "not_empty"
+              ? undefined
+              : token
+                ? token
+                : values,
+          )
+        }
+      />
+
+      {op !== "empty" && op !== "not_empty" ? (
+        <>
+          <div className="ws-filter-quick" role="group" aria-label="Quick date filters">
+            <button type="button" onClick={() => choose("is", "@today")}>
+              Today
+            </button>
+            <button type="button" onClick={() => choose("between", "@this_week")}>
+              This week
+            </button>
+            <button type="button" onClick={() => choose("between", "@last_7_days")}>
+              Last 7 days
+            </button>
+            <button type="button" onClick={() => choose("between", "@next_7_days")}>
+              Next 7 days
+            </button>
+            <button type="button" onClick={() => choose("lt", "@today")}>
+              Past due
+            </button>
+          </div>
+          {token ? (
+            <span className="ws-week-start-range">{dateWindowLabel(dateWindow(token, weekStart))}</span>
+          ) : null}
+
+          {token === "@this_week" ? (
+            <div className="ws-week-start">
+              <button
+                ref={weekTrigger}
+                type="button"
+                className="ws-week-start-trigger"
+                aria-haspopup="dialog"
+                aria-expanded={weekOpen}
+                onClick={() => setWeekOpen((current) => !current)}
+              >
+                Week starts on: {weekStart === "monday" ? "Monday" : "Sunday"}
+              </button>
+              {weekOpen ? (
+                <div className="ws-week-start-popover" role="dialog" aria-label="Week starts on">
+                  <span>Week starts on</span>
+                  {(["sunday", "monday"] as const).map((value) => (
+                    <button
+                      key={value}
+                      type="button"
+                      data-active={weekStartPreference === value}
+                      aria-pressed={weekStartPreference === value}
+                      onClick={() => {
+                        onWeekStartChange(value);
+                        setWeekOpen(false);
+                      }}
+                    >
+                      {value === "sunday" ? "Sunday" : "Monday"}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {!token ? (
+            op === "between" ? (
+              <div className="ws-filter-range">
+                <input
+                  className="ws-filter-input"
+                  type="date"
+                  aria-label="Start date"
+                  value={values[0] ?? ""}
+                  onChange={(event) => {
+                    const start = event.target.value;
+                    const end = values[1] ?? start;
+                    if (start) choose("between", [start, end]);
+                  }}
+                />
+                <span>to</span>
+                <input
+                  className="ws-filter-input"
+                  type="date"
+                  aria-label="End date"
+                  value={values[1] ?? ""}
+                  onChange={(event) => {
+                    const end = event.target.value;
+                    const start = values[0];
+                    if (end && start) choose("between", [start, end]);
+                  }}
+                />
+              </div>
+            ) : (
+              <input
+                className="ws-filter-input"
+                type="date"
+                aria-label="Date"
+                value={values[0] ?? ""}
+                onChange={(event) => {
+                  if (event.target.value) choose(op, event.target.value);
+                }}
+              />
+            )
+          ) : null}
+        </>
+      ) : null}
     </>
   );
 }
@@ -635,6 +817,15 @@ export function ruleSummary(
   const column = board.columns.find((candidate) => candidate.id === rule.field) ?? null;
   const values = ruleValues(rule);
   const isNot = rule.op === "is_not" || rule.op === "not_contains";
+  if (column && ["date", "datetime", "daterange"].includes(column.type)) {
+    const labels = values.map((value) => (isDateToken(value) ? dateTokenLabel(value) : value));
+    if (rule.op === "between") {
+      return labels.length === 1 ? labels[0] : `${labels[0]} – ${labels[1] ?? labels[0]}`;
+    }
+    if (rule.op === "gt") return `after ${labels.join(", ")}`;
+    if (rule.op === "lt") return `before ${labels.join(", ")}`;
+    if (rule.op === "is") return `on ${labels.join(", ")}`;
+  }
   let text = "";
   if (rule.field === TITLE_FIELD) {
     text = values.join(", ");
@@ -672,7 +863,7 @@ export function ruleChip(
   return {
     key: rule.field === TITLE_FIELD ? "Title" : column?.name ?? "Filter",
     value: rule.field === TITLE_FIELD
-      ? `contains “${String(rule.value ?? "")}”`
+      ? `contains "${String(rule.value ?? "")}"`
       : ruleSummary(board, rule, members, pending),
   };
 }

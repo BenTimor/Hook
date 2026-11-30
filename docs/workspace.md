@@ -64,12 +64,18 @@ their template chose; the table no longer invents an assignee column.
 Opening or creating a board task shows its details, description and comments in
 a full task view with a properties sidebar for status, multiple assignees and
 dates. The description uses the document formatting toolbar and automatically
-saves edits. Back to board returns to the selected board view. **Filter**
-narrows both the table and board views by status or any select column (such as
-Priority), and can combine several columns. The board view can group by any
-status or select property. The last row of the table is an inline quick add:
-click **New task**, type a title and press Enter to append it without opening
-the task view.
+saves edits. Back to board returns to the selected personal view. **Filter**
+narrows both the table and board views by any property, with operators chosen
+for its type; several rules combine with AND, and a rule's value list means any
+of. Dates accept absolute values and the relative tokens `@today`,
+`@this_week`, `@last_7_days` and `@next_7_days`, with a Week starts on choice
+saved on the account. The board view can group by any status or select property,
+and the table can be sorted by one property. **Columns** changes this person's
+visibility and display order; a narrow drag handle on each table header changes
+column widths on this device only. The last row of the table is an inline quick
+add: click **New task**, type a title and press Enter to append it without
+opening the task view; if a filter would hide the new task, the window says so
+instead of letting it vanish.
 
 The important structural decision: **the workspace service is the product; the
 window is a client.** `server/workspace.mjs` owns projects, memberships,
@@ -231,25 +237,44 @@ rows written before this rule are adopted when the service starts.
   in either view for Edit and Delete; in the list a row (or its grip) drags to
   change the stored order. Both lists follow the text's own direction, so Hebrew
   and Arabic ideas align from the right.
-- **A board has views: a saved filter and column preset.** A view carries the
-  rules that narrow its tasks and the columns it hides; everything else is the
-  board. "All tasks" is not a view but the board itself, so a view can always be
-  deleted and the board is still there. Views live on the board row
-  (`views`, `default_view` in `ws_boards`), travel in the changes feed, and one
-  of them may be the board's default — the view a fresh window opens on. The
-  window autosaves an edit to the view it was made in, because a filter is a
-  lens, not a draft; "Save current as a view" turns an ad-hoc filter into one.
-  The filter shape is one rule per column: `{field, op, value}`, where `field`
-  is a column id or `title` (free text in the title only — a description is a
-  document, not a row), `op` is `is`, `is_not`, `contains`, `not_contains`,
-  `gt`, `lt`, `empty` or `not_empty`, and `value` is a string or a list of
-  strings meaning "any of". Rules combine with AND. The title search is the one
-  always-visible box. A view's `hiddenColumns` is the complete hidden set for
-  that view; no list means every column, which is the normal case. The server
-  validates a view against the board's columns (`server/workspace.mjs`), prunes
-  a rule whose column is removed, and refuses a default that names no view. The
-  window filters in `apps/workspace/src/lib/boardFilters.ts`; the agent tools
-  filter the same shape in `crates/hook-core/src/workspace.rs`.
+- **A board has per-user views, and an optional shared preset.** Filtering is
+  personal: `ws_board_prefs` holds one state per account per board
+  (`GET/PATCH /api/ws/boards/:id/prefs`, with a `rev` for conflicts). The state
+  carries the working `filters`, `hiddenColumns`, `columnOrder`, one `sort`,
+  `groupBy`, `layout`, the active view and the person's private `views`. It is
+  not put in the board row or the project changes feed, so one person's filter
+  can never appear in another person's window. A personal view is saved with an
+  explicit Save; editing its filters while it is active shows Modified with Save
+  and Revert instead of mutating the snapshot. The working lens auto-saves.
+  "All tasks" is a real personal choice too: it wins over the board default.
+  Shared views stay on the board row (`views`, `default_view` in `ws_boards`).
+  An editor may create or edit a shared view; sharing a personal view copies it
+  to the project; only a manager or owner may set the board default. A board
+  default is only the starting point for a person with no personal state.
+  Column widths are the exception: they are device-local in `localStorage`
+  because a phone and a desktop do not have the same pixels. Removing a member
+  soft-deletes their prefs for 30 days; a re-invite inside that window restores
+  them, while deleting the board or project removes them with it.
+- **The filter shape is one rule per column: `{field, op, value}`.** `field` is
+  a column id or `title` (free text in the title only - a description is a
+  document, not a row). The operators are chosen by type: text uses contains /
+  not_contains / empty / not_empty; number and progress use is / gt / lt /
+  empty / not_empty; select, multi-select, status and person use is / is_not /
+  empty / not_empty (an array means any-of for is and none-of for is_not);
+  checkbox uses checked/unchecked; date, datetime and timeline add `between`.
+  `value` is a string or a list of strings, and rules combine with AND. Date
+  values may be ISO dates or `@today`, `@this_week`, `@last_7_days` and
+  `@next_7_days`; the token stays in the view and is evaluated at read time.
+  `@this_week` uses the account-wide `weekStart` preference
+  (`GET/PATCH /api/ws/me/prefs`, default `auto`), and the filter editor shows the
+  effective date range beside a small Week starts on control. Individual date
+  columns offer "Past due" (`< @today`); the generic Overdue recipe waits for
+  a board-level due-date column and Done option, which do not exist yet.
+  A rule's column or option may be removed, or its type may change: the server
+  and the window drop the stale value, hidden id, order, sort or group instead
+  of leaving an empty board, and the window explains the cleanup. The window
+  filters in `apps/workspace/src/lib/boardFilters.ts`; the agent tools filter
+  the same shape in `crates/hook-core/src/workspace.rs`.
 - **Comments know how they were written.** `author_kind` is `user` or `agent`,
   and an agent comment carries the conversation it came from, so a teammate sees
   "via Hook agent" instead of mistaking it for something the user typed. The
@@ -264,11 +289,15 @@ rows written before this rule are adopted when the service starts.
   chat tools (`crates/hook-core/src/workspace.rs`) that call the account API with
   the user's token, so the server checks the user's real role. `document_markdown`
   is the one that answers from the binary: the dialect's reference, so a style it
-  writes is a style documents can render. `workspace_boards` also owns views
-  (`views`, `create_view`, `update_view`, `delete_view`, `set_default_view`,
-  with `makeDefault`), and `workspace_tasks` `list` accepts `view`, `filters` or
-  `search` and reports `total`/`shown`, so an agent reads only the slice it was
-  asked about instead of every task on the board.
+  writes is a style documents can render. `workspace_boards` also owns views:
+  `views`, `create_view`, `update_view`, `delete_view`, `share_view` and
+  `set_default_view`. `create_view` defaults to a personal view; `scope:
+  "project"` is the explicit shared copy, and `makeDefault` is accepted only
+  for a shared view and enforced by the server for managers/owners.
+  `workspace_tasks` `list` accepts `view`, `filters` or `search`, reports
+  `total`/`shown`, and defaults to the whole board rather than a person's
+  active view. `workspace_preview` for a board defaults to the whole board too;
+  a named view is opt-in.
 - **Who is asking is context, not a deduction.** Every chat agent request ends
   with a `## Who you are talking to` block naming the signed-in person: their
   name, address, account subject and plan (`turn.rs::identity_frame`). It is a
@@ -292,11 +321,11 @@ rows written before this rule are adopted when the service starts.
   show, and the panel renders it directly instead of in an iframe. A roadmap
   draws its milestones on a vertical timeline. A brainstorm
   shows its central word with the ideas around it, or the ideas as a list when
-  the panel is too narrow for a ring. A board preview follows the board's
-  default view unless the agent names one with `view` or narrows it with its own
-  `filters`; the panel shows the view's name and "N of M tasks", so a partial
-  answer is never mistaken for the whole board. Either kind of conversation opens
-  it: the chat agent's turn and a directly-driven coding agent both call
+  the panel is too narrow for a ring. A board preview defaults to the whole
+  board; the agent may name a `view` or narrow it with its own `filters`; the
+  panel shows the view's name and "N of M tasks", so a partial answer is never
+  mistaken for the whole board. Either kind of conversation opens it: the chat
+  agent's turn and a directly-driven coding agent both call
   `turn::workspace_tool`, which is the tool plus the panel half, so a preview
   asked for from a coding chat appears exactly as it does from the chat agent.
 - **Folders are rows, not a client feature.** A folder carries a name, an

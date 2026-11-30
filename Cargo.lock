@@ -1513,6 +1513,7 @@ name = "hook-core"
 version = "0.2.1"
 dependencies = [
  "base64 0.23.1",
+ "chrono",
  "futures-util",
  "objc2",
  "objc2-ui-kit",

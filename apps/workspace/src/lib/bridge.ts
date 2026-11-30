@@ -4,6 +4,8 @@ import { isTauri } from "@hook/ui";
 
 import type {
   Board,
+  BoardPrefs,
+  BoardPrefsResponse,
   BoardView,
   Brainstorm,
   BrainstormIdea,
@@ -18,6 +20,8 @@ import type {
   Project,
   Roadmap,
   Task,
+  WeekStart,
+  WorkspaceUserPrefs,
 } from "./types";
 
 /**
@@ -74,6 +78,8 @@ export interface SyncView {
 /** The browser preview's account, for the Settings dialog. */
 let demoCloudSync = true;
 let demoProvider: CustomProvider | null = null;
+let demoWeekStart: WeekStart = "auto";
+const demoBoardPrefs = new Map<string, { state: BoardPrefs; rev: number }>();
 
 export interface AppInfo {
   version: string;
@@ -313,6 +319,14 @@ function demoRequest(path: string, method: string, body?: unknown): unknown {
     return { cursor: 1, hasMore: false, changes: [] } satisfies ChangesPage;
   }
 
+  if (root === "me" && id === "prefs") {
+    if (method === "PATCH") {
+      const next = payload.weekStart;
+      if (next === "auto" || next === "sunday" || next === "monday") demoWeekStart = next;
+    }
+    return { weekStart: demoWeekStart } satisfies WorkspaceUserPrefs;
+  }
+
   if (root === "projects") {
     if (!id) {
       if (method === "GET") return { projects: demo.projects };
@@ -485,6 +499,20 @@ function demoRequest(path: string, method: string, body?: unknown): unknown {
   }
 
   if (root === "boards") {
+    if (resource === "prefs") {
+      const saved = demoBoardPrefs.get(String(id));
+      if (method === "GET") {
+        return { state: saved?.state ?? null, rev: saved?.rev ?? 0 } satisfies BoardPrefsResponse;
+      }
+      const rev = Number(payload.rev);
+      if (!Number.isSafeInteger(rev) || rev !== (saved?.rev ?? 0)) {
+        return { error: "This board view changed on another device." };
+      }
+      const state = payload.state as BoardPrefs;
+      const next = { state, rev: rev + 1 };
+      demoBoardPrefs.set(String(id), next);
+      return { state, rev: next.rev } satisfies BoardPrefsResponse;
+    }
     if (method === "PATCH") {
       demo.boards = demo.boards.map((board) =>
         board.id === id ? { ...board, ...payload, updatedAt: demoNow() } : board,
@@ -922,6 +950,13 @@ export const api = {
     >,
   ) => call<{ board: Board }>("PATCH", `/boards/${id}`, patch),
   deleteBoard: (id: string) => call<{ ok: true }>("DELETE", `/boards/${id}`),
+  boardPrefs: (id: string) =>
+    call<BoardPrefsResponse>("GET", `/boards/${id}/prefs`),
+  saveBoardPrefs: (id: string, state: BoardPrefs, rev: number) =>
+    call<BoardPrefsResponse>("PATCH", `/boards/${id}/prefs`, { state, rev }),
+  userPrefs: () => call<WorkspaceUserPrefs>("GET", "/me/prefs"),
+  saveUserPrefs: (weekStart: WeekStart) =>
+    call<WorkspaceUserPrefs>("PATCH", "/me/prefs", { weekStart }),
 
   tasks: (boardId: string) =>
     call<{ tasks: Task[] }>("GET", `/boards/${boardId}/tasks`),

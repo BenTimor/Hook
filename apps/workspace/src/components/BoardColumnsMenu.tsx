@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, Columns3 } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Columns3 } from "lucide-react";
 
 import type { Board } from "../lib/types";
 
@@ -15,14 +15,16 @@ export function BoardColumnsMenu({
   hidden,
   onChange,
   disabled = false,
-  scope = "view",
+  scope = "personal",
+  onMove,
 }: {
   board: Board;
   hidden: Set<string>;
   onChange: (next: Set<string>) => void;
   disabled?: boolean;
-  /** Where the choice lives: a saved view, or the board's shared default. */
-  scope?: "view" | "board";
+  /** Where the choice lives: this person, a saved view, or the board. */
+  scope?: "personal" | "view" | "board";
+  onMove?: (id: string, delta: number) => void;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -110,27 +112,53 @@ export function BoardColumnsMenu({
               <div className="ws-view-menu-head">
                 <span>Columns</span>
                 <span className="ws-view-menu-hint">
-                  {scope === "view" ? "Saved with this view" : "Saved for the board"}
+                  {scope === "personal"
+                    ? "Saved for you"
+                    : scope === "view"
+                      ? "Saved with this view"
+                      : "Saved for the board"}
                 </span>
               </div>
               <div className="ws-columns-list">
-                {board.columns.map((column) => {
+                {board.columns.map((column, index) => {
                   const visible = !hidden.has(column.id);
                   return (
-                    <button
-                      key={column.id}
-                      type="button"
-                      className="ws-columns-row"
-                      data-active={visible}
-                      aria-pressed={visible}
-                      onClick={() => toggle(column.id)}
-                    >
-                      <span className="ws-columns-box" aria-hidden="true">
-                        {visible ? <Check /> : null}
-                      </span>
-                      <span className="ws-columns-name">{column.name}</span>
-                      <span className="ws-columns-type">{typeLabel(column.type)}</span>
-                    </button>
+                    <div className="ws-columns-row" data-active={visible} key={column.id}>
+                      <button
+                        type="button"
+                        className="ws-columns-toggle"
+                        aria-pressed={visible}
+                        onClick={() => toggle(column.id)}
+                      >
+                        <span className="ws-columns-box" aria-hidden="true">
+                          {visible ? <Check /> : null}
+                        </span>
+                        <span className="ws-columns-name">{column.name}</span>
+                        <span className="ws-columns-type">{typeLabel(column.type)}</span>
+                      </button>
+                      {onMove ? (
+                        <span className="ws-columns-move">
+                          <button
+                            type="button"
+                            aria-label={`Move ${column.name} earlier`}
+                            title="Move earlier"
+                            disabled={index === 0}
+                            onClick={() => onMove(column.id, -1)}
+                          >
+                            <ChevronUp aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Move ${column.name} later`}
+                            title="Move later"
+                            disabled={index === board.columns.length - 1}
+                            onClick={() => onMove(column.id, 1)}
+                          >
+                            <ChevronDown aria-hidden="true" />
+                          </button>
+                        </span>
+                      ) : null}
+                    </div>
                   );
                 })}
               </div>
