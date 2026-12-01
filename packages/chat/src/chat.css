@@ -616,7 +616,11 @@
 }
 
 .composer-row textarea {
-  flex: 1 1 auto;
+  /* A basis of 0, not the 100% width the standalone textarea rule sets: with
+     auto the field demands the whole row and every control beside it is shrunk
+     to its min-content width. */
+  flex: 1 1 0;
+  width: auto;
   min-height: 38px;
   padding: 9px 6px 8px;
   font-size: 14.8px;
@@ -2071,4 +2075,196 @@
 .q-review-row:hover .q-review-change,
 .q-review-row:focus-visible .q-review-change {
   opacity: 1;
+}
+
+/* ── the model picker ─────────────────────────────────────────────
+   One control in the composer row: the provider dimmed, the model in the
+   reading colour, so `DeepSeek · V4.1 Flash` never reads as one long word. */
+.composer-model {
+  display: flex;
+  align-items: center;
+  /* It may shrink, and it may never eat the field: the model is a label here,
+     not the thing being typed into. */
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.model-picker {
+  position: relative;
+  /* A button can be narrower than its text; the name truncates instead. The cap
+     is in pixels, not a percentage: a percentage of an auto-width flex item
+     resolves to nothing and the pill collapses to a few letters. */
+  min-width: 0;
+  max-width: 240px;
+}
+
+.model-picker-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 300px;
+  padding: 5px 8px;
+  border: 1px solid var(--line, rgba(0, 0, 0, 0.1));
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted, #777);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.model-picker-btn:hover:not(:disabled),
+.model-picker-btn.is-open {
+  color: var(--text, #222);
+  border-color: var(--line-strong, rgba(0, 0, 0, 0.2));
+}
+.model-picker-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.model-picker-btn > svg {
+  flex: 0 0 auto;
+}
+.model-picker-provider {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted, #888);
+  font-weight: 500;
+}
+.model-picker-provider::after {
+  content: "·";
+  margin-inline-start: 6px;
+  opacity: 0.6;
+}
+.model-picker-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text, #222);
+  font-weight: 550;
+}
+
+.model-picker-panel {
+  position: absolute;
+  z-index: 40;
+  bottom: calc(100% + 8px);
+  inset-inline-start: 0;
+  width: min(340px, calc(100vw - 32px));
+  max-height: min(60vh, 460px);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line, rgba(0, 0, 0, 0.12));
+  border-radius: 14px;
+  background: var(--surface, #fff);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.18);
+  overflow: hidden;
+}
+
+/* The composer sat too high for a list above it: open downwards instead, so the
+   panel never needs room the window does not have. */
+.model-picker-panel[data-side="below"] {
+  top: calc(100% + 8px);
+  bottom: auto;
+}
+
+.model-picker-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line, rgba(0, 0, 0, 0.08));
+  color: var(--muted, #888);
+}
+.model-picker-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text, #222);
+  font: inherit;
+  font-size: 13px;
+}
+
+.model-picker-list {
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.model-group + .model-group {
+  margin-top: 6px;
+}
+.model-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 8px 4px;
+}
+.model-group-name {
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted, #888);
+}
+.model-group-hint {
+  font-size: 10.5px;
+  color: var(--muted, #999);
+}
+
+.model-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.model-row:hover {
+  background: var(--hover, rgba(0, 0, 0, 0.05));
+}
+.model-row.is-active {
+  background: var(--hover, rgba(0, 0, 0, 0.05));
+}
+.model-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.model-row-name {
+  font-size: 13px;
+  color: var(--text, #222);
+}
+.model-row-hint {
+  font-size: 11px;
+  color: var(--muted, #999);
+}
+
+.model-picker-empty {
+  margin: 0;
+  padding: 16px 12px;
+  font-size: 12.5px;
+  color: var(--muted, #888);
+}
+
+.model-picker-footer {
+  border-top: 1px solid var(--line, rgba(0, 0, 0, 0.08));
+  padding: 9px 12px;
+  font-size: 11.5px;
+  color: var(--muted, #888);
 }

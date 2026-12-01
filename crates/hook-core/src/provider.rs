@@ -622,20 +622,80 @@ impl ProviderTarget {
         custom: Option<&crate::settings::CustomProvider>,
         account_token: Option<String>,
     ) -> Result<Self, String> {
-        if let Some(custom) = custom.filter(|entry| entry.is_complete()) {
-            return Ok(Self {
-                cfg: custom_config(cfg, custom),
-                token: custom.api_key.trim().to_string(),
-                byok: true,
-            });
+        let providers: Vec<crate::settings::CustomProvider> = custom.cloned().into_iter().collect();
+        Self::resolve_for(cfg, &providers, account_token, None)
+    }
+
+    /// Where one turn goes, given the model it named.
+    ///
+    /// A chat (or the computer, when the chat names nothing) carries a
+    /// `provider/model` ref:
+    ///
+    /// - `groq/llama-3.3-70b` — one of the user's **own** endpoints, reached
+    ///   directly with their key. Hook never sees the request and never bills
+    ///   it;
+    /// - `deepseek/deepseek-flash` — Hook's service, which routes the ref to
+    ///   whichever gateway serves it and charges it against credits;
+    /// - nothing at all — what every chat written before the picker says: the
+    ///   first personal endpoint if there is one (this is the behaviour BYOK
+    ///   had before), else Hook's default model.
+    ///
+    /// A ref naming a provider this computer does not have is refused rather
+    /// than quietly answered by something else.
+    pub fn resolve_for(
+        cfg: &HarnessConfig,
+        providers: &[crate::settings::CustomProvider],
+        account_token: Option<String>,
+        model: Option<&str>,
+    ) -> Result<Self, String> {
+        let wanted = model.map(str::trim).filter(|value| !value.is_empty());
+        if let Some(value) = wanted {
+            if let Some((id, rest)) = value.split_once('/') {
+                if let Some(custom) = providers
+                    .iter()
+                    .find(|entry| entry.slug().eq_ignore_ascii_case(id.trim()))
+                {
+                    return Ok(Self {
+                        cfg: custom_config(cfg, custom, rest),
+                        token: custom.api_key.trim().to_string(),
+                        byok: true,
+                    });
+                }
+            }
+        }
+        // No model named: the personal endpoint is still the default, because
+        // that is what somebody who set one is paying for.
+        if wanted.is_none() {
+            if let Some(custom) = providers.iter().find(|entry| entry.is_complete()) {
+                return Ok(Self {
+                    cfg: custom_config(cfg, custom, &custom.model),
+                    token: custom.api_key.trim().to_string(),
+                    byok: true,
+                });
+            }
         }
         match account_token.filter(|token| !token.trim().is_empty()) {
-            Some(token) => Ok(Self {
-                cfg: cfg.clone(),
-                token,
-                byok: false,
-            }),
-            None => Err("Sign in to Hook to continue.".into()),
+            Some(token) => {
+                let mut cfg = cfg.clone();
+                if let Some(value) = wanted {
+                    // Hook's proxy routes this ref; the build's own model name
+                    // is only the default it answers when nothing is named.
+                    cfg.model.name = value.to_string();
+                }
+                Ok(Self {
+                    cfg,
+                    token,
+                    byok: false,
+                })
+            }
+            None if wanted.is_some() => Err(
+                "That model is not one of your providers on this computer, and Hook's own models need an account. Sign in, or add the provider in Settings."
+                    .into(),
+            ),
+            None => Err(
+                "Add a model provider in Settings to start chatting. Hook's own models come with an account."
+                    .into(),
+            ),
         }
     }
 }
@@ -664,7 +724,11 @@ pub fn custom_models_endpoint(base_url: &str) -> String {
 /// written for, and a request carrying `reasoning_effort` to an endpoint that
 /// has never heard of it is usually a 400. Tools stay on — they are the OpenAI
 /// function-calling shape every compatible endpoint speaks.
-fn custom_config(base: &HarnessConfig, custom: &crate::settings::CustomProvider) -> HarnessConfig {
+fn custom_config(
+    base: &HarnessConfig,
+    custom: &crate::settings::CustomProvider,
+    model: &str,
+) -> HarnessConfig {
     let mut cfg = base.clone();
     cfg.provider.base_url = custom_root(&custom.base_url);
     cfg.provider.path = Some("/chat/completions".into());
@@ -675,7 +739,7 @@ fn custom_config(base: &HarnessConfig, custom: &crate::settings::CustomProvider)
     cfg.provider.reasoning_param = None;
     cfg.provider.reasoning_echo = Some("off".into());
     cfg.model = crate::config::ModelConfig {
-        name: custom.model.trim().to_string(),
+        name: model.trim().to_string(),
         thinking: None,
         temperature: None,
         max_tokens: base.model.max_tokens,
@@ -845,6 +909,11 @@ mod tests {
     fn a_personal_provider_replaces_the_build_endpoint_and_model() {
         let base = mock_config();
         let custom = crate::settings::CustomProvider {
+            id: String::new(),
+            name: String::new(),
+            models: Vec::new(),
+            updated_at: 0,
+            synced_at: 0,
             base_url: "https://api.example.test/v1/chat/completions".into(),
             api_key: "sk-user-token".into(),
             model: "gpt-4o-mini".into(),
@@ -885,6 +954,11 @@ mod tests {
 
         // A half-filled Settings form is not a provider yet.
         let incomplete = crate::settings::CustomProvider {
+            id: String::new(),
+            name: String::new(),
+            models: Vec::new(),
+            updated_at: 0,
+            synced_at: 0,
             base_url: "https://api.example.test/v1".into(),
             api_key: String::new(),
             model: "m".into(),

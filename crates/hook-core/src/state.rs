@@ -113,6 +113,18 @@ impl AppState {
     /// account has none (a signed-out window, or a server that never sent it).
     /// One definition, because the Settings sheet, the slash commands and every
     /// dock ask the same question.
+    /// The model one conversation answers with: its own choice, else this
+    /// computer's (`Settings::model`). `None` means the default — the first
+    /// personal endpoint if there is one, else whatever Hook's build serves.
+    pub fn model_for(&self, chat_id: &str) -> Option<String> {
+        let chosen = self
+            .store
+            .load(chat_id)
+            .ok()
+            .and_then(|chat| chat.meta.model);
+        chosen.or_else(|| self.settings.model())
+    }
+
     pub fn advanced_mode(&self) -> bool {
         self.auth
             .advanced_mode()

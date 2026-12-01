@@ -940,6 +940,7 @@ fn build_chat(conversation: &Parsed) -> Chat {
         device_name: None,
         remote: false,
         stub_state: None,
+        model: None,
     };
     if meta.created_at <= 0 {
         meta.created_at = meta.updated_at;

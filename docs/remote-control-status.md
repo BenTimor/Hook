@@ -220,7 +220,7 @@ The contract is `docs/relay-protocol.md`.
 ### 2.5 Docs
 
 - `docs/relay-protocol.md` — frames, roles, RPC, presence, limits, REST.
-- `docs/machines.md`, `docs/plans.md`, `docs/mobile.md`, `docs/tests.md` —
+- `docs/machines.md`, `docs/credits-and-models.md`, `docs/mobile.md`, `docs/tests.md` —
   user-facing copy, the free-plan/cloud-sync rule, the phone preview.
 - `AGENTS.md` — new modules, `remote_agents` capability, remote-control touch
   points, preview rule.

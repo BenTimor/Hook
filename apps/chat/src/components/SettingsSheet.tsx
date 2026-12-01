@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import {
   ArrowUpCircle,
-  Check,
   Cloud,
   CloudOff,
   Cpu,
   FolderOpen,
   GitBranch,
   KeyRound,
+  LogIn,
   LogOut,
   RefreshCw,
   Trash2,
@@ -30,30 +30,12 @@ function textOf(error: unknown): string {
   return "Something went wrong.";
 }
 
-function planName(plan: string | null | undefined): string {
-  if (plan === "free") return "Free";
-  if (plan === "plus") return "Hook Plus";
-  if (plan === "pro") return "Hook Pro";
-  return "Preview";
-}
-
 /** "goes for good in 6 days", rounded up so it never says a day it has already left. */
 function daysLeft(expiresAt: number): string {
   const days = Math.ceil((expiresAt - Date.now()) / (24 * 60 * 60 * 1000));
   if (days <= 0) return "Goes for good today";
   if (days === 1) return "Goes for good tomorrow";
   return `Goes for good in ${days} days`;
-}
-
-/** "in 3h" / "in 12m" for the free message window. */
-function untilReset(iso: string | null | undefined): string {
-  if (!iso) return "soon";
-  const ms = new Date(iso).getTime() - Date.now();
-  if (!Number.isFinite(ms) || ms <= 0) return "now";
-  const minutes = Math.ceil(ms / 60_000);
-  if (minutes < 60) return `in ${minutes}m`;
-  const hours = Math.ceil(minutes / 60);
-  return `in ${hours}h`;
 }
 
 /**
@@ -207,102 +189,87 @@ function ProjectList({
 }
 
 /**
- * The account's plan and what it allows.
+ * Credits: what this account can spend on Hook's models.
  *
- * A free account is not a degraded paid one: it keeps everything on this
- * computer and is limited through Hook's model service. Bringing a model
- * endpoint of your own is the way past that without paying, which is why the
- * upgrade row and the provider form sit next to each other.
+ * There are no plans. The balance is shown in dollars because that is what a
+ * person is spending; the ledger behind it is micro-USD (`server/credits.mjs`)
+ * and the unusual case — a short balance — is the sentence under it.
  */
-function PlanSection() {
-  const settings = useChatStore((s) => s.settings);
+function CreditsSection() {
+  const credits = useChatStore((s) => s.credits);
   const auth = useChatStore((s) => s.auth);
-  const free = settings?.plan === "free";
-  const quota = auth?.quota;
-  const used = quota?.used ?? 0;
-  const limit = quota?.limit ?? 100;
-  const percent = Math.min(100, Math.round((used / Math.max(1, limit)) * 100));
-  const blocked = used >= limit;
+  const catalogue = useChatStore((s) => s.catalogue);
+  const loadModels = useChatStore((s) => s.loadModels);
+
+  if (!auth?.signedIn) return null;
 
   return (
     <section className="sheet-section">
       <div className="sheet-label">
-        <span>Plan</span>
-        <span className="plan-pill" data-plan={settings?.plan ?? "preview"}>
-          {planName(settings?.plan)}
+        <span>Credits</span>
+        <span className="status" data-on={(credits?.balance ?? 0) > 0}>
+          {credits ? `$${credits.balance.toFixed(2)}` : "—"}
         </span>
       </div>
 
-      {free && settings?.customProvider ? (
+      <p className="sheet-help">
+        Hook's own models are paid from a prepaid balance, in dollars. There are
+        no plans or subscriptions: a request is served only while the balance
+        covers it, and the model providers you add yourself are free — they bill
+        you directly.
+        {catalogue?.providers?.length
+          ? ` This server offers ${catalogue.providers.length} provider${catalogue.providers.length === 1 ? "" : "s"}.`
+          : ""}
+      </p>
+
+      {credits && !credits.enforced ? (
         <p className="sheet-help">
-          Your own model provider is in use, so Hook's 100-message limit and the
-          coding-agent restriction do not apply on this product. Cloud sync is
-          still part of a paid plan.
+          Metering is not switched on for this server yet, so requests are not
+          being charged.
         </p>
-      ) : free ? (
-        <>
-          <div className="quota-head">
-            <strong>
-              {used} of {limit}
-            </strong>
-            <span className="muted">free messages in the last 24 hours</span>
-          </div>
-          <div className="quota-bar" aria-hidden="true">
-            <span data-full={blocked} style={{ width: `${percent}%` }} />
-          </div>
-          <p className="sheet-help">
-            {blocked
-              ? `You have used this window's messages. It frees up ${untilReset(quota?.resetAt)}.`
-              : used === 0
-                ? "No messages counted in this window yet. Tool calls do not use extra."
-                : `Counts messages you send; tool calls do not use extra. Frees up ${untilReset(quota?.resetAt)}.`}{" "}
-            A free plan keeps your chats, projects and memories on this computer
-            and does not include coding agents.
-          </p>
-          <div className="plan-actions">
-            <button
-              className="btn btn-primary"
-              onClick={() => void openExternal("https://hookcode.io/")}
-            >
-              See paid plans
-            </button>
-            <span className="sheet-help">
-              or add your own model provider below — it lifts the message limit and
-              lets you run coding agents.
-            </span>
-          </div>
-        </>
-      ) : (
-        <p className="sheet-help">
-          Cloud sync and coding agents are included. Hook's model service has no
-          daily message limit on this plan; usage is subject to the published
-          plan policy.
+      ) : null}
+
+      {credits && credits.enforced && credits.balance <= 0 ? (
+        <p className="sheet-help bad">
+          The balance is empty, so Hook's models refuse requests. Add credits, or
+          add a model provider below and use that instead.
         </p>
-      )}
+      ) : null}
+
+      <div className="path-row">
+        <button className="btn" onClick={() => void loadModels()}>
+          Refresh balance
+        </button>
+        <button
+          className="btn btn-ghost"
+          onClick={() => void openExternal("https://hookcode.io/")}
+          title="Where credits are bought"
+        >
+          Add credits
+        </button>
+      </div>
     </section>
   );
 }
 
 /**
- * The user's own OpenAI-compatible endpoint.
+ * The user's own model endpoints — as many as they like.
  *
- * The key is written to this product's settings file on this computer. A paid
- * account with cloud sync on also keeps one encrypted copy on the account, so
- * the phone and Hook Workspace use the same endpoint; with sync off it is this
- * computer's alone. Hook does not see the requests either way: the app talks to
- * the endpoint directly, which is why a free account with a provider is not
- * metered.
+ * Each key is written to this product's settings file on this computer. The
+ * first endpoint is also kept (encrypted) on the account, which is what lets a
+ * phone chat without a key being typed there; the rest are this computer's.
+ * Hook never sees a request that goes to one of these, so it costs nothing.
  */
 function ModelSection() {
   const settings = useChatStore((s) => s.settings);
-  const saveProvider = useChatStore((s) => s.saveCustomProvider);
-  const clearProvider = useChatStore((s) => s.clearCustomProvider);
-  const saved = settings?.customProvider ?? null;
-  // Paid plan with the account switch on: the key also travels (encrypted) to
-  // this account's other devices.
+  const saveProvider = useChatStore((s) => s.saveProvider);
+  const deleteProvider = useChatStore((s) => s.deleteProvider);
+  const providers = settings?.providers ?? [];
   const shared =
     Boolean(settings?.plan) && settings?.plan !== "free" && settings?.cloudSync;
 
+  const [editing, setEditing] = useState<string | null>(null);
+  const [name, setName] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState("");
@@ -311,21 +278,38 @@ function ModelSection() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const current = providers.find((provider) => provider.id === editing) ?? null;
+
   useEffect(() => {
-    setBaseUrl(saved?.baseUrl ?? "");
-    setModel(saved?.model ?? "");
-    // Never read the stored key back into the window: an empty field means
+    setName(current?.name ?? "");
+    setBaseUrl(current?.baseUrl ?? "");
+    setModel(current?.model ?? "");
+    setModels(current?.models ?? []);
+    // Never read a stored key back into the window: an empty field means
     // "keep the key already saved".
     setApiKey("");
-    setModels([]);
-  }, [saved?.baseUrl, saved?.model]);
+  }, [current?.id, current?.baseUrl, current?.model]);
 
-  const loadModels = async () => {
+  const reset = () => {
+    setEditing(null);
+    setName("");
+    setBaseUrl("");
+    setApiKey("");
+    setModel("");
+    setModels([]);
+    setError(null);
+  };
+
+  const loadModelList = async () => {
     setBusy("load");
     setError(null);
     setNotice(null);
     try {
-      const list = await api.customModels(baseUrl, apiKey);
+      // A saved endpoint asks itself; a new one is asked the same question
+      // before it is saved, so the form can fill in the model.
+      const list = editing
+        ? await api.providerModels(editing)
+        : await api.customModels(baseUrl, apiKey);
       setModels(list);
       setNotice(
         list.length
@@ -344,9 +328,17 @@ function ModelSection() {
     setError(null);
     setNotice(null);
     try {
-      await saveProvider(baseUrl, apiKey, model);
+      await saveProvider({
+        id: editing,
+        name,
+        baseUrl,
+        apiKey,
+        model,
+        models,
+      });
       setApiKey("");
-      setNotice("Saved. New messages and coding agents use this endpoint.");
+      setNotice("Saved. It is in the model list under the composer.");
+      reset();
     } catch (caught) {
       setError(textOf(caught));
     } finally {
@@ -354,13 +346,14 @@ function ModelSection() {
     }
   };
 
-  const remove = async () => {
+  const remove = async (id: string) => {
     setBusy("remove");
     setError(null);
     setNotice(null);
     try {
-      await clearProvider();
-      setNotice("Removed. Hook's own model service is used again.");
+      await deleteProvider(id);
+      if (editing === id) reset();
+      setNotice("Removed.");
     } catch (caught) {
       setError(textOf(caught));
     } finally {
@@ -371,36 +364,65 @@ function ModelSection() {
   return (
     <section className="sheet-section">
       <div className="sheet-label">
-        <span>Model access</span>
-        <span className="status" data-on={Boolean(saved)}>
-          {saved ? (
-            <>
-              <Check strokeWidth={2.2} /> Your provider
-            </>
-          ) : (
-            "Hook's models"
-          )}
+        <span>Your model providers</span>
+        <span className="status" data-on={providers.length > 0}>
+          {providers.length === 0
+            ? "None"
+            : `${providers.length} endpoint${providers.length === 1 ? "" : "s"}`}
         </span>
       </div>
 
       <p className="sheet-help">
-        Use your own OpenAI-compatible endpoint instead of Hook's models; it must
-        speak the chat-completions API including tool calling. The key is saved
-        in <code>settings.json</code> on this computer and sent only to the
-        endpoint you enter.{" "}
+        Any OpenAI-compatible endpoint, with tool calling. The key is saved in{" "}
+        <code>settings.json</code> on this computer and sent only to the endpoint
+        it belongs to; the model list comes from the endpoint itself.
         {shared
-          ? "Cloud sync is on, so Hook also keeps one encrypted copy on your account: your phone and Hook Workspace use the same endpoint without it being typed again. Turning cloud sync off keeps it on this computer."
-          : "Cloud sync is off, so the key stays on this computer and your other devices keep their own. Removing it goes back to Hook's models."}
+          ? " The first one is also kept encrypted on your account, so your phone can use it without the key being typed again."
+          : " Cloud sync is off, so keys stay on this computer."}
       </p>
-      {settings?.plan === "free" && (
-        <p className="sheet-help">
-          On the free plan, using your own endpoint also lifts the 100-message
-          limit and lets you start coding agents. Hook does not meter requests
-          that go to your provider.
-        </p>
-      )}
+
+      {providers.length > 0 ? (
+        <ul className="provider-list">
+          {providers.map((provider) => (
+            <li key={provider.id} className="provider-row">
+              <button
+                className="provider-row-main"
+                onClick={() => {
+                  setEditing(provider.id);
+                  setError(null);
+                  setNotice(null);
+                }}
+                title="Edit this endpoint"
+              >
+                <span className="provider-row-name">{provider.name}</span>
+                <span className="provider-row-meta">
+                  {provider.model} · {provider.baseUrl}
+                </span>
+              </button>
+              <button
+                className="btn btn-ghost"
+                onClick={() => void remove(provider.id)}
+                disabled={busy !== null}
+              >
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
 
       <div className="provider-form">
+        <label className="provider-field">
+          <span>Name</span>
+          <input
+            className="text-input"
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="Groq"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+          />
+        </label>
         <label className="provider-field">
           <span>Endpoint</span>
           <input
@@ -419,7 +441,7 @@ function ModelSection() {
             type="password"
             spellCheck={false}
             autoComplete="off"
-            placeholder={saved?.hasKey ? "Saved — leave blank to keep it" : "sk-…"}
+            placeholder={current?.hasKey ? "Saved — leave blank to keep it" : "sk-…"}
             value={apiKey}
             onChange={(event) => setApiKey(event.target.value)}
           />
@@ -436,16 +458,16 @@ function ModelSection() {
             onChange={(event) => setModel(event.target.value)}
           />
           <datalist id="hook-custom-models">
-            {models.map((name) => (
-              <option key={name} value={name} />
+            {models.map((id) => (
+              <option key={id} value={id} />
             ))}
           </datalist>
         </label>
         <div className="path-row">
           <button
             className="btn"
-            onClick={() => void loadModels()}
-            disabled={busy !== null || !baseUrl.trim()}
+            onClick={() => void loadModelList()}
+            disabled={busy !== null || (!editing && !baseUrl.trim())}
             title="Ask the endpoint for its model list"
           >
             <Cpu strokeWidth={1.9} />
@@ -457,33 +479,21 @@ function ModelSection() {
             disabled={busy !== null || !baseUrl.trim() || !model.trim()}
           >
             <KeyRound strokeWidth={1.9} />
-            {busy === "save" ? "Saving…" : saved ? "Save changes" : "Use this endpoint"}
+            {busy === "save" ? "Saving…" : editing ? "Save changes" : "Add provider"}
           </button>
-          {saved && (
-            <button
-              className="btn btn-ghost"
-              onClick={() => void remove()}
-              disabled={busy !== null}
-              title="Go back to Hook's models"
-            >
-              {busy === "remove" ? "Removing…" : "Remove"}
+          {editing ? (
+            <button className="btn btn-ghost" onClick={reset} disabled={busy !== null}>
+              Cancel
             </button>
-          )}
+          ) : null}
         </div>
       </div>
 
       {error && <p className="sheet-help bad">{error}</p>}
       {notice && <p className="sheet-help">{notice}</p>}
-      {saved && (
-        <p className="sheet-help">
-          Talking to <code>{saved.model}</code> at <code>{saved.baseUrl}</code>.
-          Coding agents use the same endpoint.
-        </p>
-      )}
     </section>
   );
 }
-
 /**
  * Cloud sync: the account's switch and its live state.
  *
@@ -592,6 +602,7 @@ export function SettingsSheet() {
   const auth = useChatStore((s) => s.auth);
   const authBusy = useChatStore((s) => s.authBusy);
   const signOut = useChatStore((s) => s.signOut);
+  const useLocally = useChatStore((s) => s.useLocally);
   const version = useChatStore((s) => s.info?.version);
   const update = useUpdateStore((s) => s.info);
   const checking = useUpdateStore((s) => s.checking);
@@ -635,37 +646,68 @@ export function SettingsSheet() {
             <div className="sheet-label">
               <span>Account</span>
             </div>
-            <div className="account-row">
-              <span className="account-badge" aria-hidden="true">
-                <UserRound strokeWidth={1.8} />
-              </span>
-              <div className="account-identity">
-                <strong>{auth?.name || "Signed in"}</strong>
-                <span>{auth?.email}</span>
-              </div>
-              <button
-                className="btn btn-ghost"
-                onClick={() => void signOut()}
-                disabled={authBusy}
-                title="Sign out"
-              >
-                <LogOut strokeWidth={1.9} />
-                {authBusy ? "Signing out…" : "Sign out"}
-              </button>
-            </div>
-            <p className="sheet-help">
-              Chat and coding agents use this account.{" "}
-              <button
-                className="inline-link"
-                onClick={() => void openExternal("https://hookcode.io/")}
-              >
-                Manage access on hookcode.io
-              </button>
-              .
-            </p>
+            {auth?.signedIn ? (
+              <>
+                <div className="account-row">
+                  <span className="account-badge" aria-hidden="true">
+                    <UserRound strokeWidth={1.8} />
+                  </span>
+                  <div className="account-identity">
+                    <strong>{auth?.name || "Signed in"}</strong>
+                    <span>{auth?.email}</span>
+                  </div>
+                  <button
+                    className="btn btn-ghost"
+                    onClick={() => void signOut()}
+                    disabled={authBusy}
+                    title="Sign out"
+                  >
+                    <LogOut strokeWidth={1.9} />
+                    {authBusy ? "Signing out…" : "Sign out"}
+                  </button>
+                </div>
+                <p className="sheet-help">
+                  Chat and coding agents use this account.{" "}
+                  <button
+                    className="inline-link"
+                    onClick={() => void openExternal("https://hookcode.io/")}
+                  >
+                    Manage access on hookcode.io
+                  </button>
+                  .
+                </p>
+              </>
+            ) : (
+              <>
+                <div className="account-row">
+                  <span className="account-badge" aria-hidden="true">
+                    <CloudOff strokeWidth={1.8} />
+                  </span>
+                  <div className="account-identity">
+                    <strong>This computer only</strong>
+                    <span>No account. Nothing is synced or sent to hookcode.io.</span>
+                  </div>
+                  <button
+                    className="btn"
+                    onClick={() => void useLocally(false)}
+                    disabled={authBusy}
+                    title="Sign in to sync"
+                  >
+                    <LogIn strokeWidth={1.9} />
+                    Sign in
+                  </button>
+                </div>
+                <p className="sheet-help">
+                  Signing in puts your chats, settings and model providers on your
+                  other devices, and unlocks Hook&apos;s own models and your credits.
+                  Everything in this window works without it, and the chats you have
+                  here are kept when you sign in later.
+                </p>
+              </>
+            )}
           </section>
 
-          <PlanSection />
+          {auth?.signedIn && <CreditsSection />}
 
           <ModelSection />
 
@@ -699,7 +741,14 @@ export function SettingsSheet() {
                 Cloud sync
               </span>
             </div>
-            <SyncControl />
+            {auth?.signedIn ? (
+              <SyncControl />
+            ) : (
+              <p className="sheet-help">
+                Cloud sync needs an account. Chats, projects, memories and
+                pictures stay on this computer until you sign in.
+              </p>
+            )}
           </section>
 
           {auth?.signedIn && (
@@ -819,8 +868,9 @@ export function SettingsSheet() {
           <AboutSection version={update?.current ?? version} />
 
           <p className="sheet-foot">
-            Hook talks to its own account service. A model provider you enter is
-            used from this computer only.
+            {auth?.signedIn
+              ? "Hook talks to its own account service. A model provider you enter is used from this computer only."
+              : "This computer has no account, so nothing here is sent to hookcode.io."}
           </p>
         </div>
       </div>

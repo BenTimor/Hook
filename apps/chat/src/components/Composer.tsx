@@ -1,5 +1,5 @@
 import { useChatStore } from "../store/useChatStore";
-import { Composer as SharedComposer } from "@hook/chat";
+import { Composer as SharedComposer, ModelPicker, modelGroupsFrom, modelPrice } from "@hook/chat";
 import { useSteering } from "../lib/agents";
 import { isCodingChat } from "../lib/utils";
 import { FreeLimitNotice } from "./FreeLimitNotice";
@@ -32,6 +32,19 @@ export function Composer() {
   // copy's agent runs on another machine, and the relay carries the message,
   // not the image.
   const pictures = !coding || !activeChat?.remote;
+  const catalogue = useChatStore((s) => s.catalogue);
+  const credits = useChatStore((s) => s.credits);
+  const providers = useChatStore((s) => s.settings?.providers);
+  const computerModel = useChatStore((s) => s.settings?.model ?? null);
+  const chooseModel = useChatStore((s) => s.chooseModel);
+  const chosen = activeChat?.model ?? computerModel;
+  // `?? []` outside the selector on purpose: a fresh array inside one would be a
+  // new snapshot on every render, and zustand's subscribe loop never settles.
+  const groups = modelGroupsFrom({
+    catalogue,
+    providers: providers ?? [],
+    price: modelPrice,
+  });
 
   return (
     <>
@@ -66,7 +79,38 @@ export function Composer() {
         focusKey={`${activeId ?? "new"}:${focusToken}`}
         autoFocus
         commands={commands}
+        modelControl={
+          groups.length > 0 ? (
+            <ModelPicker
+              value={chosen}
+              fallbackLabel={pickerFallback(groups, catalogue)}
+              groups={groups}
+              onPick={(ref) => void chooseModel(ref)}
+              footer={
+                credits && credits.enforced
+                  ? `Credits: $${credits.balance.toFixed(2)}`
+                  : "Paid from credits, or free with your own key."
+              }
+            />
+          ) : null
+        }
       />
     </>
   );
+}
+
+/**
+ * What the button says before anything has been chosen: the catalogue's default
+ * model, which is what the server answers with anyway.
+ */
+function pickerFallback(
+  groups: ReturnType<typeof modelGroupsFrom>,
+  catalogue: { default: string | null } | null,
+): string {
+  const fallback = catalogue?.default ?? null;
+  for (const group of groups) {
+    const found = group.models.find((model) => model.ref === fallback);
+    if (found) return found.name;
+  }
+  return "Choose a model";
 }

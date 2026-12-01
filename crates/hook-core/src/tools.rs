@@ -669,6 +669,7 @@ pub fn direct_bridge_definitions(
     cfg: &HarnessConfig,
     caps: crate::Capabilities,
     memory: bool,
+    account: bool,
 ) -> Vec<Value> {
     // Without tool calling there is nothing to advertise: pi would offer them
     // and the provider would refuse the request.
@@ -701,7 +702,7 @@ pub fn direct_bridge_definitions(
                 continue;
             }
             // No endpoint, no picture: a tool that can only fail is not offered.
-            if !cfg.image.available(cfg.auth.required) && IMAGE_TOOLS.contains(&name) {
+            if !cfg.image.available(account) && IMAGE_TOOLS.contains(&name) {
                 continue;
             }
             out.push(tool.clone());
@@ -1921,7 +1922,7 @@ mod tests {
     #[test]
     fn a_direct_agent_gets_the_chat_agents_tools_but_no_subagents() {
         let cfg = crate::config::get().expect("config");
-        let defs = direct_bridge_definitions(cfg, crate::Capabilities::chat(), true);
+        let defs = direct_bridge_definitions(cfg, crate::Capabilities::chat(), true, cfg.auth.required);
         let names: Vec<&str> = defs
             .iter()
             .filter_map(|tool| tool["function"]["name"].as_str())
@@ -1992,6 +1993,7 @@ mod tests {
                 browser: false,
             },
             false,
+            cfg.auth.required,
         );
         let bare: Vec<&str> = bare
             .iter()
@@ -2006,12 +2008,12 @@ mod tests {
     fn picture_tools_follow_the_endpoint_and_the_folder() {
         let mut cfg = crate::config::get().expect("config").clone();
         cfg.image.enabled = false;
-        assert!(!direct_bridge_definitions(&cfg, crate::Capabilities::chat(), false)
+        assert!(!direct_bridge_definitions(&cfg, crate::Capabilities::chat(), false, cfg.auth.required)
             .iter()
             .any(|tool| tool["function"]["name"] == "generate_image"));
         cfg.image.enabled = true;
         let names = |caps: crate::Capabilities| -> Vec<String> {
-            direct_bridge_definitions(&cfg, caps, false)
+            direct_bridge_definitions(&cfg, caps, false, cfg.auth.required)
                 .iter()
                 .filter_map(|tool| tool["function"]["name"].as_str())
                 .map(str::to_string)

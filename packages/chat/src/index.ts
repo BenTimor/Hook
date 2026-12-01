@@ -11,6 +11,8 @@ export { Thread } from "./Thread";
 export { WorkGroup, ReasoningStepView, ToolStepView } from "./WorkSteps";
 export { buildBlocks, toolStepFromTranscript } from "./turns";
 export { Composer, fileToDraftImage } from "./Composer";
+export { ModelPicker, modelGroupsFrom, modelPrice } from "./ModelPicker";
+export type { ModelChoice, ModelGroup, ModelPickerProps } from "./ModelPicker";
 export { ReportDialog } from "./ReportDialog";
 export { REPORT_REASONS } from "./ReportDialog";
 export { Lightbox, MessageImages } from "./images";

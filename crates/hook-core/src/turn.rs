@@ -442,10 +442,13 @@ async fn compact_turn(
             return;
         }
     };
-    let target = match provider::ProviderTarget::resolve(
+    let providers = state.settings.providers();
+    let chosen = state.model_for(&chat_id);
+    let target = match provider::ProviderTarget::resolve_for(
         &cfg,
-        state.settings.custom_provider().as_ref(),
+        &providers,
         state.auth.token(),
+        chosen.as_deref(),
     ) {
         Ok(target) => target,
         Err(error) => {
@@ -594,10 +597,13 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
     // Where this turn goes: the account's model service, or the endpoint the
     // user entered for this product. Resolved once, so every model call of one
     // turn uses the same provider even if Settings changes mid-answer.
-    let target = match provider::ProviderTarget::resolve(
+    let providers = state.settings.providers();
+    let chosen = state.model_for(&chat_id);
+    let target = match provider::ProviderTarget::resolve_for(
         &base_cfg,
-        state.settings.custom_provider().as_ref(),
+        &providers,
         state.auth.token(),
+        chosen.as_deref(),
     ) {
         Ok(target) => target,
         Err(err) => {
@@ -710,8 +716,9 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
                 });
             }
             // Pictures need an endpoint to ask and, for a picture already on
-            // this computer, a folder to read it from.
-            if !state.cfg.image.available(state.cfg.auth.required) {
+            // this computer, a folder to read it from. A computer without an
+            // account has no endpoint, so the tools go.
+            if !state.cfg.image.available(state.auth.account_available()) {
                 list.retain(|tool| {
                     let name = tool["function"]["name"].as_str().unwrap_or("");
                     !tools::IMAGE_TOOLS.contains(&name)
@@ -844,7 +851,12 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
             0,
             json!({
                 "role": "system",
-                "content": system_message(&cfg, state.capabilities, memory_on(&state.settings, &cfg)),
+                "content": system_message(
+                    &cfg,
+                    state.capabilities,
+                    memory_on(&state.settings, &cfg),
+                    state.auth.account_available(),
+                ),
             }),
         );
         // Live state for this request only, at the very end where changing it
@@ -1260,8 +1272,13 @@ fn finish(state: &Arc<AppState>, chat_id: &str) {
 /// from turn to turn stays cached end to end. Writing the notes into this
 /// message instead (which is what Hook used to do) invalidated the whole
 /// conversation every time a coding agent reported in.
-fn system_message(cfg: &config::HarnessConfig, caps: crate::Capabilities, memory: bool) -> String {
-    system_prompt(cfg, caps, memory)
+fn system_message(
+    cfg: &config::HarnessConfig,
+    caps: crate::Capabilities,
+    memory: bool,
+    account: bool,
+) -> String {
+    system_prompt(cfg, caps, memory, account)
 }
 
 /// What changed since the last request, as one trailing message: the live
@@ -1458,7 +1475,12 @@ fn ensure_memory_frames(store: &crate::memory::MemoryStore, chat: &mut Chat, exc
     }
 }
 
-fn system_prompt(cfg: &config::HarnessConfig, caps: crate::Capabilities, memory: bool) -> String {
+fn system_prompt(
+    cfg: &config::HarnessConfig,
+    caps: crate::Capabilities,
+    memory: bool,
+    account: bool,
+) -> String {
     let mut text = cfg
         .agent
         .custom_prompt()
@@ -1509,8 +1531,10 @@ fn system_prompt(cfg: &config::HarnessConfig, caps: crate::Capabilities, memory:
         text = without_section(text, "## Memory");
     }
     // No endpoint to ask means no picture tools, so the paragraphs about them
-    // would describe something that is not in the list.
-    if !cfg.image.available(cfg.auth.required) {
+    // would describe something that is not in the list. The same is true of a
+    // computer with no account: pictures are made by Hook's service, not by the
+    // model.
+    if !cfg.image.available(account) {
         text = without_section(text, "## Pictures");
     }
     text
@@ -2427,9 +2451,10 @@ async fn generate_image(state: &AppState, chat_id: &str, args: &serde_json::Valu
             json!({ "error": "generate_image needs a prompt describing the picture." }).to_string(),
         );
     }
-    if !state.cfg.image.available(state.cfg.auth.required) {
+    if !state.cfg.image.available(state.auth.account_available()) {
         return ToolOutcome::text(
-            json!({ "error": "Sign in to Hook to make pictures." }).to_string(),
+            json!({ "error": "Making pictures needs a Hook account. Sign in, or make the picture with your own tool." })
+                .to_string(),
         );
     }
     let attach = args
@@ -3302,7 +3327,7 @@ mod tests {
         // The leading system message is cached and shared by every account on
         // this machine, so identity belongs in the trailing frame only.
         let cfg = crate::config::get().expect("harness.config.toml").clone();
-        let prompt = system_message(&cfg, crate::Capabilities::chat(), true);
+        let prompt = system_message(&cfg, crate::Capabilities::chat(), true, cfg.auth.required);
         assert!(prompt.contains("## Who you are talking to"));
         assert!(!prompt.contains("Account subject"));
         assert!(!prompt.contains("lidor@example.com"));
@@ -3757,10 +3782,10 @@ mod tests {
     #[test]
     fn the_instructions_do_not_move_when_memory_does() {
         let cfg = crate::config::get().expect("harness.config.toml").clone();
-        let before = system_message(&cfg, crate::Capabilities::chat(), true);
+        let before = system_message(&cfg, crate::Capabilities::chat(), true, cfg.auth.required);
         let (root, store) = temp_memory();
         store.add("Prefers pnpm.", Some("user"), None, None).unwrap();
-        let after = system_message(&cfg, crate::Capabilities::chat(), true);
+        let after = system_message(&cfg, crate::Capabilities::chat(), true, cfg.auth.required);
         assert_eq!(before, after, "the prompt is a function of the build only");
         assert!(after.contains("## Memory"));
         std::fs::remove_dir_all(root).ok();
@@ -4124,8 +4149,8 @@ mod capability_tests {
     #[test]
     fn a_product_without_a_preview_panel_is_not_told_about_one() {
         let cfg = config();
-        let chat = system_prompt(&cfg, crate::Capabilities::chat(), true);
-        let workspace = system_prompt(&cfg, crate::Capabilities::workspace(), true);
+        let chat = system_prompt(&cfg, crate::Capabilities::chat(), true, cfg.auth.required);
+        let workspace = system_prompt(&cfg, crate::Capabilities::workspace(), true, cfg.auth.required);
         assert!(chat.contains("## Preview panel"));
         assert!(!workspace.contains("## Preview panel"));
         // Both products share the workspace tools.
@@ -4143,7 +4168,7 @@ mod capability_tests {
             crate::Capabilities::chat(),
             crate::Capabilities::mobile(),
         ] {
-            let prompt = system_prompt(&cfg, caps, true);
+            let prompt = system_prompt(&cfg, caps, true, cfg.auth.required);
             assert!(prompt.contains("Hook's chat agent"), "who it is");
             assert!(prompt.contains("running inside Hook"), "where it runs");
         }
@@ -4156,7 +4181,7 @@ mod capability_tests {
             crate::Capabilities::chat(),
             crate::Capabilities::mobile(),
         ] {
-            let prompt = system_prompt(&cfg, caps, true);
+            let prompt = system_prompt(&cfg, caps, true, cfg.auth.required);
             assert!(
                 prompt.contains("Your final message of a turn is the answer"),
                 "the rule must survive capability trimming"
@@ -4180,6 +4205,7 @@ mod capability_tests {
                 browser: false,
             },
             false,
+            cfg.auth.required,
         );
         for heading in [
             "## Projects",
@@ -4202,7 +4228,7 @@ mod capability_tests {
     #[test]
     fn mobile_keeps_workspace_and_drops_the_page_panel() {
         let cfg = config();
-        let phone = system_prompt(&cfg, crate::Capabilities::mobile(), false);
+        let phone = system_prompt(&cfg, crate::Capabilities::mobile(), false, cfg.auth.required);
         assert!(phone.contains("## Hook Workspace"));
         assert!(!phone.contains("## Preview panel"));
         // A phone has no folder, but it can ask a machine which projects it
@@ -4220,6 +4246,7 @@ mod capability_tests {
                 ..crate::Capabilities::mobile()
             },
             false,
+            cfg.auth.required,
         );
         assert!(no_preview.contains("## Hook Workspace"));
         assert!(!no_preview.contains("workspace_preview puts a task"));
@@ -4237,7 +4264,7 @@ mod capability_tests {
             crate::Capabilities::workspace(),
             crate::Capabilities::mobile(),
         ] {
-            let prompt = system_prompt(&cfg, caps, true);
+            let prompt = system_prompt(&cfg, caps, true, cfg.auth.required);
             assert!(prompt.contains("## Charts and drawings"), "the section is kept");
             for block in [":::chart", ":::sketch", ":::diagram"] {
                 assert!(prompt.contains(block), "{block} is not taught");
@@ -4262,6 +4289,7 @@ mod capability_tests {
                 browser: false,
             },
             false,
+            cfg.auth.required,
         );
         assert!(bare.contains("## Charts and drawings"));
         assert!(bare.contains(":::sketch"));

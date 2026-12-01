@@ -45,6 +45,8 @@ export interface ChatMeta {
   deviceName?: string;
   remote?: boolean;
   stubState?: "idle" | "running" | "needs_input" | "error" | string;
+  /** The model this conversation answers with, as `provider/model`. */
+  model?: string;
 }
 
 /** What a host offers as a place to start a direct coding chat. */
@@ -93,7 +95,7 @@ export interface AppInfo {
 
 export interface AuthView {
   signedIn: boolean;
-  state: "signed_out" | "pending" | "signed_in";
+  state: "signed_out" | "pending" | "signed_in" | "local";
   email: string | null;
   name: string | null;
   userCode: string | null;
@@ -105,6 +107,12 @@ export interface AuthView {
   cloudSync: boolean | null;
   /** The free plan's rolling message window. Null on a paid plan. */
   quota: Quota | null;
+  /**
+   * This phone runs without an account: nothing is synced and nothing reaches
+   * hookcode.io. `signedIn` stays false and every screen reads this instead of
+   * sending the person back to a sign-in screen they skipped.
+   */
+  local: boolean;
 }
 
 /** The free plan's 24-hour message allowance. */
@@ -117,9 +125,45 @@ export interface Quota {
 
 /** A model endpoint the user brought themselves, for this product only. */
 export interface CustomProvider {
+  id: string;
+  name: string;
   baseUrl: string;
   model: string;
   hasKey: boolean;
+  models: string[];
+}
+
+/** One model Hook's service sells, as `GET /api/providers` returns it. */
+export interface CatalogueModel {
+  id: string;
+  name: string;
+  ref: string;
+  context: number;
+  maxOutput: number;
+  vision: boolean;
+  pricing: {
+    peak?: { input: number; cachedInput?: number; output: number };
+    offPeak?: { input: number; cachedInput?: number; output: number };
+  } | null;
+}
+
+export interface ModelCatalogue {
+  currency: "USD";
+  default: string | null;
+  providers: {
+    id: string;
+    name: string;
+    pricing: { capturedAt: string | null; source: string | null; note: string | null };
+    models: CatalogueModel[];
+  }[];
+}
+
+/** Prepaid credits, in USD. The ledger behind them is micro-USD. */
+export interface CreditBalance {
+  currency: "USD";
+  balanceMicros: number;
+  balance: number;
+  enforced: boolean;
 }
 
 export interface SettingsView {
@@ -128,6 +172,8 @@ export interface SettingsView {
   plan: string | null;
   cloudSync: boolean;
   customProvider: CustomProvider | null;
+  providers: CustomProvider[];
+  model: string | null;
 }
 
 export interface SyncView {

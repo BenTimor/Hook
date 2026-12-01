@@ -7,6 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import express from "express";
+import { balanceMicros, grant } from "./credits.mjs";
 import { createPlatform } from "./platform.mjs";
 import { hashToken } from "./tokens.mjs";
 
@@ -364,12 +365,23 @@ test("approved users can sign in a device, use the proxy, see usage, download an
       assert.equal(missing.status, 400);
     });
 
-    await t.test("the models endpoint describes the one proxied model", async () => {
+    await t.test("the models endpoint lists the priced models, by ref", async () => {
       const response = await request("/v1/models", { token });
       assert.equal(response.status, 200);
       const payload = await response.json();
-      assert.equal(payload.data[0].id, "hook");
+      // A model is named `provider/model`: the app sends that ref back, and a
+      // model with no published price is not in the list at all.
+      assert.equal(payload.data[0].id, "deepseek/deepseek-flash");
       assert.deepEqual(payload.data[0].input_modalities, ["text", "image"]);
+      assert.ok(payload.data.every((card) => card.id.includes("/")));
+      // Asking for one gets that one, which is what the app does at startup.
+      const one = await request("/v1/models?model=opencode/glm-5.1", { token });
+      const cards = await one.json();
+      assert.equal(cards.data.length, 1);
+      assert.equal(cards.data[0].id, "opencode/glm-5.1");
+      // A model the catalogue cannot price is not offered.
+      const none = await request("/v1/models?model=opencode/not-priced", { token });
+      assert.equal((await none.json()).data.length, 0);
     });
 
     await t.test("the web search tool uses DeepSeek's standalone search API", async () => {
@@ -389,6 +401,52 @@ test("approved users can sign in a device, use the proxy, see usage, download an
       assert.equal(payload.results[0].title, "Hook docs");
       assert.equal(sawSearch.query, "Hook desktop app");
       assert.equal(sawSearch.count, 3);
+    });
+
+    await t.test("a request is charged against the prepaid balance", async () => {
+      // Metering is a deployment switch: on, a request must be paid for before
+      // it runs and charged after. The ledger is the only record of it.
+      process.env.HOOK_CREDITS = "enforce";
+      try {
+        grant(db, "approved-1", 5_000_000, { note: "test" });
+        const before = balanceMicros(db, "approved-1");
+        const response = await request("/v1/chat/completions", {
+          method: "POST",
+          token,
+          body: {
+            model: "deepseek/deepseek-flash",
+            messages: [{ role: "user", content: "hello" }],
+            stream: true,
+          },
+        });
+        assert.equal(response.status, 200);
+        await response.text();
+        const after = balanceMicros(db, "approved-1");
+        assert.ok(after < before, "the request cost credits");
+        const row = db
+          .prepare(
+            "SELECT * FROM credit_ledger WHERE google_subject = 'approved-1' AND kind = 'usage' ORDER BY id DESC LIMIT 1",
+          )
+          .get();
+        assert.equal(row.model, "deepseek-flash");
+        assert.equal(row.provider, "deepseek");
+
+        // A balance that cannot cover the prompt plus the model's whole output
+        // ceiling refuses the request before it is sent.
+        db.prepare("DELETE FROM credit_ledger WHERE google_subject = 'approved-1'").run();
+        const refused = await request("/v1/chat/completions", {
+          method: "POST",
+          token,
+          body: {
+            model: "deepseek/deepseek-flash",
+            messages: [{ role: "user", content: "hello" }],
+          },
+        });
+        assert.equal(refused.status, 402);
+        assert.equal((await refused.json()).error.code, "insufficient_credits");
+      } finally {
+        delete process.env.HOOK_CREDITS;
+      }
     });
 
     await t.test("the proxy routes an upstream call by the conversation's id", async () => {
@@ -413,7 +471,9 @@ test("approved users can sign in a device, use the proxy, see usage, download an
         method: "POST",
         token,
         body: {
-          model: "ignored-by-proxy",
+          // A ref from the catalogue: the proxy routes it to the gateway that
+          // serves it, and bills the request at that model's price.
+          model: "deepseek/deepseek-flash",
           messages: [{ role: "user", content: "hello" }],
           stream: true,
         },

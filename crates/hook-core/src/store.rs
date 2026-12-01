@@ -282,6 +282,13 @@ pub struct ChatMeta {
     /// `needs_input`, `error`) for a remote stub. Absent on the owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stub_state: Option<String>,
+    /// The model this conversation is answered by, as `provider/model` — a ref
+    /// from Hook's catalogue, or `<provider-id>/<model>` for one of the user's
+    /// own endpoints. Absent means "whatever this computer has chosen"
+    /// (`Settings::model`), which is what every chat written before the picker
+    /// says, so a chat is never rewritten just to move with a setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 impl ChatMeta {
@@ -343,6 +350,7 @@ impl Chat {
                 device_name: None,
                 remote: false,
                 stub_state: None,
+                model: None,
             },
             messages: Vec::new(),
         }
@@ -1637,6 +1645,7 @@ mod tests {
             device_name: Some("Studio Mac".into()),
             remote: true,
             stub_state: Some("running".into()),
+            model: None,
         };
 
         assert!(store.apply_stub(stub.clone()).unwrap());

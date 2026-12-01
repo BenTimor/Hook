@@ -1,7 +1,14 @@
 import { useRef, useState, type RefObject } from "react";
 import { Camera, FileText, Image as ImageIcon, X } from "lucide-react";
 
-import { Composer, fileToDraftImage, type DraftImage } from "@hook/chat";
+import {
+  Composer,
+  fileToDraftImage,
+  ModelPicker,
+  modelGroupsFrom,
+  modelPrice,
+  type DraftImage,
+} from "@hook/chat";
 
 import { BACK_LAYER, useBackHandler } from "../lib/back";
 import { useMobileChat } from "../store/useMobileChat";
@@ -41,6 +48,22 @@ export function ChatComposer({
   // carries the message, not the picture: the backend refuses one there, so
   // the button is not offered.
   const pictures = !coding && !activeChat?.remote;
+  // The same picker the desktop draws: Hook's models (paid from credits) and
+  // the providers this account already has. A phone does not add a key — that
+  // is what signing in is for — but it chooses the model for every message.
+  const catalogue = useMobileChat((s) => s.catalogue);
+  const credits = useMobileChat((s) => s.credits);
+  const providers = useMobileChat((s) => s.settings?.providers);
+  const computerModel = useMobileChat((s) => s.settings?.model ?? null);
+  const chosen = activeChat?.model ?? computerModel;
+  const chooseModel = useMobileChat((s) => s.chooseModel);
+  // `?? []` outside the selector: a fresh array inside one is a new snapshot on
+  // every render, which is an endless update loop.
+  const groups = modelGroupsFrom({
+    catalogue,
+    providers: providers ?? [],
+    price: modelPrice,
+  });
 
   const [attachOpen, setAttachOpen] = useState(false);
   const photoInput = useRef<HTMLInputElement>(null);
@@ -86,6 +109,21 @@ export function ChatComposer({
         enterSends={false}
         focusKey={focusKey}
         commands={commands}
+        modelControl={
+          groups.length > 0 ? (
+            <ModelPicker
+              value={chosen}
+              fallbackLabel="Model"
+              groups={groups}
+              onPick={(ref) => void chooseModel(ref)}
+              footer={
+                credits && credits.enforced
+                  ? `Credits: $${credits.balance.toFixed(2)}`
+                  : "Paid from credits, or your own key."
+              }
+            />
+          ) : null
+        }
         className={className}
         onFocusChange={onFocusChange}
       />

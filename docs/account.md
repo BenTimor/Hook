@@ -2,6 +2,39 @@
 
 One sign-in, one device id, one relay — and how a device proves who it is.
 
+## An account is optional
+
+Every product works without one. The login screen carries a second button —
+"Continue without an account" ("Use this phone on its own" on a phone) — which
+sets `local_only` in that product's `settings.json` and opens the window with no
+session at all. From then on the window behaves like a signed-in one whose
+account service is asleep:
+
+- chats, projects, memory, coding agents and the preview are local files and a
+  local process, so they work;
+- sync and the relay idle on their own — both are gated on a token that is not
+  there, so a local window has no way to upload anything;
+- the update check is skipped (the release index is on hookcode.io), the picture
+  tools are not offered (pictures are made by Hook's service), and Workspace and
+  the machines list are empty (they are account data);
+- **a model provider is the only way to chat.** Hook serves no model without an
+  account, so Settings' model form is the first thing a local window needs.
+
+`AuthView.local` is how every window knows. `signedIn` stays false — there is
+nobody to sign in — and nothing shows a login screen the person already skipped.
+
+Signing in later adopts what is already here: the first sync on a machine claims
+the existing chat folders for that account (`sync.rs::ensure_owner`), so local
+work is never stranded. Signing *out* clears `local_only`, which puts the login
+screen back — the two choices are made in one place, not left half-remembered.
+
+A phone's login screen says the useful half out loud: sign in and the chats,
+settings and model providers from the computer arrive, so there is no key to
+type on a phone.
+
+See [Credits, models and your own provider](plans.md) for what local mode does
+not have, and `crates/hook-core/src/{auth,settings}.rs` for the flag.
+
 ## What the products share
 
 Hook is a family of products that share one account, and the account is the

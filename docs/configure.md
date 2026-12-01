@@ -5,7 +5,7 @@ Everything a build compiles in: `harness.config.toml`, its sections, and what ea
 Everything lives in **`harness.config.toml`** at the repo root. It is compiled
 into the binary with `include_str!`, so the build's endpoint and model cannot be
 changed at runtime. The one deliberate override is a user's own model endpoint
-in Settings (see [Plans, limits and your own model](plans.md)): it replaces the
+in Settings (see [Credits, models and your own provider](plans.md)): it replaces the
 provider and model for that product only, and it is stored on the machine, never
 in this config:
 

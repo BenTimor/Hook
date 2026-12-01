@@ -14,6 +14,8 @@
 #   ./scripts/waitlist-admin.sh --usage-plans
 #   ./scripts/waitlist-admin.sh --usage-chats
 #   ./scripts/waitlist-admin.sh --usage-agents
+#   ./scripts/waitlist-admin.sh --credits someone@example.com
+#   ./scripts/waitlist-admin.sh --credits-add someone@example.com 25
 #
 # The waitlist is unchanged: nobody can sign in until --approve. Approving an
 # account without choosing a plan makes it `free`; a waitlisted row has no plan
@@ -22,8 +24,15 @@
 # through Hook's model service, and cannot start coding agents. A personal model
 # provider set in the app bypasses the last two.
 #
-# `--sync` sets the account-level cloud-sync switch (on|off). It is refused for
-# a free account, which never syncs.
+# `--sync` sets the account-level cloud-sync switch (on|off).
+#
+# Credits are prepaid: an account spends them on Hook's own models, and bringing
+# your own provider spends nothing. There are no plans any more. `--credits`
+# prints the balance and the last ten movements (each one is a ledger row, so
+# "why is it zero" has an answer); `--credits-add` adds USD. A request is only
+# served when the balance covers the prompt plus the model's whole output
+# ceiling, which is what keeps a balance from going negative — so add credits
+# before enforcing them (`HOOK_CREDITS=enforce` in the container's .env).
 #
 # The database is read/written inside the hook-waitlist container, so nothing
 # has to be installed on the VPS or on your machine. Revoking takes effect on
@@ -72,7 +81,8 @@ const write =
   command === "--revoke" ||
   command === "--delete" ||
   command === "--plan" ||
-  command === "--sync";
+  command === "--sync" ||
+  command === "--credits-add";
 const db = new DatabaseSync(dbPath, { readOnly: !write });
 db.exec("PRAGMA busy_timeout = 5000;");
 db.exec("PRAGMA foreign_keys = ON;");
@@ -285,6 +295,56 @@ if (command === "--approve") {
   console.log(
     `
 ${num(waiting)} account(s) are not approved and have no plan yet.`,
+  );
+} else if (command === "--credits" || command === "--credits-add") {
+  const account = requireAccount();
+  const MICROS = 1_000_000;
+  const balanceOf = () =>
+    Number(
+      db
+        .prepare(
+          "SELECT COALESCE(SUM(delta_micros), 0) AS balance FROM credit_ledger WHERE google_subject = ?",
+        )
+        .get(account.google_subject)?.balance,
+    ) || 0;
+  if (command === "--credits-add") {
+    const usd = Number(extra);
+    if (!Number.isFinite(usd) || usd <= 0) {
+      console.error("Usage: --credits-add <email> <usd>");
+      process.exit(2);
+    }
+    const micros = Math.round(usd * MICROS);
+    db.prepare(
+      `INSERT INTO credit_ledger
+         (google_subject, delta_micros, kind, note, provider, model, created_at)
+       VALUES (?, ?, 'grant', ?, NULL, NULL, ${NOW})`,
+    ).run(account.google_subject, micros, `admin: $${usd.toFixed(2)}`);
+    console.log(
+      `added $${usd.toFixed(2)} to ${account.email} — balance is now $${(balanceOf() / MICROS).toFixed(2)}`,
+    );
+  } else {
+    console.log(
+      `${account.email} (${account.google_subject}): $${(balanceOf() / MICROS).toFixed(2)} in credits`,
+    );
+  }
+  const rows = db
+    .prepare(
+      `SELECT delta_micros, kind, note, provider, model, created_at
+         FROM credit_ledger
+        WHERE google_subject = ?
+        ORDER BY id DESC
+        LIMIT 10`,
+    )
+    .all(account.google_subject);
+  table(
+    ["when", "usd", "kind", "model", "note"],
+    rows.map((row) => [
+      utc(row.created_at),
+      `${row.delta_micros > 0 ? "+" : "-"}$${(Math.abs(Number(row.delta_micros)) / MICROS).toFixed(4)}`,
+      row.kind,
+      row.provider && row.model ? `${row.provider}/${row.model}` : "—",
+      row.note || "—",
+    ]),
   );
 } else if (command === "--events") {
   // What the app did that the model proxy never sees: personal endpoints,

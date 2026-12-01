@@ -5,22 +5,39 @@ import {
   planOf,
   quotaUsed,
 } from "./plans.mjs";
+import { charge, creditRefusal, creditsEnabled } from "./credits.mjs";
+import {
+  costMicros,
+  minimumMicros,
+  priced,
+  providers as catalogueProviders,
+  servedRefs,
+  splitModelRef,
+  upstream as catalogueUpstream,
+} from "./providers.mjs";
 import { apiError, requireApiUser } from "./tokens.mjs";
 
 /**
- * A transparent OpenAI-compatible endpoint in front of DeepSeek.
+ * A transparent OpenAI-compatible endpoint in front of the model gateways Hook
+ * serves.
  *
  * Hook (and the pi coding agent Hook ships) send the same shape they would
- * send to DeepSeek: `{ messages, tools?, stream? }`. The `model` field is
- * accepted for compatibility but ignored — this deployment serves exactly one
- * upstream model, chosen by the server. The request is forwarded with the
- * server's key, the SSE stream is relayed byte-for-byte, and the usage block
- * is mirrored into `usage_events` so token counts and cache hits can be
- * analysed per user, per chat and per coding-agent run.
+ * send to any OpenAI-compatible provider: `{ messages, tools?, stream? }`. The
+ * one thing this proxy interprets is `model`: a `provider/model` ref from the
+ * catalogue (`deepseek/deepseek-flash`), which selects both the upstream and
+ * the price. Anything else — an empty field, `hook`, or the id this build was
+ * compiled with — means "whatever this deployment serves by default".
  *
- * The upstream is whatever `DEEPSEEK_BASE_URL` names, so any OpenAI-compatible
- * gateway can stand behind this proxy. One of them needs more than a key: see
- * `DEEPSEEK_SESSION_HEADER`.
+ * Every request is **priced before it starts and charged after it finishes**:
+ * `creditRefusal` holds the line on prepaid credits, and `charge` writes what
+ * the request actually cost into the ledger. A model with no published price is
+ * refused rather than billed at a guess.
+ *
+ * The SSE stream is relayed byte-for-byte, and the usage block is mirrored into
+ * `usage_events` so token counts and cache hits can be analysed per user, per
+ * chat, per model and per coding-agent run.
+ *
+ * One of the gateways needs more than a key: see `DEEPSEEK_SESSION_HEADER`.
  */
 
 const DEFAULT_MODEL = "deepseek-flash";
@@ -109,6 +126,55 @@ function parseUsage(value) {
 }
 
 /**
+ * Roughly how many tokens a request's prompt is, before any provider has
+ * counted it.
+ *
+ * The credit check has to happen **before** the fetch, and no tokenizer of any
+ * of these models is available here, so this is the same four-characters-per-
+ * token estimate the client uses to decide when to compact a chat. It is only
+ * ever used for the minimum balance a request may start with — the charge
+ * afterwards uses the provider's own numbers — so an estimate that is a little
+ * off costs a little headroom, never money.
+ */
+function estimateTokens(body) {
+  const size = (value) => {
+    if (typeof value === "string") return value.length;
+    if (Array.isArray(value)) return value.reduce((sum, item) => sum + size(item), 0);
+    if (value && typeof value === "object") {
+      // A picture part is a URL or a base64 blob, not text: charge a flat rate
+      // for it rather than for its characters.
+      if (value.type === "image_url" || value.image_url) return 1_000 * 4;
+      return Object.values(value).reduce((sum, item) => sum + size(item), 0);
+    }
+    return 0;
+  };
+  const prompt = size(body.messages) + size(body.tools) + size(body.system);
+  return Math.ceil(prompt / 4) + 64;
+}
+
+/**
+ * One model's card, in the shape the app reads at startup: the id it sends
+ * back, the window it has, and whether it accepts image parts.
+ *
+ * `card` is the catalogue row; without one this answers for the deployment's
+ * own default model, which is what a build compiled before the catalogue asks
+ * about.
+ */
+function modelCard(env, ref, owner, card) {
+  return {
+    id: ref,
+    object: "model",
+    owned_by: owner || "hook",
+    name: card?.name ?? "Hook",
+    context_window: card?.context || Number(env.HOOK_CONTEXT_WINDOW) || 1_048_576,
+    max_output_tokens: card?.maxOutput || Number(env.HOOK_MAX_OUTPUT_TOKENS) || 393_216,
+    // A model that cannot see images must say so, or Hook sends a picture the
+    // provider then refuses.
+    input_modalities: card ? (card.vision ? ["text", "image"] : ["text"]) : ["text", "image"],
+  };
+}
+
+/**
  * Keep the proxy from being an unbounded fan-out if a token leaks. This is a
  * per-process guard; the real spend control is the approval list.
  */
@@ -146,7 +212,6 @@ export function createProxyRouter({ env, db }) {
   // from fanning out faster than a user can reasonably type.
   const searchLimiter = createLimiter(4, 60);
   const modelId = env.HOOK_MODEL_ID || "hook";
-  const upstreamModel = env.DEEPSEEK_MODEL || DEFAULT_MODEL;
   const apiKey = env.DEEPSEEK_API_KEY || "";
   // The search tool bills to its own account. Without a search key the chat
   // key is used, which is what a single-provider deployment wants.
@@ -162,6 +227,102 @@ export function createProxyRouter({ env, db }) {
       `DEEPSEEK_SESSION_HEADER is not a valid header name: ${sessionHeader}`,
     );
   const url = upstreamUrl(env);
+
+  /**
+   * The one-model deployment this file started as: `DEEPSEEK_BASE_URL` +
+   * `DEEPSEEK_MODEL`, billed at the catalogue price for that model when the
+   * catalogue has one. It stays the answer for a request that names no model at
+   * all, which is what every client did before there was a picker.
+   */
+  const legacy = {
+    model: env.DEEPSEEK_MODEL || DEFAULT_MODEL,
+    url,
+    key: apiKey,
+    sessionHeader: sessionHeader || null,
+  };
+  const legacyRef = catalogueUpstream(`deepseek/${legacy.model}`, env);
+
+  function legacyRoute() {
+    return {
+      ref: legacyRef?.ref ?? legacy.model,
+      url: legacy.url,
+      key: legacy.key,
+      sessionHeader: legacy.sessionHeader,
+      // The upstream still speaks its own model id, not the ref.
+      sendModel: legacy.model,
+      price: legacyRef ? { provider: "deepseek", model: legacy.model } : null,
+    };
+  }
+
+  /**
+   * A bare id that names exactly one priced model (`deepseek-flash`). Which
+   * gateway serves it is not the client's business: the catalogue decides, and
+   * an ambiguous id is not guessed at.
+   */
+  function bareRef(value) {
+    const wanted = value.toLowerCase();
+    const matches = servedRefs().filter(
+      (ref) => ref.slice(ref.indexOf("/") + 1).toLowerCase() === wanted,
+    );
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  /**
+   * Which upstream a request goes to, and what it will be billed as.
+   *
+   * `price: null` is a real answer: the request is served when credits are off
+   * and refused when they are on, because nothing here knows what it costs.
+   */
+  function resolveRoute(raw) {
+    const value = typeof raw === "string" ? raw.trim() : "";
+    if (value && value !== modelId) {
+      const direct = catalogueUpstream(value, env);
+      if (direct) return fromCatalogue(direct);
+      const bare = bareRef(value);
+      if (bare) return fromCatalogue(catalogueUpstream(bare, env));
+      if (value === legacy.model) return legacyRoute();
+      // A ref whose model has no price is not servable from credits, and one
+      // whose provider is unknown is a typo. Both are refused by name rather
+      // than quietly served as something else.
+      return {
+        error: splitModelRef(value) ? "model_not_priced" : "model_not_available",
+        model: value,
+      };
+    }
+    return legacyRoute();
+  }
+
+  /** Every servable model as a `/models` card, in catalogue order. */
+  function catalogueCards() {
+    const cards = [];
+    for (const entry of catalogueProviders()) {
+      for (const card of entry.models.filter(priced)) {
+        cards.push(modelCard(env, `${entry.id}/${card.id}`, entry.name, card));
+      }
+    }
+    // Nothing priced: the deployment still serves its own default model.
+    if (cards.length === 0) cards.push(modelCard(env, modelId, "Hook", null));
+    return cards;
+  }
+
+  function fromCatalogue(entry) {
+    // A deployment that points `DEEPSEEK_BASE_URL` at its own gateway means the
+    // DeepSeek-shaped provider by it: the catalogue still prices the ref, the
+    // requests go where the operator said. (Mock and self-hosted builds rely on
+    // this; the other providers always use the file's own URL.)
+    const overridden =
+      entry.provider === "deepseek" && env.DEEPSEEK_BASE_URL
+        ? upstreamBase(env)
+        : entry.baseUrl;
+    return {
+      ref: entry.ref,
+      url: `${overridden}${entry.chatPath}`,
+      key: entry.key,
+      sessionHeader: entry.sessionHeader,
+      sendModel: entry.modelId,
+      price: { provider: entry.provider, model: entry.modelId },
+    };
+  }
 
   function record(req, row, status, usage, started, ttft, model) {
     const elapsed = Date.now() - started;
@@ -199,28 +360,22 @@ export function createProxyRouter({ env, db }) {
   }
 
   /**
-   * `/models` is what Hook asks at startup to learn whether the model can see
-   * images. The proxy answers for the one model it serves.
+   * `/models` is what Hook asks at startup to learn what the model can do —
+   * whether it can see images, and how much room it has. With a catalogue there
+   * is more than one model, so the app asks for the one it means
+   * (`?model=provider/model`) and gets that card; without a name, the list.
    */
   router.get("/models", (req, res) => {
     const row = requireApiUser(db, req, res);
     if (!row) return;
-    res.json({
-      object: "list",
-      data: [
-        {
-          id: modelId,
-          object: "model",
-          owned_by: "hook",
-          name: "Hook",
-          context_window: Number(env.HOOK_CONTEXT_WINDOW) || 1_048_576,
-          max_output_tokens: Number(env.HOOK_MAX_OUTPUT_TOKENS) || 393_216,
-          // deepseek-flash accepts image parts; the app asks this card at
-          // startup and only sends pictures when the card says so.
-          input_modalities: ["text", "image"],
-        },
-      ],
-    });
+    const cards = catalogueCards();
+    const wanted = typeof req.query.model === "string" ? req.query.model.trim() : "";
+    if (!wanted) return res.json({ object: "list", data: cards });
+    const ref = bareRef(wanted) ?? (catalogueUpstream(wanted, env) ? wanted : null);
+    const match =
+      (ref && cards.find((card) => card.id === ref)) ||
+      (wanted === modelId || wanted === legacy.model ? cards[0] : null);
+    res.json({ object: "list", data: match ? [match] : [] });
   });
 
   /**
@@ -337,35 +492,68 @@ export function createProxyRouter({ env, db }) {
     if (!Array.isArray(body.messages) || body.messages.length === 0)
       return apiError(res, 400, "`messages` must be a non-empty array.", "invalid_messages");
 
-    // A free account has no coding agents: its own endpoint is the only way to
-    // run one, and hook-core refuses to start one before this is reached. This
-    // is the server half, for a token used by something other than Hook.
-    const surface = headerId(req, "x-hook-surface", 32) || "api";
-    if (isFreePlan(row) && surface === "coding")
+    // Which model this request is for. The app sends a `provider/model` ref from
+    // the catalogue; a client compiled before the picker sends `hook`.
+    const route = resolveRoute(body.model);
+    if (route.error === "model_not_available") {
       return apiError(
         res,
-        403,
-        "Coding agents are part of a paid plan. Add your own model provider in Settings to use one.",
-        "coding_not_included",
+        400,
+        `This server does not serve "${route.model}". Pick a model from the list in Hook.`,
+        "model_unavailable",
       );
-
-    // The free limit counts user messages, not model requests: one turn with
-    // tools makes several calls and must cost one of the hundred.
-    if (isFreePlan(row) && quotaUsed(db, row.google_subject) >= FREE_MESSAGE_LIMIT)
+    }
+    if (route.error === "model_not_priced") {
       return apiError(
         res,
-        429,
-        `You have used all ${FREE_MESSAGE_LIMIT} free messages in the last 24 hours. Add your own model provider in Settings, or upgrade to keep going.`,
-        "message_limit",
+        400,
+        `There is no published price for "${route.model}", so it cannot be paid for from credits. Bring your own key for it in Settings, or pick another model.`,
+        "model_not_priced",
       );
-
-    if (!apiKey)
+    }
+    if (!route.key)
       return apiError(
         res,
         503,
         "The model service is not configured yet.",
         "upstream_unavailable",
       );
+
+    // Credits are prepaid, so the balance is checked before the fetch, against
+    // the prompt as it stands plus the model's whole output ceiling. The charge
+    // afterwards is what it actually cost.
+    const at = new Date();
+    const minimum = route.price
+      ? minimumMicros(route.price.provider, route.price.model, estimateTokens(body), at)
+      : null;
+    const refusal = creditRefusal(db, row.google_subject, minimum);
+    if (refusal) return apiError(res, 402, refusal.message, refusal.code);
+
+    // With metering on, credits are the only limit: the old free-plan gates
+    // would refuse a request this account has already paid for. They still
+    // apply on a deployment where credits are off, so nothing gets looser
+    // there.
+    const surface = headerId(req, "x-hook-surface", 32) || "api";
+    if (!creditsEnabled()) {
+      // A free account has no coding agents: its own endpoint is the only way
+      // to run one, and hook-core refuses to start one before this is reached.
+      if (isFreePlan(row) && surface === "coding")
+        return apiError(
+          res,
+          403,
+          "Coding agents need a model of your own or credits. Add your own model provider in Settings to use one.",
+          "coding_not_included",
+        );
+      // The free limit counts user messages, not model requests: one turn with
+      // tools makes several calls and must cost one of the hundred.
+      if (isFreePlan(row) && quotaUsed(db, row.google_subject) >= FREE_MESSAGE_LIMIT)
+        return apiError(
+          res,
+          429,
+          `You have used all ${FREE_MESSAGE_LIMIT} free messages in the last 24 hours. Add credits or your own model provider to keep going.`,
+          "message_limit",
+        );
+    }
 
     const slot = limiter.acquire(row.google_subject);
     if (!slot.ok) return apiError(res, 429, slot.message, "rate_limited");
@@ -382,7 +570,8 @@ export function createProxyRouter({ env, db }) {
 
     const upstream = {
       ...body,
-      model: upstreamModel,
+      // The upstream speaks its own model id; the ref never leaves this file.
+      model: route.sendModel,
       stream: body.stream !== false,
     };
     upstream.stream_options = {
@@ -396,15 +585,15 @@ export function createProxyRouter({ env, db }) {
     let ttft = null;
     let status = 502;
     try {
-      const response = await fetch(url, {
+      const response = await fetch(route.url, {
         method: "POST",
         headers: {
-          authorization: `Bearer ${apiKey}`,
+          authorization: `Bearer ${route.key}`,
           "content-type": "application/json",
           accept: upstream.stream ? "text/event-stream" : "application/json",
           "user-agent": "Hook-Proxy/1.0",
-          ...(sessionHeader
-            ? { [sessionHeader]: sessionId(req, row) }
+          ...(route.sessionHeader
+            ? { [route.sessionHeader]: sessionId(req, row) }
             : {}),
         },
         body: JSON.stringify(upstream),
@@ -505,7 +694,27 @@ export function createProxyRouter({ env, db }) {
       slot.release();
       // A client abort still represents work the provider may have billed for;
       // the usage frame usually arrived before the abort.
-      record(req, row, status, usage, started, ttft, upstreamModel);
+      record(req, row, status, usage, started, ttft, route.ref);
+      // Charge for what the provider says it used, at the rate that was in
+      // force when the request started. Nothing to charge is not an error: a
+      // stream that died before its usage frame costs what the provider bills,
+      // which this cannot know.
+      const cost = route.price
+        ? costMicros(route.price.provider, route.price.model, usage, at)
+        : null;
+      if (creditsEnabled() && cost > 0) {
+        try {
+          charge(db, row.google_subject, cost, {
+            provider: route.price.provider,
+            model: route.price.model,
+            note: headerId(req, "x-hook-chat-id", 64) || null,
+          });
+        } catch (error) {
+          // A ledger that cannot be written must not throw away a reply the
+          // provider has already billed for; the log is the record.
+          console.error("hook: could not charge for a model request", error.message);
+        }
+      }
     }
   });
 

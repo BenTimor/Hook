@@ -40,7 +40,9 @@ export function App() {
 
   useBackHandler(BACK_LAYER.drawer, drawer.open, drawer.closeDrawer);
 
-  const signedIn = Boolean(auth?.signedIn);
+  // A phone with no account is still a phone running Hook: the screens below
+  // read this, and only the parts that need an account are missing.
+  const inApp = Boolean(auth?.signedIn || auth?.local);
 
   useEffect(() => {
     void init();
@@ -74,19 +76,19 @@ export function App() {
   // Signing out puts every screen back to the start, so signing back in does
   // not land on an archive or a task screen that was open before.
   useEffect(() => {
-    if (!signedIn) {
+    if (!inApp) {
       setView("chats");
       drawer.closeDrawer();
     }
     // The drawer handles are new on every render; only the account transition
     // should run this.
-  }, [signedIn]);
+  }, [inApp]);
 
   if (!ready) {
     return <div className="screen splash" aria-busy="true" />;
   }
 
-  if (!signedIn) {
+  if (!inApp) {
     return <SignIn />;
   }
 

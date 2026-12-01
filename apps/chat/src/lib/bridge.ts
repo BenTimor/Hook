@@ -3,13 +3,15 @@ import { listen } from "@tauri-apps/api/event";
 
 import { mock } from "./mock";
 import type {
+  ChatMeta,
+  CreditBalance,
+  ModelCatalogue,
   AgentTranscript,
   AgentsOverview,
   AppInfo,
   AuthView,
   Chat,
   ChatEvent,
-  ChatMeta,
   ContentReport,
   DeviceView,
   DevicesView,
@@ -269,6 +271,12 @@ export const api = {
   authLogout: (): Promise<AuthView> =>
     isTauri() ? invoke<AuthView>("auth_logout") : mock.authLogout(),
 
+  /** This computer's own answer: use Hook without an account, or go back to sign-in. */
+  authUseLocally: (local: boolean): Promise<AuthView> =>
+    isTauri()
+      ? invoke<AuthView>("auth_use_locally", { local })
+      : mock.authUseLocally(local),
+
   listChats: (): Promise<ChatMeta[]> =>
     isTauri() ? invoke<ChatMeta[]>("list_chats") : mock.listChats(),
 
@@ -434,6 +442,51 @@ export const api = {
       : mock.clearCustomProvider(),
 
   /** Ask a personal endpoint which models it offers. Errors are shown inline. */
+  /** Remember the model this chat answers with (and this computer's default). */
+  setChatModel: (chatId: string, model: string | null): Promise<ChatMeta> =>
+    isTauri()
+      ? invoke<ChatMeta>("set_chat_model", { chatId, model })
+      : mock.setChatModel(chatId, model),
+
+  /** The model new chats and coding agents start with. */
+  setModel: (model: string | null): Promise<SettingsView> =>
+    isTauri() ? invoke<SettingsView>("set_model", { model }) : mock.setModel(model),
+
+  /** The models Hook's service sells, with prices. Empty without an account. */
+  modelCatalogue: (): Promise<ModelCatalogue> =>
+    isTauri() ? invoke<ModelCatalogue>("model_catalogue") : mock.modelCatalogue(),
+
+  /** Prepaid credits, in USD. */
+  creditsBalance: (): Promise<CreditBalance> =>
+    isTauri() ? invoke<CreditBalance>("credits_balance") : mock.creditsBalance(),
+
+  /** Add one of the user's own endpoints, or change one that is here. */
+  saveProvider: (input: {
+    id?: string | null;
+    name: string;
+    baseUrl: string;
+    apiKey?: string;
+    model: string;
+    models?: string[];
+  }): Promise<SettingsView> =>
+    isTauri()
+      ? invoke<SettingsView>("save_provider", {
+          id: input.id ?? null,
+          name: input.name,
+          baseUrl: input.baseUrl,
+          apiKey: input.apiKey ?? null,
+          model: input.model,
+          models: input.models ?? null,
+        })
+      : mock.saveProvider(input),
+
+  deleteProvider: (id: string): Promise<SettingsView> =>
+    isTauri() ? invoke<SettingsView>("delete_provider", { id }) : mock.deleteProvider(id),
+
+  /** Ask one of the user's endpoints which models it offers. */
+  providerModels: (id: string): Promise<string[]> =>
+    isTauri() ? invoke<string[]>("provider_models", { id }) : mock.providerModels(id),
+
   customModels: (baseUrl: string, apiKey: string): Promise<string[]> =>
     isTauri()
       ? invoke<string[]>("custom_models", {

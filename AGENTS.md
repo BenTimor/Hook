@@ -24,6 +24,13 @@ Hook is an ecosystem of local-first desktop products that share one account, one
 design system and one backend. Tauri 2 (Rust) + React 19 + TypeScript, in a
 single pnpm + Cargo workspace.
 
+It is built for people who run open models: **an account is optional**, and the
+models are either your own provider's key or the ones Hook serves against
+**prepaid credits**. There are no plans or subscriptions any more — a request is
+served only when the balance covers it, and `credits.mjs` is the ledger. A
+computer that never signs in keeps everything local and sends nothing to
+hookcode.io. `docs/plans.md` is the whole rule.
+
 | Product | Code | Dev | Build | Deploy |
 | --- | --- | --- | --- | --- |
 | **Hook** (AI chat + coding agents) | `apps/chat/` | `pnpm app:dev` | `pnpm app:build` / `pnpm app:portable` | `pnpm release` |
@@ -311,13 +318,17 @@ bash.
   computer, so they are not account data). The key is never in the account
   file; it reaches the other products only through `server/provider.mjs`, which
   keeps it encrypted for a paid account whose sync switch is on.
-- `server/plans.mjs` — the entitlement in one place: what `free` limits, the
-  rolling 24-hour message window, and the sync refusal used by the proxy, the
-  sync router, the git router, the provider router and the admin script. A
-  waitlisted row has a null `plan`; `--approve` assigns `free` unless `--plan`
-  says otherwise. `server/events.mjs` accepts the client-side
-  analytics kinds the proxy cannot see (personal endpoint, quota refusal, sync
-  switch).
+- `server/plans.mjs` — what is left of plans: the sync gate (`syncRefusal`, still
+  read by `sync.mjs`, `git.mjs`, `provider.mjs` and the proxy) and the old
+  free-plan helpers the desktop still asks about. Nothing new belongs here: the
+  entitlement is **credits**, in `server/credits.mjs` (the ledger, the balance,
+  `creditRefusal`, `GET /api/credits`; enforcement behind `HOOK_CREDITS=enforce`)
+  and **the model catalogue**, in `server/providers.mjs` + `server/providers/*.json`
+  (one file per provider: upstream, key env, models, and prices with peak /
+  off-peak and cache rates). A model with no published price is refused for
+  metered use rather than billed at a guess. `server/events.mjs` accepts the
+  client-side analytics kinds the proxy cannot see (personal endpoint, quota
+  refusal, sync switch).
 - `crates/hook-core/src/pictures.rs` — every picture in Hook, under one id:
   `pic_` plus 96 bits of the bytes' SHA-256, so the same image is the same id on
   every machine, in a chat, in a document and in a tool call, and nothing has to
@@ -929,6 +940,55 @@ Changing one side of a boundary is the most common way to break this repo.
   enforces; the window only explains, and a local check must never be looser
   than the server's. `syncRefusal()` and `policy_for()` are the two halves of
   one rule and must be changed together.
+- **Charging for a model (credits):** `server/providers/*.json` (the price, and
+  when it is peak) → `server/providers.mjs` (`priceFor`, `costMicros`,
+  `minimumMicros`) → `server/credits.mjs` (the ledger, `creditRefusal`,
+  `charge`, `GET /api/credits`) → `server/deepseek.mjs`: resolve the request's
+  `model`, refuse before the fetch with `creditRefusal`, charge in the `finally`
+  that already records usage → `scripts/waitlist-admin.sh --credits` /
+  `--credits-add` → `docs/plans.md`. A balance is a sum of integer micro-USD
+  rows, never a column; a model with no published price is refused, never billed
+  at a guess; and the prompt plus the model's **whole output ceiling** is the
+  minimum a request may start with. Enforcement is off until `HOOK_CREDITS=enforce`,
+  so deploying the code never stops a deployment that has not handed out credits.
+  The proxy does all of it now: `resolveRoute(body.model)` picks the upstream from
+  the ref (`DEEPSEEK_BASE_URL`, when set, still overrides the `deepseek` provider's
+  URL so mock and self-hosted builds keep working), `creditRefusal` runs before
+  the fetch and `charge` in the `finally` that records `usage_events`, at the rate
+  in force when the request started. The old free-plan gates in the proxy only
+  apply while credits are off.
+- **A model in the picker, or a chat remembering its model:** the catalogue
+  (`server/providers/*.json` → `providers.mjs::catalogueForClient`, which drops
+  every model without a price and every provider left with none) →
+  `GET /api/providers` (`server/catalogue.mjs`) → `commands::model_catalogue`
+  (which returns an empty list without an account, because Hook serves no model
+  without one) → the store's `loadModels` → `packages/chat/src/ModelPicker.tsx`
+  (`modelGroupsFrom` + `modelPrice`: the user's own endpoints first, Hook's
+  second) → the composer's `modelControl` slot → `commands::set_chat_model`
+  (`ChatMeta.model`) and `Settings::model`, which `AppState::model_for` reads and
+  `ProviderTarget::resolve_for` resolves. A ref is `provider/model`; a personal
+  one goes straight to that endpoint with that key, Hook's goes to the proxy. A
+  model with no price must never appear in the list — an option that cannot be
+  paid for is a trap, not a choice.
+- **A second (or twentieth) model provider:** `settings.rs` (`providers:
+  Vec<CustomProvider>`, `MAX_PROVIDERS`, unique ids, `mirror_primary`) →
+  `commands::{save_provider, delete_provider, provider_models}`
+  + `generate_handler!` → each product's bridge → `SettingsSheet`'s list and form
+  → `sync.rs` pushes each endpoint on its own stamp, so the phone gets all of
+  them. `custom_provider` is a mirror of `providers[0]` for the readers that
+  predate the list; do not write it directly — `mirror_primary` keeps the two in
+  step.
+- **Using Hook without an account:** `settings.rs` (`local_only`) → `auth.rs`
+  (`local`, `AuthView.local`, `account_available`) → `boot.rs` seeds it →
+  `commands::auth_use_locally` (and `leave_local_only` on sign-in/out) +
+  `generate_handler!` → each product's `bridge.ts`/`api.ts` → `types.ts` →
+  `mock.ts`/`demo.ts` → the login screen's second button and the Settings
+  account row → the store's `useLocally` and its `signedIn || local` guards
+  (`inApp`). The backend already behaves: sync, the relay and analytics are
+  gated on a token there is none of, and the update check takes a `local_only`
+  flag. `AuthStore::account_available` is what hides the account-only tools
+  (pictures) — add a tool that needs the account and it must ask that, not
+  `cfg.auth.required`.
 - **New analytics event:** a kind in `KINDS` (`crates/hook-core/src/analytics.rs`)
   *and* in `server/events.mjs` (the server rejects anything else), then
   `analytics::track(state, kind)` at the call site. Only the kind, plan, product
@@ -986,20 +1046,27 @@ Changing one side of a boundary is the most common way to break this repo.
   (`/memory`, the `/changes` union) → `server/api.mjs` (`sync_memory`) →
   `server/sync.test.mjs`. Keep the frames append-only and the caps enforced;
   `pinned_budget_chars` is what stops memory from eating the prompt.
-- **Personal model endpoint sync (the account copy of a BYOK key):**
-  `settings.rs` (`custom_provider_changed_at`, `adopt_provider`) →
+- **Personal model endpoint sync (the account copies of the BYOK keys):**
+  `settings.rs` (`CustomProvider::updated_at` / `synced_at`, `deleted_providers`,
+  `unsynced_providers`, `mark_provider_synced`, `adopt_providers`) →
   `sync.rs` (`sync_provider` / `push_provider` / `pull_provider`, which run inside
   the ordinary cycle and are gated by the same policy) → `server/provider.mjs`
   (AES-256-GCM with `HOOK_PROVIDER_SECRET`, metadata and secret on separate
-  routes, `syncRefusal` on every one) → `server/api.mjs` (`account_provider`) →
-  `server/provider.test.mjs`. The key is a credential: never log it, never put it
-  in a `/changes` payload or an analytics event, never return it from the
-  metadata route, and keep a clear a tombstone with the fields emptied. The
-  client sends the stamp the user's action recorded; an older stamp never wins.
-  A key belongs to the account that typed it (`custom_provider_account`): when a
-  different account signs in on the same machine the endpoint is neither pushed
-  nor pulled, so one person's key cannot cross into another's cloud account.
-  A server without the secret stores nothing — do not add a plaintext fallback.
+  routes, `syncRefusal` on every one, one row per endpoint) → `server/api.mjs`
+  (`account_providers`, plus the migration that carries an old
+  `account_provider` row over as `custom`) → `server/provider.test.mjs`. The key
+  is a credential: never log it, never put it in a `/changes` payload or an
+  analytics event, never return it from the metadata route, and keep a clear a
+  tombstone with the fields emptied. Each endpoint merges on its own stamp, so a
+  device changing one never has to know the rest of the list; an older stamp
+  never wins, and a tombstone is what tells a device an endpoint it still has is
+  gone (its absence could not). A key belongs to the account that typed it
+  (`custom_provider_account`): when a different account signs in on the same
+  machine the endpoints are neither pushed nor pulled, so one person's keys
+  cannot cross into another's cloud account. A server without the secret stores
+  nothing — do not add a plaintext fallback.
+  The metadata route carries a tombstone as an entry (`deleted: true`), which is
+  why `pull_provider` reads that list before deciding it has nothing to adopt.
 - **Remote control / a new machine operation:** `docs/relay-protocol.md` →
   `server/{devices,relay}.mjs` (+ `server/api.mjs` migrations) →
   `crates/hook-core/src/{devices,relay,remote}.rs` → `tools.rs` (a required
@@ -1542,7 +1609,8 @@ reference lives in `docs/`. Read the document instead of guessing:
 - Coding-agent runtime, RPC args, guard policy, preview →
   `docs/coding-agents.md`; the remote half → `docs/machines.md`
 - Plans, the free limits, the account sync switch and personal endpoints →
-  `docs/plans.md`
+  `docs/plans.md` (now **credits, the model catalogue and your own provider**;
+  the file name is historical)
 - Config keys and what is compiled in → `docs/configure.md`
 - Version bumping, releasing an installer, updates → `docs/releasing.md`
 - AI reporting for users and reviewers → `docs/reporting.md`

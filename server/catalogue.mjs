@@ -1,0 +1,47 @@
+/**
+ * `GET /api/providers` — the models Hook's service can serve, and what each one
+ * costs.
+ *
+ * This is the list the model picker draws, so it is also the list a request is
+ * allowed to name: a model that is not here cannot be chosen, because it has no
+ * published price and therefore cannot be paid for from credits. A provider
+ * with no priced model is not here either — an empty group is not a choice.
+ *
+ * No key, no upstream URL and no secret crosses this route. The app sends a
+ * `provider/model` ref back to the proxy; the proxy is what knows where that
+ * goes and which key it uses.
+ */
+
+import { Router } from "express";
+import { apiUser } from "./tokens.mjs";
+import { PRICE_UNIT, catalogueForClient, servedRefs } from "./providers.mjs";
+
+export function createCatalogueRouter({ db }) {
+  const router = Router();
+
+  router.get("/", (req, res) => {
+    const result = apiUser(db, req);
+    if (!result.row) {
+      return res.status(result.status).json({
+        error: {
+          message: result.message,
+          type: "invalid_request_error",
+          code: result.code,
+        },
+      });
+    }
+    // Prices change when a file changes, and a stale catalogue is a wrong
+    // price on screen.
+    res.set({ "Cache-Control": "no-store" });
+    const providers = catalogueForClient();
+    res.json({
+      currency: "USD",
+      unit: PRICE_UNIT,
+      /** What the app uses when a chat has not chosen anything. */
+      default: servedRefs()[0] ?? null,
+      providers,
+    });
+  });
+
+  return router;
+}

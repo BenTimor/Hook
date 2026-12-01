@@ -393,7 +393,17 @@ async fn fetch_index(cfg: &HarnessConfig, product: crate::Product) -> Result<Rel
 }
 
 /// Read the published index and compare it with this build.
-pub async fn check(cfg: &HarnessConfig, product: crate::Product) -> Result<UpdateInfo, String> {
+/// Ask the release index whether there is a newer build.
+///
+/// `local_only` is the answer someone gave at the login screen: this computer
+/// runs Hook without an account and does not talk to hookcode.io, so the check
+/// is skipped rather than refused. A local computer updates by installing a
+/// build itself, and the Settings sheet says so.
+pub async fn check(
+    cfg: &HarnessConfig,
+    product: crate::Product,
+    local_only: bool,
+) -> Result<UpdateInfo, String> {
     let current = current_version();
     let channel = current_channel();
     // No downloaded artifact exists for this platform, so there is nothing to
@@ -402,8 +412,9 @@ pub async fn check(cfg: &HarnessConfig, product: crate::Product) -> Result<Updat
     if matches!(channel, UpdateChannel::Manual) {
         return Ok(idle(&current, channel));
     }
-    if !cfg.auth.required {
-        // Local mock builds never talk to hookcode.io.
+    if !cfg.auth.required || local_only {
+        // Local mock builds — and a computer running without an account — never
+        // talk to hookcode.io.
         return Ok(idle(&current, channel));
     }
     let index = fetch_index(cfg, product).await?;

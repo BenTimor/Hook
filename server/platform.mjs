@@ -1,6 +1,8 @@
 import { Router } from "express";
 import { createWaitlistApi } from "./api.mjs";
 import { createAuthRouter } from "./auth.mjs";
+import { createCatalogueRouter } from "./catalogue.mjs";
+import { createCreditsRouter } from "./credits.mjs";
 import { createDevicesRouter, createPresence } from "./devices.mjs";
 import { createProxyRouter } from "./deepseek.mjs";
 import { createPreviewTunnel } from "./preview-tunnel.mjs";
@@ -72,6 +74,8 @@ export function createPlatform(env, { verifyGoogle } = {}) {
     router.use("/devices", unavailable);
     router.use("/sync", unavailable);
     router.use("/provider", unavailable);
+    router.use("/credits", unavailable);
+    router.use("/providers", unavailable);
     router.use("/v1", unavailable);
   } else {
     router.use(
@@ -98,6 +102,13 @@ export function createPlatform(env, { verifyGoogle } = {}) {
       "/provider",
       createProviderRouter({ env, db: waitlist.db }),
     );
+    // Prepaid credits: what this account can spend on Hook's own models. There
+    // are no plans; a balance is bought ahead of time and the ledger in
+    // `server/credits.mjs` is the only record of it.
+    router.use("/credits", createCreditsRouter({ db: waitlist.db }));
+    // The models Hook can serve from credits, with their prices. The picker
+    // draws this list, and the proxy accepts exactly what it names.
+    router.use("/providers", createCatalogueRouter({ db: waitlist.db }));
     // Hook Workspace: projects, boards, tasks, documents and their people. The
     // chat agent talks to the same routes, so the product works without this
     // app installed.

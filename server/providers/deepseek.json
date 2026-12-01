@@ -1,0 +1,47 @@
+{
+  "id": "deepseek",
+  "name": "DeepSeek",
+  "baseUrl": "https://api.deepseek.com",
+  "keyEnv": "DEEPSEEK_API_KEY",
+  "sessionHeader": "DEEPSEEK_SESSION_HEADER",
+  "modelsPath": "/models",
+  "chatPath": "/chat/completions",
+  "search": {
+    "path": "/v1/tools/search",
+    "keyEnv": "DEEPSEEK_SEARCH_API_KEY"
+  },
+  "pricing": {
+    "capturedAt": "2026-11-29",
+    "source": "https://api-docs.deepseek.com/quick_start/pricing",
+    "unit": "USD per 1M tokens",
+    "note": "Hand-maintained: DeepSeek publishes its prices as a page, not as JSON in /models. Off-peak is exactly half of peak. Peak windows are Mon–Fri 01:00–04:00 and 06:00–10:00 UTC (09:00–12:00 and 14:00–18:00 Beijing time); Chinese public holidays count as off-peak and are not modelled here.",
+    "peakWindows": [
+      { "days": [1, 2, 3, 4, 5], "from": "01:00", "to": "04:00" },
+      { "days": [1, 2, 3, 4, 5], "from": "06:00", "to": "10:00" }
+    ]
+  },
+  "models": [
+    {
+      "id": "deepseek-flash",
+      "name": "DeepSeek V4.1 Flash",
+      "context": 1000000,
+      "maxOutput": 384000,
+      "vision": true,
+      "pricing": {
+        "peak": { "input": 0.3, "cachedInput": 0.006, "output": 1.2 },
+        "offPeak": { "input": 0.15, "cachedInput": 0.003, "output": 0.6 }
+      }
+    },
+    {
+      "id": "deepseek-v4-pro",
+      "name": "DeepSeek V4 Pro",
+      "context": 1000000,
+      "maxOutput": 384000,
+      "vision": true,
+      "pricing": {
+        "peak": { "input": 1.32, "cachedInput": 0.044, "output": 3.96 },
+        "offPeak": { "input": 0.66, "cachedInput": 0.022, "output": 1.98 }
+      }
+    }
+  ]
+}

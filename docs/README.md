@@ -34,7 +34,7 @@ obvious fix is sometimes wrong.
 | [Architecture](architecture.md) | The crate map, the two kinds of conversation, streaming, cancellation, persistence |
 | [Where the data lives](data-layout.md) | Every file under `%APPDATA%` (or `~/Library/Application Support`), and what a debug build does differently |
 | [Sync between computers](sync.md) | What travels, what merges, what never leaves the machine |
-| [Plans, limits and your own model](plans.md) | The free plan, the account-wide sync switch, a personal endpoint, analytics |
+| [Credits, models and your own provider](plans.md) | No plans: prepaid credits, the model catalogue and its prices, a personal endpoint, using Hook with no account at all |
 | [Memory](memory.md) | What the agent remembers, how frames reach a chat, why the request prefix is append-only |
 | [Importing from ChatGPT or Claude](import.md) | Turning a vendor export into ordinary chats |
 

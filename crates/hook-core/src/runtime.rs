@@ -368,6 +368,11 @@ mod tests {
         };
         // The real path: the base config pointed at a personal endpoint.
         let custom = crate::settings::CustomProvider {
+            id: String::new(),
+            name: String::new(),
+            models: Vec::new(),
+            updated_at: 0,
+            synced_at: 0,
             base_url: "https://api.example.test/v1".into(),
             api_key: "sk-user".into(),
             model: "gpt-4o-mini".into(),

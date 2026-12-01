@@ -9,8 +9,10 @@ import type {
   AuthView,
   Chat,
   ChatMeta,
+  CreditBalance,
   DeviceView,
   DevicesView,
+  ModelCatalogue,
   PreviewEvent,
   RemoteFolders,
   RemoteProject,
@@ -65,6 +67,12 @@ export const mobile = {
 
   authLogout: (): Promise<AuthView> =>
     isTauri() ? invoke<AuthView>("auth_logout") : demo.authLogout(),
+
+  /** This phone's own answer: run without an account, or go back to sign-in. */
+  authUseLocally: (local: boolean): Promise<AuthView> =>
+    isTauri()
+      ? invoke<AuthView>("auth_use_locally", { local })
+      : demo.authUseLocally(local),
 
   /**
    * Whether this build has a native account sheet. Android answers yes; a
@@ -253,6 +261,20 @@ export const mobile = {
       : demo.setCloudSync(enabled),
 
   /** This phone's own endpoint and key. The key stays in this app's container. */
+  setChatModel: (chatId: string, model: string | null) =>
+    isTauri()
+      ? invoke<ChatMeta>("set_chat_model", { chatId, model })
+      : demo.setChatModel(chatId, model),
+
+  setModel: (model: string | null) =>
+    isTauri() ? invoke<SettingsView>("set_model", { model }) : demo.setModel(model),
+
+  modelCatalogue: () =>
+    isTauri() ? invoke<ModelCatalogue>("model_catalogue") : demo.modelCatalogue(),
+
+  creditsBalance: () =>
+    isTauri() ? invoke<CreditBalance>("credits_balance") : demo.creditsBalance(),
+
   setCustomProvider: (
     baseUrl: string,
     apiKey: string,

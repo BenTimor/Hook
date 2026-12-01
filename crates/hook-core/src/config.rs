@@ -68,10 +68,11 @@ impl Default for ImageConfig {
 
 impl ImageConfig {
     /// Pictures need the account service: a standalone or mock build has no
-    /// endpoint behind it, and offering a tool that can only fail is worse than
-    /// not offering it.
-    pub fn available(&self, auth_required: bool) -> bool {
-        self.enabled && auth_required
+    /// endpoint behind it, and neither does a computer using Hook without an
+    /// account. Offering a tool that can only fail is worse than not offering
+    /// it, so both the tool list and the prompt section follow this.
+    pub fn available(&self, account: bool) -> bool {
+        self.enabled && account
     }
 
     pub fn max_per_call(&self) -> u8 {

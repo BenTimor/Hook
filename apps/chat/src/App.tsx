@@ -32,6 +32,10 @@ export default function App() {
 
   const maximized = useWindowState();
   const signedIn = Boolean(auth?.signedIn);
+  // A window with no account is a window all the same: the shortcuts, the
+  // workspace switch and the chat surface below read this, and only the
+  // account-specific halves (sync, Workspace, other machines) are missing.
+  const inApp = Boolean(auth?.signedIn || auth?.local);
   // The two halves of one product. Workspace is the Workspace app's own tree;
   // this is only which one the window is showing.
   const [view, setView] = useState<"chat" | "workspace">("chat");
@@ -56,7 +60,7 @@ export default function App() {
     const onKeyDown = (event: KeyboardEvent) => {
       // The chat shortcuts must not fire behind Workspace: Cmd+B belongs to the
       // editor there, and Cmd+N and Cmd+K would act on a hidden list.
-      if (!signedIn || view === "workspace") return;
+      if (!inApp || view === "workspace") return;
       const mod = event.metaKey || event.ctrlKey;
       if (!mod) {
         if (
@@ -83,7 +87,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [newChat, requestSearch, streaming, stop, toggleSidebar, signedIn, view]);
+  }, [newChat, requestSearch, streaming, stop, toggleSidebar, inApp, view]);
 
   useEffect(() => {
     // These guards are the chat surface's: they keep a drop from navigating the
@@ -109,10 +113,10 @@ export default function App() {
   // Signing out from either half puts the window back to Chat, so signing in
   // again does not land in a workspace that was open before.
   useEffect(() => {
-    if (!signedIn) setView("chat");
-  }, [signedIn]);
+    if (!inApp) setView("chat");
+  }, [inApp]);
 
-  if (!signedIn) {
+  if (!inApp) {
     return (
       <>
         <LoginScreen maximized={maximized} />
@@ -131,7 +135,7 @@ export default function App() {
     );
   }
 
-  if (view === "workspace" && auth) {
+  if (view === "workspace" && signedIn && auth) {
     return (
       <WorkspaceView
         auth={auth}

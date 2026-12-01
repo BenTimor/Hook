@@ -82,6 +82,12 @@ export interface ComposerProps {
    * product never has to decide which mode it is in.
    */
   commands?: SlashCommand[];
+  /**
+   * The model control, drawn in the row beside the attach button: the host
+   * decides what it opens, so a dock, the window and the phone show the same
+   * picker in the same place.
+   */
+  modelControl?: ReactNode;
   className?: string;
 }
 
@@ -108,6 +114,7 @@ export function Composer({
   autoFocus = false,
   onFocusChange,
   commands = [],
+  modelControl,
   className,
 }: ComposerProps) {
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -310,6 +317,7 @@ export function Composer({
           </div>
         )}
         <div className="composer-row">
+          {modelControl ? <div className="composer-model">{modelControl}</div> : null}
           {onAddImages && (
             <>
               <button

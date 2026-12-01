@@ -123,6 +123,8 @@ export interface ChatMeta {
   remote?: boolean;
   /** The owner's last state, for a cached copy. */
   stubState?: "idle" | "running" | "needs_input" | "error" | string;
+  /** The model this conversation answers with, as `provider/model`. */
+  model?: string;
 }
 
 /** What a host offers as a place to start a direct coding chat. */
@@ -300,7 +302,7 @@ export interface UpdateEvent {
 /** Desktop sign-in state. `pending` carries the code shown in the login window. */
 export interface AuthView {
   signedIn: boolean;
-  state: "signed_out" | "pending" | "signed_in";
+  state: "signed_out" | "pending" | "signed_in" | "local";
   email: string | null;
   name: string | null;
   userCode: string | null;
@@ -312,6 +314,13 @@ export interface AuthView {
   cloudSync: boolean | null;
   /** The free plan's rolling message window. Null on a paid plan. */
   quota: Quota | null;
+  /**
+   * This computer runs without an account: no sync, no relay, and nothing sent
+   * to hookcode.io. `signedIn` stays false — there is nobody to sign in — and
+   * every surface reads this to say "sign in to sync" instead of showing a
+   * login screen the user already skipped.
+   */
+  local: boolean;
 }
 
 /** The free plan's 24-hour message allowance. */
@@ -348,11 +357,58 @@ export interface TrashedProject {
 
 /** A model endpoint the user brought themselves, for this product only. */
 export interface CustomProvider {
+  /** The id a chat names it by, e.g. `groq`. */
+  id: string;
+  /** What the picker shows: the name given to it, else the host. */
+  name: string;
   /** Base URL or full endpoint, as entered. */
   baseUrl: string;
   model: string;
   /** A key is stored on this computer. The key itself never reaches the window. */
   hasKey: boolean;
+  /** The model list the endpoint answered last time. */
+  models: string[];
+}
+
+/** One model Hook's service sells, from `GET /api/providers`. */
+export interface CatalogueModel {
+  id: string;
+  name: string;
+  /** `provider/model`, the ref a chat stores and a request sends. */
+  ref: string;
+  context: number;
+  maxOutput: number;
+  vision: boolean;
+  /** USD per 1M tokens. Both rates travel; the window says which applies. */
+  pricing: {
+    peak?: { input: number; cachedInput?: number; output: number };
+    offPeak?: { input: number; cachedInput?: number; output: number };
+  } | null;
+}
+
+export interface CatalogueProvider {
+  id: string;
+  name: string;
+  pricing: { capturedAt: string | null; source: string | null; note: string | null };
+  models: CatalogueModel[];
+}
+
+/** What Hook's service can serve, and what each model costs. */
+export interface ModelCatalogue {
+  currency: "USD";
+  default: string | null;
+  providers: CatalogueProvider[];
+}
+
+/** Prepaid credits, shown in USD. */
+export interface CreditBalance {
+  currency: "USD";
+  /** The exact number, in micro-USD. */
+  balanceMicros: number;
+  /** The same number in dollars, for display. */
+  balance: number;
+  /** Whether a short balance refuses a request on this deployment. */
+  enforced: boolean;
 }
 
 export interface SettingsView {
@@ -368,6 +424,10 @@ export interface SettingsView {
   cloudSync: boolean;
   /** The provider this product uses instead of Hook's own, if any. */
   customProvider: CustomProvider | null;
+  /** Every model endpoint this computer knows. */
+  providers: CustomProvider[];
+  /** The model new chats and coding agents start with, as `provider/model`. */
+  model: string | null;
 }
 
 export type MemoryKind = "user" | "feedback" | "project" | "reference";

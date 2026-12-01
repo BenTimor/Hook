@@ -1,0 +1,27 @@
+{
+  "id": "opencode",
+  "name": "OpenCode Zen",
+  "baseUrl": "https://opencode.ai/zen/v1",
+  "keyEnv": "OPENCODE_API_KEY",
+  "modelsPath": "/models",
+  "chatPath": "/chat/completions",
+  "pricing": {
+    "capturedAt": "2026-11-29",
+    "source": "https://opencode.ai/docs/zen/",
+    "unit": "USD per 1M tokens",
+    "note": "The pricing table is a page, and the model ids move: Zen retires models and adds them. So the models below are the ones whose price was published and stable when this file was written; the live list comes from the provider's own /models, and a model without a row here is refused for metered use rather than billed at a guess.",
+    "peakWindows": []
+  },
+  "models": [
+    {
+      "id": "glm-5.1",
+      "name": "GLM 5.1",
+      "context": 200000,
+      "maxOutput": 128000,
+      "vision": false,
+      "pricing": {
+        "peak": { "input": 1.4, "cachedInput": 0.26, "output": 4.4 }
+      }
+    }
+  ]
+}

@@ -1,9 +1,10 @@
 /**
- * The personal model endpoint, synced between an account's devices.
+ * The personal model endpoints, synced between an account's devices.
  *
  * Setting your own OpenAI-compatible endpoint should not mean typing the same
- * key into the desktop, Workspace and the phone. For a paid account with cloud
- * sync on, the app keeps one copy here and every device adopts it.
+ * key into the desktop, Workspace and the phone — and a person who runs open
+ * models keeps more than one. Every endpoint this account knows is a row, and
+ * every device adopts the list.
  *
  * A provider key is a credential, so it is handled differently from the rest of
  * the synced data:
@@ -13,19 +14,26 @@
  *   secret that is not in this repository;
  * - the account subject is the GCM additional data, so a row copied to another
  *   account cannot be decrypted;
- * - `GET /api/provider` returns metadata only. The key has its own route so a
- *   response body that ends up in a log, a proxy trace or a bug report cannot
- *   contain it. Every response is `no-store`;
+ * - `GET /api/provider` returns metadata only. The keys have their own route so
+ *   a response body that ends up in a log, a proxy trace or a bug report cannot
+ *   contain one. Every response is `no-store`;
  * - the routes are refused for a free account (`sync_not_included`) and for an
  *   account whose sync switch is off (`sync_disabled`), the same rule
  *   `server/sync.mjs` applies to conversations. Turning sync off therefore
- *   keeps the key on the device that typed it, and the desktop stops pushing
- *   it.
+ *   keeps the keys on the device that typed them, and the desktop stops pushing
+ *   them.
  *
- * Last write wins on the device's clock, like memory and chats: the app sends
- * the timestamp it recorded when the user saved or cleared the endpoint. A
- * clear is a tombstone with the fields emptied, so it beats a stale push from a
- * device that had not seen it yet, and no secret lingers in the row.
+ * Last write wins per provider on the device's clock, like memory and chats:
+ * the app sends the timestamp it recorded when the user saved or cleared that
+ * endpoint. A clear is a tombstone with the fields emptied, so it beats a stale
+ * push from a device that had not seen it yet, and no secret lingers in the
+ * row. Each row carries its own stamp, so editing one endpoint on a laptop does
+ * not need to know what another device did to a different one.
+ *
+ * `account_provider` is the table this replaces (one endpoint per account). It
+ * is still created and still read by the migration in `api.mjs`, and never
+ * written now: a device that had an endpoint before this existed finds it here
+ * under the id "custom", which is the id that device already used.
  */
 
 import {
@@ -38,10 +46,14 @@ import { Router, json } from "express";
 import { apiUser } from "./tokens.mjs";
 import { syncRefusal } from "./plans.mjs";
 
-const MAX_BODY = "32kb";
+const MAX_BODY = "64kb";
 const SALT = "hook-account-provider-v1";
 const INFO = "personal-endpoint-key";
 const MIN_SECRET = 32;
+/** More than one app keeps (`settings.rs::MAX_PROVIDERS`): the account is the
+ *  union of what two computers each keep. */
+const MAX_PROVIDERS = 60;
+const MAX_MODELS = 200;
 
 /** Errors the client shows as plain words rather than a stack. */
 function fail(res, status, code, message) {
@@ -55,7 +67,7 @@ function unavailable(res) {
     res,
     503,
     "provider_sync_unavailable",
-    "Saving your endpoint to the account is not configured on this server.",
+    "Saving your endpoints to the account is not configured on this server.",
   );
 }
 
@@ -140,13 +152,64 @@ function normalizeApiKey(raw) {
   return value;
 }
 
-/** What `GET /api/provider` may say: never the key. */
+/**
+ * The picker id, which is also the key of the row: `groq`, `groq-2`. Lower case
+ * so two devices that slug the same name cannot disagree about it.
+ */
+function normalizeId(raw) {
+  const value = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (!value || value.length > 64) return null;
+  if (!/^[a-z0-9][a-z0-9._-]*$/.test(value)) return null;
+  return value;
+}
+
+/** What the picker shows; empty means the endpoint's host name. */
+function normalizeName(raw) {
+  const value = typeof raw === "string" ? raw.trim() : "";
+  if (value.length > 80) return "";
+  if (/[\u0000-\u001f]/.test(value)) return "";
+  return value;
+}
+
+/**
+ * The model list this endpoint answered. It is a convenience for the picker,
+ * not authority: a model is only ever used by name, and this list is refreshed
+ * by whichever device asks the endpoint next.
+ */
+function normalizeModels(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const list = [];
+  for (const entry of raw.slice(0, MAX_MODELS)) {
+    const model = normalizeModel(entry);
+    if (!model || seen.has(model)) continue;
+    seen.add(model);
+    list.push(model);
+  }
+  return list;
+}
+
+function storedModels(row) {
+  try {
+    const value = JSON.parse(row.models || "[]");
+    return Array.isArray(value) ? normalizeModels(value) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** What `GET /api/provider` may say: never a key. */
 function metadata(row) {
-  if (!row || row.deleted === 1 || !row.base_url) return null;
   return {
+    id: row.provider_id,
+    // A tombstone stays in the answer on purpose: a device that still has this
+    // endpoint has to learn that it is gone, and its absence could not say so.
+    deleted: row.deleted === 1,
+    name: row.name,
     baseUrl: row.base_url,
     model: row.model,
-    hasKey: Boolean(row.key_cipher),
+    models: storedModels(row),
+    hasKey: Boolean(row.key_cipher) && row.deleted === 0,
     updatedAt: row.updated_at,
   };
 }
@@ -154,16 +217,25 @@ function metadata(row) {
 export function createProviderRouter({ env = {}, db }) {
   const router = Router();
   const key = cipherKey(env);
-  const select = db.prepare(
-    "SELECT * FROM account_provider WHERE google_subject = ?",
+  const selectAll = db.prepare(
+    "SELECT * FROM account_providers WHERE google_subject = ? ORDER BY provider_id",
+  );
+  const selectOne = db.prepare(
+    "SELECT * FROM account_providers WHERE google_subject = ? AND provider_id = ?",
+  );
+  const countLive = db.prepare(
+    "SELECT COUNT(*) AS n FROM account_providers WHERE google_subject = ? AND deleted = 0",
   );
   const upsert = db.prepare(`
-    INSERT INTO account_provider
-      (google_subject, base_url, model, key_cipher, key_iv, key_tag, updated_at, deleted)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(google_subject) DO UPDATE SET
+    INSERT INTO account_providers
+      (google_subject, provider_id, name, base_url, model, models,
+       key_cipher, key_iv, key_tag, updated_at, deleted)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(google_subject, provider_id) DO UPDATE SET
+      name = excluded.name,
       base_url = excluded.base_url,
       model = excluded.model,
+      models = excluded.models,
       key_cipher = excluded.key_cipher,
       key_iv = excluded.key_iv,
       key_tag = excluded.key_tag,
@@ -196,62 +268,73 @@ export function createProviderRouter({ env = {}, db }) {
     return result.row;
   }
 
+  /** The newest stamp across the account's endpoints, tombstones included. */
+  function latest(rows) {
+    return rows.reduce((newest, row) => Math.max(newest, row.updated_at), 0);
+  }
+
   router.get("/", (req, res) => {
     const row = account(req, res);
     if (!row) return;
-    const stored = select.get(row.google_subject);
-    res.json({
-      provider: metadata(stored),
-      updatedAt: stored?.updated_at ?? 0,
-    });
+    const rows = selectAll.all(row.google_subject);
+    res.set({ "Cache-Control": "no-store", Pragma: "no-cache" });
+    res.json({ providers: rows.map(metadata), updatedAt: latest(rows) });
   });
 
   /**
-   * The key itself, for a device that is adopting this provider. Kept off the
-   * metadata route on purpose; see the module comment.
+   * The keys themselves, for a device that is adopting these endpoints. Kept
+   * off the metadata route on purpose; see the module comment.
    */
   router.get("/secret", (req, res) => {
     const row = account(req, res);
     if (!row) return;
     res.set({ "Cache-Control": "no-store", Pragma: "no-cache" });
-    const stored = select.get(row.google_subject);
-    const meta = metadata(stored);
-    if (!meta) return res.json({ provider: null, updatedAt: stored?.updated_at ?? 0 });
-    if (!key) return unavailable(res);
-    const apiKey = stored.key_cipher ? decrypt(key, row.google_subject, stored) : null;
-    if (!apiKey) {
-      // The deployment secret changed, or this row was written by another
-      // server. The device keeps its local copy; re-saving it fixes this.
-      console.error("hook: could not decrypt a stored provider key");
-      fail(
-        res,
-        503,
-        "provider_unreadable",
-        "This account's saved endpoint could not be read. Save it again on a computer.",
-      );
-      return;
-    }
-    res.json({
-      provider: {
-        baseUrl: stored.base_url,
-        model: stored.model,
+    const subject = row.google_subject;
+    const rows = selectAll.all(subject);
+    const providers = [];
+    for (const entry of rows) {
+      if (entry.deleted === 1 || !entry.key_cipher) continue;
+      if (!key) return unavailable(res);
+      const apiKey = decrypt(key, subject, entry);
+      if (!apiKey) {
+        // The deployment secret changed, or this row was written by another
+        // server. The device keeps its local copy; re-saving it fixes this.
+        console.error("hook: could not decrypt a stored provider key");
+        fail(
+          res,
+          503,
+          "provider_unreadable",
+          "This account's saved endpoints could not be read. Save them again on a computer.",
+        );
+        return;
+      }
+      providers.push({
+        id: entry.provider_id,
+        name: entry.name,
+        baseUrl: entry.base_url,
+        model: entry.model,
+        models: storedModels(entry),
         apiKey,
-        updatedAt: stored.updated_at,
-      },
-      updatedAt: stored.updated_at,
-    });
+        updatedAt: entry.updated_at,
+      });
+    }
+    res.json({ providers, updatedAt: latest(rows) });
   });
 
   /**
-   * Push the endpoint this device has. `provider: null` clears it everywhere;
-   * `apiKey` is optional when re-saving the same endpoint, so a window that
-   * never reads the key back can still change the URL or model.
+   * Push one endpoint this device has. The body names it: `id` is the same id
+   * the picker and a chat use, so two devices editing different endpoints never
+   * overwrite each other. `provider: null` clears that one everywhere; `apiKey`
+   * is optional when re-saving an endpoint whose key is already here, so a
+   * window that never reads a key back can still change the URL or model.
    */
   router.put("/", json({ limit: MAX_BODY }), (req, res) => {
     const row = account(req, res);
     if (!row) return;
     const subject = row.google_subject;
     const body = req.body ?? {};
+    const id = normalizeId(body.id);
+    if (!id) return fail(res, 400, "invalid_id", "That endpoint is not named.");
     const updatedAt = body.updatedAt;
     if (!Number.isSafeInteger(updatedAt) || updatedAt <= 0)
       return fail(res, 400, "invalid_request_error", "A provider change needs a timestamp.");
@@ -259,7 +342,7 @@ export function createProviderRouter({ env = {}, db }) {
     // be read as one — that would delete a key instead of storing it.
     if (!Object.hasOwn(body, "provider"))
       return fail(res, 400, "invalid_request_error", "Say whether this is an endpoint or a clear.");
-    const stored = select.get(subject);
+    const stored = selectOne.get(subject, id);
 
     // An older stamp never wins; an identical one is the same fact, so it is
     // accepted without a new revision and the devices stop echoing each other.
@@ -273,8 +356,8 @@ export function createProviderRouter({ env = {}, db }) {
 
     if (body.provider === null) {
       // A tombstone: the fields are emptied, so nothing secret stays behind.
-      upsert.run(subject, "", "", "", "", "", updatedAt, 1);
-      return res.json({ provider: null, updatedAt });
+      upsert.run(subject, id, "", "", "", "[]", "", "", "", updatedAt, 1);
+      return res.json({ provider: metadata(selectOne.get(subject, id)), updatedAt });
     }
 
     const incoming = body.provider;
@@ -295,6 +378,16 @@ export function createProviderRouter({ env = {}, db }) {
     if (!apiKey && !keepStored)
       return fail(res, 400, "invalid_key", "Enter the API key for this endpoint.");
     if (!key) return unavailable(res);
+    // A tombstone is not a live endpoint, so re-adding one is not "too many".
+    if (!stored || stored.deleted === 1) {
+      if (countLive.get(subject).n >= MAX_PROVIDERS)
+        return fail(
+          res,
+          400,
+          "too_many_providers",
+          `An account keeps at most ${MAX_PROVIDERS} model providers.`,
+        );
+    }
 
     let sealed;
     if (apiKey) {
@@ -308,15 +401,18 @@ export function createProviderRouter({ env = {}, db }) {
     }
     upsert.run(
       subject,
+      id,
+      normalizeName(incoming.name),
       baseUrl,
       model,
+      JSON.stringify(normalizeModels(incoming.models)),
       sealed.cipher,
       sealed.iv,
       sealed.tag,
       updatedAt,
       0,
     );
-    res.json({ provider: metadata(select.get(subject)), updatedAt });
+    res.json({ provider: metadata(selectOne.get(subject, id)), updatedAt });
   });
 
   return router;

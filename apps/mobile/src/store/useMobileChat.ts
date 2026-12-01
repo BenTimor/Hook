@@ -9,6 +9,8 @@ import type {
   Message,
   PreviewView,
   RemoteTarget,
+  CreditBalance,
+  ModelCatalogue,
   SettingsView,
   SlashCommand,
   StreamEvent,
@@ -54,6 +56,9 @@ interface MobileState {
    */
   sending: boolean;
   settings: SettingsView | null;
+  /** Hook's models with their prices, and the balance that pays for them. */
+  catalogue: ModelCatalogue | null;
+  credits: CreditBalance | null;
   /** Commands the composer offers. The backend only hands them to advanced mode. */
   commands: SlashCommand[];
   /** Whether conversations may leave this phone, and why not when they may not. */
@@ -85,6 +90,10 @@ interface MobileState {
   declineQuestion: (messageId: string) => Promise<void>;
   setPreviewOpen: (open: boolean) => void;
   setAdvanced: (enabled: boolean) => Promise<void>;
+  /** Reload Hook's catalogue and the credit balance. */
+  loadModels: () => Promise<void>;
+  /** Answer this chat with `ref`, and remember it for the next one. */
+  chooseModel: (ref: string | null) => Promise<void>;
   /** The account-wide switch; the desktop flips the same one. */
   setCloudSync: (enabled: boolean) => Promise<void>;
   /** This phone's own endpoint and key. Throws with a readable reason. */
@@ -103,6 +112,8 @@ interface MobileState {
   signInWithGoogle: () => Promise<void>;
   cancelSignIn: () => Promise<void>;
   signOut: () => Promise<void>;
+  /** This phone's own answer: run without an account, or go back to sign-in. */
+  useLocally: (local: boolean) => Promise<void>;
   handleAuth: (view: AuthView) => void;
   handleSync: (event: SyncEvent) => void;
   handleEvent: (chatId: string, event: StreamEvent) => void;
@@ -126,6 +137,8 @@ export const useMobileChat = create<MobileState>((set, get) => ({
   draftImages: [],
   sending: false,
   settings: null,
+  catalogue: null,
+  credits: null,
   commands: [],
   sync: null,
   devices: null,
@@ -154,6 +167,10 @@ export const useMobileChat = create<MobileState>((set, get) => ({
       // the same time cannot be overwritten by a read that started before it.
       if (auth.signedIn) {
         mobile.syncNow();
+        void get().loadModels();
+        await get().refreshChats();
+      } else if (auth.local) {
+        // No account and no sync: the chats are the files on this phone.
         await get().refreshChats();
       }
       set({ ready: true });
@@ -182,7 +199,7 @@ export const useMobileChat = create<MobileState>((set, get) => ({
     // account's chats are still the right thing to read. A signed-out view,
     // on the other hand, must not be repopulated by a read that was in flight.
     const auth = get().auth;
-    if (read !== chatRead || (auth && !auth.signedIn)) return;
+    if (read !== chatRead || (auth && !auth.signedIn && !auth.local)) return;
     set({ chats });
 
     const activeId = get().activeId;
@@ -416,6 +433,31 @@ export const useMobileChat = create<MobileState>((set, get) => ({
     set({ previewOpen: open });
   },
 
+  async loadModels() {
+    const [catalogue, credits] = await Promise.all([
+      mobile.modelCatalogue().catch(() => null),
+      mobile.creditsBalance().catch(() => null),
+    ]);
+    set({ catalogue, credits });
+  },
+
+  async chooseModel(ref) {
+    const chatId = get().activeId;
+    try {
+      if (chatId) await mobile.setChatModel(chatId, ref);
+      else await mobile.setModel(ref);
+    } catch (error) {
+      set({ error: String(error) });
+      return;
+    }
+    set((state) => ({
+      settings: state.settings ? { ...state.settings, model: ref } : state.settings,
+      chats: state.chats.map((chat) =>
+        chat.id === chatId ? { ...chat, model: ref ?? undefined } : chat,
+      ),
+    }));
+  },
+
   async setAdvanced(enabled) {
     try {
       const settings = await mobile.setAdvancedMode(enabled);
@@ -530,6 +572,20 @@ export const useMobileChat = create<MobileState>((set, get) => ({
     }
   },
 
+  async useLocally(local: boolean) {
+    try {
+      get().handleAuth(await mobile.authUseLocally(local));
+      set({ error: null });
+      if (local) {
+        const settings = await mobile.getSettings();
+        set({ settings });
+        await get().refreshChats();
+      }
+    } catch (error) {
+      set({ error: message(error) });
+    }
+  },
+
   /**
    * A sign-in, a sign-out, or a revoked account.
    *
@@ -541,7 +597,7 @@ export const useMobileChat = create<MobileState>((set, get) => ({
   handleAuth(view) {
     const wasSignedIn = Boolean(get().auth?.signedIn);
     set({ auth: view });
-    if (!view.signedIn) {
+    if (!view.signedIn && !view.local) {
       if (wasSignedIn) {
         set({
           chats: [],

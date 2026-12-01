@@ -3,10 +3,12 @@ import type {
   AuthView,
   Chat,
   ChatMeta,
+  CreditBalance,
   CustomProvider,
-  DeviceView,
   DevicesView,
+  DeviceView,
   Message,
+  ModelCatalogue,
   PreviewEvent,
   RemoteFolder,
   RemoteFolders,
@@ -275,8 +277,16 @@ const demoPlan: string = demoParams.get("plan") === "free" ? "free" : "pro";
 let demoCloudSync = demoParams.get("sync") !== "off";
 let demoProvider: CustomProvider | null =
   demoParams.get("byok") === "1"
-    ? { baseUrl: "https://api.example.test/v1", model: "gpt-4o-mini", hasKey: true }
+    ? {
+        id: "example",
+        name: "Example",
+        baseUrl: "https://api.example.test/v1",
+        model: "gpt-4o-mini",
+        hasKey: true,
+        models: ["gpt-4o-mini", "gpt-4o"],
+      }
     : null;
+let demoModel: string | null = demoParams.get("model") ?? null;
 
 const demoAccount = (): Pick<AuthView, "plan" | "cloudSync" | "quota"> => ({
   plan: demoPlan,
@@ -300,10 +310,12 @@ function listMeta(): ChatMeta[] {
  * `?login=pending` opens on the code, so the waiting half can be looked at
  * without an account in flight.
  */
-function demoLogin(): "out" | "pending" | null {
+function demoLogin(): "out" | "pending" | "local" | null {
   const value = new URLSearchParams(location.search).get("login");
   if (value === null) return null;
-  return value === "pending" ? "pending" : "out";
+  if (value === "pending") return "pending";
+  if (value === "local") return "local";
+  return "out";
 }
 
 export const demo = {
@@ -314,6 +326,7 @@ export const demo = {
   async authStatus(): Promise<AuthView> {
     const login = demoLogin();
     if (login === "pending") return this.authLogin();
+    if (login === "local") return this.authUseLocally(true);
     if (login === "out") return this.authLogout();
     return {
       signedIn: true,
@@ -323,6 +336,7 @@ export const demo = {
       userCode: null,
       verificationUrl: null,
       message: null,
+      local: false,
       ...demoAccount(),
     };
   },
@@ -337,6 +351,7 @@ export const demo = {
       userCode: "K7QM-2XPD",
       verificationUrl: "https://hookcode.io/authorize?code=K7QM-2XPD",
       message: null,
+      local: false,
       ...demoAccount(),
     };
   },
@@ -354,6 +369,21 @@ export const demo = {
       userCode: null,
       verificationUrl: null,
       message: null,
+      local: false,
+      ...demoAccount(),
+    };
+  },
+
+  async authUseLocally(local: boolean): Promise<AuthView> {
+    return {
+      signedIn: false,
+      state: local ? "local" : "signed_out",
+      email: null,
+      name: null,
+      userCode: null,
+      verificationUrl: null,
+      message: null,
+      local,
       ...demoAccount(),
     };
   },
@@ -562,6 +592,73 @@ export const demo = {
       plan: demoPlan,
       cloudSync: demoCloudSync,
       customProvider: demoProvider,
+      providers: demoProvider ? [demoProvider] : [],
+      model: demoModel,
+    };
+  },
+
+  async setChatModel(chatId: string, model: string | null): Promise<ChatMeta> {
+    demoModel = model;
+    const chat = chats.find((item) => item.meta.id === chatId);
+    if (chat) chat.meta.model = model ?? undefined;
+    return (chat ?? chats[0]).meta;
+  },
+
+  async setModel(model: string | null): Promise<SettingsView> {
+    demoModel = model;
+    return this.getSettings();
+  },
+
+  async modelCatalogue(): Promise<ModelCatalogue> {
+    return {
+      currency: "USD",
+      default: "deepseek/deepseek-flash",
+      providers: [
+        {
+          id: "deepseek",
+          name: "DeepSeek",
+          pricing: { capturedAt: "2026-11-29", source: null, note: null },
+          models: [
+            {
+              id: "deepseek-flash",
+              name: "DeepSeek V4.1 Flash",
+              ref: "deepseek/deepseek-flash",
+              context: 1_000_000,
+              maxOutput: 384_000,
+              vision: true,
+              pricing: {
+                peak: { input: 0.3, cachedInput: 0.006, output: 1.2 },
+                offPeak: { input: 0.15, cachedInput: 0.003, output: 0.6 },
+              },
+            },
+          ],
+        },
+        {
+          id: "opencode",
+          name: "OpenCode Zen",
+          pricing: { capturedAt: "2026-11-29", source: null, note: null },
+          models: [
+            {
+              id: "glm-5.1",
+              name: "GLM 5.1",
+              ref: "opencode/glm-5.1",
+              context: 200_000,
+              maxOutput: 128_000,
+              vision: false,
+              pricing: { peak: { input: 1.4, cachedInput: 0.26, output: 4.4 } },
+            },
+          ],
+        },
+      ],
+    };
+  },
+
+  async creditsBalance(): Promise<CreditBalance> {
+    return {
+      currency: "USD",
+      balanceMicros: 12_400_000,
+      balance: 12.4,
+      enforced: true,
     };
   },
 
@@ -589,7 +686,14 @@ export const demo = {
     if (!apiKey.trim() && !demoProvider?.hasKey) {
       throw new Error("Enter the API key for this endpoint.");
     }
-    demoProvider = { baseUrl: baseUrl.trim(), model: model.trim(), hasKey: true };
+    demoProvider = {
+      id: demoProvider?.id ?? "custom",
+      name: demoProvider?.name ?? "Custom",
+      baseUrl: baseUrl.trim(),
+      model: model.trim(),
+      hasKey: true,
+      models: demoProvider?.models ?? [],
+    };
     return this.getSettings();
   },
 

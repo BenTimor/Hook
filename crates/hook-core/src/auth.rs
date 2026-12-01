@@ -15,7 +15,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -199,6 +199,12 @@ pub struct AuthView {
     pub cloud_sync: Option<bool>,
     /// The free plan's message window. `None` for a paid account.
     pub quota: Option<Quota>,
+    /// This computer runs without an account: the user chose to skip signing
+    /// in, so the window opens without one and nothing reaches hookcode.io.
+    /// `signed_in` stays false — there is no account — and every surface that
+    /// says "sign in to sync" reads this instead of hiding behind a login
+    /// screen.
+    pub local: bool,
 }
 
 impl AuthView {
@@ -214,6 +220,17 @@ impl AuthView {
             plan: None,
             cloud_sync: None,
             quota: None,
+            local: false,
+        }
+    }
+
+    /// The same shape with this computer's own answer: no account, and no
+    /// login screen. The window is usable exactly as a signed-in one is.
+    pub fn local_only() -> Self {
+        Self {
+            state: "local".into(),
+            local: true,
+            ..AuthView::signed_out(None)
         }
     }
 }
@@ -256,6 +273,10 @@ pub struct AuthStore {
     /// talks to hookcode.io.
     required: bool,
     session: Mutex<Option<StoredSession>>,
+    /// The user chose to use Hook on this computer without an account (see
+    /// `Settings::local_only`). Seeded from settings at startup and changed by
+    /// the one command that flips it, so `view()` has a single answer.
+    local: AtomicBool,
     /// The free plan's message window as of the last account check. Ephemeral:
     /// the server is the authority and recomputes it on every `/me`.
     quota: Mutex<Option<Quota>>,
@@ -417,6 +438,7 @@ impl AuthStore {
             base_url: base_url.trim_end_matches('/').to_string(),
             required,
             session: Mutex::new(session),
+            local: AtomicBool::new(false),
             quota: Mutex::new(None),
             pending: Mutex::new(None),
             generation: AtomicU64::new(0),
@@ -446,6 +468,15 @@ impl AuthStore {
     /// Local preview builds never talk to an account service.
     pub fn required(&self) -> bool {
         self.required
+    }
+
+    /// This product can reach Hook's account service: a build that requires an
+    /// account and a token to prove there is one. Everything the account does
+    /// for a turn — Hook's own models, web search, pictures, Workspace — hangs
+    /// off this, so a computer using Hook without an account is not offered a
+    /// tool that can only fail.
+    pub fn account_available(&self) -> bool {
+        self.required && self.token().is_some()
     }
 
     /// Stable identifier for this installation. Not a secret.
@@ -635,6 +666,7 @@ impl AuthStore {
                     plan: None,
                     cloud_sync: None,
                     quota: None,
+                    local: false,
                 };
             }
             *pending = None;
@@ -653,9 +685,24 @@ impl AuthStore {
                 plan: session.plan,
                 cloud_sync: session.cloud_sync,
                 quota: self.quota(),
+                local: false,
             },
+            None if self.local() => AuthView::local_only(),
             None => AuthView::signed_out(None),
         }
+    }
+
+    /// This computer was set up without an account. A signed-in session always
+    /// wins: local use is the answer to "no account", never a mode that
+    /// outlives one, which is why signing in clears the setting.
+    pub fn local(&self) -> bool {
+        self.local.load(Ordering::Relaxed)
+    }
+
+    /// Flip this computer's answer. Called by the one command that owns the
+    /// setting (`commands::auth_use_locally`), after the settings file agreed.
+    pub fn set_local(&self, enabled: bool) {
+        self.local.store(enabled, Ordering::SeqCst);
     }
 
     /// Ask hookcode.io for a device code. The returned generation is what

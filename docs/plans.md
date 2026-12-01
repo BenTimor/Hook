@@ -1,138 +1,226 @@
-# Plans, limits and your own model
+# Credits, models and your own provider
 
-The free plan, the account-wide sync switch, a personal model endpoint, and the analytics around them.
+There are no plans. Hook is not sold as a subscription any more: an account
+either **brings its own provider and key** — and pays that provider directly,
+with Hook never seeing the request — or **spends prepaid credits** on the models
+Hook serves itself. Both can be true at once, for different chats.
 
-One column decides what an account may do: `waitlist_signups.plan`, one of
-`free`, `plus` or `pro`. The waitlist itself is unchanged: a row that has not
-been approved has **no plan** and cannot sign in. Approval is what assigns one,
-and with no choice made that plan is `free`; every account that was already
-approved before plans existed starts free on the migration. Assigning a plan
-is a single row:
+And an account is optional. A computer that never signs in runs Hook on its own:
+no sync, no relay, and no request to hookcode.io at all.
 
-```bash
-./scripts/waitlist-admin.sh --plan someone@example.com pro
-./scripts/waitlist-admin.sh --plan someone@example.com free
-./scripts/waitlist-admin.sh --plans
-```
+Three things follow, and the rest of this page is those three:
 
-The app learns the plan from `/api/auth/me` and re-checks it every minute while
-it is open (and when the window gains focus), so a change takes effect without a
-restart. The server is the authority on every request; the client-side checks
-exist so the user reads a sentence instead of an HTTP error.
+1. [No account](#no-account) — what local mode is and is not.
+2. [Credits](#credits) — prepaid, never a debt, ledgered.
+3. [The model catalogue](#the-model-catalogue) — where models and prices come
+   from, and what a provider without a published price means.
 
-## The free plan
+## No account
 
-- **No cloud sync.** Conversations, projects, memories, pictures and code
-  repositories stay on the computer. The sync and git endpoints refuse the
-  account (`sync_not_included`), and the sidebar marks each chat as not in the
-  cloud. `DELETE /api/sync/account` still
-  works, so someone who moved to free can delete what was already stored.
-- **100 messages per rolling 24 hours.** Counts user messages, not model
-  requests: every call of one turn (tool round-trips included) carries the same
-  `X-Hook-Message-Id`, and the proxy counts distinct ids. Regenerating or editing
-  a message does not spend a second slot. The window rolls, so nothing resets at
-  a wall-clock hour; `/api/auth/me` reports `quota.resetAt`.
-- **No coding agents or remote control.** The backend refuses to create one, the
-  chat agent's toolset omits the agent tools, and the proxy refuses
-  `X-Hook-Surface: coding`. Running work on another machine is also paid-only,
-  and needs cloud sync on.
-- **10 pictures per rolling 24 hours.** `POST /api/v1/images` is the only way to
-  make one, and every picture costs the deployment roughly a cent, so the free
-  window is counted in pictures rather than messages: `n: 2` is two of the ten.
-  A paid account has no window; the per-account rate limit is what stops a
-  runaway loop. The refusal is `image_limit`, and the app repeats its message.
-- **Normal chats, Hook Workspace and integrations are unaffected.** Workspace
-  data lives on the account by design; the free plan does not restrict it.
+`settings.json` carries `local_only`. It is set by the second button on the
+login screen ("Continue without an account") and cleared by signing in — a
+signed-out window shows the login screen again, which is where the two choices
+are made, rather than dropping someone quietly into local use.
 
-A free account that sets its own model endpoint (below) is not metered by Hook
-and may use coding agents.
+In local mode:
 
-## Cloud sync is an account switch
+- `AuthView.local` is true and `signedIn` stays false. Every product reads that
+  flag; none of them shows a login screen the user already skipped.
+- The sync loop and the relay idle on their own: both are gated on a token that
+  does not exist (`sync.rs::policy_for`, `relay.rs::run`), so there is nothing
+  special to switch off and no way for a local window to start uploading.
+- The update check is skipped rather than refused (`update::check`, third
+  argument). The release index is on hookcode.io.
+- The picture tools are not offered: a picture is made by Hook's service, with a
+  key the binary does not carry (`AuthStore::account_available`).
+- Workspace, the machines list and remote agents are empty. They are account
+  data.
+- **A model provider is the only way to chat.** Hook serves no model without an
+  account, which is why the model form in Settings is the first thing a local
+  window needs. The error a turn gives without one says exactly that
+  (`provider.rs::ProviderTarget::resolve`).
+- If the person signs in later, their chats are adopted by that account: the
+  first sync on a machine claims the local folders (`sync.rs::ensure_owner`), so
+  local work is not stranded.
 
-A paid account may turn sync off in **Settings → Advanced** (Hook), the Settings
-sheet (HookCode) or the Settings dialog (Hook Workspace). The switch is stored on
-the account, not in a product's settings file, so turning it off in one product
-turns it off in all of them. While it is off the sync endpoints refuse that
-account (`sync_disabled`), nothing new is uploaded, and every conversation is
-marked **not in the cloud** — the mark explains why when clicked. Already-synced
-data stays on the account until it is deleted. While it is off the live relay
-refuses the account too, so no other device can reach this machine's agents.
-`DELETE /api/sync/account` remains available.
+The one connection that remains is nothing: no analytics (`analytics::track`
+returns before it builds a request), no device registration, no account check.
 
-The personal model endpoint follows the same switch: while sync is off (or on
-the free plan) `/api/provider` refuses the account and the key stays on the
-device that typed it. See [Your own model endpoint](plans.md#your-own-model-endpoint-all-plans).
+## Credits
 
-## Your own model endpoint (all plans)
+Credits are **prepaid** and denominated in micro-USD: one credit is $0.000001,
+and every number in the ledger is an integer. A price is quoted in USD per 1M
+tokens, so `tokens × price` is already micro-USD — the two factors of a million
+cancel — and no float ever touches a balance.
 
-Settings has a **Model access** section: an OpenAI-compatible base URL (for
-example `https://api.openai.com/v1`), an API key and a model name. **Load models**
-asks `GET <base>/models`, and the model field is a searchable list that still
-accepts a typed name, because a gateway may not implement `/models` or may return
-the wrong set.
+`server/credits.mjs` owns it. `credit_ledger` has one row per movement: a grant
+from an admin, a charge for a request, a refund. **The balance is the sum**, not
+a mutable column, so "why is it zero" has an answer.
 
-- **Stored locally, then shared if the account may sync.** The key is written to
-  that product's `settings.json` (`%APPDATA%\app.hook.chat\settings.json`, the
-  Workspace folder, or the phone's app container). A **paid account with cloud
-  sync on** also gets one copy on the account
-  (`account_provider`, `server/provider.mjs`), so the phone and Hook Workspace
-  use the endpoint without the key being typed again. The other two cases — the
-  free plan and an account whose sync switch is off — keep it on the device that
-  typed it: those routes answer `sync_not_included` / `sync_disabled`, exactly
-  as the sync routes do.
-- **Encrypted at rest.** The account never stores the key in the clear. It is
-  AES-256-GCM ciphertext whose additional data is the account subject, with the
-  key derived (HKDF-SHA256) from the deployment's `HOOK_PROVIDER_SECRET`; a
-  database row is useless without that secret, and a row copied to another
-  account cannot be opened. Without the secret the service refuses to store one
-  and every app keeps its key local. It is never logged, never attached to an
-  analytics event, and `GET /api/provider` returns metadata only — the key has
-  its own `no-store` route, read only by a device that is adopting it.
-- **Last write wins, and a clear travels.** The changing device sends the
-  timestamp it recorded when the endpoint was saved or removed; an older stamp
-  never overwrites a newer one, and removing it on one device removes it on the
-  others (the row keeps a tombstone with its fields emptied). Syncing follows
-  `sync.json`'s cycle: save on the phone, and the next cycle adopts it on the
-  computer and asks the new endpoint what its models can see.
-- **A key belongs to the account that typed it.** `settings.json` records which
-  account the endpoint was entered or adopted under. If someone else signs in on
-  the same computer, the endpoint keeps working there — it always has — but it is
-  neither uploaded to that account nor replaced by it. A key written before this
-  was recorded is claimed by the first account that syncs it, so an endpoint
-  someone already had still reaches their phone.
-- **The app talks to it directly.** Chat turns and coding agents send the model
-  request to that endpoint with that key. Hook's proxy never sees them, which is
-  why the free message limit does not apply and why coding agents become
-  available to a free account.
-- **Hooked in everywhere it matters.** `ProviderTarget` in `provider.rs` resolves
-  one destination per turn: Hook's service or the personal endpoint. The chat
-  turn, the coding engine's `models.json` (`$HOOK_PROVIDER_TOKEN`, no Hook
-  headers), the capability probe and the model list all use the same resolution.
-  Removing the provider goes back to Hook's models.
-- **Disclosed where it is entered.** The Settings copy states where the key is
-  stored, whether the account is sharing it, that it only goes to that endpoint,
-  and what turning cloud sync off means for it.
-- **On Unix the settings file is `0600`**, because a key is a secret. On Windows
-  `%APPDATA%` is already per-user, and on a phone the file is in the app's own
-  container.
+The rule that makes prepaid work:
 
-## Analytics
+> A request may not start unless the balance covers the prompt as it stands plus
+> the model's **whole output ceiling**.
+> (`creditRefusal` + `providers.minimumMicros`)
 
-`usage_events` records the plan in force with each proxied request, so usage can
-be read by plan. A personal endpoint never reaches the proxy, so the app reports
-the facts the proxy cannot see to `POST /api/events` as one of a fixed set of
-kinds — `byok_saved`, `byok_removed`, `byok_turn`, `byok_models_loaded`,
-`quota_blocked`, `coding_blocked_free`, `sync_enabled`, `sync_disabled` — plus
-the product and the app version. No message, path, endpoint or key is stored. To
-see it:
+That is deliberately conservative: a stream that runs to its limit has been paid
+for before it starts, and the account is charged for what actually happened
+afterwards. The alternative — checking after the fact — is how a prepaid balance
+becomes a debt.
+
+### Turning it on
+
+`HOOK_CREDITS=enforce` in the container's `.env`. Until then the table, the
+routes, the admin commands and `GET /api/credits` all work, and **no request is
+refused**: a deployment that has not given anybody credits yet is not one that
+should stop serving.
+
+Add credits before flipping it:
 
 ```bash
-./scripts/waitlist-admin.sh --events       # counts by kind and plan, then the last 20
-./scripts/waitlist-admin.sh --plans        # accounts per plan, and how many turned sync off
-./scripts/waitlist-admin.sh --usage        # token usage, now with PLAN
-./scripts/waitlist-admin.sh --usage-plans  # usage grouped by the plan stored per request
+./scripts/waitlist-admin.sh --credits someone@example.com          # balance + last 10 movements
+./scripts/waitlist-admin.sh --credits-add someone@example.com 25    # +$25
 ```
 
----
+### What the balance is shown as
 
-[Documentation](README.md) · [Hook](../README.md)
+Dollars. The ledger is micro-USD because integers do not drift, but every
+surface a person reads says `$12.40`: the Credits section in Settings, and the
+footer of the model picker. `creditView` returns both numbers; the window uses
+the one in dollars.
+
+### Charging a request
+
+The proxy does it. `server/deepseek.mjs` resolves `model` from the request body
+through the catalogue (`provider/model`, or a bare id that names exactly one
+model, or nothing at all for the deployment's default), then:
+
+1. **before the fetch** — `minimumMicros(provider, model, estimateTokens(body))`
+   and `creditRefusal`. The token count is an estimate (four characters per
+   token, the same one the client uses to decide when to compact), because no
+   tokenizer for these models exists here and the check has to happen before the
+   provider has counted anything. That only ever asks for headroom, never money;
+2. **after it** — `costMicros` on the provider's own usage frame, at the rate in
+   force when the request *started*, written by `charge` in the `finally` that
+   also records `usage_events`.
+
+A ref the catalogue does not price is refused with `model_not_priced`; one that
+names nothing at all is refused with `model_unavailable`. Both are 400s, and the
+window never offers them: the picker is drawn from the same catalogue the proxy
+accepts, and a model without a price is not in it.
+
+With `HOOK_CREDITS=enforce` the old free-plan gates in the proxy are skipped —
+credits are the limit, and a request this account has paid for must not be
+refused for being a coding agent or the hundredth message of the day.
+
+### What is not built yet
+
+- **Buying credits.** There is no purchase flow; an admin adds them. The route
+  and the ledger are already shaped for one (`grant` is the only writer a
+  payment needs).
+- **Adding a provider on the phone.** The phone lists, picks and deletes every
+  endpoint the account has; it does not have the add form. The login screen says
+  exactly that: sign in and the providers from the computer arrive.
+- **A price you can look up from inside Hook.** The catalogue is a file per
+  provider on the server; nothing fetches a price page on a schedule. A new
+  provider or a price change is a commit (`capturedAt` says when it was read).
+
+## Picking a model
+
+One control, in the composer beside the attach button, in the chat window, the
+phone and a coding chat: `Provider · Model`, with the provider dimmed so the two
+never read as one word. It is a list first (grouped by provider, the user's own
+endpoints above Hook's) and a search box second. `packages/chat/src/ModelPicker.tsx`
+is the whole component; `modelGroupsFrom` turns the catalogue plus
+`Settings::providers` into the groups, so every product builds the same list.
+
+What a choice means:
+
+- it is stored on **the chat** (`ChatMeta.model`), so a conversation keeps the
+  model it started with even if the default moves;
+- it also becomes **this computer's default** (`Settings::model`), so the next
+  chat and the next coding agent start there;
+- a ref naming one of your own endpoints is sent to that endpoint with your key
+  and costs nothing; a ref naming `deepseek/…` or `opencode/…` goes to Hook's
+  proxy and is charged to credits.
+
+`None` is a real answer: the first personal endpoint if there is one (the
+behaviour BYOK had before), else whatever the build serves. That is why every
+chat written before the picker keeps working untouched.
+
+## The model catalogue
+
+`server/providers/*.json`, one file per provider. Adding a gateway is adding a
+file — the file names the upstream (base URL, which environment variable holds
+the key, where `/models` lives) and carries the prices. `server/providers.mjs`
+reads them at import.
+
+Hook ships two:
+
+| Provider | Upstream | Pricing |
+| --- | --- | --- |
+| DeepSeek | `https://api.deepseek.com` | a page, captured by hand: `deepseek-flash`, `deepseek-v4-pro` |
+| OpenCode Zen | `https://opencode.ai/zen/v1` | a page, captured by hand: `glm-5.1` — the rest of the ids are read live |
+
+### Where prices come from
+
+- **Published as data** (OpenRouter's shape: `pricing.prompt`,
+  `pricing.completion`, `pricing.input_cache_read`, per token). Nothing Hook
+  ships does this today; when a provider does, its `/models` is the source and
+  the file's numbers are not needed.
+- **Published as a page.** DeepSeek and OpenCode Zen both publish a table a
+  person reads, and no JSON endpoint carries it. Those numbers live in the JSON
+  with `capturedAt` and `source`, and they go stale — that is what the dates are
+  for. `capturedAt: 2026-11-29` is the snapshot both files carry:
+
+  - DeepSeek, `deepseek-flash`: input $0.30, cache hit $0.006, output $1.20 at
+    peak; exactly half off-peak. `deepseek-v4-pro`: $1.32 / $0.044 / $3.96.
+  - OpenCode Zen, `glm-5.1`: $1.40 input, $0.26 cache read, $4.40 output.
+  - Sources: <https://api-docs.deepseek.com/quick_start/pricing> and
+    <https://opencode.ai/docs/zen/>.
+
+**Never guess a price.** A model with no row answers `priceFor` with `null`, and
+metered use of it is refused (`model_not_priced`) rather than billed at an
+invented number. Somebody with their own key can still use it.
+
+### Two rates that are not one number
+
+A price is not input and output:
+
+- **cache hit** — the part of the prompt the provider served from its own prompt
+  cache is charged separately, and enormously cheaper (DeepSeek: 1/50th);
+- **cache write** — some gateways charge to fill it;
+- **peak and off-peak** — DeepSeek charges double inside its peak windows and
+  half outside them. The windows are in the provider file, in UTC, as
+  `{ days, from, to }`; `inPeak` handles a window that wraps past midnight.
+  DeepSeek's are Mon–Fri 01:00–04:00 and 06:00–10:00 UTC (09:00–12:00 and
+  14:00–18:00 Beijing time). Chinese public holidays are *not* modelled: those
+  days bill as peak here and as off-peak at DeepSeek, which costs the account
+  slightly more and never less — the safe direction for a prepaid balance.
+
+`priceFor(provider, model, instant)` resolves all of it for **the instant the
+request ran**, so a request is billed at the rate in force when it happened and
+a balance never has to be recomputed.
+
+### The form the app shows
+
+A model is named `provider/model` — `deepseek/deepseek-flash`. `splitModelRef`
+reads it, and only the first `/` separates: a model id may itself carry one.
+
+## Your own provider
+
+Up to **20** OpenAI-compatible endpoints per product, each with its own name,
+key and model (`settings.rs::providers`). Requests go straight there: no Hook
+headers, no metering, no credits. The model list is pulled from the endpoint's
+own `/models` (`provider::fetch_models`, the *Load models* button in Settings),
+and the chosen model is what the chat uses, named `<provider-id>/<model>`.
+
+The key is stored in that product's `settings.json` on this computer, and every
+endpoint is also kept encrypted on the account (`server/provider.mjs`: one row
+per endpoint, AES-256-GCM with the account as additional data) when the account
+may sync — that is what lets the phone chat without a key being typed again.
+Each endpoint merges on its own stamp (last write wins, per endpoint), so
+changing one on the laptop never has to know what the desktop did to another,
+and deleting one leaves a tombstone that reaches a device that still had it.
+Hiding a key is not a feature: the window never reads one back (`hasKey` is a
+boolean), and an empty key field on save means "keep the one already stored".

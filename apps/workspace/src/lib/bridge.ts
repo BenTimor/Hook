@@ -30,7 +30,7 @@ import type {
  */
 export interface AuthView {
   signedIn: boolean;
-  state: "signed_out" | "pending" | "signed_in";
+  state: "signed_out" | "pending" | "signed_in" | "local";
   email?: string | null;
   name?: string | null;
   userCode?: string | null;
@@ -47,6 +47,8 @@ export interface AuthView {
     remaining: number;
     resetAt: string | null;
   } | null;
+  /** This computer runs without an account (see `Settings::local_only`). */
+  local?: boolean;
 }
 
 /** A model endpoint the user brought themselves, for this product only. */

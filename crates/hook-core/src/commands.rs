@@ -389,6 +389,39 @@ pub fn auth_status(state: State<'_, Arc<AppState>>) -> AuthView {
     state.auth.view()
 }
 
+/// This computer's own answer at the login screen: use Hook without an account.
+///
+/// It is a setting, not a session: nothing about an account is created, and the
+/// window that opens from it behaves exactly like a signed-in one whose account
+/// service is asleep — chats, memory, projects and coding agents on this
+/// computer, no sync, no relay, no call to hookcode.io. Passing `false` is the
+/// way back to the login screen, which is where both choices are made.
+#[tauri::command]
+pub fn auth_use_locally(
+    state: State<'_, Arc<AppState>>,
+    local: bool,
+) -> Result<AuthView, String> {
+    let state = state.inner().clone();
+    state.settings.set_local_only(local)?;
+    state.auth.set_local(local);
+    if local {
+        // Abandon a half-finished sign-in: the user just said they do not want
+        // one, and a poll loop that lands afterwards would sign them in anyway.
+        state.auth.cancel();
+    }
+    let view = state.auth.view();
+    crate::auth::emit(&state.events, &view);
+    Ok(view)
+}
+
+/// Signing in or out ends this computer's local-only answer: a signed-out
+/// window shows the login screen, which is where the two choices are made, and
+/// an account always beats a setting that said "no account".
+fn leave_local_only(state: &AppState) {
+    let _ = state.settings.set_local_only(false);
+    state.auth.set_local(false);
+}
+
 /// Start the browser half of device sign-in. Returns the pending view (with the
 /// short code and URL) immediately; the poll loop reports the result over
 /// `hook://auth`.
@@ -418,6 +451,7 @@ pub async fn auth_login(
             LoginOutcome::Approved => {
                 // Show the app as soon as the token is stored; the model-card
                 // probe can finish in the background.
+                leave_local_only(&poll_state);
                 crate::auth::emit(&poll_state.events, &poll_state.auth.view());
                 poll_state.sync.wake();
                 poll_state.relay.wake();
@@ -474,6 +508,7 @@ pub async fn auth_google(
 ) -> Result<AuthView, String> {
     let state = state.inner().clone();
     let view = state.auth.login_with_google(&id_token).await?;
+    leave_local_only(&state);
     crate::auth::emit(&state.events, &view);
     // A finished sign-in is when the account's conversations start arriving.
     state.sync.wake();
@@ -521,6 +556,7 @@ pub async fn auth_logout(
 ) -> Result<AuthView, String> {
     let state = state.inner().clone();
     state.auth.logout().await;
+    leave_local_only(&state);
     crate::state::revoke_local(&state);
     let view = state.auth.view();
     crate::auth::emit(&state.events, &view);
@@ -1308,12 +1344,18 @@ pub async fn fetch_remote_chat(
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomProviderView {
+    /// The id a chat names this endpoint by (`groq`).
+    pub id: String,
+    /// What the picker shows: the name the user gave it, else the host.
+    pub name: String,
     /// Base URL or full endpoint, as the user typed it.
     pub base_url: String,
     pub model: String,
     /// A key is stored for this product. The key itself never crosses the IPC
     /// boundary, so a window cannot leak it into a log or a screenshot.
     pub has_key: bool,
+    /// The model list the endpoint answered last time.
+    pub models: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -1332,9 +1374,21 @@ pub struct SettingsView {
     /// The account-level cloud-sync switch. Free accounts never sync whatever
     /// this says, and the server refuses the call for them.
     pub cloud_sync: bool,
+    /// This computer was set up without an account (see `Settings::local_only`).
+    /// The Settings sheet says so and offers sign-in, instead of pretending a
+    /// signed-out window is a broken signed-in one.
+    pub local_only: bool,
     /// The model endpoint this product uses instead of Hook's own, if any.
+    /// The first of `providers`.
     pub custom_provider: Option<CustomProviderView>,
+    /// Every model endpoint this product knows, for the picker.
+    pub providers: Vec<CustomProviderView>,
+    /// The model this computer answers with, as `provider/model`, or `None`
+    /// for the default.
+    pub model: Option<String>,
 }
+
+
 
 fn settings_view(state: &AppState) -> SettingsView {
     let projects_dir = state.settings.projects_dir();
@@ -1346,11 +1400,21 @@ fn settings_view(state: &AppState) -> SettingsView {
         advanced_mode: state.advanced_mode(),
         plan: state.auth.plan(),
         cloud_sync: state.auth.cloud_sync().unwrap_or(true),
-        custom_provider: state.settings.custom_provider().map(|provider| CustomProviderView {
-            base_url: provider.base_url,
-            model: provider.model,
-            has_key: !provider.api_key.is_empty(),
-        }),
+        local_only: state.settings.local_only(),
+        custom_provider: state.settings.custom_provider().map(provider_view),
+        providers: state.settings.providers().into_iter().map(provider_view).collect(),
+        model: state.settings.model(),
+    }
+}
+
+fn provider_view(provider: crate::settings::CustomProvider) -> CustomProviderView {
+    CustomProviderView {
+        id: provider.slug(),
+        name: provider.label(),
+        base_url: provider.base_url,
+        model: provider.model,
+        has_key: !provider.api_key.is_empty(),
+        models: provider.models,
     }
 }
 
@@ -1528,6 +1592,182 @@ pub async fn custom_models(
         .or_else(|| saved.map(|provider| provider.api_key))
         .ok_or("Enter the API key first.")?;
     let models = crate::provider::fetch_models(&endpoint, &key).await?;
+    crate::analytics::track(state.inner(), "byok_models_loaded");
+    Ok(models)
+}
+
+/// The model this conversation answers with.
+///
+/// `None` means "this computer's choice" (`set_model`), which is what a chat
+/// left alone follows. It is stored on the chat while a turn streams, so a
+/// model picked mid-answer applies to the next turn, not the one in flight.
+#[tauri::command]
+pub fn set_chat_model(
+    state: State<'_, Arc<AppState>>,
+    chat_id: String,
+    model: Option<String>,
+) -> Result<crate::store::ChatMeta, String> {
+    let chosen = model
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if let Some(ref value) = chosen {
+        if value.len() > 200 || !value.contains('/') {
+            return Err("A model is named `provider/model`.".into());
+        }
+    }
+    let chat = state.store.update(&chat_id, |chat| {
+        chat.meta.model = chosen.clone();
+    })?;
+    // The next chat, and every coding agent, starts from the same choice: the
+    // picker is one control, not a per-conversation puzzle.
+    state.settings.set_model(chosen.as_deref())?;
+    crate::analytics::track(state.inner(), "model_chosen");
+    Ok(chat.meta)
+}
+
+/// The model every new chat and every coding agent starts with.
+#[tauri::command]
+pub fn set_model(
+    state: State<'_, Arc<AppState>>,
+    model: Option<String>,
+) -> Result<SettingsView, String> {
+    state.settings.set_model(model.as_deref())?;
+    Ok(settings_view(&state))
+}
+
+/// The models Hook's service sells, with their prices: the picker's first
+/// group. A signed-out window has none — Hook serves no model without an
+/// account.
+#[tauri::command]
+pub async fn model_catalogue(
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    if state.auth.token().is_none() {
+        return Ok(serde_json::json!({ "currency": "USD", "default": null, "providers": [] }));
+    }
+    account_get(&state, "/api/providers").await
+}
+
+/// What the account can spend on Hook's own models, in USD.
+#[tauri::command]
+pub async fn credits_balance(
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    if state.auth.token().is_none() {
+        return Ok(serde_json::json!({
+            "currency": "USD",
+            "balance": 0,
+            "balanceMicros": 0,
+            "enforced": false,
+        }));
+    }
+    account_get(&state, "/api/credits").await
+}
+
+/// GET one account route with this product's token.
+///
+/// The four routes above are reads of account data with no side effect, which
+/// is why they are here rather than in the sync engine.
+async fn account_get(state: &AppState, path: &str) -> Result<serde_json::Value, String> {
+    let token = state.auth.token().ok_or("Sign in to Hook first.")?;
+    let base = state.auth.base_url().trim_end_matches('/').to_string();
+    let response = state
+        .auth
+        .http()
+        .get(format!("{base}{path}"))
+        .bearer_auth(token)
+        .header("x-hook-device", state.auth.device_id())
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|error| format!("Could not reach Hook: {error}"))?;
+    let status = response.status();
+    let body: serde_json::Value = response.json().await.unwrap_or_else(|_| serde_json::json!({}));
+    if !status.is_success() {
+        let message = body
+            .pointer("/error/message")
+            .and_then(|value| value.as_str())
+            .unwrap_or("Hook's service did not answer.");
+        return Err(message.to_string());
+    }
+    Ok(body)
+}
+
+/// Add one of the user's own model endpoints, or change one that is here.
+///
+/// An empty `api_key` keeps the stored key, so the form can show an endpoint
+/// without the window ever holding the secret.
+#[tauri::command]
+pub fn save_provider(
+    state: State<'_, Arc<AppState>>,
+    id: Option<String>,
+    name: String,
+    base_url: String,
+    api_key: Option<String>,
+    model: String,
+    models: Option<Vec<String>>,
+) -> Result<SettingsView, String> {
+    let account = state.auth.subject();
+    state.settings.set_provider(
+        id.as_deref(),
+        &name,
+        &base_url,
+        api_key.as_deref().unwrap_or(""),
+        &model,
+        models.unwrap_or_default(),
+        account.as_deref(),
+    )?;
+    // The first endpoint is the account's copy, so it has to be shared now
+    // rather than on the next cycle: the user just pressed Save.
+    state.sync.wake();
+    let shared = state.inner().clone();
+    crate::rt::spawn(async move {
+        crate::provider::refresh_capabilities(&shared).await;
+    });
+    crate::analytics::track(state.inner(), "byok_saved");
+    Ok(settings_view(&state))
+}
+
+/// Forget one of the user's own endpoints. Chats that named it fall back to
+/// the default rather than failing every turn.
+#[tauri::command]
+pub fn delete_provider(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<SettingsView, String> {
+    let account = state.auth.subject();
+    state.settings.remove_provider(&id, account.as_deref())?;
+    state.sync.wake();
+    let shared = state.inner().clone();
+    crate::rt::spawn(async move {
+        crate::provider::refresh_capabilities(&shared).await;
+    });
+    crate::analytics::track(state.inner(), "byok_removed");
+    Ok(settings_view(&state))
+}
+
+/// Ask one of the user's endpoints which models it offers.
+#[tauri::command]
+pub async fn provider_models(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<Vec<String>, String> {
+    let provider = state
+        .settings
+        .provider(&id)
+        .ok_or("That model provider is no longer here.")?;
+    let models = crate::provider::fetch_models(&provider.base_url, &provider.api_key).await?;
+    // Remember the list so the picker opens with choices, and so the form shows
+    // them without asking again.
+    state.settings.set_provider(
+        Some(&provider.slug()),
+        &provider.name,
+        &provider.base_url,
+        "",
+        &provider.model,
+        models.clone(),
+        state.auth.subject().as_deref(),
+    )?;
     crate::analytics::track(state.inner(), "byok_models_loaded");
     Ok(models)
 }
@@ -1916,7 +2156,9 @@ pub fn preview_state(state: State<'_, Arc<AppState>>) -> Option<PreviewView> {
 /// signed-out window still learns that it is too old to sign in.
 #[tauri::command]
 pub async fn check_update(state: State<'_, Arc<AppState>>) -> Result<crate::update::UpdateInfo, String> {
-    crate::update::check(&state.cfg, state.product).await
+    // The release index lives on hookcode.io, so a computer running Hook
+    // without an account does not ask for it.
+    crate::update::check(&state.cfg, state.product, state.settings.local_only()).await
 }
 
 /// Send an in-app report of inappropriate AI output (Store policy 11.16).

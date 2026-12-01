@@ -1,0 +1,374 @@
+/**
+ * The models Hook can serve, and what each one costs.
+ *
+ * One JSON file per provider in `server/providers/`. Adding a provider is
+ * adding a file, not editing this module: the file names the upstream (base
+ * URL, which environment variable holds the key, where `/models` lives) and
+ * carries the prices. That is deliberate — a deployment adds a gateway by
+ * dropping a file beside the others.
+ *
+ * ## Where the prices come from
+ *
+ * Two kinds of provider exist and the file says which one it is:
+ *
+ * - **Prices published as data.** A gateway whose `/models` carries pricing
+ *   (OpenRouter's shape: `pricing.prompt`, `pricing.completion`,
+ *   `pricing.input_cache_read`, per token) is read automatically:
+ *   `pricingUrl` names that endpoint and [`fetchPricing`] would adopt it. No
+ *   provider Hook ships today does this, so nothing here calls out on its own.
+ * - **Prices published as a page.** DeepSeek and OpenCode Zen both publish a
+ *   table a person reads. Those numbers live in the JSON with `capturedAt` and
+ *   `source`, and `scripts/refresh-pricing.mjs` is how they get updated.
+ *
+ * A model with no price is *not* billed at a guess: `priceFor` answers `null`
+ * and metered use of it is refused. Guessing is how a prepaid balance becomes a
+ * debt.
+ *
+ * ## Two rates that are not one number
+ *
+ * A price is not input/output. It is:
+ *
+ * - **input**, and **cachedInput** for the part of the prompt the provider
+ *   served from its prompt cache (DeepSeek charges 1/50th for it);
+ * - **output**;
+ * - and, where the provider says so, **peak** and **offPeak** — DeepSeek
+ *   charges double during its peak windows and half outside them.
+ *
+ * `priceFor` resolves all of that for one instant, so a request is billed at
+ * the rate in force when it ran, and the balance never has to be recomputed
+ * later.
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const DIR = path.join(HERE, "providers");
+
+/** USD per 1M tokens, a number that means nothing without the unit. */
+export const PRICE_UNIT = "USD per 1M tokens";
+
+function readAll() {
+  let files = [];
+  try {
+    files = fs.readdirSync(DIR).filter((name) => name.endsWith(".json"));
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const file of files.sort()) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(path.join(DIR, file), "utf8"));
+      if (!raw || typeof raw.id !== "string" || !raw.id.trim()) {
+        console.error(`hook: ${file} has no provider id; skipped`);
+        continue;
+      }
+      out.push(normalize(raw, file));
+    } catch (error) {
+      // A broken catalogue file must not take the service down: the other
+      // providers still work, and the log says which file to fix.
+      console.error(`hook: could not read server/providers/${file}: ${error.message}`);
+    }
+  }
+  return out;
+}
+
+function normalize(raw, file) {
+  const models = Array.isArray(raw.models) ? raw.models : [];
+  return {
+    id: raw.id.trim(),
+    name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : raw.id.trim(),
+    baseUrl: typeof raw.baseUrl === "string" ? raw.baseUrl.replace(/\/+$/, "") : "",
+    chatPath: typeof raw.chatPath === "string" ? raw.chatPath : "/chat/completions",
+    modelsPath: typeof raw.modelsPath === "string" ? raw.modelsPath : "/models",
+    keyEnv: typeof raw.keyEnv === "string" ? raw.keyEnv : null,
+    sessionHeader: typeof raw.sessionHeader === "string" ? raw.sessionHeader : null,
+    search: raw.search ?? null,
+    file,
+    pricing: {
+      capturedAt: typeof raw.pricing?.capturedAt === "string" ? raw.pricing.capturedAt : null,
+      source: typeof raw.pricing?.source === "string" ? raw.pricing.source : null,
+      note: typeof raw.pricing?.note === "string" ? raw.pricing.note : null,
+      peakWindows: Array.isArray(raw.pricing?.peakWindows) ? raw.pricing.peakWindows : [],
+    },
+    models: models
+      .filter((model) => model && typeof model.id === "string" && model.id.trim())
+      .map((model) => ({
+        id: model.id.trim(),
+        name:
+          typeof model.name === "string" && model.name.trim() ? model.name.trim() : model.id.trim(),
+        context: Number(model.context) || 0,
+        maxOutput: Number(model.maxOutput) || 0,
+        vision: model.vision === true,
+        pricing: model.pricing ?? null,
+      })),
+  };
+}
+
+let cache = null;
+
+/** Every provider this deployment serves, in filename order. */
+export function providers() {
+  if (!cache) cache = readAll();
+  return cache;
+}
+
+/** Forget the cache (a test that writes a file, or a hot reload). */
+export function reload() {
+  cache = null;
+}
+
+export function provider(id) {
+  const wanted = typeof id === "string" ? id.trim().toLowerCase() : "";
+  return providers().find((entry) => entry.id.toLowerCase() === wanted) ?? null;
+}
+
+/** One model of one provider, or null. */
+export function model(providerId, modelId) {
+  const entry = provider(providerId);
+  if (!entry) return null;
+  const wanted = typeof modelId === "string" ? modelId.trim() : "";
+  if (!wanted) return null;
+  return entry.models.find((item) => item.id === wanted) ?? null;
+}
+
+/** `"provider/model"`, the form the app shows and sends. */
+export function splitModelRef(ref) {
+  const value = typeof ref === "string" ? ref.trim() : "";
+  if (!value) return null;
+  const slash = value.indexOf("/");
+  if (slash <= 0 || slash === value.length - 1) return null;
+  return { provider: value.slice(0, slash), model: value.slice(slash + 1) };
+}
+
+/**
+ * Whether `at` falls inside one of the provider's peak windows.
+ *
+ * Windows are UTC and written as `{ days, from, to }`; `days` is 0 (Sunday) to
+ * 6, matching `getUTCDay`. A window whose `to` is not after `from` wraps past
+ * midnight, which is the only reason this is more than a string comparison.
+ * Holidays are not modelled: a provider that exempts them (DeepSeek exempts
+ * Chinese public holidays) will bill a little lower than we do on those days,
+ * which is the safe direction for a prepaid balance.
+ */
+export function inPeak(windowList, at) {
+  if (!Array.isArray(windowList) || windowList.length === 0) return false;
+  const day = at.getUTCDay();
+  const minutes = at.getUTCHours() * 60 + at.getUTCMinutes();
+  for (const window of windowList) {
+    if (!window || !Array.isArray(window.days) || !window.days.includes(day)) continue;
+    const from = clock(window.from);
+    const to = clock(window.to);
+    if (from === null || to === null) continue;
+    if (from <= to) {
+      if (minutes >= from && minutes < to) return true;
+    } else if (minutes >= from || minutes < to) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function clock(value) {
+  if (typeof value !== "string") return null;
+  const match = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (hours > 23 || minutes > 59) return null;
+  return hours * 60 + minutes;
+}
+
+/**
+ * The rate in force for one model at one instant, in USD per 1M tokens:
+ * `{ input, cachedInput, output }`, or null when nobody published one.
+ */
+export function priceFor(providerId, modelId, at = new Date()) {
+  const entry = provider(providerId);
+  const card = model(providerId, modelId);
+  if (!entry || !card || !card.pricing) return null;
+  const peak = card.pricing.peak ?? null;
+  const offPeak = card.pricing.offPeak ?? null;
+  const table = entry.pricing.peakWindows.length === 0
+    ? (peak ?? offPeak)
+    : inPeak(entry.pricing.peakWindows, at)
+      ? (peak ?? offPeak)
+      : (offPeak ?? peak);
+  if (!table) return null;
+  const input = Number(table.input);
+  const output = Number(table.output);
+  if (!Number.isFinite(input) || !Number.isFinite(output)) return null;
+  const cachedInput = Number.isFinite(Number(table.cachedInput))
+    ? Number(table.cachedInput)
+    : input;
+  const cachedWrite = Number.isFinite(Number(table.cachedWrite))
+    ? Number(table.cachedWrite)
+    : null;
+  return { input, cachedInput, cachedWrite, output };
+}
+
+/**
+ * What a request cost, in **micro-USD** (1 credit = 0.000001 USD).
+ *
+ * A price is USD per 1M tokens, so `tokens × price` is already micro-USD: the
+ * two factors of 1 000 000 cancel. Everything stays integer, because a
+ * balance that drifts by a rounding error per request drifts forever.
+ *
+ * `usage` is the shape the proxy already parses: prompt, completion, hit
+ * (cache hits inside the prompt) and miss.
+ */
+export function costMicros(providerId, modelId, usage, at = new Date()) {
+  const rate = priceFor(providerId, modelId, at);
+  if (!rate) return null;
+  const prompt = Math.max(0, Number(usage?.prompt) || 0);
+  const completion = Math.max(0, Number(usage?.completion) || 0);
+  const hit = Math.min(prompt, Math.max(0, Number(usage?.hit) || 0));
+  const miss = usage?.miss === undefined ? prompt - hit : Math.max(0, Number(usage.miss) || 0);
+  const cachedWrite = Math.max(0, Number(usage?.cacheWrite) || 0);
+  const total =
+    miss * rate.input +
+    hit * rate.cachedInput +
+    (rate.cachedWrite === null ? 0 : cachedWrite * rate.cachedWrite) +
+    completion * rate.output;
+  return Math.round(total);
+}
+
+/**
+ * The smallest balance a request may start with: the prompt as it stands plus
+ * the model's whole output ceiling. Credits are prepaid, so a turn may not begin
+ * on a promise — this is what keeps a balance from going negative.
+ */
+export function minimumMicros(providerId, modelId, inputTokens, at = new Date()) {
+  const rate = priceFor(providerId, modelId, at);
+  const card = model(providerId, modelId);
+  if (!rate || !card) return null;
+  const input = Math.max(0, Number(inputTokens) || 0);
+  const output = Math.max(0, Number(card.maxOutput) || 0);
+  return Math.round(input * rate.input + output * rate.output);
+}
+
+/**
+ * Whether a model can be sold from credits: it has a published price, so the
+ * proxy can refuse or charge for it. A model with no price is **not shown and
+ * not served** — an option the user cannot pay for is a trap, not a choice.
+ */
+export function priced(card) {
+  const table = card?.pricing?.peak ?? card?.pricing?.offPeak ?? null;
+  if (!table) return false;
+  const input = Number(table.input);
+  const output = Number(table.output);
+  return Number.isFinite(input) && Number.isFinite(output);
+}
+
+/** The models of one provider that can be sold from credits. */
+export function servedModels(providerId) {
+  const entry = provider(providerId);
+  return entry ? entry.models.filter(priced) : [];
+}
+
+/**
+ * Every model Hook's service can route a request to, as `provider/model`.
+ * This is the list the picker shows and the list the proxy accepts.
+ */
+export function servedRefs() {
+  const refs = [];
+  for (const entry of providers()) {
+    for (const card of entry.models) {
+      if (priced(card)) refs.push(`${entry.id}/${card.id}`);
+    }
+  }
+  return refs;
+}
+
+/**
+ * Where the proxy sends a request, for one model ref.
+ *
+ * The key is read from the environment here and never leaves the server; the
+ * app only ever sees the catalogue.
+ */
+export function upstream(ref, env = process.env) {
+  const parts = splitModelRef(ref);
+  if (!parts) return null;
+  const entry = provider(parts.provider);
+  const card = entry ? model(entry.id, parts.model) : null;
+  if (!entry || !card || !priced(card)) return null;
+  const key = entry.keyEnv ? String(env[entry.keyEnv] || "").trim() : "";
+  const sessionHeader = (env[entry.sessionHeader] || "")
+    .trim()
+    .toLowerCase();
+  return {
+    provider: entry.id,
+    modelId: card.id,
+    ref: `${entry.id}/${card.id}`,
+    baseUrl: entry.baseUrl,
+    chatPath: entry.chatPath,
+    key,
+    sessionHeader: sessionHeader || null,
+    card,
+  };
+}
+
+/**
+ * The catalogue as the app reads it: names, limits and prices, never a key and
+ * never an endpoint the app would call itself.
+ *
+ * Only priced models are included. A provider left with none is left out
+ * entirely, so the picker cannot show a group with nothing in it.
+ */
+export function catalogueForClient() {
+  return providers()
+    .map((entry) => ({
+      id: entry.id,
+      name: entry.name,
+      pricing: {
+        capturedAt: entry.pricing.capturedAt,
+        source: entry.pricing.source,
+        note: entry.pricing.note,
+        peakWindows: entry.pricing.peakWindows,
+      },
+      models: entry.models.filter(priced).map((card) => ({
+        id: card.id,
+        name: card.name,
+        ref: `${entry.id}/${card.id}`,
+        context: card.context,
+        maxOutput: card.maxOutput,
+        vision: card.vision,
+        // Both rates travel: the app says "peak" or "off-peak" instead of
+        // guessing which one applies now.
+        pricing: card.pricing,
+      })),
+    }))
+    .filter((entry) => entry.models.length > 0);
+}
+
+/**
+ * Ask a provider which models it serves right now.
+ *
+ * The list is what `/models` returns, in whatever shape it uses (OpenAI's
+ * `data`, or `models`). Prices are *not* read back from here: a provider that
+ * publishes them in `/models` would need the OpenRouter shape, and none of the
+ * two Hook ships does. An id with no row in the provider's JSON is served only
+ * to somebody bringing their own key.
+ */
+export async function fetchModels(providerId, env = process.env) {
+  const entry = provider(providerId);
+  if (!entry) throw new Error(`unknown provider: ${providerId}`);
+  const key = entry.keyEnv ? String(env[entry.keyEnv] || "").trim() : "";
+  const response = await fetch(`${entry.baseUrl}${entry.modelsPath}`, {
+    headers: {
+      accept: "application/json",
+      ...(key ? { authorization: `Bearer ${key}` } : {}),
+      "user-agent": "Hook-Catalogue/1.0",
+    },
+  });
+  if (!response.ok) {
+    throw new Error(`${entry.name} answered ${response.status} for its model list`);
+  }
+  const body = await response.json();
+  const list = Array.isArray(body?.data) ? body.data : Array.isArray(body?.models) ? body.models : [];
+  return list
+    .map((item) => (typeof item === "string" ? item : item?.id))
+    .filter((id) => typeof id === "string" && id.trim())
+    .map((id) => id.trim());
+}

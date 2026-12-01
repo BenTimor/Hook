@@ -77,6 +77,11 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
         cfg.auth.required,
         &cfg.provider.api_key,
     ));
+    // This computer's own answer from a previous launch: someone who chose
+    // "Continue without an account" is not sent back to the login screen, and
+    // one who signed in is not quietly local because a settings.json from before
+    // the pivot says so.
+    auth.set_local(settings.local_only());
     // Mint the git-only token at launch so the first coding agent does not have
     // to wait for a sync cycle. A product without a coding agent never needs it,
     // and a phone should not hold a credential it cannot use.

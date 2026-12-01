@@ -19,6 +19,14 @@ use crate::store::now_ms;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomProvider {
+    /// A stable name for this endpoint inside the picker (`groq`, `groq-2`).
+    /// Absent on an endpoint written before a product could have several: the
+    /// first one is `custom`, and a chat that names it keeps working.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// What the picker shows. Empty means the endpoint's host name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     /// Base URL, e.g. `https://api.openai.com/v1`. `/chat/completions` is
     /// appended unless the user pasted the full endpoint.
     pub base_url: String,
@@ -26,6 +34,33 @@ pub struct CustomProvider {
     pub api_key: String,
     /// The model id sent with every request.
     pub model: String,
+    /// The model list this endpoint answered last time, so the picker opens
+    /// with choices instead of a request every time. Never authoritative:
+    /// `/models` is asked again when the user refreshes it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    /// When this device last saved this endpoint, in Unix ms — the merge stamp
+    /// the account uses, one per endpoint, so changing one here never needs to
+    /// know what another device did to the rest of the list. Zero means "written
+    /// before this existed" and is dated from the file when it is loaded.
+    #[serde(default)]
+    pub updated_at: i64,
+    /// The stamp the account acknowledged. `updated_at > synced_at` is a change
+    /// this device still has to push.
+    #[serde(default)]
+    pub synced_at: i64,
+}
+
+/// An endpoint this device deleted, waiting to tell the account. The account
+/// keeps its own tombstone, so the deletion reaches a device that still has a
+/// copy; this is the local half of that, dropped once the account has it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderTombstone {
+    pub id: String,
+    pub deleted_at: i64,
+    #[serde(default)]
+    pub synced_at: i64,
 }
 
 impl CustomProvider {
@@ -34,6 +69,56 @@ impl CustomProvider {
             && !self.api_key.trim().is_empty()
             && !self.model.trim().is_empty()
     }
+
+    /// `provider/model`, the form a ref and the picker use.
+    pub fn ref_for(&self, model: &str) -> String {
+        format!("{}/{}", self.slug(), model.trim())
+    }
+
+    /// The id, or one derived from the endpoint for an entry written before
+    /// ids existed.
+    pub fn slug(&self) -> String {
+        let id = self.id.trim();
+        if !id.is_empty() {
+            return id.to_string();
+        }
+        let host = reqwest::Url::parse(self.base_url.trim())
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_string))
+            .unwrap_or_default();
+        let slug = slugify(&host);
+        if slug.is_empty() {
+            "custom".to_string()
+        } else {
+            slug
+        }
+    }
+
+    /// The name to show: what the user called it, else the host.
+    pub fn label(&self) -> String {
+        let name = self.name.trim();
+        if !name.is_empty() {
+            return name.to_string();
+        }
+        reqwest::Url::parse(self.base_url.trim())
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_string))
+            .unwrap_or_else(|| "Custom".to_string())
+    }
+}
+
+/// Letters, digits and single dashes: an id travels in a model ref and in a
+/// chat's JSON, so it has to survive both.
+pub fn slugify(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    out.trim_matches('-').chars().take(32).collect()
 }
 
 /// Trim and check a base URL. `http` is accepted for a provider on this
@@ -82,6 +167,15 @@ pub struct Settings {
     /// not the normal conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advanced_mode: Option<bool>,
+    /// This computer runs Hook on its own: no account, no sync, no call to
+    /// hookcode.io of any kind. It is the answer someone gave at the login
+    /// screen by choosing "Continue without an account", and it is this
+    /// product's own answer rather than account state — there is no account.
+    ///
+    /// Signing in clears it, so signing out shows the login screen again
+    /// instead of quietly dropping the user into local use.
+    #[serde(default)]
+    pub local_only: bool,
     /// A provider this product talks to instead of Hook's own, once the user
     /// has entered one. Shared with the account only when it may sync; see
     /// `CustomProvider`.
@@ -94,6 +188,21 @@ pub struct Settings {
     /// and is dated from the file when it is loaded.
     #[serde(default)]
     pub custom_provider_changed_at: i64,
+    /// The model this computer answers with, as `provider/model`: a ref from
+    /// Hook's catalogue, or `<provider-id>/<model>` for one of the user's own
+    /// endpoints. Absent means "whatever this build and the account serve",
+    /// which is what every chat had before there was a picker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Every model endpoint this product knows, newest first. The account keeps
+    /// an encrypted copy of the first one (`custom_provider` below is its
+    /// mirror), which is what lets a phone chat without a key being typed
+    /// there. The rest are this computer's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<CustomProvider>,
+    /// Endpoints deleted here that the account has not been told about yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted_providers: Vec<ProviderTombstone>,
     /// The account this endpoint was typed or adopted under. A key belongs to a
     /// person, not to a machine: when a different account signs in here the
     /// endpoint keeps working (as it always has) but is never uploaded to that
@@ -129,6 +238,49 @@ pub fn same_path(a: &str, b: &str) -> bool {
     }
 }
 
+/// How many model providers one product keeps. A longer list is a directory of
+/// gateways, not the two or three a person actually pays for.
+pub const MAX_PROVIDERS: usize = 20;
+
+/// The first endpoint is the one the account keeps an encrypted copy of, so it
+/// has to be the same entry the rest of the app reads as "the user's provider".
+fn mirror_primary(data: &mut Settings) {
+    data.custom_provider = data.providers.first().cloned();
+    // The stamp is what lets this device's opinion beat a stale copy on
+    // another one, and it survives a clear on purpose.
+    data.custom_provider_changed_at = now_ms();
+}
+
+/// An id nobody else in the list has: `groq`, then `groq-2`, `groq-3`.
+fn unique_id(list: &[CustomProvider], slug: &str, base_url: &str) -> String {
+    let base = if slug.is_empty() {
+        let host = reqwest::Url::parse(base_url)
+            .ok()
+            .and_then(|url| url.host_str().map(slugify))
+            .unwrap_or_default();
+        if host.is_empty() {
+            "custom".to_string()
+        } else {
+            host
+        }
+    } else {
+        slug.to_string()
+    };
+    if !list.iter().any(|entry| entry.slug().eq_ignore_ascii_case(&base)) {
+        return base;
+    }
+    for n in 2..=MAX_PROVIDERS + 1 {
+        let candidate = format!("{base}-{n}");
+        if !list
+            .iter()
+            .any(|entry| entry.slug().eq_ignore_ascii_case(&candidate))
+        {
+            return candidate;
+        }
+    }
+    format!("{base}-{}", uuid::Uuid::new_v4().simple())
+}
+
 pub struct SettingsStore {
     path: PathBuf,
     data: Mutex<Settings>,
@@ -159,6 +311,26 @@ impl SettingsStore {
         // A provider saved before the account carried a stamp is dated from the
         // file, not from now: it joins the merge at the moment it was actually
         // written, so a newer endpoint from another device still wins.
+        if data.providers.iter().any(|entry| entry.updated_at == 0) {
+            let stamp = fs::metadata(&path)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|since| since.as_millis() as i64)
+                .filter(|stamp| *stamp > 0)
+                .unwrap_or_else(now_ms);
+            for entry in &mut data.providers {
+                if entry.id.trim().is_empty() {
+                    // What the account's migration calls the one endpoint this
+                    // file could have: the old client adopted it as `custom`, so
+                    // a chat that names it keeps working.
+                    entry.id = "custom".to_string();
+                }
+                if entry.updated_at == 0 {
+                    entry.updated_at = stamp;
+                }
+            }
+        }
         if data.custom_provider.is_some() && data.custom_provider_changed_at == 0 {
             data.custom_provider_changed_at = fs::metadata(&path)
                 .and_then(|meta| meta.modified())
@@ -277,6 +449,20 @@ impl SettingsStore {
         self.save_locked(&data)
     }
 
+    /// This computer works on its own, with no account. See `Settings::local_only`.
+    pub fn local_only(&self) -> bool {
+        lock(&self.data).local_only
+    }
+
+    pub fn set_local_only(&self, enabled: bool) -> Result<(), String> {
+        let mut data = lock(&self.data);
+        if data.local_only == enabled {
+            return Ok(());
+        }
+        data.local_only = enabled;
+        self.save_locked(&data)
+    }
+
     /// Whether the conversation shows thinking, tool calls and coding-agent
     /// transcripts. Off unless the user turned it on.
     pub fn advanced_mode(&self) -> bool {
@@ -289,12 +475,190 @@ impl SettingsStore {
         self.save_locked(&data)
     }
 
+    /// Every endpoint this product knows, ready for the picker.
+    ///
+    /// An endpoint written before a product could have several is the list:
+    /// nothing is migrated on disk until the user edits one, because a chat may
+    /// already name it.
+    pub fn providers(&self) -> Vec<CustomProvider> {
+        let data = lock(&self.data);
+        let mut list: Vec<CustomProvider> = data.providers.clone();
+        if list.is_empty() {
+            if let Some(legacy) = data.custom_provider.clone() {
+                list.push(legacy);
+            }
+        }
+        list.retain(CustomProvider::is_complete);
+        list
+    }
+
+    /// One endpoint by its picker id (`groq`, `groq-2`).
+    pub fn provider(&self, id: &str) -> Option<CustomProvider> {
+        let wanted = id.trim();
+        self.providers()
+            .into_iter()
+            .find(|provider| provider.slug().eq_ignore_ascii_case(wanted))
+    }
+
     /// The user's own model endpoint, when they have set a complete one.
+    /// The first of `providers`, which is the one the account keeps a copy of.
     pub fn custom_provider(&self) -> Option<CustomProvider> {
+        self.providers().into_iter().next()
+    }
+
+    /// Add an endpoint, or change one that is already here.
+    ///
+    /// `id` is the entry being edited (`None` adds). An empty `api_key` keeps
+    /// the stored key, so the window can show an endpoint without reading the
+    /// secret back out — and a saved key is never returned over IPC.
+    pub fn set_provider(
+        &self,
+        id: Option<&str>,
+        name: &str,
+        base_url: &str,
+        api_key: &str,
+        model: &str,
+        models: Vec<String>,
+        account: Option<&str>,
+    ) -> Result<CustomProvider, String> {
+        let base_url = validate_base_url(base_url)?;
+        let model = model.trim();
+        if model.is_empty() {
+            return Err("Choose or type a model name.".into());
+        }
+        if model.len() > 200 || model.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err("That model name contains an invalid character.".into());
+        }
+        let mut data = lock(&self.data);
+        let mut list = data.providers.clone();
+        if list.is_empty() {
+            if let Some(legacy) = data.custom_provider.clone() {
+                list.push(legacy);
+            }
+        }
+        let editing = id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| value.to_string());
+        let index = editing.as_ref().and_then(|wanted| {
+            list.iter()
+                .position(|entry| entry.slug().eq_ignore_ascii_case(wanted))
+        });
+        if index.is_none() && editing.is_some() {
+            return Err("That model provider is no longer here.".into());
+        }
+        if index.is_none() && list.len() >= MAX_PROVIDERS {
+            return Err(format!(
+                "Hook keeps at most {} model providers. Remove one to add another.",
+                MAX_PROVIDERS
+            ));
+        }
+        let key = api_key.trim();
+        let key = if key.is_empty() {
+            match index.and_then(|index| list.get(index)) {
+                Some(existing) if !existing.api_key.is_empty() => existing.api_key.clone(),
+                _ => return Err("Enter the API key for this endpoint.".into()),
+            }
+        } else {
+            if key.len() > 4_000 || key.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                return Err("That API key contains an invalid character.".into());
+            }
+            key.to_string()
+        };
+        // The id comes from the name the first time, and never changes after
+        // that: chats name a provider by it.
+        let slug = match index {
+            Some(index) => list[index].slug(),
+            None => unique_id(&list, &slugify(name), &base_url),
+        };
+        let provider = CustomProvider {
+            id: slug,
+            name: name.trim().to_string(),
+            base_url,
+            api_key: key,
+            model: model.to_string(),
+            models,
+            // One stamp per endpoint, so the account merges this one without
+            // touching the others. `synced_at` stays behind until it has been
+            // pushed, which is what marks it as owed.
+            updated_at: now_ms(),
+            synced_at: 0,
+        };
+        match index {
+            Some(index) => list[index] = provider.clone(),
+            None => list.insert(0, provider.clone()),
+        }
+        data.providers = list;
+        mirror_primary(&mut data);
+        data.custom_provider_account = account.map(str::to_string);
+        self.save_locked(&data)?;
+        Ok(provider)
+    }
+
+    pub fn remove_provider(&self, id: &str, account: Option<&str>) -> Result<(), String> {
+        let wanted = id.trim();
+        let mut data = lock(&self.data);
+        let mut list = data.providers.clone();
+        if list.is_empty() {
+            if let Some(legacy) = data.custom_provider.clone() {
+                list.push(legacy);
+            }
+        }
+        let before = list.len();
+        let removed = list
+            .iter()
+            .find(|entry| entry.slug().eq_ignore_ascii_case(wanted))
+            .cloned();
+        list.retain(|entry| !entry.slug().eq_ignore_ascii_case(wanted));
+        if list.len() == before && data.custom_provider.is_none() {
+            return Ok(());
+        }
+        // An endpoint the account has seen becomes a tombstone, so a device
+        // that still has it learns that it is gone. One it never saw needs none.
+        if let Some(removed) = removed.filter(|entry| entry.synced_at > 0) {
+            let id = removed.slug();
+            data.deleted_providers
+                .retain(|tombstone| !tombstone.id.eq_ignore_ascii_case(&id));
+            data.deleted_providers.push(ProviderTombstone {
+                id,
+                deleted_at: now_ms(),
+                synced_at: 0,
+            });
+        }
+        data.providers = list;
+        // The account copy follows: the first endpoint is the one the phone
+        // can use, and a removal there is a deliberate clear.
+        mirror_primary(&mut data);
+        data.custom_provider_account = account.map(str::to_string);
+        self.save_locked(&data)
+    }
+
+    /// The model this computer answers with, as `provider/model`.
+    pub fn model(&self) -> Option<String> {
         lock(&self.data)
-            .custom_provider
+            .model
             .clone()
-            .filter(CustomProvider::is_complete)
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    }
+
+    pub fn set_model(&self, model: Option<&str>) -> Result<Option<String>, String> {
+        let value = model
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        if let Some(ref value) = value {
+            if value.len() > 200 || value.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                return Err("That model name is not valid.".into());
+            }
+            if !value.contains('/') {
+                return Err("A model is named `provider/model`.".into());
+            }
+        }
+        let mut data = lock(&self.data);
+        data.model = value.clone();
+        self.save_locked(&data)?;
+        Ok(value)
     }
 
     /// Save the user's own endpoint. An empty `api_key` keeps the stored key,
@@ -329,11 +693,31 @@ impl SettingsStore {
             }
             key.to_string()
         };
+        // One door for both: the single-endpoint command a build before the
+        // picker calls, and the list the picker edits. The first entry is the
+        // one the account keeps.
         let provider = CustomProvider {
+            id: data
+                .providers
+                .first()
+                .map(CustomProvider::slug)
+                .unwrap_or_else(|| "custom".to_string()),
+            name: String::new(),
             base_url,
             api_key: key,
             model: model.to_string(),
+            models: Vec::new(),
+            // A save is a change with its own stamp, so the account merges this
+            // endpoint without touching the others.
+            updated_at: now_ms(),
+            synced_at: 0,
         };
+        if let Some(first) = data.providers.first_mut() {
+            provider.models.clone_into(&mut first.models);
+            *first = provider.clone();
+        } else {
+            data.providers.insert(0, provider.clone());
+        }
         data.custom_provider = Some(provider.clone());
         data.custom_provider_changed_at = now_ms();
         data.custom_provider_account = account.map(str::to_string);
@@ -343,15 +727,160 @@ impl SettingsStore {
 
     pub fn clear_custom_provider(&self, account: Option<&str>) -> Result<(), String> {
         let mut data = lock(&self.data);
-        if data.custom_provider.is_none() {
+        if data.custom_provider.is_none() && data.providers.is_empty() {
             return Ok(());
         }
+        let now = now_ms();
+        for entry in data.providers.clone() {
+            if entry.synced_at <= 0 {
+                continue;
+            }
+            let id = entry.slug();
+            data.deleted_providers
+                .retain(|tombstone| !tombstone.id.eq_ignore_ascii_case(&id));
+            data.deleted_providers.push(ProviderTombstone {
+                id,
+                deleted_at: now,
+                synced_at: 0,
+            });
+        }
         data.custom_provider = None;
+        data.providers.clear();
         // The stamp stays: it is what lets the clear beat a stale copy on
         // another device, and it is the last word on this account's endpoint.
         data.custom_provider_changed_at = now_ms();
         data.custom_provider_account = account.map(str::to_string);
         self.save_locked(&data)
+    }
+
+    /// The endpoints this device changed and the account has not acknowledged.
+    pub fn unsynced_providers(&self) -> Vec<CustomProvider> {
+        self.providers()
+            .into_iter()
+            .filter(|entry| entry.updated_at > entry.synced_at)
+            .collect()
+    }
+
+    /// The account took this endpoint at `stamp`; it is owed nothing now.
+    pub fn mark_provider_synced(&self, id: &str, stamp: i64) -> Result<(), String> {
+        let mut data = lock(&self.data);
+        let Some(entry) = data
+            .providers
+            .iter_mut()
+            .find(|entry| entry.slug().eq_ignore_ascii_case(id))
+        else {
+            return Ok(());
+        };
+        entry.synced_at = entry.synced_at.max(stamp);
+        self.save_locked(&data)
+    }
+
+    /// Deletions waiting for the account, oldest first.
+    pub fn unsynced_provider_deletes(&self) -> Vec<ProviderTombstone> {
+        let data = lock(&self.data);
+        let mut list: Vec<ProviderTombstone> = data
+            .deleted_providers
+            .iter()
+            .filter(|tombstone| tombstone.synced_at <= 0)
+            .cloned()
+            .collect();
+        list.sort_by_key(|tombstone| tombstone.deleted_at);
+        list
+    }
+
+    /// The account has the tombstone, so it can stop being retried.
+    pub fn mark_provider_delete_synced(&self, id: &str) -> Result<(), String> {
+        let mut data = lock(&self.data);
+        data.deleted_providers
+            .retain(|tombstone| !tombstone.id.eq_ignore_ascii_case(id));
+        self.save_locked(&data)
+    }
+
+    /// Apply what the account has: endpoints to adopt and ids it says are gone.
+    ///
+    /// The merge is per endpoint and last write wins, so a local change the
+    /// account has not seen yet is never overwritten by an older copy of the
+    /// same endpoint. Returns whether anything changed, which is what decides
+    /// whether the window is told to redraw.
+    pub fn adopt_providers(
+        &self,
+        live: Vec<CustomProvider>,
+        removed: Vec<(String, i64)>,
+        account: &str,
+    ) -> bool {
+        let mut data = lock(&self.data);
+        let mut list = data.providers.clone();
+        if list.is_empty() {
+            if let Some(legacy) = data.custom_provider.clone() {
+                list.push(legacy);
+            }
+        }
+        let mut changed = false;
+        let mut newest = 0i64;
+        for provider in live {
+            newest = newest.max(provider.updated_at);
+            let id = provider.slug();
+            match list
+                .iter()
+                .position(|entry| entry.slug().eq_ignore_ascii_case(&id))
+            {
+                Some(index) => {
+                    // This device has an edit the account has not taken yet, and
+                    // it is newer: it wins, and the push makes it the truth.
+                    if list[index].updated_at > list[index].synced_at
+                        && list[index].updated_at > provider.updated_at
+                    {
+                        continue;
+                    }
+                    let mut adopted = provider;
+                    adopted.synced_at = adopted.updated_at;
+                    if list[index] == adopted {
+                        continue;
+                    }
+                    list[index] = adopted;
+                    changed = true;
+                }
+                None => {
+                    if list.len() >= MAX_PROVIDERS {
+                        continue;
+                    }
+                    let mut adopted = provider;
+                    adopted.synced_at = adopted.updated_at;
+                    list.push(adopted);
+                    changed = true;
+                }
+            }
+        }
+        for (id, at) in removed {
+            newest = newest.max(at);
+            if let Some(index) = list
+                .iter()
+                .position(|entry| entry.slug().eq_ignore_ascii_case(&id))
+            {
+                // A change made here after the deletion stays, and is pushed;
+                // that is how an endpoint deleted by accident comes back.
+                if list[index].updated_at <= at {
+                    list.remove(index);
+                    changed = true;
+                }
+            }
+            data.deleted_providers.retain(|tombstone| {
+                !tombstone.id.eq_ignore_ascii_case(&id) || tombstone.deleted_at > at
+            });
+        }
+        if changed {
+            data.providers = list;
+            data.custom_provider = data.providers.first().cloned();
+            // The single-endpoint stamp stays truthful for anything that still
+            // asks about it (an older build, the settings screen's wording).
+            data.custom_provider_changed_at = data.custom_provider_changed_at.max(newest);
+            data.custom_provider_account = Some(account.to_string());
+            if let Err(error) = self.save_locked(&data) {
+                eprintln!("hook: could not store the account's endpoints: {error}");
+                return false;
+            }
+        }
+        changed
     }
 
     /// The merge stamp of the endpoint, for the account sync. Zero means this
@@ -396,7 +925,33 @@ impl SettingsStore {
             return false;
         }
         data.custom_provider_changed_at = changed_at;
-        data.custom_provider = provider;
+        // The account holds one endpoint, and it is the first of the list: a
+        // copy from another device replaces that one and leaves the endpoints
+        // that only exist here where they are.
+        match provider {
+            Some(mut provider) => {
+                // It came from the account at that stamp, so it is in step: an
+                // entry with no stamp would otherwise look like a change this
+                // device still owes.
+                if provider.id.trim().is_empty() {
+                    provider.id = "custom".to_string();
+                }
+                provider.updated_at = changed_at;
+                provider.synced_at = changed_at;
+                if data.providers.is_empty() {
+                    data.providers.push(provider.clone());
+                } else {
+                    data.providers[0] = provider.clone();
+                }
+                data.custom_provider = Some(provider);
+            }
+            None => {
+                if !data.providers.is_empty() {
+                    data.providers.remove(0);
+                }
+                data.custom_provider = None;
+            }
+        }
         data.custom_provider_account = Some(account.to_string());
         if let Err(error) = self.save_locked(&data) {
             // The account still has the truth, so the next cycle retries rather
@@ -516,6 +1071,11 @@ mod tests {
         // An older copy from another device never overwrites this one, and
         // adopting does not need the key to be re-typed.
         let older = CustomProvider {
+            id: String::new(),
+            name: String::new(),
+            models: Vec::new(),
+            updated_at: 0,
+            synced_at: 0,
             base_url: "https://old.example.test/v1".into(),
             api_key: "sk-old".into(),
             model: "old".into(),

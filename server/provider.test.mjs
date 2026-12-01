@@ -1,11 +1,13 @@
 /**
  * The account-level preferences every product reads, and the personal model
- * endpoint a paid account syncs between its devices.
+ * endpoints a paid account syncs between its devices.
  *
- * The endpoint is a credential, so these tests also pin the storage rule: the
+ * An endpoint is a credential, so these tests also pin the storage rule: the
  * key is ciphertext at rest, it is absent from the metadata route, a free or
- * sync-off account is refused, a clear removes it everywhere, and a deployment
- * without `HOOK_PROVIDER_SECRET` stores nothing.
+ * sync-off account is refused, a clear removes that one everywhere, and a
+ * deployment without `HOOK_PROVIDER_SECRET` stores nothing. Every endpoint has
+ * its own row and its own stamp, so a device never has to know the whole list
+ * to change one entry in it.
  */
 
 import assert from "node:assert/strict";
@@ -99,27 +101,28 @@ async function setup(t, overrides = {}) {
   return { directory, origin, request, query };
 }
 
-function save(updatedAt, apiKey = API_KEY, model = "gpt-4o-mini") {
+/** One endpoint, as the app sends it. An empty `apiKey` keeps the stored one. */
+function endpoint(overrides = {}) {
   return {
-    updatedAt,
-    provider: { baseUrl: "https://api.example.test/v1", apiKey, model },
+    baseUrl: "https://api.example.test/v1",
+    apiKey: API_KEY,
+    model: "gpt-4o-mini",
+    ...overrides,
   };
+}
+
+function save(id, updatedAt, provider = endpoint()) {
+  return { id, updatedAt, provider };
 }
 
 test("an endpoint saved on one device reaches another without the key in metadata", async (t) => {
   const { request, query } = await setup(t);
   const saved = await request("/provider", {
     method: "PUT",
-    body: {
-      updatedAt: 1000,
-      provider: {
-        baseUrl: " https://api.example.test/v1/ ",
-        apiKey: API_KEY,
-        model: "gpt-4o-mini",
-      },
-    },
+    body: save("groq", 1000, endpoint({ baseUrl: " https://api.example.test/v1/ " })),
   });
   assert.equal(saved.status, 200);
+  assert.equal(saved.body.provider.id, "groq");
   assert.equal(saved.body.provider.baseUrl, "https://api.example.test/v1");
   assert.equal(saved.body.provider.model, "gpt-4o-mini");
   assert.equal(saved.body.provider.hasKey, true);
@@ -128,18 +131,22 @@ test("an endpoint saved on one device reaches another without the key in metadat
   const meta = await request("/provider", { token: SECOND_TOKEN });
   assert.equal(meta.status, 200);
   assert.equal(meta.headers.get("cache-control"), "no-store");
-  assert.equal(meta.body.provider.baseUrl, "https://api.example.test/v1");
-  assert.equal(meta.body.provider.hasKey, true);
-  assert.equal(meta.body.provider.apiKey, undefined);
+  assert.equal(meta.body.providers.length, 1);
+  assert.equal(meta.body.providers[0].id, "groq");
+  assert.equal(meta.body.providers[0].baseUrl, "https://api.example.test/v1");
+  assert.equal(meta.body.providers[0].hasKey, true);
+  assert.equal(meta.body.providers[0].apiKey, undefined);
+  assert.equal(meta.body.updatedAt, 1000);
   assert.ok(!JSON.stringify(meta.body).includes(API_KEY));
 
   const secret = await request("/provider/secret", { token: SECOND_TOKEN });
   assert.equal(secret.status, 200);
   assert.equal(secret.headers.get("cache-control"), "no-store");
-  assert.equal(secret.body.provider.apiKey, API_KEY);
+  assert.equal(secret.body.providers[0].id, "groq");
+  assert.equal(secret.body.providers[0].apiKey, API_KEY);
 
   // At rest the key is ciphertext, and no column carries it.
-  const [row] = query("SELECT * FROM account_provider");
+  const [row] = query("SELECT * FROM account_providers");
   assert.ok(row.key_cipher);
   assert.notEqual(row.key_cipher, API_KEY);
   for (const column of Object.values(row)) {
@@ -150,12 +157,80 @@ test("an endpoint saved on one device reaches another without the key in metadat
   // window that never reads the secret back sends.
   const edited = await request("/provider", {
     method: "PUT",
-    body: save(2000, "", "gpt-4o"),
+    body: save("groq", 2000, endpoint({ apiKey: "", model: "gpt-4o" })),
   });
   assert.equal(edited.status, 200);
   assert.equal(edited.body.provider.model, "gpt-4o");
   const kept = await request("/provider/secret");
-  assert.equal(kept.body.provider.apiKey, API_KEY);
+  assert.equal(kept.body.providers[0].apiKey, API_KEY);
+});
+
+test("every endpoint an account has is kept, each with its own stamp", async (t) => {
+  const { request, query } = await setup(t);
+  const first = await request("/provider", {
+    method: "PUT",
+    body: save("groq", 1000, endpoint({ name: "Groq", models: ["llama-3.3-70b", "qwen-2.5"] })),
+  });
+  assert.equal(first.body.provider.name, "Groq");
+  assert.deepEqual(first.body.provider.models, ["llama-3.3-70b", "qwen-2.5"]);
+
+  await request("/provider", {
+    method: "PUT",
+    body: save(
+      "openrouter",
+      2000,
+      endpoint({ baseUrl: "https://openrouter.example.test/v1", model: "glm-5.1" }),
+    ),
+  });
+
+  // Two rows, both readable, sorted by id so two devices list them alike.
+  const list = await request("/provider");
+  assert.deepEqual(
+    list.body.providers.map((entry) => entry.id),
+    ["groq", "openrouter"],
+  );
+  assert.equal(list.body.updatedAt, 2000);
+  assert.deepEqual(
+    (await request("/provider/secret")).body.providers.map((entry) => entry.apiKey),
+    [API_KEY, API_KEY],
+  );
+  assert.equal(query("SELECT * FROM account_providers").length, 2);
+
+  // Editing one does not need to know about the other, and an older push for
+  // the other one still loses on its own stamp.
+  const edited = await request("/provider", {
+    method: "PUT",
+    body: save("groq", 3000, endpoint({ apiKey: "", model: "llama-3.3-70b" })),
+  });
+  assert.equal(edited.body.provider.model, "llama-3.3-70b");
+  const stale = await request("/provider", {
+    method: "PUT",
+    body: save("openrouter", 1500, endpoint({ apiKey: "sk-old", model: "old" })),
+  });
+  assert.equal(stale.body.unchanged, true);
+  assert.equal(stale.body.provider.model, "glm-5.1");
+
+  // Clearing one leaves the other alone, and leaves a tombstone the other
+  // devices can see — an absence could not tell them it was deleted.
+  const cleared = await request("/provider", {
+    method: "PUT",
+    body: { id: "groq", updatedAt: 4000, provider: null },
+  });
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.body.provider.deleted, true);
+  const after = await request("/provider");
+  assert.deepEqual(
+    after.body.providers.map((entry) => [entry.id, entry.deleted]),
+    [["groq", true], ["openrouter", false]],
+  );
+  assert.deepEqual(
+    (await request("/provider/secret")).body.providers.map((entry) => entry.id),
+    ["openrouter"],
+  );
+  const tombstone = query("SELECT * FROM account_providers WHERE provider_id = 'groq'")[0];
+  assert.equal(tombstone.deleted, 1);
+  assert.equal(tombstone.key_cipher, "");
+  assert.equal(tombstone.base_url, "");
 });
 
 test("the endpoint is refused for a free account and for sync turned off", async (t) => {
@@ -170,7 +245,7 @@ test("the endpoint is refused for a free account and for sync turned off", async
     const write = await request("/provider", {
       method: "PUT",
       token,
-      body: save(1000),
+      body: save("groq", 1000),
     });
     assert.equal(write.status, 403);
     const secret = await request("/provider/secret", { token });
@@ -180,12 +255,15 @@ test("the endpoint is refused for a free account and for sync turned off", async
 
 test("an older push loses, and a clear reaches every device", async (t) => {
   const { request, query } = await setup(t);
-  assert.equal((await request("/provider", { method: "PUT", body: save(2000, API_KEY, "newest") })).status, 200);
+  assert.equal(
+    (await request("/provider", { method: "PUT", body: save("groq", 2000, endpoint({ model: "newest" })) })).status,
+    200,
+  );
 
   const stale = await request("/provider", {
     method: "PUT",
     token: SECOND_TOKEN,
-    body: save(1000, "sk-old", "old"),
+    body: save("groq", 1000, endpoint({ apiKey: "sk-old", model: "old" })),
   });
   assert.equal(stale.status, 200);
   assert.equal(stale.body.unchanged, true);
@@ -194,39 +272,34 @@ test("an older push loses, and a clear reaches every device", async (t) => {
   const cleared = await request("/provider", {
     method: "PUT",
     token: SECOND_TOKEN,
-    body: { updatedAt: 3000, provider: null },
+    body: { id: "groq", updatedAt: 3000, provider: null },
   });
   assert.equal(cleared.status, 200);
-  assert.equal(cleared.body.provider, null);
-  assert.equal((await request("/provider")).body.provider, null);
-  assert.equal((await request("/provider/secret")).body.provider, null);
-
-  // The tombstone emptied the secret; nothing lingers in the row.
-  const [row] = query("SELECT * FROM account_provider");
-  assert.equal(row.deleted, 1);
-  assert.equal(row.key_cipher, "");
-  assert.equal(row.key_iv, "");
-  assert.equal(row.key_tag, "");
-  assert.equal(row.base_url, "");
+  assert.equal(cleared.body.provider.deleted, true);
+  assert.equal((await request("/provider")).body.providers[0].deleted, true);
+  assert.deepEqual((await request("/provider/secret")).body.providers, []);
 
   // A device that had not seen the clear cannot resurrect the old endpoint.
-  const resurrect = await request("/provider", { method: "PUT", body: save(2500) });
+  const resurrect = await request("/provider", { method: "PUT", body: save("groq", 2500) });
   assert.equal(resurrect.body.unchanged, true);
-  assert.equal(resurrect.body.provider, null);
+  assert.equal(resurrect.body.provider.deleted, true);
+  assert.deepEqual((await request("/provider/secret")).body.providers, []);
+  assert.equal(query("SELECT * FROM account_providers WHERE deleted = 0").length, 0);
 });
 
 test("a ciphertext copied to another account cannot be read", async (t) => {
   const { request, query } = await setup(t);
-  await request("/provider", { method: "PUT", body: save(1000) });
-  const [row] = query("SELECT * FROM account_provider");
+  await request("/provider", { method: "PUT", body: save("groq", 1000) });
+  const [row] = query("SELECT * FROM account_providers");
 
   // The subject is the GCM additional data, so a row moved between accounts is
   // exactly what this produces. Give the other account sync so the route runs.
   query("UPDATE waitlist_signups SET cloud_sync = 1 WHERE google_subject = 'provider-b'");
   query(
-    `INSERT INTO account_provider
-       (google_subject, base_url, model, key_cipher, key_iv, key_tag, updated_at, deleted)
-     VALUES ('provider-b', ?, ?, ?, ?, ?, 1000, 0)`,
+    `INSERT INTO account_providers
+       (google_subject, provider_id, name, base_url, model, models,
+        key_cipher, key_iv, key_tag, updated_at, deleted)
+     VALUES ('provider-b', 'groq', '', ?, ?, '[]', ?, ?, ?, 1000, 0)`,
     row.base_url,
     row.model,
     row.key_cipher,
@@ -242,21 +315,62 @@ test("a ciphertext copied to another account cannot be read", async (t) => {
 
 test("without a deployment secret the service refuses to store a key", async (t) => {
   const { request, query } = await setup(t, { HOOK_PROVIDER_SECRET: "" });
-  const refused = await request("/provider", { method: "PUT", body: save(1000) });
+  const refused = await request("/provider", { method: "PUT", body: save("groq", 1000) });
   assert.equal(refused.status, 503);
   assert.equal(refused.body.error.code, "provider_sync_unavailable");
-  assert.equal(query("SELECT * FROM account_provider").length, 0);
+  assert.equal(query("SELECT * FROM account_providers").length, 0);
 });
 
 test("a body that forgets the provider does not count as a clear", async (t) => {
   const { request } = await setup(t);
-  await request("/provider", { method: "PUT", body: save(1000) });
-  const bad = await request("/provider", { method: "PUT", body: { updatedAt: 2000 } });
+  await request("/provider", { method: "PUT", body: save("groq", 1000) });
+  const bad = await request("/provider", { method: "PUT", body: { id: "groq", updatedAt: 2000 } });
   assert.equal(bad.status, 400);
   // The stored endpoint is untouched, so a malformed request cannot delete a key.
   const kept = await request("/provider");
-  assert.equal(kept.body.provider.model, "gpt-4o-mini");
+  assert.equal(kept.body.providers[0].model, "gpt-4o-mini");
   assert.equal(kept.body.updatedAt, 1000);
+
+  // A body with no id names nothing, so it cannot be stored either.
+  const nameless = await request("/provider", {
+    method: "PUT",
+    body: { updatedAt: 3000, provider: endpoint() },
+  });
+  assert.equal(nameless.status, 400);
+  assert.equal(nameless.body.error.code, "invalid_id");
+});
+
+test("an endpoint from before the list existed is carried over", async (t) => {
+  const { directory, request, query } = await setup(t);
+  // What a database from before this change holds: one row per account.
+  query(
+    `INSERT INTO account_provider
+       (google_subject, base_url, model, key_cipher, key_iv, key_tag, updated_at, deleted)
+     VALUES ('provider-a', 'https://old.example.test/v1', 'old-model', 'c', 'i', 't', 700, 0)`,
+  );
+  // The migration runs when the database is opened, which is what a restart is.
+  const reopened = createPlatform({
+    WAITLIST_DB_PATH: join(directory, "signups.sqlite"),
+    GOOGLE_CLIENT_ID: "hook-provider.apps.googleusercontent.com",
+    GOOGLE_CLIENT_SECRET: "fixture",
+    WAITLIST_SESSION_SECRET: "s".repeat(48),
+    HOOK_PROVIDER_SECRET: SECRET,
+  });
+  const carried = reopened.db
+    .prepare("SELECT * FROM account_providers WHERE google_subject = 'provider-a'")
+    .all();
+  assert.equal(carried.length, 1);
+  // The id that device already used for it, so a chat naming it keeps working.
+  assert.equal(carried[0].provider_id, "custom");
+  assert.equal(carried[0].base_url, "https://old.example.test/v1");
+  assert.equal(carried[0].updated_at, 700);
+
+  // It is read through the routes like any other entry.
+  const list = await request("/provider");
+  assert.equal(list.body.providers[0].id, "custom");
+  // Closed here rather than in an after hook: the file cannot be removed while
+  // a second connection has it open.
+  reopened.close();
 });
 
 test("advanced mode is an account preference, cloud sync stays paid", async (t) => {

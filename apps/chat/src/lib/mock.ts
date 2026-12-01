@@ -4,6 +4,8 @@
  * gives the real app a graceful no-runtime fallback.
  */
 import type {
+  CreditBalance,
+  ModelCatalogue,
   AgentsOverview,
   AppInfo,
   AuthView,
@@ -513,8 +515,18 @@ const MOCK_USED = Math.min(
 /** A personal endpoint saved in this tab, for designing the Settings section. */
 let MOCK_PROVIDER: CustomProvider | null =
   mockParams.get("byok") === "1"
-    ? { baseUrl: "https://api.example.test/v1", model: "gpt-4o-mini", hasKey: true }
+    ? {
+        id: "example",
+        name: "Example",
+        baseUrl: "https://api.example.test/v1",
+        model: "gpt-4o-mini",
+        hasKey: true,
+        models: ["gpt-4o-mini", "gpt-4o", "llama-3.3-70b-instruct"],
+      }
     : null;
+/** The model the browser preview answers with, and its pretend balance. */
+let MOCK_MODEL: string | null = mockParams.get("model") ?? null;
+let MOCK_CREDITS = Number(mockParams.get("credits") ?? "12.40");
 
 const mockAuth: AuthView = {
   signedIn: true,
@@ -530,6 +542,7 @@ const mockAuth: AuthView = {
     MOCK_PLAN === "free"
       ? { limit: 100, used: MOCK_USED, remaining: Math.max(0, 100 - MOCK_USED), resetAt: null }
       : null,
+  local: false,
 };
 
 const demoLogin = () =>
@@ -843,6 +856,13 @@ export const mock = {
     return { ...mockAuth, signedIn: false, state: "signed_out", email: null };
   },
 
+  async authUseLocally(local: boolean): Promise<AuthView> {
+    // The preview only needs the two states to be distinguishable.
+    return local
+      ? { ...mockAuth, signedIn: false, state: "local", email: null, name: null, local: true }
+      : { ...mockAuth, signedIn: false, state: "signed_out", email: null, local: false };
+  },
+
   async listChats() {
     return clone(sorted());
   },
@@ -1102,6 +1122,8 @@ export const mock = {
       plan: MOCK_PLAN,
       cloudSync: MOCK_CLOUD_SYNC,
       customProvider: MOCK_PROVIDER,
+      providers: MOCK_PROVIDER ? [MOCK_PROVIDER] : [],
+      model: MOCK_MODEL,
       projects: MOCK_PROJECTS,
       trashed: MOCK_TRASH,
     };
@@ -1176,13 +1198,138 @@ export const mock = {
     if (!apiKey.trim() && !MOCK_PROVIDER?.hasKey) {
       throw new Error("Enter the API key for this endpoint.");
     }
-    MOCK_PROVIDER = { baseUrl: baseUrl.trim(), model: model.trim(), hasKey: true };
+    MOCK_PROVIDER = {
+      id: MOCK_PROVIDER?.id ?? "custom",
+      name: MOCK_PROVIDER?.name ?? "Custom",
+      baseUrl: baseUrl.trim(),
+      model: model.trim(),
+      hasKey: true,
+      models: MOCK_PROVIDER?.models ?? [],
+    };
     return mock.getSettings();
   },
 
   async clearCustomProvider(): Promise<SettingsView> {
     MOCK_PROVIDER = null;
     return mock.getSettings();
+  },
+
+  async setChatModel(chatId: string, model: string | null): Promise<ChatMeta> {
+    MOCK_MODEL = model;
+    const chat = chats[chatId];
+    if (chat) chat.meta.model = model ?? undefined;
+    return chat?.meta ?? { ...Object.values(chats)[0].meta };
+  },
+
+  async setModel(model: string | null): Promise<SettingsView> {
+    MOCK_MODEL = model;
+    return mock.getSettings();
+  },
+
+  async modelCatalogue(): Promise<ModelCatalogue> {
+    return {
+      currency: "USD",
+      default: "deepseek/deepseek-flash",
+      providers: [
+        {
+          id: "deepseek",
+          name: "DeepSeek",
+          pricing: {
+            capturedAt: "2026-11-29",
+            source: "https://api-docs.deepseek.com/quick_start/pricing",
+            note: null,
+          },
+          models: [
+            {
+              id: "deepseek-flash",
+              name: "DeepSeek V4.1 Flash",
+              ref: "deepseek/deepseek-flash",
+              context: 1_000_000,
+              maxOutput: 384_000,
+              vision: true,
+              pricing: {
+                peak: { input: 0.3, cachedInput: 0.006, output: 1.2 },
+                offPeak: { input: 0.15, cachedInput: 0.003, output: 0.6 },
+              },
+            },
+            {
+              id: "deepseek-v4-pro",
+              name: "DeepSeek V4 Pro",
+              ref: "deepseek/deepseek-v4-pro",
+              context: 1_000_000,
+              maxOutput: 384_000,
+              vision: true,
+              pricing: {
+                peak: { input: 1.32, cachedInput: 0.044, output: 3.96 },
+                offPeak: { input: 0.66, cachedInput: 0.022, output: 1.98 },
+              },
+            },
+          ],
+        },
+        {
+          id: "opencode",
+          name: "OpenCode Zen",
+          pricing: { capturedAt: "2026-11-29", source: "https://opencode.ai/docs/zen/", note: null },
+          models: [
+            {
+              id: "glm-5.1",
+              name: "GLM 5.1",
+              ref: "opencode/glm-5.1",
+              context: 200_000,
+              maxOutput: 128_000,
+              vision: false,
+              pricing: { peak: { input: 1.4, cachedInput: 0.26, output: 4.4 } },
+            },
+          ],
+        },
+      ],
+    };
+  },
+
+  async creditsBalance(): Promise<CreditBalance> {
+    return {
+      currency: "USD",
+      balanceMicros: Math.round(MOCK_CREDITS * 1_000_000),
+      balance: MOCK_CREDITS,
+      enforced: true,
+    };
+  },
+
+  async saveProvider(input: {
+    id?: string | null;
+    name: string;
+    baseUrl: string;
+    apiKey?: string;
+    model: string;
+    models?: string[];
+  }): Promise<SettingsView> {
+    if (!input.baseUrl.trim() || !input.model.trim()) {
+      throw new Error("Enter an endpoint and a model name.");
+    }
+    if (!input.apiKey?.trim() && !MOCK_PROVIDER?.hasKey) {
+      throw new Error("Enter the API key for this endpoint.");
+    }
+    MOCK_PROVIDER = {
+      id:
+        input.id ??
+        (input.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-") || "custom"),
+      name: input.name.trim() || "Custom",
+      baseUrl: input.baseUrl.trim(),
+      model: input.model.trim(),
+      hasKey: true,
+      models: input.models ?? MOCK_PROVIDER?.models ?? [],
+    };
+    return mock.getSettings();
+  },
+
+  async deleteProvider(_id: string): Promise<SettingsView> {
+    MOCK_PROVIDER = null;
+    return mock.getSettings();
+  },
+
+  async providerModels(_id: string): Promise<string[]> {
+    await sleep(200);
+    return ["gpt-4o", "gpt-4o-mini", "llama-3.3-70b-instruct"];
   },
 
   async customModels(baseUrl: string, apiKey: string): Promise<string[]> {

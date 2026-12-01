@@ -15,6 +15,11 @@ import { SignInHero } from "./SignInHero";
  * whether it belongs to an approved account — there is no browser and nothing
  * to come back to.
  *
+ * Signing in is the answer to "I do not want to type keys on a phone": the
+ * chats, the settings and the model providers come from the computer that
+ * already has them. A phone that does not want an account is not stuck — the
+ * second button keeps everything here, with a provider of its own.
+ *
  * A phone whose server has no Google credentials has nothing to ask, so the
  * device flow stays behind "Use a code instead": ask for a code, open the
  * browser, poll. That path is the one the desktop uses, which is why there is
@@ -22,13 +27,14 @@ import { SignInHero } from "./SignInHero";
  *
  * The card itself is `packages/ui`'s: the four sign-in screens are one screen
  * with a different sentence on top, and this file is the phone's sentence and
- * its two calls.
+ * its calls.
  */
 export function SignIn() {
   const auth = useMobileChat((s) => s.auth);
   const signIn = useMobileChat((s) => s.signIn);
   const signInWithGoogle = useMobileChat((s) => s.signInWithGoogle);
   const cancel = useMobileChat((s) => s.cancelSignIn);
+  const useLocally = useMobileChat((s) => s.useLocally);
   // A failed sign-in is exactly the moment the reason matters most, and this
   // screen is what is on top when it happens.
   const error = useMobileChat((s) => s.error);
@@ -73,7 +79,7 @@ export function SignIn() {
             "Approve Hook in your browser."
           ) : (
             <>
-              <span className="signin-title-line">Hook,</span>
+              <span className="signin-title-line">Your computer,</span>
               <span className="signin-title-line signin-title-accent">
                 in your pocket.
               </span>
@@ -83,28 +89,31 @@ export function SignIn() {
         copy={
           pending
             ? "Open the page, sign in with Google, and check that the code matches. This screen finishes on its own."
-            : "Everything you started, ready to continue."
+            : "Sign in and the chats, settings and model providers from your computer come with you — no key to type on a phone. Hook also works on this phone on its own."
         }
         signInLabel={google ? "Continue with Google" : "Sign in"}
         signInIcon={google ? undefined : <ArrowUpRight size={17} strokeWidth={1.9} />}
         secondaryAction={
-          <button
-            type="button"
-            className="signin-apple"
-            data-prototype="true"
-            aria-disabled="true"
-            title="Prototype only — Apple sign-in is not implemented yet."
-            onClick={(event) => event.preventDefault()}
-          >
-            <span className="signin-apple-icon" aria-hidden="true">
-              <AppleMark />
-            </span>
-            <span className="signin-apple-label">Sign in with Apple</span>
-            <span className="signin-apple-badge">Preview</span>
-          </button>
+          pending ? undefined : (
+            <button
+              type="button"
+              className="signin-local"
+              onClick={() => void useLocally(true)}
+            >
+              Use this phone on its own
+            </button>
+          )
         }
         hint="Waiting for the browser. Come back to this screen after signing in."
         privacy="Secure Google sign-in. No passwords shared."
+        note={
+          pending ? undefined : (
+            <span>
+              No account? Then nothing is synced and nothing leaves this phone:
+              add your own model provider in Settings to chat.
+            </span>
+          )
+        }
         onSignIn={() => void (google ? signInWithGoogle() : useCode())}
         onOpenPage={
           pending && auth?.verificationUrl
@@ -121,18 +130,5 @@ export function SignIn() {
         }
       />
     </section>
-  );
-}
-
-/**
- * The Apple mark, only for the clearly-labelled visual prototype. This button
- * has no authentication behind it; a real Sign in with Apple flow can replace
- * the element passed as `secondaryAction` without touching layout.
- */
-function AppleMark() {
-  return (
-    <svg viewBox="0 0 24 24" fill="currentColor" focusable="false">
-      <path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.56-1.702" />
-    </svg>
   );
 }

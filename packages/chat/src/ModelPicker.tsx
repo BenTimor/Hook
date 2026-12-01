@@ -1,0 +1,299 @@
+import { Check, ChevronDown, Search } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+
+/**
+ * One model a person can pick.
+ *
+ * A model is always named by its provider, never alone: "the same model" from
+ * two gateways is two different prices and two different keys, so the picker
+ * shows `Provider · Model` everywhere and a chat stores `provider/model`.
+ */
+export interface ModelChoice {
+  /** `provider/model` — what a chat stores and a request names. */
+  ref: string;
+  /** The model's id at the provider (`deepseek-flash`). */
+  model: string;
+  /** The provider's id (`deepseek`), or a personal one (`groq`). */
+  provider: string;
+  /** The provider's name as a person reads it (`DeepSeek`). */
+  providerName: string;
+  /** The model's own name (`DeepSeek V4.1 Flash`). */
+  name: string;
+  /** A short fact under the name: the price, or "your key". */
+  hint?: string;
+  /** The model takes pictures. */
+  vision?: boolean;
+}
+
+export interface ModelGroup {
+  id: string;
+  name: string;
+  /** Under the group heading: the price source, or "your endpoints". */
+  hint?: string;
+  models: ModelChoice[];
+}
+
+export interface ModelPickerProps {
+  /** The ref in force; empty means "the default". */
+  value?: string | null;
+  /** What to say when nothing is chosen and there is a default. */
+  fallbackLabel?: string;
+  groups: ModelGroup[];
+  /** A model was picked. `null` is the default. */
+  onPick: (ref: string | null) => void;
+  /** Nothing to pick from yet (still loading, or signed out). */
+  emptyNote?: string;
+  /** Rendered at the bottom of the list: the balance, a settings link. */
+  footer?: React.ReactNode;
+  disabled?: boolean;
+}
+
+/**
+ * The model picker: one control, opened by the button in the composer.
+ *
+ * It is a list first and a search box second — a person with three gateways
+ * reads the list, and one with thirty types. Groups keep providers apart
+ * without a second dropdown, and the provider is always drawn dimmer than the
+ * model so `deepseek · DeepSeek V4.1 Flash` reads as "this model, from there".
+ */
+export function ModelPicker({
+  value = null,
+  fallbackLabel,
+  groups,
+  onPick,
+  emptyNote,
+  footer,
+  disabled = false,
+}: ModelPickerProps) {
+  const [open, setOpen] = useState(false);
+  // A list that opens upward needs the room above the composer. On a home
+  // screen the composer sits mid-window and there is not enough, so the panel
+  // opens on whichever side has more room and is capped to it: a panel taller
+  // than the window cannot be scrolled into view.
+  const [below, setBelow] = useState(false);
+  const [maxHeight, setMaxHeight] = useState<number | undefined>(undefined);
+  const [query, setQuery] = useState("");
+  const root = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+
+  const current = useMemo(() => {
+    for (const group of groups) {
+      const found = group.models.find((model) => model.ref === value);
+      if (found) return found;
+    }
+    return null;
+  }, [groups, value]);
+
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return groups;
+    return groups
+      .map((group) => ({
+        ...group,
+        models: group.models.filter((model) =>
+          `${model.providerName} ${model.provider} ${model.name} ${model.model} ${model.ref}`
+            .toLowerCase()
+            .includes(needle),
+        ),
+      }))
+      .filter((group) => group.models.length > 0);
+  }, [groups, query]);
+
+  // A click anywhere else closes it, and so does Escape. The listener is on
+  // the document because the panel overlaps the thread, not the button.
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (event: MouseEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (open) {
+      setQuery("");
+      const rect = root.current?.getBoundingClientRect();
+      const above = rect ? rect.top - 16 : 0;
+      const under = rect ? window.innerHeight - rect.bottom - 16 : 0;
+      const down = above < 320 && under > above;
+      setBelow(down);
+      setMaxHeight(Math.round(Math.max(180, Math.min(460, down ? under : above))));
+      // The search box is why somebody opened it with a keyboard.
+      requestAnimationFrame(() => search.current?.focus());
+    }
+  }, [open]);
+
+  const label = current ? current.name : fallbackLabel || "Choose a model";
+  // `DeepSeek · DeepSeek V4.1 Flash` says it twice, and the pill has one line to
+  // say it in: the provider is drawn only when the name does not carry it.
+  const providerName = current?.providerName ?? "";
+  const provider = label.toLowerCase().startsWith(providerName.toLowerCase())
+    ? ""
+    : providerName;
+
+  return (
+    <div className="model-picker" ref={root}>
+      <button
+        type="button"
+        className={`model-picker-btn${open ? " is-open" : ""}`}
+        disabled={disabled}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        title={current ? `${current.providerName} · ${current.name}` : label}
+        onClick={() => setOpen((was) => !was)}
+      >
+        {provider ? <span className="model-picker-provider">{provider}</span> : null}
+        <span className="model-picker-name">{label}</span>
+        <ChevronDown strokeWidth={2} size={14} />
+      </button>
+
+      {open ? (
+        <div
+          className="model-picker-panel"
+          data-side={below ? "below" : "above"}
+          style={maxHeight ? { maxHeight } : undefined}
+          role="listbox"
+          aria-label="Model"
+        >
+          <label className="model-picker-search">
+            <Search strokeWidth={2} size={14} />
+            <input
+              ref={search}
+              value={query}
+              placeholder="Search models"
+              spellCheck={false}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </label>
+          <div className="model-picker-list">
+            {filtered.length === 0 ? (
+              <p className="model-picker-empty">
+                {groups.length === 0 ? emptyNote || "No models yet." : "No model matches that."}
+              </p>
+            ) : (
+              filtered.map((group) => (
+                <div className="model-group" key={group.id}>
+                  <div className="model-group-head">
+                    <span className="model-group-name">{group.name}</span>
+                    {group.hint ? <span className="model-group-hint">{group.hint}</span> : null}
+                  </div>
+                  {group.models.map((model) => {
+                    const active = model.ref === value;
+                    return (
+                      <button
+                        type="button"
+                        key={model.ref}
+                        role="option"
+                        aria-selected={active}
+                        className={`model-row${active ? " is-active" : ""}`}
+                        onClick={() => {
+                          setOpen(false);
+                          onPick(model.ref);
+                        }}
+                      >
+                        <span className="model-row-text">
+                          <span className="model-row-name">{model.name}</span>
+                          {model.hint ? (
+                            <span className="model-row-hint">{model.hint}</span>
+                          ) : null}
+                        </span>
+                        {active ? <Check strokeWidth={2.4} size={15} /> : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              ))
+            )}
+          </div>
+          {footer ? <div className="model-picker-footer">{footer}</div> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The app-facing half: the catalogue Hook serves and the user's own endpoints
+ * become one list of groups.
+ *
+ * The order says what the app is: the user's own providers first, because
+ * somebody who brought a key pays for it directly; then Hook's, which are paid
+ * for from credits.
+ */
+export function modelGroupsFrom(input: {
+  catalogue?: {
+    providers: {
+      id: string;
+      name: string;
+      pricing: { capturedAt: string | null };
+      models: {
+        id: string;
+        name: string;
+        ref: string;
+        vision: boolean;
+        pricing: { peak?: { input: number; output: number }; offPeak?: { input: number; output: number } } | null;
+      }[];
+    }[];
+  } | null;
+  providers?: { id: string; name: string; model: string; models: string[] }[];
+  /** Draws a price. The app supplies its own money formatting. */
+  price?: (model: { input: number; output: number }) => string;
+  /** What to say for one of the user's own models. */
+  ownHint?: string;
+}): ModelGroup[] {
+  const groups: ModelGroup[] = [];
+  for (const provider of input.providers ?? []) {
+    const ids = provider.models.includes(provider.model)
+      ? provider.models
+      : [provider.model, ...provider.models];
+    if (ids.length === 0) continue;
+    groups.push({
+      id: provider.id,
+      name: provider.name || provider.id,
+      hint: input.ownHint ?? "your key",
+      models: ids.map((model) => ({
+        ref: `${provider.id}/${model}`,
+        model,
+        provider: provider.id,
+        providerName: provider.name || provider.id,
+        name: model,
+        hint: input.ownHint ?? "your key",
+      })),
+    });
+  }
+  for (const provider of input.catalogue?.providers ?? []) {
+    groups.push({
+      id: provider.id,
+      name: provider.name,
+      hint: provider.pricing.capturedAt ? `prices ${provider.pricing.capturedAt}` : undefined,
+      models: provider.models.map((model) => {
+        const rate = model.pricing?.peak ?? model.pricing?.offPeak ?? null;
+        return {
+          ref: model.ref,
+          model: model.id,
+          provider: provider.id,
+          providerName: provider.name,
+          name: model.name,
+          vision: model.vision,
+          hint: rate && input.price ? input.price(rate) : undefined,
+        };
+      }),
+    });
+  }
+  return groups.filter((group) => group.models.length > 0);
+}
+
+/** `$0.30 in · $1.20 out per 1M`. The one money format in the app. */
+export function modelPrice(rate: { input: number; output: number }): string {
+  const money = (value: number) =>
+    value === 0 ? "$0" : value < 1 ? `$${value.toFixed(2)}` : `$${value.toFixed(2)}`;
+  return `${money(rate.input)} in · ${money(rate.output)} out / 1M`;
+}

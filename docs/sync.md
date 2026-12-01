@@ -4,9 +4,10 @@ What travels, what merges, what never leaves the machine, and the gate in front 
 
 ![Sync: each device pushes to the account, the server merges, the other device pulls what is newer than its cursor](assets/sync.svg)
 
-A paid account keeps the whole workspace in step without a button, unless the
-account has switched cloud sync off (see
-[Plans, limits and your own model](plans.md)). A free account never syncs.
+A signed-in account keeps the whole workspace in step without a button, unless
+the account has switched cloud sync off (see
+[Credits, models and your own provider](plans.md)). A computer using Hook with
+no account does not sync at all — the same page says why.
 Several independent mechanisms are at work:
 
 - **Conversations.** Each device pushes changed chats to `/api/sync/chats` and

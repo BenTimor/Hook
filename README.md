@@ -1,22 +1,27 @@
 # Hook
 
-A family of local-first desktop products around one account. **Hook** is an AI
-chat app with coding agents; **Hook Workspace** — projects, boards, tasks and
-documents — is the second; **Hook** also runs on a phone. On macOS, Hook's one
-window carries both Chat and Workspace, one switch apart. Tauri 2
-(Rust) + React 19 + TypeScript in one pnpm + Cargo workspace.
+An ecosystem for people who run open models: a chat app with coding agents, on
+your own keys or on prepaid credits, and the Workspace around the work. **Hook**
+is the chat; **Hook Workspace** — projects, boards, tasks and documents — is the
+second product; Hook also runs on a phone. On macOS, Hook's one window carries
+both Chat and Workspace, one switch apart. Tauri 2 (Rust) + React 19 + TypeScript
+in one pnpm + Cargo workspace.
+
+Hook works **without an account**. Signing in is what puts your chats, settings
+and model providers on your other devices; a computer that skips it keeps
+everything local and sends nothing to our servers.
 
 ![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-283b31)
 ![Platform: Windows and macOS](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-283b31)
 
 ![Hook's chat window: a conversation with a formatted answer and a code block](docs/assets/hook-chat.png)
 
-One model, one thinking level — baked in at build time. Sign in with the account
-that was approved on the waiting list, and the same session unlocks the chat
-window, the coding agents, and a model proxy that keeps the provider key
-server-side. Chats, pictures and project code are saved to the account so the
-same work continues on another computer; the provider key never leaves the
-server.
+Bring your own provider — any OpenAI-compatible endpoint, its key kept on your
+machine and encrypted on the account — or spend **prepaid credits** on the models
+Hook serves itself (DeepSeek and OpenCode Zen today). There are no plans: usage is
+what you pay for, and a request is only served when the balance covers it. Chats,
+settings and providers sync to the account so the same work continues on another
+computer; with the account left out, nothing leaves the machine at all.
 
 > Working on the code? Start with [AGENTS.md](AGENTS.md) — commands, repo map,
 > and the constraints that are not obvious from the tree.
@@ -99,7 +104,7 @@ app are in [Getting started](docs/getting-started.md).
 | --- | --- |
 | [Coding agents](docs/coding-agents.md) · [Your machines](docs/machines.md) | A run's lifecycle, and running one on another computer |
 | [Hook Workspace](docs/workspace.md) · [Hook on a phone](docs/mobile.md) | The other two products |
-| [Sync](docs/sync.md) · [Plans and limits](docs/plans.md) | What travels, what merges, what is free |
+| [Sync](docs/sync.md) · [Credits and models](docs/plans.md) | What travels, what merges, what costs money |
 | [Memory](docs/memory.md) · [Data layout](docs/data-layout.md) | What is remembered, and every file it is written to |
 | [Account service](docs/server.md) · [Model proxy](docs/model-proxy.md) | The container on the VPS |
 | [Releasing](docs/releasing.md) · [Microsoft Store](docs/microsoft-store.md) | How an installer ships and how it updates |

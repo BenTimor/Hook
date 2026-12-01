@@ -4,9 +4,13 @@ import { useChatStore } from "../store/useChatStore";
 import { HookMark, SignInCard, WindowControls } from "@hook/ui";
 
 /**
- * The window before there is an account. Hook is invite-only: the download and
- * the model proxy only answer for approved waitlist members, so this screen is
- * the one place to link the desktop app to that account.
+ * The window before there is an account — or instead of one.
+ *
+ * Hook runs on its own. Signing in is what buys the things that have to travel:
+ * chats, settings and model providers on the other devices, Workspace, and the
+ * models and credits Hook itself serves. Anyone who does not want that — and
+ * brings their own provider — chooses the second button and keeps everything on
+ * this computer, with no request to hookcode.io at all.
  */
 export function LoginScreen({ maximized }: { maximized: boolean }) {
   const auth = useChatStore((s) => s.auth);
@@ -14,6 +18,7 @@ export function LoginScreen({ maximized }: { maximized: boolean }) {
   const error = useChatStore((s) => s.authError);
   const signIn = useChatStore((s) => s.signIn);
   const cancel = useChatStore((s) => s.cancelSignIn);
+  const useLocally = useChatStore((s) => s.useLocally);
 
   const pending = auth?.state === "pending";
   const checking = auth === null;
@@ -35,6 +40,13 @@ export function LoginScreen({ maximized }: { maximized: boolean }) {
           code={auth?.state === "pending" ? (auth.userCode ?? undefined) : undefined}
           busy={busy}
           error={error ?? undefined}
+          signInLabel="Sign in to sync"
+          title={pending ? undefined : "Sign in, or stay on this computer"}
+          copy={
+            pending
+              ? undefined
+              : "Signing in puts your chats, settings and model providers on all your devices, and unlocks Hook's own models and your credits. Hook works without it: a computer with no account keeps everything local and talks to no server of ours."
+          }
           hint="This window finishes by itself as soon as you approve."
           onSignIn={() => void signIn()}
           onOpenPage={
@@ -43,15 +55,34 @@ export function LoginScreen({ maximized }: { maximized: boolean }) {
               : undefined
           }
           onCancel={() => void cancel()}
+          secondaryAction={
+            pending ? undefined : (
+              <div className="login-local">
+                <button
+                  className="btn btn-ghost login-local-button"
+                  onClick={() => void useLocally(true)}
+                  disabled={busy}
+                >
+                  Continue without an account
+                </button>
+                <p className="login-local-note">
+                  Everything stays on this computer and nothing is sent to
+                  hookcode.io. Bring your own model provider in Settings to
+                  chat; sync, Workspace and your other computers stay off until
+                  you sign in.
+                </p>
+              </div>
+            )
+          }
           alternate={{
-            label: "Join the waiting list",
+            label: "Need an account? Join the list",
             onClick: () => void openExternal("https://hookcode.io/"),
           }}
         />
       </main>
 
       <footer className="login-foot">
-        <span>Hook · early access</span>
+        <span>Hook · open models, your keys</span>
         <span>hookcode.io</span>
       </footer>
     </div>

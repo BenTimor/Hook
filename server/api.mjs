@@ -872,12 +872,32 @@ function openWaitlist(dbPath = "waitlist-data/signups.sqlite") {
     CREATE INDEX IF NOT EXISTS sync_memory_seq
       ON sync_memory (google_subject, seq);
 
-    -- The personal model endpoint of an account that syncs it: one row per
-    -- account. The key is AES-256-GCM ciphertext whose AAD is the account
+    -- The personal model endpoints of an account that syncs them: one row per
+    -- endpoint, so a person who runs several gateways gets all of them on every
+    -- device. The key is AES-256-GCM ciphertext whose AAD is the account
     -- subject, never the key itself — a leaked database row is useless without
     -- HOOK_PROVIDER_SECRET, and a row copied to another account cannot be
-    -- opened. A clear is a tombstone with the fields emptied, so it beats a
-    -- stale push from a device that had not seen it yet.
+    -- opened. Each row carries its own stamp; a clear is a tombstone with the
+    -- fields emptied, so it beats a stale push from a device that had not seen
+    -- it yet, without a device having to know what the others did to the rest
+    -- of the list.
+    CREATE TABLE IF NOT EXISTS account_providers (
+      google_subject TEXT NOT NULL REFERENCES waitlist_signups(google_subject) ON DELETE CASCADE,
+      provider_id TEXT NOT NULL,
+      name TEXT NOT NULL DEFAULT '',
+      base_url TEXT NOT NULL DEFAULT '',
+      model TEXT NOT NULL DEFAULT '',
+      models TEXT NOT NULL DEFAULT '[]',
+      key_cipher TEXT NOT NULL DEFAULT '',
+      key_iv TEXT NOT NULL DEFAULT '',
+      key_tag TEXT NOT NULL DEFAULT '',
+      updated_at INTEGER NOT NULL DEFAULT 0,
+      deleted INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (google_subject, provider_id)
+    ) STRICT;
+
+    -- The table this replaces: one endpoint per account, read by the migration
+    -- below and never written again.
     CREATE TABLE IF NOT EXISTS account_provider (
       google_subject TEXT PRIMARY KEY NOT NULL REFERENCES waitlist_signups(google_subject) ON DELETE CASCADE,
       base_url TEXT NOT NULL DEFAULT '',
@@ -910,6 +930,24 @@ function openWaitlist(dbPath = "waitlist-data/signups.sqlite") {
     CREATE INDEX IF NOT EXISTS sync_remote_chat_seq
       ON sync_remote_chats (google_subject, seq);
 
+    -- Prepaid credits, one row per movement: a grant from an admin, a charge
+    -- for a request, a refund. The balance is the sum, so "why is it zero" has
+    -- an answer; a single mutable column would not. Micro-USD integers (1
+    -- credit = 0.000001 USD), because a float sum drifts a little on every
+    -- request and never comes back. See server/credits.mjs.
+    CREATE TABLE IF NOT EXISTS credit_ledger (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      google_subject TEXT NOT NULL REFERENCES waitlist_signups(google_subject) ON DELETE CASCADE,
+      delta_micros INTEGER NOT NULL,
+      kind TEXT NOT NULL,
+      note TEXT,
+      provider TEXT,
+      model TEXT,
+      created_at TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS credit_ledger_subject
+      ON credit_ledger (google_subject, id);
+
     -- One row per machine the account knows. This is the registry the relay
     -- and the Machines UI read; the live connection state is in memory and is
     -- merged in at read time. A name is the account's, not the device's: the
@@ -933,7 +971,21 @@ function openWaitlist(dbPath = "waitlist-data/signups.sqlite") {
       PRIMARY KEY (google_subject, device_id)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS device_owner
-      ON devices (google_subject, last_seen_at);`);
+      ON devices (google_subject, last_seen_at);
+
+    -- An account's one endpoint, from a database written before there could be
+    -- several. It becomes the "custom" entry — the id that device already used
+    -- for it — for an account this table has nothing to say about yet, so a
+    -- restart does not resurrect an endpoint the user has since deleted.
+    INSERT OR IGNORE INTO account_providers
+      (google_subject, provider_id, name, base_url, model, models,
+       key_cipher, key_iv, key_tag, updated_at, deleted)
+    SELECT o.google_subject, 'custom', '', o.base_url, o.model, '[]',
+           o.key_cipher, o.key_iv, o.key_tag, o.updated_at, o.deleted
+      FROM account_provider o
+     WHERE NOT EXISTS (
+       SELECT 1 FROM account_providers a WHERE a.google_subject = o.google_subject
+     );`);
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");

@@ -1135,10 +1135,15 @@ impl AgentManager {
             .ok_or("Sign in to Hook to start a coding agent.")?;
         // Which endpoint this run talks to. With a personal provider the engine
         // gets that URL, model and key instead of Hook's proxy.
-        let target = crate::provider::ProviderTarget::resolve(
+        // A coding agent uses the model this computer has chosen, so the
+        // picker in the composer decides for a run and for a chat alike.
+        let providers = self.settings.providers();
+        let chosen = self.settings.model();
+        let target = crate::provider::ProviderTarget::resolve_for(
             &self.cfg,
-            self.settings.custom_provider().as_ref(),
+            &providers,
             Some(account_token.clone()),
+            chosen.as_deref(),
         )?;
         let guard = crate::guard::ensure(&self.data_dir)?;
 
@@ -1202,8 +1207,12 @@ impl AgentManager {
                 // product and the memory switch already are; the bridge only
                 // writes it down and runs the calls.
                 let memory = self.cfg.memory.enabled && self.settings.memory_enabled();
-                let tools =
-                    crate::tools::direct_bridge_definitions(&self.cfg, self.capabilities, memory);
+                let tools = crate::tools::direct_bridge_definitions(
+                    &self.cfg,
+                    self.capabilities,
+                    memory,
+                    self.auth.account_available(),
+                );
                 let remembered = if memory {
                     self.memory.as_ref().map(|store| store.marker_frame())
                 } else {

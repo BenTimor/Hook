@@ -15,7 +15,9 @@ import type {
   AppInfo,
   AuthView,
   ChatMeta,
+  CreditBalance,
   DraftImage,
+  ModelCatalogue,
   Message,
   PreviewView,
   RemoteTarget,
@@ -64,6 +66,10 @@ interface ChatStore {
   /** The user's choice for the right-side panel; auto-opens the first time a run shows one. */
   previewOpen: boolean;
   settings: SettingsView | null;
+  /** The models Hook's service sells, with prices. Empty without an account. */
+  catalogue: ModelCatalogue | null;
+  /** What the account can spend on those models, in USD. */
+  credits: CreditBalance | null;
   /** Commands the composer offers. The backend only hands them to advanced mode. */
   commands: SlashCommand[];
   /** Whether conversations may leave this computer, and why not when they may not. */
@@ -77,9 +83,29 @@ interface ChatStore {
   inspectAgentId: string | null;
 
   bootstrap: () => Promise<void>;
+  /** Reload the catalogue and the balance (sign-in, Settings, a refused turn). */
+  loadModels: () => Promise<void>;
+  /** Answer this chat with `ref`, and remember it for the next one. */
+  chooseModel: (ref: string | null) => Promise<void>;
+  /** Add one of the user's own model endpoints, or change one that is here. */
+  saveProvider: (input: {
+    id?: string | null;
+    name: string;
+    baseUrl: string;
+    apiKey?: string;
+    model: string;
+    models?: string[];
+  }) => Promise<void>;
+  deleteProvider: (id: string) => Promise<void>;
   signIn: () => Promise<void>;
   cancelSignIn: () => Promise<void>;
   signOut: () => Promise<void>;
+  /**
+   * This computer's own answer: use Hook without an account (`true`), or go
+   * back to the login screen (`false`). It is not a sign-in — nothing is
+   * created, and no call is made — which is the point.
+   */
+  useLocally: (local: boolean) => Promise<void>;
   refreshAuth: () => Promise<void>;
   select: (id: string | null) => Promise<void>;
   newChat: () => void;
@@ -256,6 +282,8 @@ export const useChatStore = create<ChatStore>((set, get) => {
       preview: null,
       previewOpen: false,
       settings: null,
+      catalogue: null,
+      credits: null,
       commands: [],
       sync: null,
       settingsOpen: false,
@@ -271,11 +299,16 @@ export const useChatStore = create<ChatStore>((set, get) => {
       authError: view.message,
     });
     if (view.message && view.state !== "signed_out") toast.error(view.message);
+    // A computer with no account has no workspace to read: Workspace lives on
+    // the account, so its half of the window stays empty.
     if (!view.signedIn) {
       clearWorkspace();
       return;
     }
     if (!wasSignedIn) {
+      // Signed in: the catalogue and the balance are readable now, and a
+      // signed-out window showed none of Hook's models.
+      void get().loadModels();
       void loadWorkspace().catch((error) => toast.error(textOf(error)));
       return;
     }
@@ -474,6 +507,8 @@ export const useChatStore = create<ChatStore>((set, get) => {
     preview: null,
     previewOpen: false,
     settings: null,
+    catalogue: null,
+    credits: null,
     commands: [],
     sync: null,
     devices: null,
@@ -484,6 +519,10 @@ export const useChatStore = create<ChatStore>((set, get) => {
     bootstrap: async () => {
       if (booting) return;
       booting = true;
+
+      // The catalogue and the balance are one read each, and the picker is in
+      // the composer from the first frame.
+      void get().loadModels();
 
       unsubscribe?.();
       unsubscribe = onChatEvent(handleEvent);
@@ -539,7 +578,9 @@ export const useChatStore = create<ChatStore>((set, get) => {
       // computer may have written while this one was in the background.
       window.addEventListener("focus", () => {
         // A quota reset, a plan change or a switch flipped elsewhere is cheapest
-        // to notice here: the account view carries all three.
+        // to notice here: the account view carries all three. A computer with
+        // no account has no server to ask, so it asks nothing.
+        if (get().auth?.local) return;
         void get().refreshAuth();
         void api.syncNow();
       });
@@ -562,7 +603,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
       try {
         const auth = await api.authStatus();
         set({ auth, authBusy: auth.state === "pending" });
-        if (!auth.signedIn) {
+        if (!auth.signedIn && !auth.local) {
           set({ ready: true });
           return;
         }
@@ -579,9 +620,10 @@ export const useChatStore = create<ChatStore>((set, get) => {
         void get().refreshAuth();
       } catch (error) {
         const message = textOf(error);
-        if (get().auth?.signedIn) {
-          // The account is fine; a workspace command failed. Keep the window
-          // usable and let the user retry rather than showing the login screen.
+        if (get().auth?.signedIn || get().auth?.local) {
+          // The account is fine (or there is none to be wrong): a command
+          // failed. Keep the window usable and let the user retry rather than
+          // showing a login screen that is not the problem.
           set({ ready: true });
         } else {
           set({
@@ -597,6 +639,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
               plan: null,
               cloudSync: null,
               quota: null,
+              local: false,
             },
             authError: message,
           });
@@ -636,6 +679,23 @@ export const useChatStore = create<ChatStore>((set, get) => {
       try {
         const auth = await api.authLogout();
         handleAuth(auth);
+      } catch (error) {
+        toast.error(textOf(error));
+      } finally {
+        set({ authBusy: false });
+      }
+    },
+
+    useLocally: async (local) => {
+      set({ authBusy: true, authError: null });
+      try {
+        const auth = await api.authUseLocally(local);
+        handleAuth(auth);
+        // Chats, settings and the commands menu are this computer's own, so the
+        // window fills itself exactly as it does after a sign-in.
+        if (auth.local) {
+          await loadWorkspace().catch((error) => toast.error(textOf(error)));
+        }
       } catch (error) {
         toast.error(textOf(error));
       } finally {
@@ -769,8 +829,8 @@ export const useChatStore = create<ChatStore>((set, get) => {
       })),
 
     newCodingChat: async () => {
-      if (!get().auth?.signedIn) {
-        toast.error("Sign in to Hook to start a coding agent.");
+      if (!get().auth?.signedIn && !get().auth?.local) {
+        toast.error("Add a model provider in Settings to start a coding agent.");
         return;
       }
       const folder = await api.pickFolder("Choose a folder for the coding agent");
@@ -815,8 +875,8 @@ export const useChatStore = create<ChatStore>((set, get) => {
     },
 
     send: async (text) => {
-      if (!get().auth?.signedIn) {
-        toast.error("Sign in to Hook to send messages.");
+      if (!get().auth?.signedIn && !get().auth?.local) {
+        toast.error("Add a model provider in Settings to send messages.");
         return;
       }
       const { activeId } = get();
@@ -1031,6 +1091,36 @@ export const useChatStore = create<ChatStore>((set, get) => {
       }
     },
 
+    loadModels: async () => {
+      const [catalogue, credits] = await Promise.all([
+        api.modelCatalogue().catch(() => null),
+        api.creditsBalance().catch(() => null),
+      ]);
+      // A signed-out window has no catalogue on purpose: Hook serves no model
+      // without an account, and the picker then shows only the user's own.
+      set({ catalogue, credits });
+    },
+
+    chooseModel: async (ref) => {
+      // The chat keeps the model it was sent with, and this computer keeps it
+      // for the next chat and every coding agent: one control, one habit.
+      const chatId = get().activeId;
+      try {
+        if (chatId) await api.setChatModel(chatId, ref);
+        else await api.setModel(ref);
+      } catch (error) {
+        toast.error(textOf(error));
+        return;
+      }
+      const settings = await api.getSettings().catch(() => null);
+      set((state) => ({
+        settings: settings ?? state.settings,
+        chats: state.chats.map((chat) =>
+          chat.id === chatId ? { ...chat, model: ref ?? undefined } : chat,
+        ),
+      }));
+    },
+
     setAdvancedMode: async (enabled) => {
       const previous = get().settings;
       // Paint the switch at once; the backend is what actually persists it.
@@ -1107,6 +1197,18 @@ export const useChatStore = create<ChatStore>((set, get) => {
 
     clearCustomProvider: async () => {
       const settings = await api.clearCustomProvider();
+      set({ settings });
+    },
+
+    saveProvider: async (input) => {
+      const settings = await api.saveProvider(input);
+      set({ settings });
+      // A new endpoint adds a group to the picker, so the list is reloaded.
+      await get().loadModels();
+    },
+
+    deleteProvider: async (id) => {
+      const settings = await api.deleteProvider(id);
       set({ settings });
     },
 

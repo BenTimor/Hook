@@ -1130,10 +1130,9 @@ body {
   font-size: 13px;
 }
 
-/* The Sign in with Apple row is a visual prototype for now; the badge is the
-   honest part. A real flow can replace the `secondaryAction` element without
-   changing the layout. */
-.signin .signin-apple {
+/* The second way past this screen: use the phone with no account at all. It is
+   a real choice, so it is the same size as the primary button. */
+.signin .signin-local {
   position: relative;
   display: flex;
   width: 100%;
@@ -1154,47 +1153,8 @@ body {
     0 10px 22px -20px rgba(var(--ink-rgb), 0.35);
 }
 
-.signin .signin-apple[aria-disabled="true"] {
-  cursor: default;
-}
-
-.signin .signin-apple:not([aria-disabled="true"]):active {
+.signin .signin-local:active {
   transform: scale(0.985);
-}
-
-.signin .signin-apple-icon {
-  position: absolute;
-  top: 50%;
-  left: 17px;
-  display: grid;
-  width: 20px;
-  height: 20px;
-  place-items: center;
-  transform: translateY(-50%);
-}
-
-.signin .signin-apple-icon svg {
-  width: 18px;
-  height: 18px;
-}
-
-.signin .signin-apple-label {
-  display: block;
-}
-
-.signin .signin-apple-badge {
-  position: absolute;
-  top: 50%;
-  right: 12px;
-  padding: 3px 7px;
-  border-radius: 999px;
-  background: rgba(var(--accent-rgb), 0.07);
-  color: var(--ink-3);
-  font-size: 8.5px;
-  font-weight: 650;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  transform: translateY(-50%);
 }
 
 .signin .signin-privacy {

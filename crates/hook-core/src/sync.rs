@@ -49,6 +49,34 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// One endpoint from `GET /api/provider/secret`. `None` when the answer is not
+/// shaped like one, which is what an older account service sends.
+fn provider_from(value: &serde_json::Value) -> Option<crate::settings::CustomProvider> {
+    Some(crate::settings::CustomProvider {
+        id: value.get("id")?.as_str()?.to_string(),
+        name: value
+            .get("name")
+            .and_then(|name| name.as_str())
+            .unwrap_or_default()
+            .to_string(),
+        base_url: value.get("baseUrl")?.as_str()?.to_string(),
+        api_key: value.get("apiKey")?.as_str()?.to_string(),
+        model: value.get("model")?.as_str()?.to_string(),
+        models: value
+            .get("models")
+            .and_then(|models| models.as_array())
+            .map(|models| {
+                models
+                    .iter()
+                    .filter_map(|model| model.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        updated_at: value.get("updatedAt").and_then(|at| at.as_i64()).unwrap_or(0),
+        synced_at: 0,
+    })
+}
+
 /// The id shape the account accepts (`server/sync.mjs`), checked before an id is
 /// sent so one bad entry cannot reject a whole batch.
 fn project_id_ok(id: &str) -> bool {
@@ -86,11 +114,6 @@ struct SyncState {
     /// Stubs whose chat was deleted here; sent once, then forgotten.
     #[serde(default)]
     pending_stub_deletes: Vec<String>,
-    /// The personal-endpoint change stamp last pushed to or adopted from the
-    /// account. An unchanged endpoint is not sent every cycle, and one that was
-    /// adopted is not echoed straight back.
-    #[serde(default)]
-    provider_synced_at: i64,
 }
 
 /// What the Settings sheet (and support) can show without exposing any git.
@@ -1213,16 +1236,17 @@ impl SyncEngine {
 
     // ── the personal model endpoint ─────────────────────────────────────
 
-    /// Push this device's endpoint when it changed, then adopt a newer one.
+    /// Push the endpoints this device changed, then adopt the account's list.
     ///
-    /// The endpoint is a credential, so it does not ride with the chats: its
-    /// own routes store it encrypted and hand the key back only to a device
-    /// that is adopting it. Both directions are last-write-wins on the stamp
-    /// the user's action recorded, the same rule memory uses.
+    /// An endpoint is a credential, so it does not ride with the chats: its own
+    /// routes store it encrypted and hand the key back only to a device that is
+    /// adopting it. Both directions are last write wins on the stamp the user's
+    /// action recorded, per endpoint, so editing one here never has to know what
+    /// another device did to the rest of the list.
     ///
-    /// A key belongs to the account that typed it. If a different account signs
-    /// in on this machine, the endpoint keeps working here — it always has — but
-    /// it is neither uploaded to that account nor overwritten by it.
+    /// Keys belong to the account that typed them. If a different account signs
+    /// in on this machine, the endpoints keep working here — they always have —
+    /// but they are neither uploaded to that account nor overwritten by it.
     async fn sync_provider(&self, token: &str) -> Result<(), String> {
         let Some(subject) = self.auth.subject() else {
             return Ok(());
@@ -1234,79 +1258,132 @@ impl SyncEngine {
         {
             return Ok(());
         }
-        // A key typed before the owner was recorded belongs to the first account
-        // that syncs it, so an existing endpoint still reaches the other devices.
+        // Keys typed before the owner was recorded belong to the first account
+        // that syncs them, so an existing endpoint still reaches the other
+        // devices.
         if let Err(error) = self.settings.claim_provider(&subject) {
-            eprintln!("hook: could not take ownership of the endpoint: {error}");
+            eprintln!("hook: could not take ownership of the endpoints: {error}");
         }
         self.push_provider(token).await?;
         self.pull_provider(token, &subject).await
     }
 
     async fn push_provider(&self, token: &str) -> Result<(), String> {
-        let changed_at = self.settings.provider_changed_at();
-        if changed_at <= 0 || changed_at <= lock(&self.state).provider_synced_at {
-            return Ok(());
-        }
-        let body = match self.settings.custom_provider() {
-            Some(provider) => json!({
-                "updatedAt": changed_at,
+        for provider in self.settings.unsynced_providers() {
+            let stamp = provider.updated_at;
+            let body = json!({
+                "id": provider.slug(),
+                "updatedAt": stamp,
                 "provider": {
+                    "name": provider.name,
                     "baseUrl": provider.base_url,
                     "apiKey": provider.api_key,
                     "model": provider.model,
+                    "models": provider.models,
                 },
-            }),
-            // A clear is a fact too: the other devices must go back to Hook's
-            // models instead of keeping a key nobody wants any more.
-            None => json!({ "updatedAt": changed_at, "provider": null }),
-        };
-        match self.put(token, "/api/provider", body).await {
-            Ok(_) => {
-                lock(&self.state).provider_synced_at = changed_at;
-                self.save_state()
-            }
-            Err(error) => {
-                // An older account service, or the account turned sync off. This
-                // must not turn into a sync error every fifteen seconds.
-                eprintln!("hook: could not share the personal endpoint: {error}");
-                Ok(())
+            });
+            match self.put(token, "/api/provider", body).await {
+                Ok(_) => self
+                    .settings
+                    .mark_provider_synced(&provider.slug(), stamp)?,
+                Err(error) => {
+                    // An older account service, or the account turned sync off.
+                    // This must not turn into a sync error every fifteen
+                    // seconds, and the next endpoint is still worth trying.
+                    eprintln!("hook: could not share a personal endpoint: {error}");
+                    break;
+                }
             }
         }
+        for tombstone in self.settings.unsynced_provider_deletes() {
+            let body = json!({
+                "id": tombstone.id,
+                "updatedAt": tombstone.deleted_at,
+                "provider": null,
+            });
+            match self.put(token, "/api/provider", body).await {
+                Ok(_) => self.settings.mark_provider_delete_synced(&tombstone.id)?,
+                Err(error) => {
+                    eprintln!("hook: could not share a deleted endpoint: {error}");
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn pull_provider(&self, token: &str, subject: &str) -> Result<(), String> {
         let response = match self.get(token, "/api/provider").await {
             Ok(value) => value,
             Err(error) => {
-                eprintln!("hook: could not read the account's endpoint: {error}");
+                eprintln!("hook: could not read the account's endpoints: {error}");
                 return Ok(());
             }
         };
-        let remote_at = response["updatedAt"].as_i64().unwrap_or(0);
-        if remote_at <= 0 || remote_at <= self.settings.provider_changed_at() {
+        let Some(remote) = response["providers"].as_array() else {
+            return Ok(());
+        };
+        let local = self.settings.providers();
+        // What the account has that this device does not, or has newer. The
+        // key has its own route, so a metadata response never carries one.
+        let mut wanted: Vec<String> = Vec::new();
+        for entry in remote {
+            if entry["deleted"].as_bool().unwrap_or(false) {
+                continue;
+            }
+            let Some(id) = entry["id"].as_str() else {
+                continue;
+            };
+            let at = entry["updatedAt"].as_i64().unwrap_or(0);
+            let known = local
+                .iter()
+                .find(|provider| provider.slug().eq_ignore_ascii_case(id));
+            let newer = match known {
+                Some(known) => at > known.updated_at,
+                None => true,
+            };
+            if newer && entry["hasKey"].as_bool().unwrap_or(false) {
+                wanted.push(id.to_string());
+            }
+        }
+        let mut live: Vec<crate::settings::CustomProvider> = Vec::new();
+        if !wanted.is_empty() {
+            let secret = self.get(token, "/api/provider/secret").await?;
+            for entry in secret["providers"].as_array().cloned().unwrap_or_default() {
+                let Some(id) = entry["id"].as_str() else {
+                    continue;
+                };
+                if !wanted.iter().any(|wanted| wanted.eq_ignore_ascii_case(id)) {
+                    continue;
+                }
+                let Some(provider) = provider_from(&entry) else {
+                    continue;
+                };
+                // A row with no usable key is not an endpoint; adopting it would
+                // leave this device with half a provider and no way to talk to
+                // it. The next save on the other device fixes it.
+                if !crate::settings::CustomProvider::is_complete(&provider) {
+                    continue;
+                }
+                live.push(provider);
+            }
+        }
+        // A tombstone is how this device learns an endpoint it still has is gone.
+        let mut removed: Vec<(String, i64)> = Vec::new();
+        for entry in remote {
+            if !entry["deleted"].as_bool().unwrap_or(false) {
+                continue;
+            }
+            if let Some(id) = entry["id"].as_str() {
+                removed.push((id.to_string(), entry["updatedAt"].as_i64().unwrap_or(0)));
+            }
+        }
+        if live.is_empty() && removed.is_empty() {
             return Ok(());
         }
-        // The key has its own route, so a metadata response can never leak it.
-        let secret = self.get(token, "/api/provider/secret").await?;
-        let provider = secret["provider"].as_object().and_then(|value| {
-            Some(crate::settings::CustomProvider {
-                base_url: value.get("baseUrl")?.as_str()?.to_string(),
-                api_key: value.get("apiKey")?.as_str()?.to_string(),
-                model: value.get("model")?.as_str()?.to_string(),
-            })
-        });
-        // A row with no usable key is not an endpoint; adopting it would leave
-        // this device with half a provider and no way to talk to it.
-        let provider = provider.filter(crate::settings::CustomProvider::is_complete);
-        if remote_at > 0 && secret["provider"].is_object() && provider.is_none() {
+        if !self.settings.adopt_providers(live, removed, subject) {
             return Ok(());
         }
-        if !self.settings.adopt_provider(provider, remote_at, subject) {
-            return Ok(());
-        }
-        lock(&self.state).provider_synced_at = remote_at;
-        self.save_state()?;
         if let Some(signal) = self.settings_changed.get() {
             signal();
         }
@@ -1428,6 +1505,7 @@ impl SyncEngine {
                                     .map(str::to_string),
                                 remote: true,
                                 stub_state: change["state"].as_str().map(str::to_string),
+                                model: None,
                             };
                             match self.store.apply_stub(meta) {
                                 Ok(true) => chats_changed = true,
@@ -2492,6 +2570,7 @@ mod tests {
             match (method, path.split('?').next()) {
                 ("PUT", Some("/api/provider")) => serde_json::json!({
                     "provider": {
+                        "id": body["id"].clone(),
                         "baseUrl": body["provider"]["baseUrl"].clone(),
                         "model": body["provider"]["model"].clone(),
                         "hasKey": true,
@@ -2501,7 +2580,7 @@ mod tests {
                 }),
                 ("GET", Some("/api/provider")) => {
                     // Nothing on the account yet: this device is the first.
-                    serde_json::json!({ "provider": null, "updatedAt": 0 })
+                    serde_json::json!({ "providers": [], "updatedAt": 0 })
                 }
                 ("GET", Some("/api/sync/changes")) => {
                     serde_json::json!({ "cursor": 0, "hasMore": false, "changes": [] })
@@ -2516,7 +2595,7 @@ mod tests {
             .settings
             .set_custom_provider("https://api.example.test/v1", "sk-local", "gpt-4o", Some("subject-sync"))
             .unwrap();
-        let stamp = fixture.settings.provider_changed_at();
+        let stamp = fixture.settings.providers()[0].updated_at;
         let engine = engine(&fixture, Arc::new(|_, _| {}));
         engine.cycle().await.expect("one cycle");
 
@@ -2528,8 +2607,11 @@ mod tests {
             .map(|(_, _, body)| body.clone())
             .collect();
         assert_eq!(pushed.len(), 1, "the endpoint is sent once");
+        assert_eq!(pushed[0]["id"], serde_json::json!("custom"));
         assert_eq!(pushed[0]["updatedAt"], serde_json::json!(stamp));
         assert_eq!(pushed[0]["provider"]["apiKey"], "sk-local");
+        // The account's answer is recorded, so the list is not owed again.
+        assert_eq!(fixture.settings.unsynced_providers().len(), 0);
 
         // A second cycle has nothing new to say.
         engine.cycle().await.expect("a second cycle");
@@ -2544,25 +2626,110 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_endpoint_goes_up_and_one_deletion_reaches_the_account() {
+        let (url, seen) = mock_server(|method, path, body| {
+            match (method, path.split('?').next()) {
+                ("PUT", Some("/api/provider")) => serde_json::json!({
+                    "provider": {
+                        "id": body["id"].clone(),
+                        "deleted": body["provider"].is_null(),
+                        "updatedAt": body["updatedAt"].clone()
+                    },
+                    "updatedAt": body["updatedAt"].clone()
+                }),
+                ("GET", Some("/api/provider")) => {
+                    serde_json::json!({ "providers": [], "updatedAt": 0 })
+                }
+                ("GET", Some("/api/sync/changes")) => {
+                    serde_json::json!({ "cursor": 0, "hasMore": false, "changes": [] })
+                }
+                _ => serde_json::json!({ "error": { "message": "unexpected request" } }),
+            }
+        })
+        .await;
+
+        let fixture = fixture(&url);
+        for (name, base_url, model) in [
+            ("Groq", "https://api.groq.test/v1", "llama-3.3-70b"),
+            ("Example", "https://api.example.test/v1", "gpt-4o"),
+        ] {
+            fixture
+                .settings
+                .set_provider(None, name, base_url, "sk-local", model, Vec::new(), Some("subject-sync"))
+                .unwrap();
+        }
+        let ids: Vec<String> = fixture
+            .settings
+            .providers()
+            .iter()
+            .map(|provider| provider.slug())
+            .collect();
+        assert_eq!(ids.len(), 2, "both endpoints are here");
+
+        let engine = engine(&fixture, Arc::new(|_, _| {}));
+        engine.cycle().await.expect("one cycle");
+        let pushed: Vec<_> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, path, _)| method == "PUT" && path == "/api/provider")
+            .map(|(_, _, body)| body.clone())
+            .collect();
+        assert_eq!(pushed.len(), 2, "each endpoint is its own row");
+        for id in &ids {
+            assert!(
+                pushed
+                    .iter()
+                    .any(|body| body["id"] == serde_json::json!(id)
+                        && body["provider"]["apiKey"] == "sk-local"),
+                "{id} reaches the account with its key"
+            );
+        }
+
+        // Deleting one leaves a tombstone, and the other endpoint stays put.
+        fixture.settings.remove_provider(&ids[0], Some("subject-sync")).unwrap();
+        engine.cycle().await.expect("a second cycle");
+        let seen = seen.lock().unwrap();
+        let cleared: Vec<_> = seen
+            .iter()
+            .filter(|(method, path, body)| {
+                method == "PUT" && path == "/api/provider" && body["provider"].is_null()
+            })
+            .map(|(_, _, body)| body.clone())
+            .collect();
+        assert_eq!(cleared.len(), 1, "one deletion is sent, once");
+        assert_eq!(cleared[0]["id"], serde_json::json!(ids[0]));
+        drop(seen);
+        assert_eq!(fixture.settings.unsynced_provider_deletes().len(), 0);
+        fs::remove_dir_all(fixture.base.parent().unwrap()).ok();
+    }
+
+    #[tokio::test]
     async fn an_endpoint_from_another_device_is_adopted_and_announced() {
         let (url, seen) = mock_server(|method, path, _body| {
             match (method, path.split('?').next()) {
                 ("GET", Some("/api/provider")) => serde_json::json!({
-                    "provider": {
-                        "baseUrl": "https://api.example.test/v1",
-                        "model": "gpt-4o",
-                        "hasKey": true,
-                        "updatedAt": 5000
-                    },
+                    "providers": [
+                        {
+                            "id": "custom",
+                            "baseUrl": "https://api.example.test/v1",
+                            "model": "gpt-4o",
+                            "hasKey": true,
+                            "updatedAt": 5000
+                        }
+                    ],
                     "updatedAt": 5000
                 }),
                 ("GET", Some("/api/provider/secret")) => serde_json::json!({
-                    "provider": {
-                        "baseUrl": "https://api.example.test/v1",
-                        "model": "gpt-4o",
-                        "apiKey": "sk-from-the-laptop",
-                        "updatedAt": 5000
-                    },
+                    "providers": [
+                        {
+                            "id": "custom",
+                            "baseUrl": "https://api.example.test/v1",
+                            "model": "gpt-4o",
+                            "apiKey": "sk-from-the-laptop",
+                            "updatedAt": 5000
+                        }
+                    ],
                     "updatedAt": 5000
                 }),
                 ("GET", Some("/api/sync/changes")) => {
@@ -2597,7 +2764,8 @@ mod tests {
         let adopted = fixture.settings.custom_provider().expect("a provider");
         assert_eq!(adopted.api_key, "sk-from-the-laptop");
         assert_eq!(adopted.model, "gpt-4o");
-        assert_eq!(fixture.settings.provider_changed_at(), 5000);
+        assert_eq!(adopted.slug(), "custom");
+        assert_eq!(adopted.updated_at, 5000, "the account's stamp is recorded");
         assert_eq!(*poked.lock().unwrap(), 1, "the model card is asked again");
         assert!(events.lock().unwrap().iter().any(|event| event == "hook://sync"));
 
@@ -2624,9 +2792,10 @@ mod tests {
     async fn a_clear_from_another_device_removes_the_endpoint_here() {
         let (url, _seen) = mock_server(|method, path, _body| {
             match (method, path.split('?').next()) {
-                ("GET", Some("/api/provider")) => {
-                    serde_json::json!({ "provider": null, "updatedAt": 9000 })
-                }
+                ("GET", Some("/api/provider")) => serde_json::json!({
+                    "providers": [{ "id": "custom", "deleted": true, "updatedAt": 9000 }],
+                    "updatedAt": 9000
+                }),
                 ("GET", Some("/api/sync/changes")) => {
                     serde_json::json!({ "cursor": 0, "hasMore": false, "changes": [] })
                 }
@@ -2640,6 +2809,11 @@ mod tests {
             .settings
             .adopt_provider(
                 Some(crate::settings::CustomProvider {
+                    id: String::new(),
+                    name: String::new(),
+                    models: Vec::new(),
+                    updated_at: 0,
+                    synced_at: 0,
                     base_url: "https://api.example.test/v1".into(),
                     api_key: "sk-local".into(),
                     model: "gpt-4o".into(),
@@ -2654,8 +2828,10 @@ mod tests {
 
         assert_eq!(fixture.settings.custom_provider(), None);
         assert_eq!(fixture.settings.provider_changed_at(), 9000);
-        // The clear is now the newest fact, so it is not pushed back either.
-        assert_eq!(lock(&engine.state).provider_synced_at, 9000);
+        // The clear is now the newest fact, so nothing is owed back to the
+        // account either.
+        assert!(fixture.settings.unsynced_providers().is_empty());
+        assert!(fixture.settings.unsynced_provider_deletes().is_empty());
         fs::remove_dir_all(fixture.base.parent().unwrap()).ok();
     }
 
@@ -2693,6 +2869,11 @@ mod tests {
         // A key typed while another account was signed in on this machine.
         fixture.settings.adopt_provider(
             Some(crate::settings::CustomProvider {
+                id: String::new(),
+                name: String::new(),
+                models: Vec::new(),
+                    updated_at: 0,
+                    synced_at: 0,
                 base_url: "https://mine.example.test/v1".into(),
                 api_key: "sk-mine".into(),
                 model: "mine".into(),
