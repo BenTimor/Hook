@@ -7,7 +7,7 @@ export type ProgressAction =
   | { type: "interest_changed"; interestId: string; selected: boolean }
   | { type: "step_changed"; step: "interests" | "pricing" }
   | { type: "plan_selected"; planPreference: string }
-  | { type: "completed"; planPreference: string };
+  | { type: "completed"; planPreference?: string };
 
 export type ProgressEvent = ProgressAction & {
   eventId: string;
@@ -45,6 +45,7 @@ export function pendingProgress(subject: string): ProgressEvent[] {
           typeof event.selected === "boolean") ||
         (event.type === "step_changed" &&
           ["interests", "pricing"].includes(event.step)) ||
+        (event.type === "completed" && event.planPreference === undefined) ||
         (["plan_selected", "completed"].includes(event.type) &&
           planIds.has(event.planPreference))
       );
@@ -61,7 +62,7 @@ export function resumeOnboarding(profile: Profile): OnboardingState {
     screen:
       profile.onboardingStep === "completed"
         ? "confirmation"
-        : profile.onboardingStep,
+        : "interests",
   };
   for (const event of pendingProgress(profile.id)) {
     if (event.type === "interest_changed") {
@@ -69,10 +70,10 @@ export function resumeOnboarding(profile: Profile): OnboardingState {
         ? [...new Set([...restored.interests, event.interestId])]
         : restored.interests.filter((id) => id !== event.interestId);
     } else if (event.type === "step_changed") {
-      restored.screen = event.step;
+      restored.screen = "interests";
     } else if (event.type === "plan_selected") {
       restored.planPreference = event.planPreference;
-      restored.screen = "pricing";
+      restored.screen = "interests";
     } else {
       restored.screen = "confirmation";
     }
@@ -82,7 +83,7 @@ export function resumeOnboarding(profile: Profile): OnboardingState {
     profile.onboardingStep !== "completed" &&
     restored.screen === "confirmation"
   )
-    restored.screen = "pricing";
+    restored.screen = "interests";
   return restored;
 }
 

@@ -443,6 +443,20 @@ test("waitlist onboarding preserves existing signups and authenticates preferenc
         );
       },
     );
+    await t.test("onboarding can finish without a price or plan", async () => {
+      const subject = "no-plan";
+      const { receipt } = await signup(subject, { mode: "onboarding" });
+      const event = { type: "completed", clientId: randomUUID(), eventId: randomUUID(), sequence: 1 };
+      const complete = () => request("/progress", { cookie: receipt, body: { subject, events: [event] } });
+      const response = await complete();
+      assert.equal(response.status, 200);
+      const { profile } = await response.json();
+      assert.equal(profile.onboardingStep, "completed");
+      assert.equal(profile.planPreference, null);
+      assert.equal(profile.selectedPrice, null);
+      assert.ok(profile.onboardingCompletedAt);
+      assert.equal((await (await complete()).json()).profile.onboardingCompletedAt, profile.onboardingCompletedAt);
+    });
   } finally {
     tokenMock.mock.restore();
     verificationMock.mock.restore();

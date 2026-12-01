@@ -1,7 +1,7 @@
 import content from "./content.json";
 import { developmentPreview } from "./devMode";
 
-export type Screen = "landing" | "interests" | "pricing" | "confirmation";
+export type Screen = "landing" | "interests" | "confirmation";
 export interface Preferences {
   interests: string[];
   planPreference: string | null;
@@ -40,7 +40,7 @@ export interface OnboardingState extends Preferences {
 }
 
 const STORAGE_KEY = "hook-onboarding-v1";
-const screens: Screen[] = ["landing", "interests", "pricing", "confirmation"];
+const screens: Screen[] = ["landing", "interests", "confirmation"];
 
 export function restoreOnboarding(): OnboardingState {
   const empty: OnboardingState = {
@@ -53,7 +53,7 @@ export function restoreOnboarding(): OnboardingState {
     const saved = JSON.parse(sessionStorage.getItem(STORAGE_KEY) || "null");
     if (
       !saved ||
-      (!screens.includes(saved.screen) && saved.screen !== "signup") ||
+      (!screens.includes(saved.screen) && !["signup", "pricing"].includes(saved.screen)) ||
       !Array.isArray(saved.interests)
     )
       return empty;
@@ -71,7 +71,7 @@ export function restoreOnboarding(): OnboardingState {
         ?.id ?? null;
     const screen = ["confirmation", "signup"].includes(saved.screen)
       ? "landing"
-      : saved.screen;
+      : saved.screen === "pricing" ? "interests" : saved.screen;
     return {
       screen,
       interests,

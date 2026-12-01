@@ -6,28 +6,19 @@ import {
   motion,
   useReducedMotion,
 } from "motion/react";
-import {
-  ArrowRight,
-  CircleCheck,
-  Gauge,
-  MousePointer2,
-  UserRoundPlus,
-} from "lucide-react";
 import "@fontsource-variable/inter/wght.css";
 import { HookMark } from "@hook/ui";
-import { ProductPreview } from "./ProductPreview";
+import { LandingPage } from "./LandingPage";
+import { SiteLinks, SiteLinksDropdown } from "./SiteLinks";
 import { OnboardingTransition } from "./OnboardingTransition";
 import {
   ConfirmationScreen,
   InterestsScreen,
-  PricingScreen,
   ApprovedScreen,
 } from "./OnboardingPanels";
 import {
   rememberOnboarding,
   restoreOnboarding,
-  usageBenefit,
-  usageDescription,
 } from "./onboarding";
 import type { Profile, StoreLink, Screen } from "./onboarding";
 import { resumeOnboarding, useProgressSaver } from "./progress";
@@ -36,6 +27,7 @@ import { initMetaPixel, trackSignupLead } from "./metaPixel";
 import { AuthorizePage } from "./Authorize";
 import "./styles.css";
 import "./onboarding.css";
+import "./landing.css";
 
 // PageView for every visit, plus Lead for the one-shot flag set by the API on a
 // genuinely new signup. Both run before React mounts so no event is missed.
@@ -45,14 +37,8 @@ trackSignupLead();
 const ORDER = {
   landing: 0,
   interests: 1,
-  pricing: 2,
-  confirmation: 3,
+  confirmation: 2,
 };
-const BENEFITS = [
-  { Icon: Gauge, label: usageBenefit },
-  { Icon: MousePointer2, label: "Less effort" },
-  { Icon: CircleCheck, label: "More done" },
-];
 const CALLBACK_ERRORS = new Map([
   [
     "cancelled",
@@ -72,7 +58,6 @@ function Waitlist() {
   const progress = useProgressSaver(profile?.id);
   const [checking, setChecking] = useState(!developmentPreview);
   const [busy, setBusy] = useState(false);
-  const [busyPlan, setBusyPlan] = useState<string | null>(null);
   const [visible, setVisible] = useState(true);
   const [error, setError] = useState(() =>
     developmentPreview
@@ -200,20 +185,16 @@ function Waitlist() {
     }
   }
 
-  async function choosePlan(planPreference: string) {
+  async function finishSignup(skip: boolean) {
     if (busy || (!profile && !developmentPreview)) return;
     setBusy(true);
-    setBusyPlan(planPreference);
     setError("");
-    setOnboarding((current) => ({ ...current, planPreference }));
-    const selected = await progress.record([
-      { type: "plan_selected", planPreference },
-    ]);
-    const completed =
-      selected &&
-      (await progress.record([{ type: "completed", planPreference }]));
+    const deselections = skip ? onboarding.interests.map((interestId) => ({
+      type: "interest_changed" as const, interestId, selected: false,
+    })) : [];
+    if (skip) setOnboarding((current) => ({ ...current, interests: [] }));
+    const completed = await progress.record([...deselections, { type: "completed" }]);
     setBusy(false);
-    setBusyPlan(null);
     if (completed) go("confirmation");
     else
       setError(
@@ -243,6 +224,7 @@ function Waitlist() {
   const screen = checking ? "landing" : onboarding.screen;
   const step = ORDER[screen];
   const approved = Boolean(profile?.approved);
+  const publicLanding = !approved && screen === "landing";
   return (
     <MotionConfig reducedMotion="user">
       <div
@@ -271,17 +253,14 @@ function Waitlist() {
               <span aria-hidden="true" />
               Approved
             </span>
-          ) : step === 0 ? (
-            <span className="availability">
-              <span aria-hidden="true" />
-              {developmentPreview ? "Local preview" : "Early access"}
-            </span>
+          ) : publicLanding ? (
+            <SiteLinksDropdown />
           ) : (
             <nav
               className="onboarding-progress"
               aria-label="Onboarding progress"
             >
-              {["Your interests", "Your plan", "Your spot"].map(
+              {["Your interests", "Your spot"].map(
                 (label, index) => (
                   <span
                     key={label}
@@ -296,8 +275,16 @@ function Waitlist() {
           )}
         </header>
 
-        <main className="screen-stack">
-          {approved ? (
+        <main className={publicLanding ? "landing-page" : "screen-stack"}>
+          {publicLanding ? (
+            <LandingPage
+              visible={visible}
+              busy={busy}
+              checking={checking}
+              error={error}
+              onSignup={() => void signUp()}
+            />
+          ) : approved ? (
             <section className="screen approved-screen">
               <ApprovedScreen
                 profile={profile!}
@@ -313,68 +300,6 @@ function Waitlist() {
               screen={screen}
               direction={direction}
             >
-              {screen === "landing" && (
-                <>
-                  <div className="hero">
-                    <div className="hero-copy">
-                      <h1 tabIndex={-1}>You don’t need to understand AI.</h1>
-                      <p className="subheadline">You just need to use it.</p>
-                      <p className="description">{usageDescription}</p>
-                      <div className="signup">
-                        <button
-                          className="join-button"
-                          onClick={() => void signUp()}
-                          disabled={busy || checking}
-                          aria-busy={busy || checking}
-                        >
-                          <span className="join-icon">
-                            <UserRoundPlus
-                              size={17}
-                              strokeWidth={1.8}
-                              aria-hidden="true"
-                            />
-                          </span>
-                          <span>{busy ? "Opening Google…" : "Hook Me In"}</span>
-                          {busy ? (
-                            <span className="spinner" aria-hidden="true" />
-                          ) : (
-                            <ArrowRight
-                              size={17}
-                              strokeWidth={1.75}
-                              aria-hidden="true"
-                            />
-                          )}
-                        </button>
-                        <p className="signup-note">
-                          {developmentPreview
-                            ? "Local preview · Google sign-in skipped"
-                            : "Sign up with Google"}
-                        </p>
-                        {error && (
-                          <p className="signup-error" role="alert">
-                            {error}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                    <ProductPreview />
-                  </div>
-                  <ul className="benefits" aria-label="Hook benefits">
-                    {BENEFITS.map(({ Icon, label }) => (
-                      <li key={label}>
-                        <span className="benefit-icon">
-                          <Icon
-                            size={17}
-                            strokeWidth={1.65}
-                            aria-hidden="true"
-                          />
-                        </span>
-                        {label}
-                      </li>
-                    ))}
-                  </ul>
-                </>
-              )}
               {screen === "interests" && (
                 <InterestsScreen
                   selected={onboarding.interests}
@@ -391,44 +316,10 @@ function Waitlist() {
                     ]);
                   }}
                   onBack={() => go("landing")}
-                  onSkip={() => {
-                    setDirection(1);
-                    void progress.record([
-                      ...onboarding.interests.map((interestId) => ({
-                        type: "interest_changed" as const,
-                        interestId,
-                        selected: false,
-                      })),
-                      { type: "step_changed", step: "pricing" },
-                    ]);
-                    setOnboarding((current) => ({
-                      ...current,
-                      interests: [],
-                      screen: "pricing",
-                    }));
-                  }}
-                  onNext={() => {
-                    void progress.record([
-                      { type: "step_changed", step: "pricing" },
-                    ]);
-                    go("pricing");
-                  }}
-                />
-              )}
-              {screen === "pricing" && (
-                <PricingScreen
-                  preference={onboarding.planPreference}
                   busy={busy}
-                  busyPlan={busyPlan}
                   error={error}
-                  onBack={() => {
-                    setError("");
-                    void progress.record([
-                      { type: "step_changed", step: "interests" },
-                    ]);
-                    go("interests");
-                  }}
-                  onChoose={(planPreference) => void choosePlan(planPreference)}
+                  onSkip={() => void finishSignup(true)}
+                  onNext={() => void finishSignup(false)}
                 />
               )}
               {screen === "confirmation" && (
@@ -439,15 +330,15 @@ function Waitlist() {
           )}
         </main>
 
-        <footer
+        {!publicLanding && <footer
           className="site-footer"
           data-syncing={
-            !approved && (screen === "interests" || screen === "pricing")
+            !approved && screen === "interests"
           }
         >
           <p>© {new Date().getFullYear()} Hook</p>
           {!approved &&
-            (screen === "interests" || screen === "pricing") && (
+            screen === "interests" && (
             <div className="progress-save" role="status" aria-live="polite">
               {developmentPreview ? (
                 "Preview · not saved"
@@ -469,17 +360,9 @@ function Waitlist() {
             </div>
           )}
           <nav aria-label="Legal and contact">
-            <a href="/privacy" target="_blank" rel="noopener">
-              Privacy
-            </a>
-            <span aria-hidden="true">·</span>
-            <a href="/terms" target="_blank" rel="noopener">
-              Terms
-            </a>
-            <span aria-hidden="true">·</span>
-            <a href="mailto:support@hookcode.io">Contact</a>
+            <SiteLinks />
           </nav>
-        </footer>
+        </footer>}
       </div>
     </MotionConfig>
   );

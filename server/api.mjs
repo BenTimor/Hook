@@ -40,6 +40,7 @@ function progressEventsFrom(body) {
         typeof event.selected === "boolean") ||
       (event.type === "step_changed" &&
         ["interests", "pricing"].includes(event.step)) ||
+      (event.type === "completed" && event.planPreference === undefined) ||
       (["plan_selected", "completed"].includes(event.type) &&
         planIds.has(event.planPreference));
     if (!valid) throw new Error("Invalid progress event");
@@ -337,7 +338,7 @@ export function createWaitlistApi(env, { verifyGoogle } = {}) {
           } else if (event.type === "plan_selected") {
             details.price = choosePlan(subject, event.planPreference);
           } else {
-            if (current.plan_preference !== event.planPreference) {
+            if (event.planPreference !== undefined && current.plan_preference !== event.planPreference) {
               db.exec("ROLLBACK");
               return res.status(409).json({ error: "plan_required" });
             }

@@ -668,7 +668,8 @@ bash.
   `apps/workspace/src/styles/index.css` decides what is on the sheet.
 - `packages/ui/src/tokens.css` — the design foundation (tokens, base elements,
   window chrome, prose, buttons/inputs). Both products import it first.
-- `waitlist/content.json` — all landing-page copy and interest definitions.
+- `waitlist/HeroHeadline.tsx` — the landing hero's Motion typewriter and model marks.
+  `waitlist/content.json` holds the shared onboarding copy and interest definitions.
 - `server/platform.mjs` — mounts waitlist, device login, download, sync, git,
   events, devices, the preview ticket route and the model proxy under `/api`.
 - `server/devices.mjs` — the account's machine registry (`GET/PATCH/DELETE

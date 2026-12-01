@@ -24,20 +24,20 @@ database, send progress requests, or save choices to browser storage. It works o
 localhost/loopback in the Vite dev server only and is disabled in production
 builds, even if the flag is set. Set it to `false` and restart to test real signup.
 
-The onboarding screens, interests, proposed prices, and planned features use
-`waitlist/content.json`. Mobile pricing paginates the feature lists to keep all
-controls inside the viewport. “Hook Me In” opens Google sign-in first and saves the
-verified email immediately. The flow then shows interests, pricing, and the
-“You caught us a little early” confirmation. Each interest change and navigation
-step saves immediately, including incomplete onboarding. A plan selection saves
-its ID and price before completion is recorded separately. Pending changes are
+“Hook Me In” opens Google sign-in and saves the verified email. Visitors can
+choose interests or skip straight to confirmation. New signups complete without
+a plan or price. Returning visitors who stopped at the former pricing screen
+resume at their saved interests. The API still accepts older clients' queued
+plan choices. Each interest change saves independently. Pending changes are
 kept locally and retried for the same signed-in account, with an unload delivery
 attempt when the visitor leaves. Returning visitors resume their saved step;
 older receipts require sign-in to associate new preferences with an identity.
 
-`VITE_WAITLIST_UNLIMITED_USAGE` defaults to `false`. Set it to `true` only after the
-usage policy supports the claim, then rebuild. The default copy says “More freedom
-to create.” Prices are proposed preferences, and the flow takes no payment.
+The public page in `waitlist/LandingPage.tsx` links directly to the source
+and desktop build instructions. It introduces Hook as free and open source and
+explains local use and account sync.
+`waitlist/HeroHeadline.tsx` cycles through names and marks on one line and
+stays static when the visitor prefers reduced motion.
 
 ## Meta Pixel
 
@@ -79,9 +79,8 @@ into `/opt/hook-web/.env`, then `docker compose up -d waitlist`.
 `/privacy` and `/terms` are static pages in `public/`, served through
 `try_files {path} {path}.html …` and linked from the consent screen.
 
-The landing CTA stays “Hook Me In” and starts Google sign-in. Public
-copy and the usage flag are baked into the static build, so rebuild the site
-after changing them.
+The landing CTA stays “Hook Me In” and starts Google sign-in. Public copy is
+baked into the static build, so rebuild the site after changing it.
 
 ---
 
