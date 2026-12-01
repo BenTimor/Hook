@@ -826,12 +826,18 @@ export function livePreview(options: LiveOptions = {}): Extension {
     // line instead of assuming the document's, so the caret's own idea of
     // "left" is the one on screen.
     EditorView.perLineTextDirection.of(true),
+    // A click in an RTL line is measured against the visual caret rectangles,
+    // not the paragraph's base direction; see `visualMouseSelection`.
+    EditorView.mouseSelectionStyle.of((view, event) => visualMouseSelection(view, event)),
     // Filters run last-added first: the metadata line is settled before the
     // repair measures anything, so no repair is ever computed against a change
     // that moved.
     EditorState.transactionFilter.of((transaction) => settleSelection(transaction)),
     EditorState.transactionFilter.of((transaction) => repairTransaction(transaction)),
     EditorState.transactionFilter.of((transaction) => protectMeta(transaction)),
+    // Last added runs first: a block join is decided before the inline repair
+    // or the metadata guard sees the line break it was about to delete.
+    EditorState.transactionFilter.of((transaction) => repairBlockDelete(transaction)),
   ];
 }
 
@@ -840,6 +846,179 @@ export function livePreview(options: LiveOptions = {}): Extension {
 interface Removed {
   from: number;
   to: number;
+}
+
+interface LineLike {
+  from: number;
+  to: number;
+  number: number;
+  text: string;
+}
+
+const CODE_FENCE = /^ {0,3}(?:```+|~~~+)/;
+
+function isFenceLine(text: string): boolean {
+  return CODE_FENCE.test(text);
+}
+
+/**
+ * Where a block's own text starts, or null when the line has no hidden block
+ * marker. A quote's `>` is structure too, so a quoted paragraph is one.
+ */
+function blockStart(state: EditorState, line: LineLike): number | null {
+  if (isCode(state, line.from)) return null;
+  const info = shape(line.text);
+  if (info.kind === "heading" || info.kind === "list") return line.from + info.content;
+  if (info.quote > 0) return line.from + info.quote;
+  return null;
+}
+
+/** The text a merge carries from the line above, with its block marker gone. */
+function blockText(line: LineLike): string {
+  const info = shape(line.text);
+  if (info.kind === "heading" || info.kind === "list") return line.text.slice(info.content);
+  if (info.quote > 0) return line.text.slice(info.quote);
+  return line.text;
+}
+
+/**
+ * Whether the line above is prose a block may absorb. A marked line above is
+ * left alone: merging it would silently take its own formatting away, which is
+ * the thing this editor never does on a keystroke.
+ */
+function canMergeAbove(state: EditorState, line: LineLike): boolean {
+  if (isCode(state, line.from)) return false;
+  const info = shape(line.text);
+  return info.quote === 0 && (info.kind === "blank" || info.kind === "plain");
+}
+
+/** Whether joining the next line into this one would erase hidden structure. */
+function isStructuralLine(state: EditorState, line: LineLike): boolean {
+  if (isCode(state, line.from)) return true;
+  const info = shape(line.text);
+  return (
+    info.kind === "heading" ||
+    info.kind === "list" ||
+    info.kind === "divider" ||
+    info.kind === "marker" ||
+    info.kind === "fence" ||
+    info.quote > 0
+  );
+}
+
+/**
+ * Backspace and Delete must not turn a marked block into a paragraph.
+ *
+ * The caret rests at the block's *content* edge because `## `, `- ` and `> `
+ * are hidden. CodeMirror's delete is still byte-level: Backspace there removes
+ * the line break (or, before the atomic ranges are measured, the marker's last
+ * space), which leaves the marker in the middle of a line and makes `shape()`
+ * read a paragraph. The same delete at the end of the line above pulls a
+ * heading's marker up into that line. This filter replaces those joins with one
+ * transaction that keeps the current block's marker at the start of the joined
+ * line, or does nothing when there is no line above to join. It is a filter,
+ * not a key binding, so a virtual keyboard's delete goes through it too.
+ *
+ * The one written rule: a non-empty marked block absorbs a plain line above it;
+ * the current marker wins, the previous line's content is kept, and a marked
+ * line above is left alone. A block with no text loses only its marker, the
+ * same way Enter on an empty heading does. A block at the top of the document
+ * is never merged into the metadata line.
+ */
+export function repairBlockDelete(
+  transaction: Transaction,
+): Transaction | readonly TransactionSpec[] {
+  if (!transaction.docChanged || !transaction.isUserEvent("delete")) return transaction;
+  const event = transaction.annotation(Transaction.userEvent);
+  const start = transaction.startState;
+  if (start.selection.ranges.length !== 1) return transaction;
+  const selection = start.selection.main;
+  if (!selection.empty) return transaction;
+
+  const doc = start.doc;
+  const caret = selection.head;
+  let backward = transaction.isUserEvent("delete.backward");
+  let forward = transaction.isUserEvent("delete.forward");
+  // A virtual keyboard can report a bare `delete`; the changed range says which
+  // side of the caret it came from.
+  if (!backward && !forward) {
+    transaction.changes.iterChangedRanges((fromA, toA, fromB, toB) => {
+      if (fromA === toA || fromB !== toB) return;
+      if (toA <= caret) backward = true;
+      else if (fromA >= caret) forward = true;
+    });
+  }
+  if (!backward && !forward) return transaction;
+
+  const line = doc.lineAt(caret);
+
+  // An unclosed fence is still a fence: the syntax tree may not have decided
+  // that yet, but the line break beside it is never ordinary prose.
+  if (isFenceLine(line.text)) return [{ changes: [] }];
+  if (backward && caret === line.from && line.number > 1) {
+    const previous = doc.line(line.number - 1);
+    if (isFenceLine(previous.text)) return [{ changes: [] }];
+  }
+
+  if (isCode(start, line.from)) {
+    if (backward && caret === line.from) {
+      const previous = line.number > 1 ? doc.line(line.number - 1) : null;
+      // Only another line of the same block may be joined. Pulling a paragraph
+      // into a fence or into an indented block would end the block silently.
+      if (
+        isFenceLine(line.text) ||
+        previous === null ||
+        isFenceLine(previous.text) ||
+        !isCode(start, previous.from)
+      ) {
+        return [{ changes: [] }];
+      }
+    }
+    if (forward && caret === line.to) {
+      const next = line.number < doc.lines ? doc.line(line.number + 1) : null;
+      if (next !== null && (isFenceLine(next.text) || isCode(start, next.from))) {
+        return [{ changes: [] }];
+      }
+    }
+    return transaction;
+  }
+
+  if (forward) {
+    if (caret !== line.to || line.number >= doc.lines) return transaction;
+    const next = doc.line(line.number + 1);
+    return isStructuralLine(start, next) || isFenceLine(next.text) ? [{ changes: [] }] : transaction;
+  }
+
+  const content = blockStart(start, line);
+  if (content === null || caret !== content) return transaction;
+
+  const info = shape(line.text);
+  const empty = line.text.slice(info.content).trim() === "";
+  if (empty) {
+    const spec: TransactionSpec = {
+      changes: { from: line.from, to: content, insert: "" },
+      selection: { anchor: line.from },
+      scrollIntoView: true,
+      userEvent: event,
+    };
+    return [spec];
+  }
+
+  const previous = line.number > 1 ? doc.line(line.number - 1) : null;
+  if (previous === null || isMetaLine(previous.text) || !canMergeAbove(start, previous)) {
+    return [{ changes: [] }];
+  }
+
+  const prefix = line.text.slice(0, info.content);
+  const above = blockText(previous);
+  const below = line.text.slice(info.content);
+  const spec: TransactionSpec = {
+    changes: { from: previous.from, to: line.to, insert: `${prefix}${above}${below}` },
+    selection: { anchor: previous.from + prefix.length + above.length },
+    scrollIntoView: true,
+    userEvent: event,
+  };
+  return [spec];
 }
 
 /**
@@ -1136,6 +1315,167 @@ export function settleSelection(transaction: Transaction): Transaction | Transac
   const head = settle(transaction.startState, before.empty ? before.head : -1, range.head);
   if (head === range.head) return transaction;
   return { selection: EditorSelection.single(head) };
+}
+
+export interface CaretBoundary {
+  pos: number;
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+/**
+ * The visually closest caret boundary, not the closest one in document order.
+ *
+ * `posAtCoords` has to answer without knowing what the caller means by "near":
+ * when the pointer is outside every character rectangle it falls back to the
+ * paragraph's dominant direction. An English run in an RTL paragraph then takes
+ * the pointer from the empty side to the run's other (logical) end. The visual
+ * point is the one whose screen rectangle is nearest, which is what this does.
+ */
+export function nearestBoundary(
+  points: readonly CaretBoundary[],
+  x: number,
+  y: number,
+): CaretBoundary | null {
+  let best: CaretBoundary | null = null;
+  let bestScore = Number.POSITIVE_INFINITY;
+  for (const point of points) {
+    const dx =
+      x < point.left ? point.left - x : x > point.right ? x - point.right : 0;
+    const dy =
+      y < point.top ? point.top - y : y > point.bottom ? y - point.bottom : 0;
+    const score = dx + dy * 4;
+    if (score < bestScore) {
+      best = point;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+function caretBoundaries(view: EditorView, line: LineLike): CaretBoundary[] {
+  const positions = [line.from];
+  for (let index = 0; index < line.text.length; ) {
+    const codePoint = line.text.codePointAt(index) ?? 0;
+    index += codePoint > 0xffff ? 2 : 1;
+    positions.push(line.from + index);
+  }
+  const points: CaretBoundary[] = [];
+  for (const pos of positions) {
+    const rect = view.coordsAtPos(pos, 1) ?? view.coordsAtPos(pos, -1);
+    if (!rect) continue;
+    points.push({ pos, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom });
+  }
+  return points;
+}
+
+/**
+ * The caret a pointer actually points at, in visual space.
+ *
+ * The descriptor's own `posAtCoords` chooses a side by the paragraph's base
+ * direction and its bidi spans. That is right for a character inside a run; it
+ * is wrong for the empty space beside one, which is exactly where an LTR run
+ * in an RTL line ends. The boundaries are the actual caret rectangles, so the
+ * answer is the nearest one on screen regardless of paragraph direction.
+ */
+export function visualPosAndSide(
+  view: EditorView,
+  coords: { x: number; y: number },
+): { pos: number; assoc: number } | null {
+  const rough = view.posAtCoords(coords, false);
+  if (rough === null) return null;
+  const line = view.state.doc.lineAt(rough);
+  if (view.textDirectionAt(line.from) !== Direction.RTL) return { pos: rough, assoc: 1 };
+  const point = nearestBoundary(caretBoundaries(view, line), coords.x, coords.y);
+  if (!point) return { pos: rough, assoc: 1 };
+  return {
+    pos: settle(view.state, -1, point.pos),
+    assoc: coords.x < (point.left + point.right) / 2 ? -1 : 1,
+  };
+}
+
+function rangeForVisualClick(
+  view: EditorView,
+  pos: number,
+  assoc: number,
+  type: number,
+) {
+  if (type <= 1) return EditorSelection.cursor(pos, assoc);
+  if (type === 2) return view.state.wordAt(pos) ?? EditorSelection.cursor(pos, assoc);
+  const line = view.state.doc.lineAt(pos);
+  return EditorSelection.range(line.from, line.to);
+}
+
+function removeVisualRangeAround(selection: EditorSelection, pos: number) {
+  for (let index = 0; index < selection.ranges.length; index += 1) {
+    const { from, to } = selection.ranges[index];
+    if (from <= pos && to >= pos) {
+      const ranges = selection.ranges.slice(0, index).concat(selection.ranges.slice(index + 1));
+      return EditorSelection.create(
+        ranges,
+        selection.mainIndex === index ? 0 : selection.mainIndex - (selection.mainIndex > index ? 1 : 0),
+      );
+    }
+  }
+  return null;
+}
+
+/**
+ * Mouse selection uses the same visual answer as the caret: click, drag,
+ * shift-click and double-click all go through `visualPosAndSide`. Home and End
+ * stay logical line boundaries on purpose — they move the insertion point in
+ * storage, and a person who wants the visual edge has the click and the arrows.
+ * A click on a widget or a table cell is left to that widget.
+ */
+function visualMouseSelection(view: EditorView, event: MouseEvent) {
+  if (event.button !== 0) return null;
+  const target = event.target;
+  if (!(target instanceof Node) || !view.contentDOM.contains(target)) return null;
+  if (
+    target instanceof Element &&
+    target.closest(".cm-table-preview, .cm-math-widget, .cm-block-drawing, .ws-document-image")
+  ) {
+    return null;
+  }
+  const rough = view.posAtCoords({ x: event.clientX, y: event.clientY }, false);
+  if (rough === null) return null;
+  if (view.textDirectionAt(view.state.doc.lineAt(rough).from) !== Direction.RTL) return null;
+  const start = visualPosAndSide(view, { x: event.clientX, y: event.clientY });
+  if (!start) return null;
+  const type = Math.min(Math.max(event.detail, 1), 3);
+  let startSelection = view.state.selection;
+
+  return {
+    update(update: ViewUpdate) {
+      if (!update.docChanged) return;
+      start.pos = update.changes.mapPos(start.pos);
+      startSelection = startSelection.map(update.changes);
+    },
+    get(click: MouseEvent, extend: boolean, multiple: boolean) {
+      const at = visualPosAndSide(view, { x: click.clientX, y: click.clientY }) ?? start;
+      let range = rangeForVisualClick(view, at.pos, at.assoc, type);
+      if (at.pos !== start.pos && !extend) {
+        const fromStart = rangeForVisualClick(view, start.pos, start.assoc, type);
+        const from = Math.min(fromStart.from, range.from);
+        const to = Math.max(fromStart.to, range.to);
+        range =
+          from < range.from
+            ? EditorSelection.range(from, to, range.assoc)
+            : EditorSelection.range(to, from, range.assoc);
+      }
+      if (extend) {
+        return startSelection.replaceRange(startSelection.main.extend(range.from, range.to, range.assoc));
+      }
+      if (multiple && type === 1 && startSelection.ranges.length > 1) {
+        const removed = removeVisualRangeAround(startSelection, at.pos);
+        if (removed) return removed;
+      }
+      if (multiple) return startSelection.addRange(range);
+      return EditorSelection.create([range]);
+    },
+  };
 }
 
 function without(text: string, offset: number, removed: readonly Removed[]): string {

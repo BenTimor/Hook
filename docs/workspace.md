@@ -138,7 +138,13 @@ rows written before this rule are adopted when the service starts.
   visible character, a click at the end of a run lands inside it (typing
   continues the run), and Backspace removes a character rather than the colour.
   Delete the whole content and the construct goes with it. A callout or a picture is a unit instead: deleting at
-  its edge removes it. Inline HTML from older documents
+  its edge removes it. Block markers follow the same rule: Backspace at a
+  heading, list, quote or checkbox content edge joins a plain line above into
+  that block and keeps the current marker; the first block does nothing, an
+  empty block loses only its marker, and Delete never joins a marked block
+  below. Clicks in an RTL line use the nearest visual caret rectangle, so an
+  English run's ends are found by what is on screen; Home and End stay logical
+  line boundaries. Inline HTML from older documents
   (`<span class="hook-color-red">`, `<mark>`, `<u>`) is rewritten to the
   directive syntax when the service starts; a code sample keeps its HTML.
   One upstream trap to know: a fenced code block inside a callout must not

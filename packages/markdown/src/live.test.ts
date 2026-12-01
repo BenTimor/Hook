@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { EditorState } from "@codemirror/state";
-import { history, undo } from "@codemirror/commands";
-import { Direction, WidgetType } from "@codemirror/view";
+import { EditorState, type Transaction } from "@codemirror/state";
+import { deleteCharBackward, deleteCharForward, history, undo } from "@codemirror/commands";
+import { Direction, WidgetType, type EditorView } from "@codemirror/view";
 
 import {
   MARK_FORMATS,
@@ -27,6 +27,7 @@ import {
   toggleDirection,
   toggleInline,
   toggleLinePrefix,
+  visualPosAndSide,
   wrapBlock,
   type LiveOptions,
 } from "./live.ts";
@@ -71,6 +72,26 @@ function lineClasses(state: EditorState, options: LiveOptions = {}): Map<number,
 
 function stateFor(doc: string, from = 0, to = from): EditorState {
   return EditorState.create({ doc, selection: { anchor: from, head: to } });
+}
+
+/** The formatted editor, with the filters a real keystroke meets. */
+function editable(doc: string, caret: number): EditorState {
+  return EditorState.create({
+    doc,
+    selection: { anchor: caret },
+    extensions: [history(), livePreview()],
+  });
+}
+
+function press(state: EditorState, command: (view: EditorView) => boolean): EditorState {
+  let next = state;
+  command({
+    state: next,
+    dispatch: (transaction: Transaction) => {
+      next = next.update(transaction).state;
+    },
+  } as unknown as EditorView);
+  return next;
 }
 
 /** The document a toolbar action produces, as text. */
@@ -794,6 +815,101 @@ test("Enter on an empty heading makes it a plain paragraph", () => {
   const next = state.update(enterHeading(state)!).state;
   assert.equal(next.doc.toString(), "");
   assert.ok(!activeFormats(next).has("heading2"));
+});
+
+test("Backspace at the start of a heading joins it upward and keeps the level", () => {
+  const state = editable("intro\n## Overview", 9);
+  const next = press(state, deleteCharBackward);
+  assert.equal(next.doc.toString(), "## introOverview");
+  assert.equal(activeFormats(next).has("heading2"), true);
+  assert.equal(next.doc.line(1).text.startsWith("## "), true);
+  assert.equal(next.selection.main.head, 8);
+
+  const undone: EditorState[] = [];
+  undo({ state: next, dispatch: (transaction) => undone.push(transaction.state) });
+  assert.equal(undone[0]?.doc.toString(), "intro\n## Overview");
+});
+
+test("a virtual keyboard's bare delete is read from its change", () => {
+  const state = editable("intro\n## Overview", 9);
+  const next = state.update({ changes: { from: 8, to: 9 }, userEvent: "delete" }).state;
+  assert.equal(next.doc.toString(), "## introOverview");
+  assert.equal(activeFormats(next).has("heading2"), true);
+});
+
+test("Backspace at the first heading does not silently demote it", () => {
+  const state = editable("## Title", 3);
+  assert.equal(press(state, deleteCharBackward).doc.toString(), "## Title");
+});
+
+test("the first heading under the metadata line is not demoted", () => {
+  const text = "::meta{direction=rtl}\n## Title";
+  assert.equal(
+    press(editable(text, text.indexOf("Title")), deleteCharBackward).doc.toString(),
+    text,
+  );
+});
+
+test("Backspace on an empty heading removes only its marker", () => {
+  const state = editable("intro\n## ", 9);
+  assert.equal(press(state, deleteCharBackward).doc.toString(), "intro\n");
+});
+
+test("Backspace inside a heading deletes one character and keeps the heading", () => {
+  const state = editable("intro\n## Overview", 10);
+  const next = press(state, deleteCharBackward);
+  assert.equal(next.doc.toString(), "intro\n## verview");
+  assert.equal(activeFormats(next).has("heading2"), true);
+});
+
+test("Backspace at the start of a list, quote and checkbox keeps their content", () => {
+  assert.equal(press(editable("intro\n- item", 8), deleteCharBackward).doc.toString(), "- introitem");
+  assert.equal(press(editable("intro\n> item", 8), deleteCharBackward).doc.toString(), "> introitem");
+  assert.equal(
+    press(editable("intro\n- [ ] item", 12), deleteCharBackward).doc.toString(),
+    "- [ ] introitem",
+  );
+});
+
+test("Backspace beside a code fence never pulls the fence into the code", () => {
+  const text = "intro\n```\ncode";
+  assert.equal(press(editable(text, 10), deleteCharBackward).doc.toString(), text);
+});
+
+test("Delete at the end of the line above a heading leaves the heading alone", () => {
+  const text = "intro\n## Overview";
+  assert.equal(press(editable(text, 5), deleteCharForward).doc.toString(), text);
+});
+
+test("a click after an LTR run in an RTL line lands at the run's visual end", () => {
+  const state = stateFor("Hello", 0);
+  const rects = new Map<number, { left: number; right: number; top: number; bottom: number }>();
+  // The line is right-aligned: the LTR run starts at x=400 and ends at x=500.
+  for (let pos = 0; pos <= 5; pos += 1) {
+    const x = 400 + pos * 20;
+    rects.set(pos, { left: x, right: x, top: 0, bottom: 20 });
+  }
+  const view = {
+    state,
+    posAtCoords: () => 0,
+    textDirectionAt: () => Direction.RTL,
+    coordsAtPos: (pos: number) => rects.get(pos) ?? null,
+  } as unknown as EditorView;
+  assert.equal(visualPosAndSide(view, { x: 520, y: 10 })?.pos, 5);
+  assert.equal(visualPosAndSide(view, { x: 380, y: 10 })?.pos, 0);
+});
+
+test("an LTR line keeps CodeMirror's own hit test", () => {
+  const state = stateFor("Hello", 0);
+  const view = {
+    state,
+    posAtCoords: () => 3,
+    textDirectionAt: () => Direction.LTR,
+    coordsAtPos: () => {
+      throw new Error("an LTR line must not be measured by the RTL path");
+    },
+  } as unknown as EditorView;
+  assert.deepEqual(visualPosAndSide(view, { x: 1, y: 1 }), { pos: 3, assoc: 1 });
 });
 
 test("a heading keeps its level in a right-to-left document", () => {

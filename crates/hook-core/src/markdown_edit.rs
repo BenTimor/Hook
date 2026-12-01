@@ -721,6 +721,21 @@ mod tests {
     }
 
     #[test]
+    fn a_paragraph_inserted_before_a_heading_keeps_the_heading() {
+        let (text, _) = apply(
+            "## Overview\n\nbody\n",
+            &json!({
+                "op": "insert_before_section",
+                "section": "Overview",
+                "markdown": "Intro."
+            }),
+        )
+        .unwrap();
+        assert!(text.starts_with("Intro.\n\n## Overview"), "{text}");
+        assert_eq!(sections(&text)[0].level, 2);
+    }
+
+    #[test]
     fn append_reaches_the_end_of_the_document() {
         let (text, _) = apply("## A\n\nx\n", &json!({ "op": "append", "markdown": "## B\n\ny" })).unwrap();
         assert_eq!(text, "## A\n\nx\n\n## B\n\ny\n");
