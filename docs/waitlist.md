@@ -36,8 +36,14 @@ older receipts require sign-in to associate new preferences with an identity.
 The public page in `waitlist/LandingPage.tsx` links directly to the source
 and desktop build instructions. It introduces Hook as free and open source and
 explains local use and account sync.
-`waitlist/HeroHeadline.tsx` cycles through names and marks on one line and
-stays static when the visitor prefers reduced motion.
+The page is composed for one screen on desktop and scrolls on narrow phones.
+The hero's scene is built in HTML/CSS rather than an image: a desktop monitor
+and a phone tilted in 3D in front of it draw the same example conversation, so
+the “In your home and in your pocket” line is something the reader can see.
+The composer carries only the model's mark (DeepSeek), not its name. The
+open-weight model rail is a continuous, fast marquee with no controls. It pauses
+on hover, keyboard focus, or while the page is hidden, and reduced motion stops
+it. The models shown are examples for users connecting their own provider.
 
 ## Meta Pixel
 
