@@ -17,6 +17,14 @@
 #
 # REBUILD_IMAGE=1 forces step 5 and records the new fingerprint afterwards.
 #
+# HOOK_CREDITS=enforce turns metering on: a request through Hook's own models is
+# refused unless the account's prepaid balance covers it, so an account either
+# brings its own model provider or spends credits. Pass HOOK_CREDITS= (empty) to
+# stop enforcing; leaving the variable unset changes nothing on the server,
+# because the switch is the server's `.env` and not a build input.
+#
+#   HOOK_CREDITS=enforce ./scripts/deploy-waitlist.sh
+#
 # Secrets never leave the server: /opt/hook-web/.env is created once with a
 # generated session secret and left alone on later deploys. Add your Google
 # OAuth client ID/secret there, then `cd /opt/hook-web && docker compose up -d`.
@@ -141,7 +149,9 @@ DEEPSEEK_API_KEY=
 DEEPSEEK_SESSION_HEADER=
 DEEPSEEK_SEARCH_BASE_URL=
 DEEPSEEK_SEARCH_API_KEY=
+OPENCODE_GO_API_KEY=
 HOOK_MODEL_ID=hook
+HOOK_CREDITS=
 OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
 OPENROUTER_IMAGE_MODEL=meta/muse-image
 OPENROUTER_IMAGE_FORMAT=png
@@ -173,7 +183,16 @@ else
   # search API keeps a DeepSeek base and key here.
   ensure_env DEEPSEEK_SEARCH_BASE_URL ""
   ensure_env DEEPSEEK_SEARCH_API_KEY ""
+  # OpenCode Go's own key (server/providers/opencode-go.json). Each catalogue
+  # provider names its vendor's key, so two providers can be served at once; the
+  # migration below fills it on a deployment that predates the split.
+  ensure_env OPENCODE_GO_API_KEY ""
   ensure_env HOOK_MODEL_ID hook
+  # Prepaid credits (server/credits.mjs). Empty is the default and refuses
+  # nothing: an account that has not been given credits is still served. The
+  # switch below sets it deliberately; add credits first (--credits-add), or
+  # every request through Hook's own models starts failing.
+  ensure_env HOOK_CREDITS ""
   # Picture generation (server/images.mjs). The key stays here and never reaches
   # a build; empty means the tools answer "not set up" instead of failing later.
   ensure_env OPENROUTER_BASE_URL https://openrouter.ai/api/v1
@@ -185,6 +204,27 @@ else
   # Generated once; rotating it makes saved keys unreadable, which the app heals
   # by the user saving the endpoint again.
   ensure_env HOOK_PROVIDER_SECRET "$(openssl rand -hex 32)"
+
+  # One-time split of the two credentials a two-vendor deployment needs.
+  # `DEEPSEEK_API_KEY` used to hold whatever the chat upstream's key was, so on a
+  # deployment pointed at OpenCode Go it holds an `oc_` key — and the DeepSeek
+  # provider then had no key of its own, which is why picking its models reached
+  # the wrong gateway. The `oc_` key moves to OPENCODE_GO_API_KEY, and
+  # DEEPSEEK_API_KEY takes the DeepSeek platform key the same deployment already
+  # has for its search tool. Runs only on that old shape, once; a deployment with
+  # both keys already set is untouched. Values never leave the server.
+  key_of() { grep -m1 "^$1=" "$DIR/.env" 2>/dev/null | cut -d= -f2- | tr -d '\r\n'; }
+  split_keys() {
+    [ -z "$(key_of OPENCODE_GO_API_KEY)" ] || return 0
+    case "$(key_of DEEPSEEK_API_KEY)" in oc_?*) : ;; *) return 0 ;; esac
+    case "$(key_of DEEPSEEK_SEARCH_API_KEY)" in sk-?*) : ;; *) return 0 ;; esac
+    opencode_key="$(key_of DEEPSEEK_API_KEY)"
+    deepseek_key="$(key_of DEEPSEEK_SEARCH_API_KEY)"
+    sed -i "s|^DEEPSEEK_API_KEY=.*|DEEPSEEK_API_KEY=$deepseek_key|" "$DIR/.env"
+    printf 'OPENCODE_GO_API_KEY=%s\n' "$opencode_key" >> "$DIR/.env"
+    echo "  split keys: OpenCode Go -> OPENCODE_GO_API_KEY, DeepSeek -> DEEPSEEK_API_KEY"
+  }
+  split_keys
   echo "  kept existing .env"
 fi
 if ! grep -q 'import /srv/hook-web' /opt/scout/Caddyfile 2>/dev/null; then
@@ -193,16 +233,45 @@ if ! grep -q 'import /srv/hook-web' /opt/scout/Caddyfile 2>/dev/null; then
 fi
 REMOTE
 
+# The enforcement switch is server state, not a build input, so it is set here
+# rather than uploaded: a deploy that does not name it leaves it alone.
+ENV_CHANGED=0
+if [ -n "${HOOK_CREDITS+set}" ]; then
+  case "$HOOK_CREDITS" in
+    "" | enforce) ;;
+    *)
+      echo "  !! HOOK_CREDITS must be 'enforce' or empty, not '$HOOK_CREDITS'" >&2
+      exit 1
+      ;;
+  esac
+  step "Credits enforcement → ${HOOK_CREDITS:-off}"
+  CURRENT_CREDITS="$(ssh_do "grep -m1 '^HOOK_CREDITS=' '$DIR/.env' 2>/dev/null | cut -d= -f2- | tr -d '\r\n'" || true)"
+  if [ "$CURRENT_CREDITS" = "$HOOK_CREDITS" ]; then
+    echo "  unchanged"
+  else
+    ssh_do "touch '$DIR/.env'
+            if grep -q '^HOOK_CREDITS=' '$DIR/.env'; then
+              sed -i 's|^HOOK_CREDITS=.*|HOOK_CREDITS=$HOOK_CREDITS|' '$DIR/.env'
+            else
+              printf 'HOOK_CREDITS=%s\n' '$HOOK_CREDITS' >> '$DIR/.env'
+            fi"
+    echo "  set (was ${CURRENT_CREDITS:-unset})"
+    ENV_CHANGED=1
+  fi
+fi
+
 if [ "$IMAGE_CHANGED" = 1 ]; then
   step "Rebuilding hook-waitlist"
   ssh_do "cd '$DIR' && docker compose build waitlist" 2>&1 | tail -6
 elif [ "$COMPOSE_CHANGED" = 1 ]; then
   step "Recreating hook-waitlist (docker-compose.yml changed)"
+elif [ "$ENV_CHANGED" = 1 ]; then
+  step "Recreating hook-waitlist (enforcement switch changed)"
 else
   step "Container left alone"
 fi
 
-if [ "$IMAGE_CHANGED" = 1 ] || [ "$COMPOSE_CHANGED" = 1 ]; then
+if [ "$IMAGE_CHANGED" = 1 ] || [ "$COMPOSE_CHANGED" = 1 ] || [ "$ENV_CHANGED" = 1 ]; then
   if ssh_do "grep -q '^GOOGLE_CLIENT_ID=.' '$DIR/.env'"; then
     ssh_do "cd '$DIR' && docker compose up -d --no-deps waitlist" 2>&1 | tail -4
   else

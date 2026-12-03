@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import express from "express";
 import { balanceMicros, grant } from "./credits.mjs";
+import { createProxyRouter } from "./deepseek.mjs";
 import { createPlatform } from "./platform.mjs";
 import { hashToken } from "./tokens.mjs";
 
@@ -150,6 +151,10 @@ test("approved users can sign in a device, use the proxy, see usage, download an
       DEEPSEEK_BASE_URL: `http://127.0.0.1:${upstreamPort}`,
       DEEPSEEK_API_KEY: "upstream-secret",
       DEEPSEEK_MODEL: "deepseek-flash",
+      // Each catalogue provider names its vendor's key, so the picker offers one
+      // group per credential this deployment holds. Both are set here.
+      OPENCODE_API_KEY: "opencode-secret",
+      OPENCODE_GO_API_KEY: "opencode-go-secret",
       // What an OpenCode Go deployment sets; the upstream routes by this header
       // and answers 400 MissingSessionID without it.
       DEEPSEEK_SESSION_HEADER: "x-opencode-session",
@@ -447,6 +452,91 @@ test("approved users can sign in a device, use the proxy, see usage, download an
       } finally {
         delete process.env.HOOK_CREDITS;
       }
+    });
+
+    await t.test("the deployment's own model is served on credits, not refused", async () => {
+      // `DEEPSEEK_MODEL` names the id the gateway speaks (`deepseek-v4.1-flash`
+      // on OpenCode Go), not the ref the catalogue addresses it by. Resolving it
+      // any narrower made `HOOK_CREDITS=enforce` answer the default model — what
+      // every client gets when it names no model — with `model_not_priced`, for
+      // every account, including one with a balance. A deployment enforcing
+      // metering has to be able to charge for the model it serves.
+      const own = express();
+      own.use(
+        "/api/v1",
+        createProxyRouter({
+          env: {
+            DEEPSEEK_BASE_URL: `http://127.0.0.1:${upstreamPort}`,
+            DEEPSEEK_API_KEY: "upstream-secret",
+            DEEPSEEK_MODEL: "deepseek-v4.1-flash",
+            // The gateway's own key: the row this model belongs to names it, and
+            // the default route has to use that one rather than the DeepSeek
+            // key that happens to sit in `DEEPSEEK_API_KEY`.
+            OPENCODE_GO_API_KEY: "opencode-go-secret",
+            HOOK_MODEL_ID: "hook",
+          },
+          db,
+        }),
+      );
+      const ownServer = createServer(own);
+      await new Promise((done) => ownServer.listen(0, "127.0.0.1", done));
+      process.env.HOOK_CREDITS = "enforce";
+      try {
+        grant(db, "approved-1", 5_000_000, { note: "test" });
+        const before = balanceMicros(db, "approved-1");
+        const response = await fetch(
+          `http://127.0.0.1:${ownServer.address().port}/api/v1/chat/completions`,
+          {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              authorization: `Bearer ${token}`,
+            },
+            // No model at all: the app's own default, which is what a window
+            // that never opened the picker sends.
+            body: JSON.stringify({ messages: [{ role: "user", content: "hello" }] }),
+          },
+        );
+        assert.equal(response.status, 200);
+        await response.text();
+        assert.equal(sawUpstream.model, "deepseek-v4.1-flash");
+        assert.equal(
+          sawUpstreamHeaders.authorization,
+          "Bearer opencode-go-secret",
+          "the own route uses its provider's key, not the DeepSeek one",
+        );
+        const row = db
+          .prepare(
+            "SELECT * FROM credit_ledger WHERE google_subject = 'approved-1' AND kind = 'usage' ORDER BY id DESC LIMIT 1",
+          )
+          .get();
+        assert.equal(row.provider, "opencode-go");
+        assert.equal(row.model, "deepseek-v4.1-flash");
+        assert.ok(balanceMicros(db, "approved-1") < before);
+      } finally {
+        delete process.env.HOOK_CREDITS;
+        await new Promise((done) => ownServer.close(done));
+      }
+    });
+
+    await t.test("a non-streaming request sends no stream_options", async () => {
+      // DeepSeek answers `stream_options should be set along with stream = true`,
+      // so the usage flag belongs to a stream only. The client's own copy is
+      // dropped too, not just the one the proxy would add.
+      const response = await request("/v1/chat/completions", {
+        method: "POST",
+        token,
+        body: {
+          model: "deepseek/deepseek-flash",
+          messages: [{ role: "user", content: "hello" }],
+          stream: false,
+          stream_options: { include_usage: true },
+        },
+      });
+      assert.equal(response.status, 200);
+      await response.text();
+      assert.equal(sawUpstream.stream, false);
+      assert.equal(sawUpstream.stream_options, undefined);
     });
 
     await t.test("the proxy routes an upstream call by the conversation's id", async () => {

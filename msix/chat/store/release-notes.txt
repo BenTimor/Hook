@@ -1,3 +1,17 @@
+HookCode 0.6.6
+
+Hook's own models are paid from credits now, and your own provider is the other way in. There are no plans or subscriptions: a request runs only while your balance covers the prompt plus the model's whole output ceiling, and you pay for what it used. Pick the model in the composer - Hook's, or an endpoint you added with your own key; the chat keeps it, and this computer remembers it for the next one. An endpoint of your own never reaches our server.
+
+An agent can stop and ask you something: one card carries up to six questions - a list, checkboxes or a free answer - each with a note, and it stays in the conversation.
+
+A document can be a stack of A4 or Letter pages, set on the document's own settings line, with a page break where you want one; the editor draws the seams and Export as PDF cuts at them. It can also hold a chart, a sketch or a diagram - kept as text, drawn, and its source shows again while the cursor is inside it.
+
+Blocks hold their marker: Backspace at a heading, list, quote or checkbox joins the line above into it, a paragraph an agent inserts before a heading leaves the heading in place, and a click in a right-to-left line lands on the character you see.
+
+Boards carry views, and a view is yours until you share it: filters, hidden columns, order, grouping, one sort; all tasks is personal and wins over the board's default.
+
+A coding agent can work in any folder on that computer, not only in a project, and that run is not uploaded.
+
 HookCode 0.6.5
 
 The agent knows who is asking. Your name and plan travel with every request, and in Hook Workspace your role in the project does too, so "what is assigned to me" means you, and an answer about a board describes the person reading it rather than the name on most of the work.

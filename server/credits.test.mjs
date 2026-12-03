@@ -30,12 +30,15 @@ import {
   MICROS_PER_USD,
 } from "./credits.mjs";
 import {
+  catalogueForClient,
   costMicros,
   inPeak,
+  keyed,
   model,
   minimumMicros,
   priceFor,
   provider,
+  refForId,
   splitModelRef,
 } from "./providers.mjs";
 
@@ -60,12 +63,55 @@ function database() {
   return db;
 }
 
-test("the two providers Hook serves are in the catalogue", () => {
+test("every provider Hook serves is in the catalogue", () => {
   assert.ok(provider("deepseek"));
   assert.ok(provider("opencode"));
+  // The gateway this deployment's own model is served from: `DEEPSEEK_MODEL`
+  // names an id only this row answers to.
+  assert.ok(provider("opencode-go"));
   assert.equal(provider("missing"), null);
   assert.ok(model("deepseek", "deepseek-flash"));
   assert.equal(model("deepseek", "nope"), null);
+});
+
+test("the deployment's own model has a price, so credits can pay for it", () => {
+  // What the gateway publishes in its own /models, and the reason a deploy that
+  // enforces metering still serves the default model: a row here is the only
+  // thing that turns `deepseek-v4.1-flash` from "refused" into a price.
+  assert.equal(refForId("deepseek-v4.1-flash"), "opencode-go/deepseek-v4.1-flash");
+  const peak = priceFor("opencode-go", "deepseek-v4.1-flash", MONDAY_PEAK);
+  const offPeak = priceFor("opencode-go", "deepseek-v4.1-flash", MONDAY_OFF_PEAK);
+  assert.ok(peak && offPeak);
+  assert.deepEqual(offPeak, { input: 0.15, cachedInput: 0.003, cachedWrite: null, output: 0.6 });
+  assert.deepEqual(peak, { input: 0.3, cachedInput: 0.006, cachedWrite: null, output: 1.2 });
+  // A ref is not needed to price it: the bare id the gateway speaks is enough.
+  assert.ok(minimumMicros("opencode-go", "deepseek-v4.1-flash", 1_000, MONDAY_OFF_PEAK));
+});
+
+test("a bare model id finds the one ref that sells it, and ambiguity is not guessed", () => {
+  assert.equal(refForId("deepseek-flash"), "deepseek/deepseek-flash");
+  assert.equal(refForId("glm-5.1"), "opencode/glm-5.1");
+  // Two providers sell this id; the caller has to say which one it means.
+  assert.equal(refForId("deepseek-v4-pro"), null);
+  assert.equal(refForId("not-a-model"), null);
+  assert.equal(refForId(""), null);
+});
+
+test("the picker offers one group per credential this deployment holds", () => {
+  // Both vendors, both keys: DeepSeek and OpenCode Go are separate choices.
+  const env = { DEEPSEEK_API_KEY: "sk-test", OPENCODE_GO_API_KEY: "oc-test" };
+  assert.equal(keyed(provider("deepseek"), env), true);
+  assert.equal(keyed(provider("opencode-go"), env), true);
+  // No key: every ref it sells would answer `upstream_unavailable`, so it is not
+  // a choice at all.
+  assert.equal(keyed(provider("opencode"), env), false);
+  const groups = catalogueForClient(env).map((entry) => entry.id);
+  assert.deepEqual(groups, ["deepseek", "opencode-go"]);
+  // The first model of the first group is what the app labels an empty picker
+  // with, so it has to be one a request can reach.
+  assert.equal(catalogueForClient(env)[0].models[0].ref, "deepseek/deepseek-flash");
+  // A provider whose file names no key needs none.
+  assert.equal(keyed({ id: "local", keyEnv: null }), true);
 });
 
 test("provider/model is one reference, and a bare name is not", () => {

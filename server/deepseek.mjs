@@ -8,10 +8,11 @@ import {
 import { charge, creditRefusal, creditsEnabled } from "./credits.mjs";
 import {
   costMicros,
+  keyed,
   minimumMicros,
   priced,
   providers as catalogueProviders,
-  servedRefs,
+  refForId,
   splitModelRef,
   upstream as catalogueUpstream,
 } from "./providers.mjs";
@@ -43,6 +44,44 @@ import { apiError, requireApiUser } from "./tokens.mjs";
 const DEFAULT_MODEL = "deepseek-flash";
 const MAX_CONCURRENT = 8;
 const MAX_PER_MINUTE = 240;
+
+/**
+ * The catalogue row that prices this deployment's own model.
+ *
+ * `DEEPSEEK_MODEL` names the id **the gateway speaks** (`deepseek-v4.1-flash`
+ * on OpenCode Go, `deepseek-flash` on DeepSeek's own API), while the catalogue
+ * addresses a model as `provider/model`. Resolving that id against every model
+ * the catalogue sells is what lets a deployment serve its own model from
+ * credits: without it, turning metering on refused that request — the one the
+ * app makes whenever it names no model at all — and nothing on the deployment
+ * used Hook's models until the picker named one by hand.
+ *
+ * A full ref works too. Null means no row prices the model: metered use is then
+ * refused rather than billed at a guess.
+ */
+export function ownModel(env = process.env) {
+  const value = String(env.DEEPSEEK_MODEL || DEFAULT_MODEL).trim();
+  if (!value) return null;
+  return (
+    catalogueUpstream(value, env) ??
+    catalogueUpstream(refForId(value) ?? `deepseek/${value}`, env)
+  );
+}
+
+/**
+ * Whether the deployment's own model is the DeepSeek catalogue provider, which
+ * is the only case `DEEPSEEK_BASE_URL` means "the DeepSeek rows live here".
+ *
+ * That variable names the chat upstream, so a deployment whose gateway is
+ * DeepSeek-shaped (a mock, a self-hosted server) expects `deepseek/…` refs to
+ * go there, with their own ids. A deployment whose own model is a different
+ * provider (OpenCode Go, say) is not talking to api.deepseek.com at all, and its
+ * DeepSeek rows have to go where that file says — or the picker offers a vendor
+ * the gateway has never heard of.
+ */
+export function ownGatewayIsDeepseek(env = process.env) {
+  return ownModel(env)?.provider === "deepseek";
+}
 
 function upstreamBase(env) {
   const base = (env.DEEPSEEK_BASE_URL || "https://api.deepseek.com").replace(
@@ -240,31 +279,26 @@ export function createProxyRouter({ env, db }) {
     key: apiKey,
     sessionHeader: sessionHeader || null,
   };
-  const legacyRef = catalogueUpstream(`deepseek/${legacy.model}`, env);
+  // Resolved once, at boot: the catalogue is a file on disk and a deployment
+  // does not change its own model while it runs.
+  const own = ownModel(env);
+  // One credential per vendor: the own route uses the key of the catalogue row it
+  // resolves to, and falls back to the `DEEPSEEK_*` one so a deployment that has
+  // not split them yet keeps working.
+  const ownKey = own?.key || apiKey;
+  const deepseekIsOwn = ownGatewayIsDeepseek(env);
 
   function legacyRoute() {
     return {
-      ref: legacyRef?.ref ?? legacy.model,
+      ref: own?.ref ?? legacy.model,
       url: legacy.url,
-      key: legacy.key,
-      sessionHeader: legacy.sessionHeader,
+      key: ownKey,
+      // A gateway that routes by a session header is the row's business too.
+      sessionHeader: own?.sessionHeader || legacy.sessionHeader,
       // The upstream still speaks its own model id, not the ref.
       sendModel: legacy.model,
-      price: legacyRef ? { provider: "deepseek", model: legacy.model } : null,
+      price: own ? { provider: own.provider, model: own.modelId } : null,
     };
-  }
-
-  /**
-   * A bare id that names exactly one priced model (`deepseek-flash`). Which
-   * gateway serves it is not the client's business: the catalogue decides, and
-   * an ambiguous id is not guessed at.
-   */
-  function bareRef(value) {
-    const wanted = value.toLowerCase();
-    const matches = servedRefs().filter(
-      (ref) => ref.slice(ref.indexOf("/") + 1).toLowerCase() === wanted,
-    );
-    return matches.length === 1 ? matches[0] : null;
   }
 
   /**
@@ -278,7 +312,7 @@ export function createProxyRouter({ env, db }) {
     if (value && value !== modelId) {
       const direct = catalogueUpstream(value, env);
       if (direct) return fromCatalogue(direct);
-      const bare = bareRef(value);
+      const bare = refForId(value);
       if (bare) return fromCatalogue(catalogueUpstream(bare, env));
       if (value === legacy.model) return legacyRoute();
       // A ref whose model has no price is not servable from credits, and one
@@ -296,6 +330,9 @@ export function createProxyRouter({ env, db }) {
   function catalogueCards() {
     const cards = [];
     for (const entry of catalogueProviders()) {
+      // A provider this deployment has no key for is not offered anywhere, not
+      // even as a card: the model picker and the proxy read the same list.
+      if (!keyed(entry, env)) continue;
       for (const card of entry.models.filter(priced)) {
         cards.push(modelCard(env, `${entry.id}/${card.id}`, entry.name, card));
       }
@@ -306,12 +343,14 @@ export function createProxyRouter({ env, db }) {
   }
 
   function fromCatalogue(entry) {
-    // A deployment that points `DEEPSEEK_BASE_URL` at its own gateway means the
-    // DeepSeek-shaped provider by it: the catalogue still prices the ref, the
-    // requests go where the operator said. (Mock and self-hosted builds rely on
-    // this; the other providers always use the file's own URL.)
+    // A deployment that runs a DeepSeek-shaped gateway **as its own model** means
+    // the DeepSeek provider by `DEEPSEEK_BASE_URL`: the catalogue still prices the
+    // ref, the requests go where the operator said. (Mock and self-hosted builds
+    // rely on this; the other providers always use the file's own URL.) When the
+    // own model belongs to another provider, `deepseek/…` is really DeepSeek and
+    // goes to api.deepseek.com with a DeepSeek key.
     const overridden =
-      entry.provider === "deepseek" && env.DEEPSEEK_BASE_URL
+      entry.provider === "deepseek" && deepseekIsOwn && env.DEEPSEEK_BASE_URL
         ? upstreamBase(env)
         : entry.baseUrl;
     return {
@@ -371,7 +410,7 @@ export function createProxyRouter({ env, db }) {
     const cards = catalogueCards();
     const wanted = typeof req.query.model === "string" ? req.query.model.trim() : "";
     if (!wanted) return res.json({ object: "list", data: cards });
-    const ref = bareRef(wanted) ?? (catalogueUpstream(wanted, env) ? wanted : null);
+    const ref = refForId(wanted) ?? (catalogueUpstream(wanted, env) ? wanted : null);
     const match =
       (ref && cards.find((card) => card.id === ref)) ||
       (wanted === modelId || wanted === legacy.model ? cards[0] : null);
@@ -574,12 +613,20 @@ export function createProxyRouter({ env, db }) {
       model: route.sendModel,
       stream: body.stream !== false,
     };
-    upstream.stream_options = {
-      ...(body.stream_options && typeof body.stream_options === "object"
-        ? body.stream_options
-        : {}),
-      include_usage: true,
-    };
+    // `stream_options` is only legal alongside `stream: true` — DeepSeek answers
+    // `400 stream_options should be set along with stream = true` otherwise, so a
+    // non-streaming call (a probe, a client that asked for one) must not carry
+    // it. Its usage block is in the body, which is where this reads it.
+    if (upstream.stream) {
+      upstream.stream_options = {
+        ...(body.stream_options && typeof body.stream_options === "object"
+          ? body.stream_options
+          : {}),
+        include_usage: true,
+      };
+    } else {
+      delete upstream.stream_options;
+    }
 
     let usage = null;
     let ttft = null;

@@ -418,11 +418,46 @@ pub fn close(state: &Arc<AppState>, chat_id: &str, status: &str) {
     );
 }
 
+/// The sentence behind a provider failure.
+///
+/// pi reports one as `<status>: <body>`, where the body is whatever the endpoint
+/// sent; Hook's proxy, like any OpenAI-compatible one, puts the sentence inside a
+/// JSON envelope. The thread draws one line, so the message is unwrapped here
+/// rather than in the window: a refusal then reads the same in a direct chat as
+/// it does in an ordinary one, which is where `provider.rs` already parses it.
+/// Anything that is not that shape is left exactly as it arrived.
+fn readable_error(raw: &str) -> String {
+    let text = raw.trim();
+    let Some((head, body)) = text.split_once(": ") else {
+        return text.to_string();
+    };
+    let status = head.trim();
+    if status.is_empty() || !status.chars().all(|c| c.is_ascii_digit()) {
+        return text.to_string();
+    }
+    let Ok(value) = serde_json::from_str::<Value>(body.trim()) else {
+        return text.to_string();
+    };
+    let message = value
+        .get("error")
+        .and_then(|err| {
+            err.get("message")
+                .and_then(Value::as_str)
+                .or_else(|| err.as_str())
+        })
+        .or_else(|| value.get("message").and_then(Value::as_str));
+    match message.map(str::trim) {
+        Some(message) if !message.is_empty() => format!("{status} · {message}"),
+        _ => text.to_string(),
+    }
+}
+
 fn fail(state: &Arc<AppState>, chat_id: &str, error: &str) -> Result<(), String> {
-    let mut message = Message::new("assistant", "", "error");
-    message.error = Some(error.to_string());
+    let error = readable_error(error);
+    let mut entry = Message::new("assistant", "", "error");
+    entry.error = Some(error.clone());
     let chat = state.store.update(chat_id, |chat| {
-        chat.messages.push(message);
+        chat.messages.push(entry);
         chat.meta.updated_at = now_ms();
     })?;
     state.sync.wake();
@@ -431,7 +466,7 @@ fn fail(state: &Arc<AppState>, chat_id: &str, error: &str) -> Result<(), String>
         state,
         chat_id,
         StreamEvent::Error {
-            message: error.to_string(),
+            message: error,
             messages: chat.messages.clone(),
             meta: chat.meta.clone(),
         },
@@ -705,7 +740,7 @@ fn close_message(state: &Arc<AppState>, chat_id: &str, record: &Value) {
             };
             if error.is_some() {
                 entry.status = "error".into();
-                entry.error = error.map(str::to_string);
+                entry.error = error.map(readable_error);
             }
         }
         chat.meta.updated_at = now_ms();
@@ -881,6 +916,35 @@ fn text_of(value: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_provider_refusal_reads_as_a_sentence() {
+        // What the chat showed when enforcing credits refused the deployment's
+        // own unpriced model: pi's `status: body`, with the body as JSON.
+        let raw = r#"402: {"message":"This model has no price on this server, so it cannot be paid for from your credits.","type":"invalid_request_error","code":"model_not_priced"}"#;
+        assert_eq!(
+            readable_error(raw),
+            "402 · This model has no price on this server, so it cannot be paid for from your credits."
+        );
+        // The OpenAI envelope, which is what the proxy sends.
+        assert_eq!(
+            readable_error(r#"402: {"error":{"message":"Add credits, or use your own model provider in Settings.","code":"insufficient_credits"}}"#),
+            "402 · Add credits, or use your own model provider in Settings."
+        );
+        assert_eq!(
+            readable_error(r#"400: {"error":"bad request"}"#),
+            "400 · bad request"
+        );
+        // Anything else is left alone: a network error, a provider that answers
+        // plain text, and an empty body are already what the user should see.
+        assert_eq!(readable_error("Could not connect"), "Could not connect");
+        assert_eq!(
+            readable_error("500: upstream exploded"),
+            "500: upstream exploded"
+        );
+        assert_eq!(readable_error("402: {not json"), "402: {not json");
+        assert_eq!(readable_error("  "), "");
+    }
 
     #[test]
     fn an_assistant_message_keeps_thinking_text_and_calls() {

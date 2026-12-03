@@ -1,80 +1,78 @@
 HookCode is the Microsoft Store edition of Hook, an AI chat app with coding agents for Windows.
 
-Chat with one model, then hand real work to coding agents that can read, edit and run projects in a folder you choose. The coding engine runs on your own computer, not in the cloud. Your conversations, pictures and project code are saved to your Hook account, so you can start on one computer and continue on another.
+Chat with the model you choose - one of Hook's, paid from a prepaid balance, or an OpenAI-compatible endpoint you add with your own key - then hand real work to coding agents that can read, edit and run projects in a folder you choose. The coding engine runs on your own computer, not in the cloud. Your conversations, pictures and project code are saved to your Hook account, so you can start on one computer and continue on another.
 
 WHAT YOU CAN DO
 
-Ask anything in a clean, focused chat.
+Ask anything in a clean, focused chat, and pick the model in the composer. Hook's own models are paid from a prepaid balance, with no plans or subscriptions: a request runs only while the balance covers the prompt plus the model's whole output ceiling, and you are charged for what it used. A provider you add yourself bills you directly and never goes through us. The chat keeps the model it started with, and this computer remembers your choice.
 
-Format an answer: colour, highlight, underline, keyboard keys, and callout boxes for notes, tips, warnings and dangers. The formatting lives in the reply's own text, so it draws the same on every device, and a reply shrinks back to plain prose when it is stripped.
+An agent can stop and ask you something. One card carries up to six questions - a list, checkboxes or a free answer - each with a note and one note for all of them, and the card stays in the conversation after you answer.
 
-Formulas draw as formulas, in the middle of a sentence or across a block of their own, and the TeX behind one shows only while it is being edited. In a document that reads right to left the maths still reads left to right.
+Format an answer: colour, highlight, underline, keyboard keys, and callout boxes for notes, tips, warnings and dangers. The formatting is in the reply's text, so it draws the same everywhere and shrinks back to plain prose when stripped.
 
-Write and read in the direction your language uses. A reply written in Hebrew or Arabic lays itself out right to left on its own, the same way your own messages do, and a passage quoted in another language can be flipped with one line. Copy gives you the words without the markers that set the direction.
+Formulas draw as formulas, mid-sentence or across a block, and the TeX shows only while it is being edited. In a document that reads right to left the maths still reads left to right.
 
-Every conversation is named by the agent from what it turned out to be about, so your list reads like your work instead of like the first line you typed.
+Write and read in the direction your language uses: a reply in Hebrew or Arabic lays itself out right to left on its own, a quoted passage in another language flips with one line, and Copy gives you the words without the markers that set the direction.
 
-Hook knows who it is talking to. The agent is told the name and the plan of the account it is answering, and your role in the Hook Workspace project you have open, so "my board", "my tasks" and "what is assigned to me" mean you rather than whoever owns most of the work. Ask it who you are and it answers, and a change it offers is one your role allows.
+Every conversation is named by the agent from what it turned out to be about, so your list reads like your work, not your first line.
 
-Keep long conversations healthy. When one grows large, Hook quietly folds the older turns into a summary before the model reads it, so replies keep arriving instead of failing on a full context. Your messages are left where they are; only what the model reads is shortened.
+Hook knows who it is talking to: the agent is told the name and plan of the account it answers, and your role in the open Hook Workspace project, so "my board" and "assigned to me" mean you, not whoever owns most of the work.
 
-Create projects and brief a coding agent in plain language.
+Keep long conversations healthy: when one grows large, Hook folds the older turns into a summary before the model reads it, so replies keep arriving instead of failing on a full context. Your messages stay where they are; only what the model reads is shortened.
 
-Run a coding agent on any computer signed in to your account, not only the one in front of you.
+Create projects and brief a coding agent in plain language, and run it on any computer signed in to your account, not only the one in front of you. Watch a run live - its answer, its plan and the page it is building - then steer or stop it.
 
-Watch a run live: its answer, its plan and the page it is building. Steer it mid-run or stop it at any time.
+A board, task, document, roadmap or brainstorm from Hook Workspace opens in the panel beside the chat, so a plan the agent built is something you read. A roadmap draws its milestones on a timeline, a brainstorm draws its central word with the ideas around it, and a board follows the view it was saved in: its filters, its hidden columns and its default view.
 
-A board, a task, a document, a roadmap or a brainstorm from Hook Workspace opens in the panel beside the chat, so a plan the agent built for you is something you read rather than a paragraph in a reply. A roadmap draws its milestones on a timeline, a brainstorm draws its central word with the ideas around it, and a board follows the view it was saved in: its filters, its hidden columns and its default view.
+A document can be a stack of A4 or Letter pages, set on the document's own settings line, with a page break where you want one; the editor draws the seams and Export as PDF cuts at them. A document can also hold a chart, a sketch or a diagram: the block keeps its data as text and draws it, showing its source again while the cursor is inside it.
 
-Start a direct coding chat on another computer. The transcript, folder and engine stay there; this computer keeps a readable cache, and only a small stub travels through your account. Open, steer, stop, rename or delete it from any device, and start it in any folder on that computer, not only in a project: the folder picker walks one level at a time and lists the folders you star first.
+Start a direct coding chat on another computer. Its transcript, folder and engine stay there; this computer keeps a readable cache, and only a stub travels through your account. Open, steer, stop, rename or delete it from any device, and start it in any folder on that computer, not only in a project: the picker walks one level at a time and lists the folders you star first. A run outside a project is not uploaded at all.
 
 Create a project on a remote computer from the same picker, without typing a path.
 
-Close the window and Hook keeps running in the tray, so its agents keep working. Quit from the tray to stop them.
+Close the window and Hook keeps running in the tray, so its agents keep working; Quit stops them.
 
-Turn on Advanced to see how each answer was made, including the model's thinking and every tool call with its arguments and result. Inspect a running agent's transcript too. Thinking reads at its full length: open it and it flows in the conversation, which stays the only thing that scrolls, and a block you opened or closed stays the way you left it while the reply lands. Advanced also draws where a long conversation was folded into a summary, how many messages and tokens it replaced, and the summary itself, and it enables the command menu: type a slash in the message box to see the available commands and insert one with the arrow keys. /compact summarizes the conversation on demand, in an ordinary chat or in a conversation with a coding agent.
+Turn on Advanced to see the model's thinking and every tool call with its arguments and result above each reply, and a running agent's transcript. Advanced also enables the command menu: type a slash in the message box to see the commands and insert one with the arrow keys, and /compact summarizes the conversation on demand, in an ordinary chat or one with a coding agent.
 
-Let Hook remember how you like to work: pinned notes travel in every conversation, the rest is looked up when it matters, and you can edit or forget any of it in Settings.
+Let Hook remember how you like to work: pinned notes travel in every conversation, the rest is looked up when it matters, and you can edit or forget it in Settings.
 
-Attach screenshots and images and ask questions about them when the model supports vision.
+Attach screenshots and images and ask about them when the model supports vision.
 
-Make pictures. Ask for one and it is made and put into the conversation as a picture of its own, with Copy, Save, Save as and full screen. Ask for a change to a picture that is already there - "make it blue", "and the one above in that style" - and that picture is changed rather than described again, and the agent can work from a picture in the chat or one already on this computer. A free account makes ten pictures a day.
+Make pictures: ask for one and it arrives in the conversation as a picture of its own, with Copy, Save, Save as and full screen. Ask for a change to a picture already there - "make it blue", "and the one above in that style" - and that picture is changed rather than described again. The agent can work from a picture in the chat or one already on this computer. A free account makes ten pictures a day.
 
 Keep every conversation in readable files on your machine, with search, pinning and undoable deletion, plus an account copy that keeps your computers in step.
 
-Bring your ChatGPT or Claude history with you: import the export those services already give you, and it becomes ordinary Hook conversations you can search and continue. Re-importing picks up whatever is new without duplicating anything.
+Bring your ChatGPT or Claude history: import the export those services give you, and it becomes ordinary Hook conversations you can search and continue. Re-importing picks up what is new without duplicating anything.
 
-Update HookCode from inside the app; the Microsoft Store handles the download and restart.
+Update from inside the app; the Store handles the download and restart.
 
 YOUR MACHINES
 
-Settings > Your machines lists every computer signed in to your account, with its name, platform, version and whether it is online or accepting remote work. The chat agent can start, steer and stop a run on any of them, and every run records the machine it used. HookCode on your phone and Hook Workspace can act as controllers too; the computer that runs the engine is always a Hook host.
+Settings > Your machines lists every computer signed in to your account, with its name, platform, version and whether it is online or accepting remote work. The chat agent can start, steer and stop a run on any of them, and each run records its machine. HookCode on your phone and Hook Workspace can control runs too; the computer that runs the engine is always a Hook host.
 
-Previews from another computer open through a short-lived link, so nothing needs a forwarded port. Remote control is part of a paid plan and requires cloud sync; a free account can still run agents locally with its own model endpoint.
+Previews from another computer open through a short-lived link, so nothing needs a forwarded port. Remote control needs a paid account and cloud sync; without them you can still run agents on this computer with your own model provider.
 
 YOUR WORK, ON EVERY COMPUTER
 
-Your chats, pictures and project code are saved to your Hook account so the same work is available on every computer you sign in to. The saved workspace is stored on hookcode.io. A direct coding chat is the exception: its transcript, folder and engine stay on the machine that owns it, and the account holds only a small stub so other devices can list and open it. Deleting a conversation removes it from your account on the next sync; ask us to delete the whole workspace or your account and we will remove the chats, pictures and project repositories. Project repositories contain the files the coding agent saved, which can include configuration and .env files - do not put files in a project that you would not want stored with your account. Model requests are relayed through hookcode.io to our model provider; apart from the saved workspace, we do not store the text, pictures, tool definitions or replies - except when you deliberately send a report. We store the metadata needed to run and measure the service (account identifier, token counts, cache statistics and request status). See the privacy policy for the full picture.
+Your chats, pictures and project code are saved to your Hook account, on hookcode.io, so the same work is on every computer you sign in to. A direct coding chat is the exception: its transcript, folder and engine stay on the machine that owns it, and the account holds only a small stub so other devices can list and open it. Deleting a conversation removes it on the next sync; ask us to delete the workspace or your account and we will remove the chats, pictures and project repositories. Project repositories contain the files the agent saved, which can include configuration and .env files - do not put anything in a project you would not want stored with your account. Requests to Hook's models are relayed through hookcode.io to our provider; apart from the saved workspace we store no text, pictures, tool definitions or replies, except when you send a report. A request to your own provider never passes through us. We store what the service needs to run and be measured: account identifier, token counts, cache statistics, request status and cost in credits. See the privacy policy for the full picture.
 
 LIVE GENERATIVE AI
 
-HookCode uses live generative AI. Every reply and every coding-agent step is produced by an AI model in response to what you type. AI output can be wrong, incomplete or inappropriate - check important results before relying on them. Use the Report action on any reply to send it to us for review; you can optionally include the whole conversation.
+HookCode uses live generative AI. Every reply and every coding-agent step is produced by an AI model in response to what you type. AI output can be wrong, incomplete or inappropriate - check important results before relying on them. Use Report on any reply to send it to us for review, optionally with the whole conversation.
 
 BUILT FOR CODING
 
-Coding agents work inside a project folder with a bundled Node runtime, the pi coding agent and git. They can read and edit files, run commands with timeouts, search the web and show you a live preview. Each project is backed by a private git repository in your account: agents pull the latest saved work before they start, even when the project was begun on another computer, and save when they finish. They run as child processes of HookCode on the chosen computer and stop when you quit it.
+Coding agents work inside a project folder with a bundled Node runtime, the pi coding agent and git. They read and edit files, run commands with timeouts, search the web and show a live preview. Each project is backed by a private git repository in your account: an agent pulls the latest saved work before it starts, even when the project was begun on another computer, and saves when it finishes. It runs as a child process on the chosen computer and stops when you quit HookCode.
 
-An agent can look at a picture - a screenshot it took, an image on disk, or one you attached to the conversation - and talk about what is in it. A direct coding chat takes pictures from the composer.
-
-A direct coding chat writes its own checklist, so you can see the plan above the composer while the run works.
+An agent can look at a picture - a screenshot it took, an image on disk, or one you attached - and talk about what is in it; a direct coding chat takes pictures from the composer and writes its own checklist, so you see the plan while the run works.
 
 A folder that is already your own clone runs your own git, with your credential helper and SSH keys, instead of the bundled copy. Hook projects keep using Hook's copy, so a run started on another computer still pulls the latest saved work.
 
-A project can be deleted from the app, its files included: it waits in the trash for seven days and can be restored to the same place, and the deletion reaches your other computers. One project is one folder under its own name even when two windows open the same projects folder, so the copies named "name (2)" no longer appear.
+A project can be deleted from the app, its files included: it waits in the trash for seven days, can be restored to the same place, and the deletion reaches your other computers.
 
 ADVANCED MODE
 
-Advanced is off by default. Turn it on in Settings to see the model's thinking and the tools it ran above each reply, to list running coding agents with their transcripts, and to open a conversation with a coding engine directly. It is a view of the work, not a different assistant: turning it off hides these details and deletes nothing.
+Advanced is off by default. Turn it on in Settings to see the model's thinking and the tools it ran above each reply, list running coding agents with their transcripts, and open a conversation with a coding engine directly. It is a view of the work, not a different assistant: turning it off hides these details and deletes nothing.
 
 REQUIREMENTS
 
@@ -82,11 +80,11 @@ Windows 10 version 2004 (build 19041) or later, or Windows 11.
 
 Microsoft Edge WebView2 Runtime (preinstalled on Windows 11 and on Windows 10 with Edge).
 
-An approved Hook account. HookCode is in early access: sign in with the Google account that was approved for Hook. If you do not have access yet, join the waitlist at https://hookcode.io.
+An approved Hook account - HookCode is in early access. Sign in with the Google account that was approved; without one, join the waitlist at https://hookcode.io.
 
 An internet connection for model requests and for syncing your saved work.
 
-HookCode is free to download. Model access is included with an approved early-access account; there are no per-message charges.
+HookCode is free to download. Hook's own models are paid from a prepaid balance, and an approved account starts with an empty one: add credits at hookcode.io, or add a model provider of your own in Settings. There is no subscription.
 
 Support: https://hookcode.io
 Privacy: https://hookcode.io/privacy

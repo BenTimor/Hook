@@ -1,0 +1,43 @@
+{
+  "id": "opencode-go",
+  "name": "OpenCode Go",
+  "baseUrl": "https://opencode.ai/zen/go/v1",
+  "keyEnv": "OPENCODE_GO_API_KEY",
+  "sessionHeader": "DEEPSEEK_SESSION_HEADER",
+  "modelsPath": "/models",
+  "chatPath": "/chat/completions",
+  "pricing": {
+    "capturedAt": "2026-12-02",
+    "source": "https://opencode.ai/zen/go/v1/models (cost.text: input.price, input.cache.read, output.price, and the peak-window multiplier)",
+    "unit": "USD per 1M tokens",
+    "note": "The gateway publishes its prices as data in /models, but in its own shape (nested under cost.text, with a peak window expressed as a multiplier) rather than OpenRouter's, so they are captured by hand here. Peak is exactly twice off-peak, in the same two weekday windows DeepSeek charges double. The subscription plan this deployment buys is what makes the numbers wholesale, not what replaces them: a request still costs these rates.",
+    "peakWindows": [
+      { "days": [1, 2, 3, 4, 5], "from": "01:00", "to": "04:00" },
+      { "days": [1, 2, 3, 4, 5], "from": "06:00", "to": "10:00" }
+    ]
+  },
+  "models": [
+    {
+      "id": "deepseek-v4.1-flash",
+      "name": "DeepSeek V4.1 Flash",
+      "context": 1000000,
+      "maxOutput": 384000,
+      "vision": true,
+      "pricing": {
+        "peak": { "input": 0.3, "cachedInput": 0.006, "output": 1.2 },
+        "offPeak": { "input": 0.15, "cachedInput": 0.003, "output": 0.6 }
+      }
+    },
+    {
+      "id": "deepseek-v4-pro",
+      "name": "DeepSeek V4 Pro",
+      "context": 1000000,
+      "maxOutput": 384000,
+      "vision": true,
+      "pricing": {
+        "peak": { "input": 1.32, "cachedInput": 0.044, "output": 3.96 },
+        "offPeak": { "input": 0.66, "cachedInput": 0.022, "output": 1.98 }
+      }
+    }
+  ]
+}

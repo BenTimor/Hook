@@ -15,10 +15,19 @@
  *   (OpenRouter's shape: `pricing.prompt`, `pricing.completion`,
  *   `pricing.input_cache_read`, per token) is read automatically:
  *   `pricingUrl` names that endpoint and [`fetchPricing`] would adopt it. No
- *   provider Hook ships today does this, so nothing here calls out on its own.
+ *   provider Hook ships today uses that shape, so nothing here calls out on its
+ *   own. OpenCode Go does publish prices in `/models`, but nested under
+ *   `cost.text` with the peak window as a multiplier, so its file is captured by
+ *   hand like the pages below rather than half-read by a reader that only knows
+ *   the other shape.
  * - **Prices published as a page.** DeepSeek and OpenCode Zen both publish a
  *   table a person reads. Those numbers live in the JSON with `capturedAt` and
- *   `source`, and `scripts/refresh-pricing.mjs` is how they get updated.
+ *   `source`.
+ *
+ * Whichever way they arrive, the file is the record: a deployment's own model
+ * (`DEEPSEEK_MODEL`, resolved by [`refForId`]) has to have a row, or metering is
+ * refused rather than guessed, and a deployment that enforces credits with no
+ * row for its default cannot serve it at all.
  *
  * A model with no price is *not* billed at a guess: `priceFor` answers `null`
  * and metered use of it is refused. Guessing is how a prepaid balance becomes a
@@ -282,6 +291,24 @@ export function servedRefs() {
 }
 
 /**
+ * The one priced ref whose model carries this bare id, or null.
+ *
+ * A deployment names its own model by the id its gateway speaks
+ * (`deepseek-v4.1-flash` on OpenCode Go, `deepseek-flash` on DeepSeek's own
+ * API), while the catalogue addresses a model as `provider/model`. The id is
+ * enough to price a request: if two providers sell the same id, nothing is
+ * guessed and the answer is null.
+ */
+export function refForId(modelId) {
+  const wanted = typeof modelId === "string" ? modelId.trim().toLowerCase() : "";
+  if (!wanted) return null;
+  const matches = servedRefs().filter(
+    (ref) => ref.slice(ref.indexOf("/") + 1).toLowerCase() === wanted,
+  );
+  return matches.length === 1 ? matches[0] : null;
+}
+
+/**
  * Where the proxy sends a request, for one model ref.
  *
  * The key is read from the environment here and never leaves the server; the
@@ -310,14 +337,28 @@ export function upstream(ref, env = process.env) {
 }
 
 /**
+ * Whether this deployment holds the credential a provider needs.
+ *
+ * A provider whose key environment variable is unset is not a choice: every ref
+ * it sells answers `upstream_unavailable`, and a picker that offers one is a
+ * trap. A file that names no key needs none.
+ */
+export function keyed(entry, env = process.env) {
+  if (!entry || !entry.keyEnv) return true;
+  return String(env[entry.keyEnv] || "").trim() !== "";
+}
+
+/**
  * The catalogue as the app reads it: names, limits and prices, never a key and
  * never an endpoint the app would call itself.
  *
- * Only priced models are included. A provider left with none is left out
- * entirely, so the picker cannot show a group with nothing in it.
+ * Only priced models are included, and only providers this deployment has a key
+ * for. A provider left with none is left out entirely, so the picker cannot show
+ * a group with nothing in it, or one whose requests all fail.
  */
-export function catalogueForClient() {
+export function catalogueForClient(env = process.env) {
   return providers()
+    .filter((entry) => keyed(entry, env))
     .map((entry) => ({
       id: entry.id,
       name: entry.name,

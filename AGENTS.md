@@ -950,8 +950,30 @@ Changing one side of a boundary is the most common way to break this repo.
   `--credits-add` → `docs/plans.md`. A balance is a sum of integer micro-USD
   rows, never a column; a model with no published price is refused, never billed
   at a guess; and the prompt plus the model's **whole output ceiling** is the
-  minimum a request may start with. Enforcement is off until `HOOK_CREDITS=enforce`,
-  so deploying the code never stops a deployment that has not handed out credits.
+  minimum a request may start with. Enforcement is off until `HOOK_CREDITS=enforce`
+  (`HOOK_CREDITS=enforce ./scripts/deploy-waitlist.sh`, which recreates the
+  container because the proxy reads it at boot), so deploying the code never stops
+  a deployment that has not handed out credits. Pictures are the one thing it does
+  not meter (`server/images.mjs`, ten a day on a free account).
+  **A deployment can sell several providers, one credential each.** Every
+  `server/providers/*.json` names its vendor's key (`DEEPSEEK_API_KEY`,
+  `OPENCODE_GO_API_KEY`, `OPENCODE_API_KEY`), and `providers.mjs::keyed` is what
+  decides whether the picker and `/v1/models` offer it at all: a provider with no
+  key is not a choice, because every ref it sells answers `upstream_unavailable`.
+  `deepseek.mjs::ownGatewayIsDeepseek` is the other half of the rule:
+  `DEEPSEEK_BASE_URL` is the chat upstream and redirects the `deepseek/…` rows
+  **only** when the deployment's own model belongs to that provider. A deployment
+  whose own model is OpenCode Go sends `deepseek/…` to `api.deepseek.com` with
+  DeepSeek's key; getting that backwards sent `deepseek-flash` to a gateway that
+  had never heard of it, and the chat showed the gateway's 400.
+  **The deployment's own model has to be priced.** `DEEPSEEK_MODEL` names the id
+  the gateway speaks (`deepseek-v4.1-flash` on OpenCode Go, `deepseek-flash` on
+  DeepSeek's API), and `deepseek.mjs::ownModel` resolves it through
+  `providers.mjs::refForId` to the one catalogue row that sells it. Miss that row
+  and turning `HOOK_CREDITS=enforce` on refuses the default model — what every
+  request gets when it names no model — as `model_not_priced` for *every*
+  account, credits or not: an outage that looks like enforcement. A new gateway
+  is a new file in `server/providers/` before it is a new `DEEPSEEK_BASE_URL`.
   The proxy does all of it now: `resolveRoute(body.model)` picks the upstream from
   the ref (`DEEPSEEK_BASE_URL`, when set, still overrides the `deepseek` provider's
   URL so mock and self-hosted builds keep working), `creditRefusal` runs before

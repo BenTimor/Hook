@@ -75,12 +75,27 @@ routes, the admin commands and `GET /api/credits` all work, and **no request is
 refused**: a deployment that has not given anybody credits yet is not one that
 should stop serving.
 
-Add credits before flipping it:
+It is set by the deploy rather than by editing the file, because the proxy reads
+it once at boot and the container has to be recreated for a changed value to take
+effect:
+
+```bash
+HOOK_CREDITS=enforce ./scripts/deploy-waitlist.sh   # on
+HOOK_CREDITS= ./scripts/deploy-waitlist.sh         # off again
+```
+
+A deploy that does not name the variable leaves the server exactly as it was.
+Add credits before flipping it — from then on an account with no balance has
+exactly one way to use Hook's models, which is its own provider:
 
 ```bash
 ./scripts/waitlist-admin.sh --credits someone@example.com          # balance + last 10 movements
 ./scripts/waitlist-admin.sh --credits-add someone@example.com 25    # +$25
 ```
+
+What is still not metered: **pictures**. A free account makes ten a day, and
+this deployment pays the image endpoint for them (`server/images.mjs`). Turning
+credits on does not touch that route.
 
 ### What the balance is shown as
 
@@ -155,19 +170,38 @@ file — the file names the upstream (base URL, which environment variable holds
 the key, where `/models` lives) and carries the prices. `server/providers.mjs`
 reads them at import.
 
-Hook ships two:
+Hook ships three — the catalogue describes every gateway this deployment can
+serve, and each file names the key its vendor needs, so several can be on sale at
+once (the picker draws one group per provider that has a key):
 
-| Provider | Upstream | Pricing |
-| --- | --- | --- |
-| DeepSeek | `https://api.deepseek.com` | a page, captured by hand: `deepseek-flash`, `deepseek-v4-pro` |
-| OpenCode Zen | `https://opencode.ai/zen/v1` | a page, captured by hand: `glm-5.1` — the rest of the ids are read live |
+| Provider | Upstream | Key | Pricing |
+| --- | --- | --- | --- |
+| DeepSeek | `https://api.deepseek.com` | `DEEPSEEK_API_KEY` | a page, captured by hand: `deepseek-flash`, `deepseek-v4-pro` |
+| OpenCode Zen | `https://opencode.ai/zen/v1` | `OPENCODE_API_KEY` | a page, captured by hand: `glm-5.1` |
+| OpenCode Go | `https://opencode.ai/zen/go/v1` | `OPENCODE_GO_API_KEY` | published as data in `/models` in its own shape (`cost.text`), so captured by hand: `deepseek-v4.1-flash`, `deepseek-v4-pro` |
+
+A provider whose key is empty is not offered: every ref it sells answers
+`upstream_unavailable`, and a picker that shows one is a trap. That is also why
+`DEEPSEEK_BASE_URL` only redirects the `deepseek/…` rows when the deployment's own
+model belongs to that provider — on a deployment whose own model is OpenCode Go,
+DeepSeek's rows go to `api.deepseek.com` with DeepSeek's key, which is what makes
+the two groups two real choices rather than one gateway under two names.
+
+**The deployment's own model has to be in here.** `DEEPSEEK_MODEL` names the id
+the gateway speaks, and `ownModel` resolves it against the catalogue; a row is
+what lets `HOOK_CREDITS=enforce` charge for the model every request falls back to
+when it names none. Without one, enabling metering refuses the deployment's own
+default as `model_not_priced` — for every account, credits or not — which is an
+outage, not enforcement.
 
 ### Where prices come from
 
 - **Published as data** (OpenRouter's shape: `pricing.prompt`,
-  `pricing.completion`, `pricing.input_cache_read`, per token). Nothing Hook
-  ships does this today; when a provider does, its `/models` is the source and
-  the file's numbers are not needed.
+  `pricing.completion`, `pricing.input_cache_read`, per token). No provider Hook
+  ships uses that shape; when one does, its `/models` is the source and the
+  file's numbers are not needed. The Go gateway does publish prices in `/models`,
+  but nested under `cost.text` with the peak window as a multiplier, so that file
+  is captured by hand too.
 - **Published as a page.** DeepSeek and OpenCode Zen both publish a table a
   person reads, and no JSON endpoint carries it. Those numbers live in the JSON
   with `capturedAt` and `source`, and they go stale — that is what the dates are
@@ -176,8 +210,11 @@ Hook ships two:
   - DeepSeek, `deepseek-flash`: input $0.30, cache hit $0.006, output $1.20 at
     peak; exactly half off-peak. `deepseek-v4-pro`: $1.32 / $0.044 / $3.96.
   - OpenCode Zen, `glm-5.1`: $1.40 input, $0.26 cache read, $4.40 output.
-  - Sources: <https://api-docs.deepseek.com/quick_start/pricing> and
-    <https://opencode.ai/docs/zen/>.
+  - OpenCode Go publishes per-1M rates in its own `/models` (`cost.text`):
+    `deepseek-v4.1-flash` $0.15 / $0.003 / $0.60 off-peak and exactly double in
+    the same weekday peak windows; `deepseek-v4-pro` $0.66 / $0.022 / $1.98.
+  - Sources: <https://api-docs.deepseek.com/quick_start/pricing>,
+    <https://opencode.ai/docs/zen/> and the Go gateway's own `/models`.
 
 **Never guess a price.** A model with no row answers `priceFor` with `null`, and
 metered use of it is refused (`model_not_priced`) rather than billed at an

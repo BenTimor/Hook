@@ -1,14 +1,14 @@
 Run coding agents on any computer signed in to your account, and start, steer or stop a run from another PC or from HookCode on your phone.
 Watch a run live — its answer, plan, tool calls and preview — wherever it is running; a remote preview opens through a short-lived link.
 Create a project, or a coding chat that lives there, on another computer from the New chat menu, without typing a path.
-A direct coding chat writes its own checklist, so the plan is there while it works.
+Pick Hook's model or your own endpoint: Hook's are paid from prepaid credits, and your own key costs nothing from us.
 The agent knows who is asking, and what your role in a project is, instead of guessing from whose name is on the work.
-The agent names each conversation, so your history reads like the work you did.
+An agent can stop and ask: up to six questions in one card, as a list, checkboxes or a free answer, and the card stays in the chat.
 Format a reply with colour, highlights, keycaps and callout boxes; pasted elsewhere it is plain prose again.
 Read and write right to left: a reply in Arabic or Hebrew lays itself out on its own, and Copy leaves the markers out.
-Formulas draw as formulas, and the TeX behind one shows only while you edit it.
+Formulas, charts, sketches and diagrams draw as what they are, and the source shows again only while you edit it.
 Ask for a picture and it arrives in the conversation; ask for a change to that picture, or point a coding agent at one that already exists, and it works from that one.
-A roadmap, a brainstorm, a board, a task or a document the agent made opens in the panel beside the chat.
+A roadmap, a brainstorm, a board, a task or a document the agent made opens beside the chat; a board follows its saved view, and a document can be a stack of pages.
 Advanced mode shows the model's thinking, every tool call and a running agent's transcript; thinking reads at its full length, so the conversation is the only thing that scrolls.
 Memory carries preferences and decisions between conversations; pin, edit or forget anything.
 Bring your ChatGPT or Claude history with you in one import, and re-import whenever you want.

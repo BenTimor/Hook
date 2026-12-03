@@ -14,7 +14,7 @@
 
 import { Router } from "express";
 import { apiUser } from "./tokens.mjs";
-import { PRICE_UNIT, catalogueForClient, servedRefs } from "./providers.mjs";
+import { PRICE_UNIT, catalogueForClient } from "./providers.mjs";
 
 export function createCatalogueRouter({ db }) {
   const router = Router();
@@ -37,8 +37,12 @@ export function createCatalogueRouter({ db }) {
     res.json({
       currency: "USD",
       unit: PRICE_UNIT,
-      /** What the app uses when a chat has not chosen anything. */
-      default: servedRefs()[0] ?? null,
+      /**
+       * What the app uses when a chat has not chosen anything: the first model of
+       * the first provider **this deployment can actually serve**, so the label
+       * under an empty picker is one a request can reach.
+       */
+      default: providers[0]?.models[0]?.ref ?? null,
       providers,
     });
   });
