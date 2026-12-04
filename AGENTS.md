@@ -668,9 +668,15 @@ bash.
   `apps/workspace/src/styles/index.css` decides what is on the sheet.
 - `packages/ui/src/tokens.css` — the design foundation (tokens, base elements,
   window chrome, prose, buttons/inputs). Both products import it first.
-- `waitlist/LandingPage.tsx` — the one-screen landing hero and signup. Its
-  desktop-and-phone scene is HTML/CSS (a 3D-tilted phone in front of a monitor),
-  not an image. `waitlist/ModelRail.tsx` runs a continuous marquee of
+- `waitlist/LandingPage.tsx` — the one-screen landing hero and signup.
+  `waitlist/SyncScene.tsx` draws the desktop-and-phone scene: a monitor and a
+  phone standing square to the reader, both showing a real screenshot of the
+  app (`waitlist/scene/*.jpg`, cut from `docs/assets/`). A message flies from
+  the desktop's chat into the phone and the answer flies back, on the Web
+  Animations API, and the devices drift a little towards the pointer. The
+  screens are never turned in 3D on purpose: a tilted layer resamples the
+  shot and the text goes soft.
+  `waitlist/ModelRail.tsx` runs a continuous marquee of
   open-weight models.
   `waitlist/content.json` holds the shared onboarding copy and interest definitions.
 - `server/platform.mjs` — mounts waitlist, device login, download, sync, git,
