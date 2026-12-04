@@ -8,7 +8,12 @@ import { FreeLimitNotice } from "./FreeLimitNotice";
  * The chat app's input: store wiring only. Everything you can see or do to the
  * box lives in `@hook/chat`, so it is the same composer in a product's dock.
  */
-export function Composer() {
+export function Composer({
+  modelPlacement = "inline",
+}: {
+  /** Where the model control sits: in the row, or under the input. */
+  modelPlacement?: "inline" | "under";
+}) {
   const draft = useChatStore((s) => s.draft);
   const setDraft = useChatStore((s) => s.setDraft);
   const activeId = useChatStore((s) => s.activeId);
@@ -79,12 +84,14 @@ export function Composer() {
         focusKey={`${activeId ?? "new"}:${focusToken}`}
         autoFocus
         commands={commands}
+        modelPlacement={modelPlacement}
         modelControl={
           groups.length > 0 ? (
             <ModelPicker
               value={chosen}
               fallbackLabel={pickerFallback(groups, catalogue)}
               groups={groups}
+              placement={modelPlacement}
               onPick={(ref) => void chooseModel(ref)}
               footer={
                 credits && credits.enforced

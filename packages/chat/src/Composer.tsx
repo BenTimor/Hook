@@ -88,6 +88,14 @@ export interface ComposerProps {
    * picker in the same place.
    */
   modelControl?: ReactNode;
+  /**
+   * Where the model control sits: `inline` in the row beside the attach
+   * button, or `under` as a small block hung under the box's bottom-left
+   * corner, so the input itself is only the input. The host decides, because
+   * only it knows what is under the input — a phone's keyboard is not a
+   * window's empty space.
+   */
+  modelPlacement?: "inline" | "under";
   className?: string;
 }
 
@@ -115,6 +123,7 @@ export function Composer({
   onFocusChange,
   commands = [],
   modelControl,
+  modelPlacement = "inline",
   className,
 }: ComposerProps) {
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -253,10 +262,16 @@ export function Composer({
 
   const canSend = (value.trim().length > 0 || images.length > 0) && ready;
 
+  // The model control has two homes: in the row, or hung under the box. The
+  // block under the box is drawn inside it, so it hangs off the input's own
+  // bottom-left corner instead of floating somewhere near it.
+  const modelUnder = modelPlacement === "under" && Boolean(modelControl);
+
   return (
     <div
       className={className ? `composer-wrap ${className}` : "composer-wrap"}
       data-focused={focused || undefined}
+      data-model-placement={modelPlacement}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
@@ -316,8 +331,13 @@ export function Composer({
             ))}
           </div>
         )}
+        {modelUnder ? (
+          <div className="composer-model composer-model-under">{modelControl}</div>
+        ) : null}
         <div className="composer-row">
-          {modelControl ? <div className="composer-model">{modelControl}</div> : null}
+          {modelControl && !modelUnder ? (
+            <div className="composer-model">{modelControl}</div>
+          ) : null}
           {onAddImages && (
             <>
               <button

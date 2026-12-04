@@ -46,6 +46,13 @@ export interface ModelPickerProps {
   /** Rendered at the bottom of the list: the balance, a settings link. */
   footer?: React.ReactNode;
   disabled?: boolean;
+  /**
+   * Where the control sits: `inline` in the composer's row, or `under` as a
+   * block hung under the input. The list opens on the side with room either
+   * way — under the block when the window has space below it, above the input
+   * when it does not.
+   */
+  placement?: "inline" | "under";
 }
 
 /**
@@ -64,6 +71,7 @@ export function ModelPicker({
   emptyNote,
   footer,
   disabled = false,
+  placement = "inline",
 }: ModelPickerProps) {
   const [open, setOpen] = useState(false);
   // A list that opens upward needs the room above the composer. On a home
@@ -72,6 +80,9 @@ export function ModelPicker({
   // than the window cannot be scrolled into view.
   const [below, setBelow] = useState(false);
   const [maxHeight, setMaxHeight] = useState<number | undefined>(undefined);
+  // How far above the block the list sits when it opens upwards: it has to
+  // clear the input box, not only the block it hangs under.
+  const [lift, setLift] = useState<number | undefined>(undefined);
   const [query, setQuery] = useState("");
   const root = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -121,15 +132,40 @@ export function ModelPicker({
     if (open) {
       setQuery("");
       const rect = root.current?.getBoundingClientRect();
-      const above = rect ? rect.top - 16 : 0;
-      const under = rect ? window.innerHeight - rect.bottom - 16 : 0;
-      const down = above < 320 && under > above;
+      // Under the input, the list is measured against the input, not against
+      // the little block: opening upwards has to clear the box, and opening
+      // downwards has to clear the block.
+      const box =
+        placement === "under"
+          ? root.current?.closest(".composer")?.getBoundingClientRect()
+          : null;
+      const block =
+        placement === "under"
+          ? root.current?.closest(".composer-model-under")?.getBoundingClientRect()
+          : null;
+      const above = box ? box.top - 12 : rect ? rect.top - 16 : 0;
+      const under = block
+        ? window.innerHeight - block.bottom - 12
+        : rect
+          ? window.innerHeight - rect.bottom - 16
+          : 0;
+      // Below the input the room under the block is the room the list can
+      // use, so it wins whenever there is enough of it.
+      const down =
+        placement === "under" ? under >= 220 || under > above : above < 320 && under > above;
       setBelow(down);
       setMaxHeight(Math.round(Math.max(180, Math.min(460, down ? under : above))));
+      // The panel is positioned against the block it hangs under, so opening
+      // upwards needs the height of the input box on top of it.
+      setLift(
+        placement === "under" && !down && box && block
+          ? Math.round(block.bottom - box.top + 8)
+          : undefined,
+      );
       // The search box is why somebody opened it with a keyboard.
       requestAnimationFrame(() => search.current?.focus());
     }
-  }, [open]);
+  }, [open, placement]);
 
   const label = current ? current.name : fallbackLabel || "Choose a model";
   // `DeepSeek · DeepSeek V4.1 Flash` says it twice, and the pill has one line to
@@ -159,7 +195,14 @@ export function ModelPicker({
         <div
           className="model-picker-panel"
           data-side={below ? "below" : "above"}
-          style={maxHeight ? { maxHeight } : undefined}
+          style={
+            maxHeight || lift
+              ? {
+                  ...(maxHeight ? { maxHeight } : {}),
+                  ...(lift ? { bottom: lift } : {}),
+                }
+              : undefined
+          }
           role="listbox"
           aria-label="Model"
         >

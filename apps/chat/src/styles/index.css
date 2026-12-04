@@ -1012,6 +1012,12 @@ body[data-preview-dragging="true"] iframe {
   flex: 0 0 auto;
 }
 
+/* The model control hangs under the input, so the dock has to leave room for
+   it: the block is 26px tall and hangs 6px below the composer's own bottom. */
+.composer-dock:has(.composer-wrap[data-model-placement="under"]) {
+  padding-bottom: 24px;
+}
+
 .composer-hint {
   margin-top: 7px;
   text-align: center;
@@ -1050,6 +1056,12 @@ body[data-preview-dragging="true"] iframe {
 
 .hero .composer-wrap {
   margin: 0;
+}
+
+/* The model control hangs under the input, so the chips below it start lower
+   than they would with the picker inside the box. */
+.hero .composer-wrap[data-model-placement="under"] {
+  margin-bottom: 12px;
 }
 
 @keyframes heroIn {
