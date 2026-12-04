@@ -671,8 +671,9 @@ bash.
 - `waitlist/LandingPage.tsx` — the one-screen landing hero and signup.
   `waitlist/SyncScene.tsx` draws the desktop-and-phone scene: a monitor and a
   phone standing square to the reader, both showing a real screenshot of the
-  app (`waitlist/scene/*.jpg`, cut from `docs/assets/`). A message flies from
-  the desktop's chat into the phone and the answer flies back, on the Web
+  app (`waitlist/scene/*.jpg`, cut from `docs/assets/`). A message leaves the
+  desktop's chat, shrinks on the way over and becomes the message the phone
+  already shows; the answer flies back the other way. Both legs run on the Web
   Animations API, and the devices drift a little towards the pointer. The
   screens are never turned in 3D on purpose: a tilted layer resamples the
   shot and the text goes soft.

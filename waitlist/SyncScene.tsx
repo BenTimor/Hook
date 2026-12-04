@@ -53,39 +53,61 @@ export function SyncScene() {
       };
     };
 
+    // Where a message sits in a screen, and how wide it is there.
+    const target = (selector: string) => {
+      const element = stage.querySelector(selector);
+      if (!element) return null;
+      const rect = element.getBoundingClientRect();
+      const stageRect = stage.getBoundingClientRect();
+      return {
+        x: rect.left - stageRect.left + rect.width / 2,
+        y: rect.top - stageRect.top + rect.height / 2,
+        width: rect.width,
+      };
+    };
+
     const flight = (
       element: HTMLElement,
       from: Point,
-      to: Point,
-      scale: number,
+      to: Point & { width: number },
       glow: HTMLElement,
       glowAt: number,
     ) => {
       const dx = to.x - from.x;
       const dy = to.y - from.y;
-      // The bubbles are placed by their centre, so they land on the message.
+      // The bubble is placed by its centre, so it lands on the message, and it
+      // shrinks to the size of the message it becomes.
       const halfW = element.offsetWidth / 2;
       const halfH = element.offsetHeight / 2;
+      const land = Math.min(1, Math.max(0.34, to.width / element.offsetWidth));
       const frame = (
         x: number,
         y: number,
         at: number,
         opacity: number,
+        scale: number,
         easing: string,
       ) => ({
         offset: at,
         opacity,
         easing,
-        transform: `translate3d(${x - halfW}px, ${y - halfH}px, 0) scale(${at > 0.5 ? scale : 1})`,
+        transform: `translate3d(${x - halfW}px, ${y - halfH}px, 0) scale(${scale})`,
       });
       running.push(
         element.animate(
           [
-            frame(from.x, from.y, 0, 0, EASE_OUT),
-            frame(from.x, from.y, 0.18, 1, EASE_IN_OUT),
-            frame(from.x + dx * 0.45, from.y + dy * 0.45 - 42, 0.72, 1, EASE_IN),
-            frame(to.x, to.y, 0.92, 1, EASE_IN),
-            frame(to.x, to.y, 1, 0, EASE_IN),
+            frame(from.x, from.y, 0, 0, 1, EASE_OUT),
+            frame(from.x, from.y, 0.12, 1, 1, EASE_IN_OUT),
+            frame(
+              from.x + dx * 0.5,
+              from.y + dy * 0.5 - 14,
+              0.55,
+              1,
+              1 + (land - 1) * 0.6,
+              EASE_IN_OUT,
+            ),
+            frame(to.x, to.y, 0.88, 1, land, EASE_IN),
+            frame(to.x, to.y, 1, 0, land, EASE_IN),
           ],
           { duration: FLIGHT_MS, fill: "none" },
         ),
@@ -106,22 +128,23 @@ export function SyncScene() {
     const play = async () => {
       if (cancelled) return;
       const pcAsk = point(".scene-anchor-pc-ask");
-      const pcAnswer = point(".scene-anchor-pc-answer");
-      const phoneAsk = point(".scene-anchor-phone-ask");
-      const phoneAnswer = point(".scene-anchor-phone-answer");
+      const pcAnswer = target(".scene-anchor-pc-answer");
+      const phoneAsk = target(".scene-anchor-phone-ask");
+      const phoneAnswer = target(".scene-anchor-phone-answer");
       if (!pcAsk || !pcAnswer || !phoneAsk || !phoneAnswer) {
         timer = window.setTimeout(play, 1500);
         return;
       }
 
-      // The desktop asks; the phone answers.
-      flight(ask, pcAsk, phoneAsk, 0.5, phoneGlow, 0.72);
+      // The desktop asks; the phone answers. The question shrinks on the way
+      // over and becomes the message the phone already shows.
+      flight(ask, pcAsk, phoneAsk, phoneGlow, 0.72);
       await Promise.all(
         running.map((run) => run.finished.catch(() => undefined)),
       );
       if (cancelled) return;
       timer = window.setTimeout(() => {
-        flight(answer, phoneAnswer, pcAnswer, 0.85, pcGlow, 0.72);
+        flight(answer, phoneAnswer, pcAnswer, pcGlow, 0.72);
         void Promise.all(
           running.map((run) => run.finished.catch(() => undefined)),
         ).then(() => {

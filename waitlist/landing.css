@@ -351,16 +351,36 @@
   background: linear-gradient(118deg, rgba(255, 255, 255, .2) 0%, transparent 30%, transparent 74%, rgba(255, 255, 255, .05) 100%);
   pointer-events: none;
 }
-/* Where a message sits in each screen, and the light that answers it. */
+/* Where a message sits in each screen, and the light that answers it. The
+   boxes match the messages in the shots, so a bubble can land on one and
+   shrink into it. */
 .scene-anchor {
   position: absolute;
-  width: 0;
-  height: 0;
 }
-.scene-anchor-pc-ask { left: 57.5%; top: 8.5%; }
-.scene-anchor-pc-answer { left: 26%; top: 13.4%; }
-.scene-anchor-phone-ask { left: 59%; top: 11.8%; }
-.scene-anchor-phone-answer { left: 30.5%; top: 18.9%; }
+.scene-anchor-pc-ask {
+  left: 47.7%;
+  top: 6.9%;
+  width: 19.7%;
+  height: 3.4%;
+}
+.scene-anchor-pc-answer {
+  left: 19.5%;
+  top: 11.4%;
+  width: 22%;
+  height: 3.6%;
+}
+.scene-anchor-phone-ask {
+  left: 24%;
+  top: 9.3%;
+  width: 70.4%;
+  height: 5%;
+}
+.scene-anchor-phone-answer {
+  left: 3.3%;
+  top: 17.4%;
+  width: 55%;
+  height: 3.4%;
+}
 .scene-glow {
   position: absolute;
   z-index: 1;
@@ -369,7 +389,7 @@
   pointer-events: none;
 }
 .scene-glow-pc {
-  background: radial-gradient(34% 22% at 26% 13.4%, rgba(216, 242, 221, .95), transparent 74%);
+  background: radial-gradient(34% 22% at 30% 13.2%, rgba(216, 242, 221, .95), transparent 74%);
 }
 .scene-glow-phone {
   background: radial-gradient(58% 20% at 59% 11.8%, rgba(224, 246, 228, .95), transparent 76%);
@@ -442,10 +462,10 @@
   z-index: 4;
   top: 0;
   left: 0;
-  max-width: 250px;
-  padding: 9px 15px;
-  border-radius: 16px 16px 16px 5px;
-  font-size: 13px;
+  max-width: 220px;
+  padding: 8px 13px;
+  border-radius: 15px 15px 15px 5px;
+  font-size: 12.5px;
   font-weight: 500;
   line-height: 1.35;
   text-align: left;

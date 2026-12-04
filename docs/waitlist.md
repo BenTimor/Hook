@@ -42,13 +42,14 @@ side by side, and both screens show a real screenshot of the app — the same Q1
 board on the desktop's panel and in the phone's sheet — so the "In your home
 and in your pocket" line is something the reader can see. The shots are cut
 from `docs/assets/` into `waitlist/scene/` as small JPEGs. On top of them a
-message leaves the desktop's chat and lands on the phone, and the answer flies
-back the other way, which is the point: the two screens are the same account.
-Both legs run on the Web Animations API, so a message never waits for a frame
-callback, and the devices drift a little towards the pointer. The screens are
-never turned in 3D: a tilted layer resamples the shot and the text goes soft.
-Reduced motion stills the whole thing — no message flies and the devices do
-not drift.
+message leaves the desktop's chat, shrinks on the way over and becomes the
+message the phone already shows; the answer then flies back the other way and
+lands on the desktop's reply line. That round trip is the point: the two
+screens are one account. Both legs run on the Web Animations API, so a message
+never waits for a frame callback, and the devices drift a little towards the
+pointer. The screens are never turned in 3D: a tilted layer resamples the shot
+and the text goes soft. Reduced motion stills the whole thing — no message
+flies and the devices do not drift.
 The composer carries only the model's mark (DeepSeek), not its name. The
 open-weight model rail is a continuous, fast marquee with no controls. It pauses
 on hover, keyboard focus, or while the page is hidden, and reduced motion stops
