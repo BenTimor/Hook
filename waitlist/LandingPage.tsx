@@ -33,8 +33,17 @@ export function LandingPage({ visible, busy, checking, error, onSignup }: {
               className="local-start"
               href="https://github.com/BenTimor/Hook#quick-start"
             >
-              <img src={githubMark} width="17" height="17" alt="" />
-              Open Source
+              <img
+                className="local-start-mark"
+                src={githubMark}
+                width="30"
+                height="30"
+                alt=""
+              />
+              <span className="local-start-text">
+                <span className="local-start-lead">We are</span>
+                <span className="local-start-main">Open Source</span>
+              </span>
             </a>
           </div>
           {error ? (

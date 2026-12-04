@@ -47,7 +47,14 @@ message the phone already shows; the answer then flies back the other way and
 lands on the desktop's reply line. That round trip is the point: the two
 screens are one account. Both legs run on the Web Animations API, so a message
 never waits for a frame callback, and the devices drift a little towards the
-pointer. The screens are never turned in 3D: a tilted layer resamples the shot
+pointer. The drift holds still where it would fight the reader: under the
+pointer, and while a message is in flight, whose landing is measured against
+the devices. So a screen never slides out from under the hand that reaches for
+it, and a bubble never lands beside its target. The monitor stands on a drawn
+neck and plate (`PcStand` in `waitlist/SyncScene.tsx`): dark metal like the
+frame, and it hangs below the chin, so nothing of it is ever on top of the
+screen.
+ The screens are never turned in 3D: a tilted layer resamples the shot
 and the text goes soft. Reduced motion stills the whole thing — no message
 flies and the devices do not drift.
 The composer carries only the model's mark (DeepSeek), not its name. The

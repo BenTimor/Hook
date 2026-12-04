@@ -18,6 +18,69 @@ const EASE_IN = "cubic-bezier(.55,0,.85,.6)";
 
 type Point = { x: number; y: number };
 
+/**
+ * The stand the desktop sits on: a slim neck and a flat plate. Both are drawn
+ * in the frame's dark metal, and both are children of the frame, so the
+ * desktop's chin covers the neck and the two read as one object.
+ */
+function PcStand() {
+  return (
+    <>
+      <svg
+        className="pc-neck"
+        viewBox="0 0 400 100"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <defs>
+          <linearGradient id="pc-neck-fill" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0" stopColor="#080906" />
+            <stop offset=".3" stopColor="#21231b" />
+            <stop offset=".46" stopColor="#3d3f34" />
+            <stop offset=".62" stopColor="#1d1f17" />
+            <stop offset="1" stopColor="#070805" />
+          </linearGradient>
+        </defs>
+        <path d="M185 0 H215 L221 100 H179 Z" fill="url(#pc-neck-fill)" />
+        <path d="M191 0 H196 L194 100 H184 Z" fill="#fff" opacity=".1" />
+      </svg>
+      <svg
+        className="pc-plate"
+        viewBox="0 0 400 26"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <defs>
+          <linearGradient id="pc-plate-top" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor="#4c4e41" />
+            <stop offset=".55" stopColor="#2a2c23" />
+            <stop offset="1" stopColor="#13140e" />
+          </linearGradient>
+          <linearGradient id="pc-plate-rim" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor="#1b1c14" />
+            <stop offset="1" stopColor="#060705" />
+          </linearGradient>
+          <filter id="pc-stand-shadow" x="-30%" y="-200%" width="160%" height="500%">
+            <feGaussianBlur stdDeviation="7" />
+          </filter>
+        </defs>
+        <ellipse
+          cx="200"
+          cy="20"
+          rx="118"
+          ry="5"
+          fill="#2a2b22"
+          opacity=".5"
+          filter="url(#pc-stand-shadow)"
+        />
+        <ellipse cx="200" cy="13" rx="130" ry="6" fill="url(#pc-plate-rim)" />
+        <ellipse cx="200" cy="7" rx="130" ry="9" fill="url(#pc-plate-top)" />
+        <ellipse cx="200" cy="5" rx="44" ry="1.6" fill="#fff" opacity=".08" />
+      </svg>
+    </>
+  );
+}
+
 export function SyncScene() {
   const reduced = useReducedMotion();
   const stageRef = useRef<HTMLDivElement>(null);
@@ -25,6 +88,7 @@ export function SyncScene() {
   const answerRef = useRef<HTMLDivElement>(null);
   const pcGlowRef = useRef<HTMLSpanElement>(null);
   const phoneGlowRef = useRef<HTMLSpanElement>(null);
+  const flyingRef = useRef(false);
 
   // A question leaves the desktop and lands on the phone; the answer comes
   // back. The Web Animations API drives both, so a message never waits for a
@@ -138,16 +202,19 @@ export function SyncScene() {
 
       // The desktop asks; the phone answers. The question shrinks on the way
       // over and becomes the message the phone already shows.
+      flyingRef.current = true;
       flight(ask, pcAsk, phoneAsk, phoneGlow, 0.72);
       await Promise.all(
         running.map((run) => run.finished.catch(() => undefined)),
       );
       if (cancelled) return;
       timer = window.setTimeout(() => {
+        flyingRef.current = true;
         flight(answer, phoneAnswer, pcAnswer, pcGlow, 0.72);
         void Promise.all(
           running.map((run) => run.finished.catch(() => undefined)),
         ).then(() => {
+          flyingRef.current = false;
           if (!cancelled) timer = window.setTimeout(play, HOLD_MS);
         });
       }, PAUSE_MS);
@@ -162,10 +229,15 @@ export function SyncScene() {
   }, [reduced]);
 
   // The devices drift a little towards the pointer. A shift, not a turn: the
-  // screens stay square to the reader and stay sharp.
+  // screens stay square to the reader and stay sharp. The drift holds still
+  // where it would fight the reader — under the pointer, and while a message
+  // is in flight, whose landing is measured against the devices.
   const lean = (event: React.PointerEvent<HTMLDivElement>) => {
     const stage = stageRef.current;
     if (!stage || reduced) return;
+    const under = event.target as HTMLElement | null;
+    if (under?.closest?.(".device-pc, .device-phone")) return;
+    if (flyingRef.current) return;
     const rect = stage.getBoundingClientRect();
     const x = (event.clientX - rect.left) / rect.width - 0.5;
     const y = (event.clientY - rect.top) / rect.height - 0.5;
@@ -196,6 +268,7 @@ export function SyncScene() {
         <div className="sync-devices" aria-hidden="true">
           <div className="device-pc">
             <div className="pc-frame">
+              <PcStand />
               <div className="pc-screen">
                 <img
                   className="pc-shot"
@@ -210,8 +283,6 @@ export function SyncScene() {
                 <span className="scene-glow scene-glow-pc" ref={pcGlowRef} />
               </div>
             </div>
-            <span className="pc-neck" />
-            <span className="pc-base" />
           </div>
           <div className="device-phone">
             <div className="phone-body">

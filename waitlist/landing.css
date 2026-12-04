@@ -171,14 +171,38 @@
 .account-start:hover:not(:disabled) svg { transform: translate(2px, -2px); }
 .account-start:disabled { opacity: .78; cursor: progress; }
 .local-start {
-  gap: 9px;
-  padding: 0 16px;
+  flex-direction: row;
+  align-items: center;
+  gap: 11px;
+  padding: 8px 18px;
   border: 1px solid transparent;
   color: #3d4c42;
   text-decoration: none;
   transition: border-color .3s, background .3s;
 }
-.local-start img { opacity: .68; }
+/* The mark is as tall as the two lines it stands beside. */
+.local-start-mark {
+  width: 30px;
+  height: 30px;
+  opacity: .68;
+}
+/* "We are" is said in the hero's own voice: the serif of "Finish it
+   anywhere", small, above the plain label and over the same word. */
+.local-start-text {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.local-start-lead {
+  font-family: var(--landing-serif);
+  font-size: 13.5px;
+  font-style: italic;
+  font-weight: 400;
+  line-height: 1;
+  letter-spacing: -.012em;
+  color: #5d6c5f;
+}
+.local-start-main { line-height: 1.15; }
 .local-start:hover {
   border-color: rgba(40, 59, 49, .18);
   background: rgba(255, 252, 245, .6);
@@ -277,6 +301,7 @@
   container-type: inline-size;
 }
 .pc-frame {
+  position: relative;
   padding: 1.15cqw 1.15cqw 2cqw;
   border-radius: 1.5cqw;
   background: linear-gradient(155deg, #363630 0%, #15170f 34%, #0b0d09 100%);
@@ -352,22 +377,23 @@
 .scene-glow-phone {
   background: radial-gradient(58% 20% at 59% 11.8%, rgba(224, 246, 228, .95), transparent 76%);
 }
+/* The stand is drawn, not photographed, and it hangs below the desktop: the
+   neck starts at the frame's bottom edge, so nothing of it is ever on top of
+   the screen, and the plate sits under the neck. */
 .pc-neck {
-  display: block;
-  width: 9%;
-  height: 7cqw;
-  margin: 0 auto;
-  background: linear-gradient(90deg, #262820, #74756a 48%, #21231c);
-  clip-path: polygon(26% 0, 74% 0, 88% 100%, 12% 100%);
+  position: absolute;
+  top: 100%;
+  left: 30%;
+  width: 40%;
+  overflow: visible;
 }
-.pc-base {
-  display: block;
-  width: 38%;
-  height: 2cqw;
-  margin: -.3cqw auto 0;
-  border-radius: 50%;
-  background: radial-gradient(ellipse at 50% 36%, #6a6c5f 0%, #33362c 42%, #11130c 78%);
-  box-shadow: 0 .8cqw 1.4cqw rgba(0, 0, 0, .38);
+.pc-plate {
+  position: absolute;
+  top: 100%;
+  left: 30%;
+  width: 40%;
+  margin-top: 8.8cqw;
+  overflow: visible;
 }
 
 /* Phone, floating in front */
