@@ -11,19 +11,21 @@ import ibm from "./model-icons/ibm.svg?no-inline";
 import microsoft from "./model-icons/microsoft-color.svg?no-inline";
 import huggingface from "./model-icons/huggingface-color.svg?no-inline";
 
+// The rail shows the family, not the release: a number in the name is a
+// version, and versions turn over faster than the rail does.
 const models = [
-  { name: "Qwen3", icon: qwen },
-  { name: "DeepSeek R1", icon: deepseek },
-  { name: "Kimi K2", icon: kimi },
-  { name: "Mistral Small", icon: mistral },
-  { name: "GLM-4.5", icon: zhipu },
-  { name: "MiniMax M2", icon: minimax },
-  { name: "Devstral", icon: mistral },
-  { name: "Qwen3 Coder", icon: qwen },
-  { name: "Olmo 3", icon: ai2 },
-  { name: "Granite 4", icon: ibm },
-  { name: "Phi-4", icon: microsoft },
-  { name: "SmolLM3", icon: huggingface },
+  { name: "Qwen3", label: "Qwen", icon: qwen },
+  { name: "DeepSeek R1", label: "DeepSeek", icon: deepseek },
+  { name: "Kimi K2", label: "Kimi", icon: kimi },
+  { name: "Mistral Small", label: "Mistral Small", icon: mistral },
+  { name: "GLM-4.5", label: "GLM", icon: zhipu },
+  { name: "MiniMax M2", label: "MiniMax", icon: minimax },
+  { name: "Devstral", label: "Devstral", icon: mistral },
+  { name: "Qwen3 Coder", label: "Qwen Coder", icon: qwen },
+  { name: "Olmo 3", label: "Olmo", icon: ai2 },
+  { name: "Granite 4", label: "Granite", icon: ibm },
+  { name: "Phi-4", label: "Phi", icon: microsoft },
+  { name: "SmolLM3", label: "SmolLM", icon: huggingface },
 ];
 
 export function ModelRail({ visible }: { visible: boolean }) {
@@ -46,10 +48,10 @@ export function ModelRail({ visible }: { visible: boolean }) {
               className="model-rail-group"
               aria-hidden={pass > 0 ? "true" : undefined}
             >
-              {models.map(({ name, icon }) => (
+              {models.map(({ name, label, icon }) => (
                 <li key={`${pass}-${name}`}>
                   <img src={icon} alt="" width="22" height="22" />
-                  <span>{name}</span>
+                  <span>{label}</span>
                 </li>
               ))}
             </ul>

@@ -34,17 +34,9 @@ export function LandingPage({ visible, busy, checking, error, onSignup }: {
               href="https://github.com/BenTimor/Hook#quick-start"
             >
               <img src={githubMark} width="17" height="17" alt="" />
-              Build from source
+              Open Source
             </a>
           </div>
-          <p className="landing-sync">
-            <span className="sync-trail" aria-hidden="true">
-              <span className="sync-trail-rail">
-                <span className="sync-trail-dot" />
-              </span>
-            </span>
-            <span>Synced the moment you sign in — or keep it all on this machine.</span>
-          </p>
           {error ? (
             <p className="signup-error" role="alert">{error}</p>
           ) : (
