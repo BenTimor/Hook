@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
 import {
   CircleHelp,
   ExternalLink,
@@ -8,15 +9,38 @@ import {
   X,
 } from "lucide-react";
 
-import { api, openExternal } from "../lib/bridge";
+import { api, exportPdf, openExternal } from "../lib/bridge";
 import type { PreviewView } from "../lib/types";
 import { useChatStore } from "../store/useChatStore";
 import {
+  DocumentExportDialog,
+  PreviewQuickActions,
   ReportContentDialog,
   WorkspacePreview,
   previewDirection,
   reportableFrom,
+  type DocumentExportRequest,
+  type DocumentExportResult,
+  type WorkspaceDocument,
 } from "@hook/chat";
+import {
+  DocumentMarkdown,
+  ensurePictures,
+  embedsReady,
+  paginateMarkdown,
+  pictureIdsIn,
+  readDocumentMeta,
+  splitMarkdownPages,
+  withDocumentMeta,
+} from "@hook/markdown";
+import {
+  laidOut,
+  layOutForPrint,
+  paperSheet,
+  picturesReady,
+  printDialog,
+  withPaper,
+} from "../../../workspace/src/lib/pdf";
 
 const MIN_WIDTH = 300;
 const MAX_WIDTH = 720;
@@ -48,7 +72,11 @@ function storedWidth(): number {
  * most one page open. When the coding-agent run settles the page stays put,
  * the panel stays open and only the automatic refreshing stops.
  */
-export function PreviewPanel() {
+export function PreviewPanel({
+  onOpenWorkspace,
+}: {
+  onOpenWorkspace?: (document: WorkspaceDocument) => void;
+}) {
   const preview = useChatStore((s) => s.preview);
   const open = useChatStore((s) => s.previewOpen);
   const setPreviewOpen = useChatStore((s) => s.setPreviewOpen);
@@ -59,6 +87,11 @@ export function PreviewPanel() {
   const [reporting, setReporting] = useState(false);
   const [rendered, setRendered] = useState(Boolean(preview && open));
   const [closing, setClosing] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportChanged, setExportChanged] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [printPages, setPrintPages] = useState<{ number: number; markdown: string }[] | null>(null);
+  const sheet = useRef<HTMLDivElement>(null);
   const drag = useRef<{ startX: number; startWidth: number; width: number } | null>(
     null,
   );
@@ -70,6 +103,15 @@ export function PreviewPanel() {
   const wantsOpen = Boolean(preview && open);
   const live = Boolean(shown?.live);
   const kind = shown?.kind ?? "page";
+  const previewDocument = kind === "document" ? shown?.document : undefined;
+  const exportMarkdown = previewDocument?.markdown ?? "";
+  // A PDF is always paginated: the document's own paper, or A4 for one still
+  // written as a column.
+  const pageSize = readDocumentMeta(exportMarkdown).pages ?? "a4";
+  const totalPages = useMemo(() => {
+    if (!exportMarkdown) return 1;
+    return splitMarkdownPages(paginateMarkdown(exportMarkdown, pageSize)).length;
+  }, [exportMarkdown, pageSize]);
 
   useEffect(() => {
     if (wantsOpen) {
@@ -132,6 +174,62 @@ export function PreviewPanel() {
       window.localStorage.setItem(WIDTH_KEY, String(next));
     } catch {
       /* storage is optional */
+    }
+  };
+
+  const openExport = () => {
+    if (!previewDocument) return;
+    setExportChanged(false);
+    setExportOpen(true);
+    void api
+      .wsRequest("GET", `/documents/${previewDocument.id}`)
+      .then((result) => {
+        const current = (result as { document?: WorkspaceDocument }).document;
+        if (current && current.rev !== previewDocument.rev) setExportChanged(true);
+      })
+      .catch(() => {
+        // A preview from a host that is not answering can still be exported:
+        // the panel's copy is what is on screen.
+      });
+  };
+
+  const runExport = async (request: DocumentExportRequest): Promise<DocumentExportResult> => {
+    if (!previewDocument || exporting) return { ok: false, error: "Another export is already running." };
+    const markdown = previewDocument.markdown;
+    const size = readDocumentMeta(markdown).pages ?? "a4";
+    setExporting(true);
+    const paper = withPaper(size);
+    try {
+      const full = paginateMarkdown(markdown, size);
+      const all = splitMarkdownPages(full);
+      const wanted = request.pages ?? all.map((page) => page.number);
+      const chosen = all
+        .filter((page) => wanted.includes(page.number))
+        .map((page) => ({
+          number: page.number,
+          markdown: withDocumentMeta(markdown, page.markdown),
+        }));
+      setPrintPages(chosen);
+      const printMarkdown = chosen.map((page) => page.markdown).join("\n");
+
+      await laidOut();
+      await ensurePictures(pictureIdsIn(printMarkdown));
+      await picturesReady();
+      if (sheet.current) {
+        await layOutForPrint(sheet.current, () => embedsReady(), paperSheet(size).widthIn);
+      }
+      const result = await exportPdf(request.fileName, paperSheet(size));
+      if (!result.direct) await printDialog();
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : "Could not export this PDF.",
+      };
+    } finally {
+      paper();
+      setExporting(false);
+      setPrintPages(null);
     }
   };
 
@@ -245,6 +343,13 @@ export function PreviewPanel() {
             </div>
           )}
           <div className="preview-actions">
+            {previewDocument && (
+              <PreviewQuickActions
+                onOpenWorkspace={onOpenWorkspace ? () => onOpenWorkspace(previewDocument) : undefined}
+                onExport={openExport}
+                exporting={exporting}
+              />
+            )}
             {kind === "page" && (
               <button
                 className="icon-btn"
@@ -366,6 +471,30 @@ export function PreviewPanel() {
           />
         )}
       </aside>
+
+      {previewDocument && (
+        <DocumentExportDialog
+          open={exportOpen}
+          title={previewDocument.title}
+          totalPages={totalPages}
+          changed={exportChanged}
+          onClose={() => setExportOpen(false)}
+          onExport={runExport}
+        />
+      )}
+
+      {printPages !== null &&
+        createPortal(
+          <div className="ws-print" ref={sheet} data-pages={pageSize}>
+            {printPages.map((page) => (
+              <section className="ws-print-page" data-page={page.number} key={page.number}>
+                <DocumentMarkdown markdown={page.markdown} imageLoading="eager" />
+                <footer className="ws-print-page-footer">Page {page.number}</footer>
+              </section>
+            ))}
+          </div>,
+          document.body,
+        )}
     </>
   );
 }

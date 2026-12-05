@@ -12,6 +12,8 @@ import { PreviewSheet } from "./components/PreviewSheet";
 import { SettingsSheet } from "./components/SettingsSheet";
 import { SignIn } from "./components/SignIn";
 import { WorkspaceTasks } from "./components/WorkspaceTasks";
+import { WorkspaceDocumentScreen } from "./components/WorkspaceDocumentScreen";
+import type { WorkspaceDocument } from "@hook/chat";
 
 type View = "chats" | "workspace";
 
@@ -36,9 +38,11 @@ export function App() {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [view, setView] = useState<View>("chats");
+  const [workspaceDocument, setWorkspaceDocument] = useState<WorkspaceDocument | null>(null);
   const drawer = useDrawer();
 
   useBackHandler(BACK_LAYER.drawer, drawer.open, drawer.closeDrawer);
+  useBackHandler(BACK_LAYER.screen, Boolean(workspaceDocument), () => setWorkspaceDocument(null));
 
   // A phone with no account is still a phone running Hook: the screens below
   // read this, and only the parts that need an account are missing.
@@ -129,6 +133,15 @@ export function App() {
     setSettingsOpen(true);
   };
 
+  if (workspaceDocument) {
+    return (
+      <WorkspaceDocumentScreen
+        document={workspaceDocument}
+        onClose={() => setWorkspaceDocument(null)}
+      />
+    );
+  }
+
   return (
     <div className="app">
       <AppHeader
@@ -175,7 +188,7 @@ export function App() {
         onSettings={openSettings}
       />
 
-      <PreviewSheet />
+      <PreviewSheet onOpenWorkspace={setWorkspaceDocument} />
       {settingsOpen ? (
         <SettingsSheet onClose={() => setSettingsOpen(false)} />
       ) : null}

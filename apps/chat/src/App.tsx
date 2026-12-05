@@ -39,6 +39,10 @@ export default function App() {
   // The two halves of one product. Workspace is the Workspace app's own tree;
   // this is only which one the window is showing.
   const [view, setView] = useState<"chat" | "workspace">("chat");
+  const [workspaceTarget, setWorkspaceTarget] = useState<{
+    projectId: string;
+    documentId: string;
+  } | null>(null);
   const checkUpdate = useUpdateStore((s) => s.check);
 
   useEffect(() => {
@@ -141,6 +145,9 @@ export default function App() {
         auth={auth}
         maximized={maximized}
         onAuth={(next) => useChatStore.setState({ auth: next })}
+        onChat={() => setView("chat")}
+        initialOpen={workspaceTarget}
+        onInitialOpenDone={() => setWorkspaceTarget(null)}
       />
     );
   }
@@ -165,7 +172,12 @@ export default function App() {
           )}
         </div>
       </main>
-      <PreviewPanel />
+      <PreviewPanel
+        onOpenWorkspace={(document) => {
+          setWorkspaceTarget({ projectId: document.projectId, documentId: document.id });
+          setView("workspace");
+        }}
+      />
       <AgentInspector />
       <SettingsSheet />
       <Toaster

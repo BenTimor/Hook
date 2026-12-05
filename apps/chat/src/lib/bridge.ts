@@ -680,6 +680,27 @@ export const api = {
       ? invoke<void>("answer_coding_agent", { chatId, answer })
       : mock.answerCodingAgent(),
 
+  /** The same Workspace request the Workspace window uses, with its server checks. */
+  wsRequest: async (
+    method: "GET" | "POST" | "PATCH" | "DELETE",
+    path: string,
+    body?: unknown,
+  ): Promise<unknown> => {
+    if (!isTauri()) throw new Error("Workspace is unavailable in this preview.");
+    const result = await invoke<{ status: number; body: unknown }>("ws_request", {
+      method,
+      path,
+      body: body ?? null,
+    });
+    if (result.status >= 400) {
+      const message =
+        (result.body as { error?: { message?: string } })?.error?.message ??
+        "The workspace service refused that request.";
+      throw new Error(message);
+    }
+    return result.body;
+  },
+
   /** Read an export and report what importing it would do. Writes nothing. */
   importScan: (path: string): Promise<ImportPreview> =>
     isTauri()
@@ -716,6 +737,23 @@ export const api = {
   },
 };
 
+/** The answer to "export this window as a PDF". Mirrors `PdfExport` in hook-core. */
+export interface PdfExport {
+  path: string | null;
+  direct: boolean;
+}
+
+export async function exportPdf(
+  suggestedName: string,
+  page: { widthIn: number; heightIn: number | null },
+): Promise<PdfExport> {
+  if (!isTauri()) return { path: null, direct: false };
+  return invoke<PdfExport>("export_pdf", {
+    suggestedName,
+    pageWidth: page.widthIn,
+    pageHeight: page.heightIn,
+  });
+}
 
 export async function openExternal(url: string): Promise<void> {
   if (!isTauri()) {

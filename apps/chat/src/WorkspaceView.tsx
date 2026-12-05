@@ -17,10 +17,16 @@ export function WorkspaceView({
   auth,
   maximized,
   onAuth,
+  onChat,
+  initialOpen,
+  onInitialOpenDone,
 }: {
   auth: ChatAuthView;
   maximized: boolean;
   onAuth: (view: ChatAuthView) => void;
+  onChat?: () => void;
+  initialOpen?: { projectId: string; documentId: string } | null;
+  onInitialOpenDone?: () => void;
 }) {
   return (
     <Workspace
@@ -28,6 +34,9 @@ export function WorkspaceView({
       setAuth={(view: AuthView) => onAuth(view as ChatAuthView)}
       maximized={maximized}
       windowControls={!isMac}
+      onChat={onChat}
+      initialOpen={initialOpen}
+      onInitialOpenDone={onInitialOpenDone}
     />
   );
 }

@@ -2104,7 +2104,10 @@
   /* Flush with the box's bottom edge, at its left edge: the block's surface
      continues the box's, and their borders meet at the corner. */
   top: 100%;
-  inset-inline-start: 0;
+  /* The containing block is the composer's padding box, whose left edge is
+     already inside the 1px border. Pull the block out by that border so its
+     left line is the composer's left line, not a second line beside it. */
+  inset-inline-start: -1px;
   height: 26px;
   padding: 0 10px;
   max-width: 260px;
@@ -2112,7 +2115,24 @@
   /* The box's own bottom edge is the seam, so the block has no top line. */
   border-top: 0;
   border-radius: 0 0 12px 12px;
-  background: var(--panel-strong);
+  /* The composer is glass because the conversation shows through it; this
+     block hangs outside that blur, so a translucent surface reads as a second,
+     weaker box. It is solid paper and takes the composer's focused border. */
+  background: var(--ivory);
+  box-shadow: var(--shadow-md);
+  transition: border-color 180ms var(--ease), box-shadow 180ms var(--ease);
+}
+
+.composer:focus-within .composer-model-under {
+  border-color: rgba(var(--accent-rgb), 0.3);
+  /* The same focused halo the input draws, but only left, right and bottom:
+     the top is the seam the block shares with the composer. Offsets draw the
+     side strips only, where a spread ring would trace the seam as well. */
+  box-shadow:
+    var(--shadow-lg),
+    -3px 0 0 0 rgba(var(--accent-rgb), 0.07),
+    3px 0 0 0 rgba(var(--accent-rgb), 0.07),
+    0 3px 0 0 rgba(var(--accent-rgb), 0.07);
 }
 
 /* The block is the surface now: the button inside it is a label, and a label

@@ -2943,10 +2943,14 @@
 .ws-document-options-trigger svg { width: 18px; height: 18px; }
 .ws-document-options-trigger:hover, .ws-document-options-trigger[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent); }
 .ws-document-options-trigger:focus-visible, .ws-document-option:focus-visible, .ws-source-indicator:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.ws-document-options-menu { position: absolute; z-index: 20; top: calc(100% + 6px); right: 0; width: 236px; padding: 6px; border: 1px solid var(--line-strong); border-radius: 13px; background: var(--ivory); box-shadow: var(--shadow-md, 0 12px 30px rgba(30, 39, 29, 0.14)); animation: ws-select-in 130ms cubic-bezier(.2,.8,.2,1) both; }
+.ws-document-options-menu { position: absolute; z-index: 20; top: calc(100% + 6px); right: 0; width: 300px; padding: 6px; border: 1px solid var(--line-strong); border-radius: 13px; background: var(--ivory); box-shadow: var(--shadow-md, 0 12px 30px rgba(30, 39, 29, 0.14)); animation: ws-select-in 130ms cubic-bezier(.2,.8,.2,1) both; }
 .ws-document-options-heading { padding: 7px 9px 6px; color: var(--ink-4); font-size: 10px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
 .ws-document-option { display: flex; width: 100%; align-items: flex-start; gap: 10px; padding: 9px; border-radius: 8px; text-align: left; color: var(--ink-2); }
 .ws-document-option:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
+.ws-document-export-row { display: flex; align-items: center; gap: 6px; padding-inline: 2px; }
+.ws-document-export-row .ws-document-export-button { width: auto; flex: 1; min-width: 0; }
+.ws-document-export-pages { width: 88px; flex: 0 0 88px; height: 32px; font-variant-numeric: tabular-nums; text-align: start; direction: ltr; unicode-bidi: isolate; }
+.ws-document-export-error { margin: 0 9px 4px; color: #a4463d; font-size: 11px; line-height: 1.35; }
 .ws-document-option[data-active="true"] { background: var(--accent-soft); color: var(--accent); }
 .ws-document-option:disabled { opacity: 0.55; cursor: default; }
 .ws-document-option > svg { width: 16px; height: 16px; flex: 0 0 16px; margin-top: 1px; }
@@ -3251,6 +3255,17 @@
   display: none;
 }
 
+/* One selected page of a paginated document. The page's own words came from
+   the editor's measured breaks, so this wrapper only makes that page the sheet
+   it was on screen — and keeps its original number under it when a subset is
+   exported. */
+.ws-print-page {
+  position: relative;
+}
+.ws-print-page-footer {
+  display: none;
+}
+
 /* The sheet's own rules, in both media on purpose: the print media draws them
    on paper, and `[data-measure]` lays the same element out off screen so the
    export can read its height (`pdf.ts::pageHeightIn`). A rule that only existed
@@ -3326,6 +3341,30 @@
      otherwise guess, and the writer is told the same numbers. */
   .ws-print[data-pages] {
     max-width: none;
+  }
+  .ws-print[data-pages] .ws-print-page {
+    position: relative;
+    height: calc(var(--page-height, 297mm) - 36mm);
+    overflow: hidden;
+    break-after: page;
+  }
+  .ws-print[data-pages="letter"] .ws-print-page {
+    height: calc(279.4mm - 36mm);
+  }
+  .ws-print[data-pages] .ws-print-page:last-child {
+    break-after: auto;
+  }
+  .ws-print-page-footer {
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
+    display: block;
+    padding-top: 4px;
+    background: #fff;
+    color: #746f66;
+    font-size: 10px;
+    line-height: 1.2;
+    text-align: center;
   }
   /* The editor measured the cuts on lines, not on the read view's paragraph
      spacing. With every automatic start now an explicit `::pagebreak`, this

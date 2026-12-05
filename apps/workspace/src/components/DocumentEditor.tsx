@@ -93,6 +93,8 @@ export interface DocumentEditorHandle {
    * editor's own text is untouched.
    */
   printMarkdown: () => string;
+  /** How many pages the editor has measured, or 1 for one scrolling column. */
+  pageCount: () => number;
   /**
    * Lay the document out as pages on this paper, or back into one column. It is
    * an edit like any other — the metadata line — so it saves itself.
@@ -214,6 +216,10 @@ export function DocumentEditor({
         from >= doc.length ? doc.lines + 1 : doc.lineAt(from).number,
       );
       return insertPageBreaks(doc.toString(), starts);
+    },
+    pageCount: () => {
+      const breaks = view.current?.state.field(pageBreaks, false);
+      return (breaks?.lines.length ?? 0) + 1;
     },
     setPages: (size: PageSize | null) => {
       const editor = view.current;

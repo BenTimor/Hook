@@ -202,21 +202,33 @@ rows written before this rule are adopted when the service starts.
   breaks.
   In the formatted editor, Backspace and Delete remove an adjacent image as a unit.
   Hover over a web link for its address and open action, or Ctrl-click it to open.
-  Document options also offers Markdown source editing, Export as PDF and
-  deletion. **Export as PDF** writes the document, not the window: the buffer is
+  Document options also offers Markdown source editing, **Export PDF** and
+  deletion. In the Workspace menu the page field sits beside **Export PDF**: an
+  empty field exports every page, a range (`1`, `1,3`, `1-3, 7, 9-12`) picks
+  pages. Ranges are inclusive, spaces are ignored, duplicates collapse, and a
+  page past the end is refused with the real count. Only the chosen pages print,
+  in document order, with the original page number under each one, and a subset
+  says so in the file name (`report-p1-3.pdf`). **A PDF is always paginated:** it
+  uses the document's own paper, or A4 when the document is being written as one
+  continuous column. The document itself is not changed; only its export copy is
+  laid out.
+  **The PDF writer** writes the document, not the window: the buffer is
   drawn once outside the editor (CodeMirror only holds the lines it is showing),
   the print stylesheet hides the app around it, and the platform's print engine
   draws the sheet — WebView2's `PrintToPdf` straight into a file the person
-  names, the system print dialog everywhere else. The file is **one page as tall
-  as the document**, so it reads the way the document scrolls in Workspace, on a
-  plain white sheet with no Hook canvas behind it — unless the document is laid
-  out as pages, which prints its own paper at 100% real size. The export copy
-  gets a `::pagebreak` at every automatic page start the editor measured (in the
-  copy only; the document is not changed), so the PDF has the same page count
-  and the same cuts as the screen, including an empty last page. Only the silent
-  writer can be told how tall a page is: the system print dialog — the export
-  on a platform without one — keeps its own sheets, and so does a document
-  longer than a PDF page can be (200 inches). The toolbar's direction button
+  names, the system print dialog everywhere else. Each exported page is the
+  paper itself at 100% real size, with the export copy's `::pagebreak` at every
+  automatic page start (in the copy only; the document is not changed), so the
+  PDF has the same page count and the same cuts as the screen, including an
+  empty last page.
+  A document preview in the chat panel, the Hook Browser dock and the phone
+  sheet carries the same two actions in its header: **Open in Workspace** lands
+  on that document (on the phone it opens the document screen and Back returns
+  to the chat), and **Export** opens the PDF dialog on the copy the panel is
+  showing. An empty page field exports every page and the button reads **Quick Export**. If the document changed since
+  the panel loaded, the dialog says so before it writes. Viewers can export what
+  they can read.
+  The toolbar's direction button
   asks the document itself: with nothing selected it
   writes `::meta{direction=rtl}` as the first line (or takes it off), and with a
   selection it fences those lines in `:::rtl` … `:::` (or `:::ltr`), a second

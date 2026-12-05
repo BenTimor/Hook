@@ -48,7 +48,7 @@
     "test:release": "node --test scripts/release-gate.test.mjs scripts/merge-release-index.test.mjs scripts/site-source-hash.test.mjs scripts/msix.test.mjs",
     "test:licenses": "node scripts/check-licenses.mjs && node --test scripts/check-licenses.test.mjs",
     "test:cla": "node --test scripts/cla.test.mjs",
-    "test:markdown": "node --test packages/markdown/src/parse.test.ts packages/markdown/src/meta.test.ts packages/markdown/src/copy.test.ts packages/markdown/src/math.test.ts packages/markdown/src/live.test.ts packages/markdown/src/remark.test.ts packages/markdown/src/reference.test.ts packages/markdown/src/pictures.test.ts packages/markdown/src/pages.test.ts packages/markdown/src/pagination.test.ts packages/markdown/src/chart.test.ts packages/markdown/src/sketch.test.ts packages/markdown/src/diagram.test.ts",
+    "test:markdown": "node --test packages/markdown/src/parse.test.ts packages/markdown/src/meta.test.ts packages/markdown/src/copy.test.ts packages/markdown/src/math.test.ts packages/markdown/src/live.test.ts packages/markdown/src/remark.test.ts packages/markdown/src/reference.test.ts packages/markdown/src/pictures.test.ts packages/markdown/src/pages.test.ts packages/markdown/src/pagination.test.ts packages/markdown/src/export.test.ts packages/markdown/src/chart.test.ts packages/markdown/src/sketch.test.ts packages/markdown/src/diagram.test.ts",
     "test:greetings": "node --test packages/chat/src/greeting.test.ts",
     "waitlist:start": "node --env-file-if-exists=.env.waitlist.local server/waitlist.mjs",
     "mock": "node dev/mock-provider.mjs"

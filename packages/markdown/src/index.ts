@@ -27,6 +27,16 @@ export {
 export type { PageMetrics, PageSize, Paper } from "./pages.ts";
 export { pageStarts } from "./pagination.ts";
 export type { PagePlan, PageSource } from "./pagination.ts";
+export {
+  exportFileName,
+  pageList,
+  pageSelectionSummary,
+  paginateMarkdown,
+  parsePageSelection,
+  splitMarkdownPages,
+  withDocumentMeta,
+} from "./export.ts";
+export type { MarkdownPage, PageSelection } from "./export.ts";
 
 /**
  * What Copy puts on the clipboard for a reply: the message, without the

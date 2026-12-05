@@ -737,20 +737,28 @@ Changing one side of a boundary is the most common way to break this repo.
   `apps/workspace/src/lib/pdf.ts` (the print copy, the frame and picture waits,
   and the sheet's measured height or its paper) → the product's print stylesheet
   (`apps/workspace/src/styles/index.css`, `@media print`) → the menu item.
+  **PDF export is one page field everywhere:** the Workspace document menu puts
+  it beside **Export PDF**; the preview header opens it in
+  `DocumentExportDialog` (`packages/chat/src/preview`), where an empty field
+  makes the primary button read **Quick Export**. `packages/markdown/src/export.ts`
+  owns the parser, the file name and the split into `.ws-print-page` sections,
+  so Workspace, the chat panel and the phone cannot disagree. An empty field
+  exports every page; a range selects a subset, and a selected page keeps its
+  original footer number. A range is refused with the real page count and never
+  silently clamped. A PDF is always paginated: the document's own paper, or A4
+  for a continuous document, without changing the document itself.
   What prints is never the editor: CodeMirror only holds the lines it is
   showing, so a document is drawn once by `DocumentMarkdown` into `.ws-print`
   and mounted only for the length of the export. The element is a portal child
   of `body`, because `@media print` hides everything else by that rule; keep
   that shape, and keep `html`/`body`'s `height: 100%; overflow: hidden` released
   in print, or the sheet ends at the fold.
-  The sheet is **one page as tall as the document**, not a stack cut at the fold:
-  the window lays the print copy out off screen at the page's own width
-  (`.ws-print[data-measure]`) and hands that height to the writer, which sets it
-  as the page's height. A document laid out as pages is the exception, and the
-  reason the width crosses the same boundary: `pdf.ts::paperSheet` names the
-  paper, `withPaper` puts the matching `@page` rule in for the dialog, and the
-  writer is handed `heightIn: null` so the document's own `break-after: page`
-  cuts the sheets (`.ws-print[data-pages] .hook-pagebreak`).
+  A PDF is **always paginated**: the document's own paper, or A4 for a document
+  still written as one continuous column. `pdf.ts::paperSheet` names the paper,
+  `withPaper` puts the matching `@page` rule in for the dialog, and the writer
+  is handed `heightIn: null`; each selected page is a `.ws-print-page` with the
+  sheet's height and its own footer, so the sheets are the screen's and a subset
+  keeps the original numbers. The page itself is never changed.
   The height crosses that boundary in **inches** — the
   unit the print settings speak, because the measurement is the only part that
   knows about pixels — and the writer refuses anything outside 1–200 inches.

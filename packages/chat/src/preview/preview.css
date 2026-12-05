@@ -3,6 +3,28 @@
    desktop draws it in its side panel and the phone draws it in a sheet; only
    the frame around these rules differs. */
 
+.preview-quick-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding-inline: 2px;
+  border-inline: 1px solid var(--line);
+}
+
+.preview-quick-action {
+  width: 28px;
+  height: 28px;
+}
+
+.preview-quick-action svg {
+  width: 15px;
+  height: 15px;
+}
+
+.preview-quick-action:disabled {
+  opacity: 0.45;
+}
+
 .preview-doc,
 .preview-entity {
   height: 100%;

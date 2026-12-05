@@ -2164,3 +2164,69 @@ body {
 .conversation .q-review-q {
   font-size: 13px;
 }
+
+/* A document opened from the preview keeps the phone's one-column reading
+   surface, with its own back that returns to the chat and its panel. */
+.workspace-document-screen {
+  position: fixed;
+  z-index: 70;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--canvas);
+}
+
+.workspace-document-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: max(10px, env(safe-area-inset-top)) 12px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--ivory);
+}
+
+.workspace-document-heading {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.workspace-document-heading strong {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-document-heading span {
+  color: var(--ink-4);
+  font-size: 10.5px;
+}
+
+.workspace-document-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 14px max(24px, env(safe-area-inset-bottom));
+}
+
+/* A document on its way to a PDF: the same sheet the Workspace window draws,
+   reduced to what a phone prints. It is never on screen. */
+.ws-print { display: none; }
+
+@media print {
+  html, body { height: auto; overflow: visible; background: #fff; }
+  body > *:not(.ws-print) { display: none !important; }
+  .ws-print { display: block; max-width: 760px; margin: 0 auto; background: #fff; }
+  .ws-print .hook-doc pre, .ws-print .hook-doc table { break-inside: avoid; }
+  .ws-print-page { break-after: page; }
+  .ws-print-page:last-child { break-after: auto; }
+  .ws-print-page-footer { display: block; padding-top: 4px; color: #746f66; font-size: 10px; text-align: center; }
+  .ws-print[data-pages] .hook-doc > :is(p, ul, ol, blockquote, pre, table, h1, h2, h3, h4, h5, h6) {
+    margin-block: 0;
+  }
+  .ws-print-page-footer { display: block; }
+  @page { margin: 18mm 16mm; }
+}

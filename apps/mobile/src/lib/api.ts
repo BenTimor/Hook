@@ -331,6 +331,18 @@ export const mobile = {
   previewState: (): Promise<PreviewEvent | null> =>
     isTauri() ? invoke<PreviewEvent | null>("preview_state") : demo.previewState(),
 
+  exportPdf: (
+    suggestedName: string,
+    page: { widthIn: number; heightIn: number | null },
+  ): Promise<{ path: string | null; direct: boolean }> =>
+    isTauri()
+      ? invoke<{ path: string | null; direct: boolean }>("export_pdf", {
+          suggestedName,
+          pageWidth: page.widthIn,
+          pageHeight: page.heightIn,
+        })
+      : Promise.resolve({ path: null, direct: false }),
+
   reportMessage: (payload: Record<string, unknown>): Promise<void> =>
     isTauri() ? invoke<void>("report_message", { payload }) : demo.noop(),
 

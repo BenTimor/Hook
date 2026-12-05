@@ -1,0 +1,93 @@
+.doc-export {
+  display: grid;
+  gap: 14px;
+}
+
+.doc-export-fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.doc-export-fieldset legend {
+  margin-bottom: 7px;
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 620;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.doc-export-range {
+  display: grid;
+  gap: 5px;
+}
+
+.doc-export-range > span {
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 560;
+}
+
+.doc-export-range .text-input {
+  width: 100%;
+  text-align: start;
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-variant-numeric: tabular-nums;
+}
+
+.doc-export-summary,
+.doc-export-hint,
+.doc-export-changed,
+.doc-export-error,
+.doc-export-file {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.doc-export-summary {
+  margin-top: 6px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.doc-export-hint {
+  margin-top: 3px;
+  color: var(--ink-4);
+}
+
+.doc-export-changed {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(190, 140, 40, 0.1);
+  color: #7d5b14;
+}
+
+.doc-export-error {
+  color: #a4463d;
+}
+
+.doc-export-file {
+  overflow: hidden;
+  color: var(--ink-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doc-export-file strong {
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.doc-export-reason {
+  flex: 1;
+  min-width: 0;
+  color: #a4463d;
+  font-size: 11.5px;
+  line-height: 1.35;
+}

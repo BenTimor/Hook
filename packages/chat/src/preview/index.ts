@@ -15,6 +15,14 @@ export {
   reportableFrom,
 } from "./WorkspacePreview";
 export { ReportContentDialog } from "./ReportContentDialog";
+export { PreviewQuickActions } from "./PreviewQuickActions";
+export {
+  DocumentExportDialog,
+} from "./DocumentExportDialog";
+export type {
+  DocumentExportRequest,
+  DocumentExportResult,
+} from "./DocumentExportDialog";
 export type {
   PreviewTarget,
   WorkspaceBoard,

@@ -9,14 +9,25 @@ import {
   WorkspaceMark,
   useWindowState,
 } from "@hook/ui";
-import { ChatDock } from "@hook/chat";
-import { DocumentMarkdown, PAPERS, pageMetrics, readDocumentMeta, type PageSize } from "@hook/markdown";
+import { ChatDock, type DocumentExportRequest, type DocumentExportResult } from "@hook/chat";
+import {
+  DocumentMarkdown,
+  PAPERS,
+  exportFileName,
+  pageMetrics,
+  paginateMarkdown,
+  parsePageSelection,
+  readDocumentMeta,
+  splitMarkdownPages,
+  withDocumentMeta,
+  type PageSize,
+} from "@hook/markdown";
 
 import { api, exportPdf, onAuthEvent, openExternal, type AuthView } from "./lib/bridge";
 import { chatTransport, setChatContext } from "./lib/chatTransport";
 import { ensurePictures, embedsReady, pictureIdsIn } from "@hook/markdown";
 
-import { laidOut, layOutForPrint, pageHeightIn, paperSheet, picturesReady, printDialog, withPaper } from "./lib/pdf";
+import { laidOut, layOutForPrint, paperSheet, picturesReady, printDialog, withPaper } from "./lib/pdf";
 import { rememberOpened } from "./lib/projectShortcuts";
 import type { DocumentMeta } from "./lib/types";
 import { useWorkspaceStore } from "./store/useWorkspaceStore";
@@ -63,6 +74,8 @@ export function Workspace({
   setAuth,
   maximized,
   onChat,
+  initialOpen,
+  onInitialOpenDone,
   windowControls = true,
 }: {
   auth: AuthView;
@@ -70,6 +83,10 @@ export function Workspace({
   maximized: boolean;
   /** The chat product's way back, offered at the top of the rail. */
   onChat?: () => void;
+  /** A document a preview asked to open, at the account's current revision. */
+  initialOpen?: { projectId: string; documentId: string } | null;
+  /** Called once that document is on screen, so a host does not keep forcing it. */
+  onInitialOpenDone?: () => void;
   /**
    * The Windows buttons. The chat window is frameless and keeps them; a macOS
    * window uses the system's traffic lights, so the chat product hides them.
@@ -108,6 +125,19 @@ export function Workspace({
   const openRoadmap = useWorkspaceStore((state) => state.openRoadmap);
   const openBrainstorm = useWorkspaceStore((state) => state.openBrainstorm);
   const createProject = useWorkspaceStore((state) => state.createProject);
+
+  useEffect(() => {
+    if (!initialOpen) return;
+    let alive = true;
+    void openProject(initialOpen.projectId).then(async () => {
+      if (!alive) return;
+      await openDocument(initialOpen.documentId, initialOpen.projectId);
+      if (alive) onInitialOpenDone?.();
+    });
+    return () => {
+      alive = false;
+    };
+  }, [initialOpen?.projectId, initialOpen?.documentId, openProject, openDocument]);
 
   const [invitesOpen, setInvitesOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -450,11 +480,13 @@ function DocumentPage({
   const [pagesAsk, setPagesAsk] = useState<PageSize | null>(null);
   // The copy on its way to a PDF. Null except while the export runs: the page
   // that prints is this one, drawn on its own (`pdf.ts`).
-  const [printCopy, setPrintCopy] = useState<string | null>(null);
+  const [printPages, setPrintPages] = useState<{ number: number; markdown: string }[] | null>(null);
+  const [exportRange, setExportRange] = useState("");
+  const [exportError, setExportError] = useState("");
   const [exporting, setExporting] = useState(false);
   const editor = useRef<DocumentEditorHandle>(null);
-  // The sheet on its way to a PDF, so the export can measure how tall one page
-  // has to be before the window draws it (`pdf.ts::pageHeightIn`).
+  // The sheet on its way to a PDF: the copy the writer draws, and the element
+  // the pictures and diagrams finish in before it is handed over.
   const sheet = useRef<HTMLDivElement>(null);
   const optionsRef = useRef<HTMLDivElement>(null);
   const optionsButton = useRef<HTMLButtonElement>(null);
@@ -469,7 +501,11 @@ function DocumentPage({
   // else's version.
   const baseRev = useRef(0);
 
-  useEffect(() => { setRaw(false); }, [id]);
+  useEffect(() => {
+    setRaw(false);
+    setExportRange("");
+    setExportError("");
+  }, [id]);
 
   useEffect(() => {
     if (!optionsOpen) return;
@@ -516,30 +552,51 @@ function DocumentPage({
 
   const readOnly = project.role === "viewer";
 
+  const totalPagesNow = () => {
+    const markdown = editor.current?.markdown() ?? loaded.markdown ?? "";
+    // A PDF is a paginated thing even when the document is being written as one
+    // column: A4 is the default paper for that export.
+    return pages
+      ? editor.current?.pageCount() ?? 1
+      : splitMarkdownPages(paginateMarkdown(markdown, "a4")).length;
+  };
+
   /**
    * Export the document as it stands.
    *
    * The window prints; the editor does not. CodeMirror holds only the lines it
    * is showing, so a sheet printed from the editor would end where the screen
    * does — the copy mounted below is the whole document, drawn by the read
-   * view's own renderer (`pdf.ts` has the steps and why each one counts). It
-   * leaves as one page as tall as the document, measured from that same copy.
+   * view's own renderer (`pdf.ts` has the steps and why each one counts). A PDF
+   * is always pages: the document's own paper, or A4 for one still written as a
+   * column.
    */
-  const exportDocument = async () => {
-    if (exporting) return;
-    setOptionsOpen(false);
-    setExporting(true);
+  const runExport = async (request: DocumentExportRequest): Promise<DocumentExportResult> => {
+    if (exporting) return { ok: false, error: "Another export is already running." };
     const current = editor.current?.markdown() ?? loaded.markdown ?? "";
-    // The screen's automatic page starts are not in the text. They become
-    // `::pagebreak` lines in this copy only, so the PDF cuts where the editor
-    // cut instead of paginating a read view with different margins.
-    const markdown = pages ? (editor.current?.printMarkdown() ?? current) : current;
-    setPrintCopy(markdown);
-    // A document laid out as pages prints on the paper it named, at the page's
-    // own size: its `::pagebreak` markers do the cutting, and the dialog's page
-    // setup has to agree or the sheets come out the wrong shape.
-    const paper = pages ? withPaper(pages) : null;
+    const sheetPaper = pages ?? "a4";
+    setExporting(true);
+    const paper = withPaper(sheetPaper);
     try {
+      // The screen's automatic page starts are not in the text. They become
+      // `::pagebreak` lines in this copy only, so the PDF cuts where the editor
+      // cut instead of paginating a read view with different margins. A
+      // continuous document is paginated at A4 for the export: choosing PDF is
+      // asking for pages, and the document itself is not changed.
+      const fullPrint = pages
+        ? (editor.current?.printMarkdown() ?? current)
+        : paginateMarkdown(current, sheetPaper);
+      const all = splitMarkdownPages(fullPrint);
+      const wanted = request.pages ?? all.map((page) => page.number);
+      const chosen = all
+        .filter((page) => wanted.includes(page.number))
+        .map((page) => ({
+          number: page.number,
+          markdown: withDocumentMeta(fullPrint, page.markdown),
+        }));
+      setPrintPages(chosen);
+      const markdown = chosen.map((page) => page.markdown).join("\n");
+
       await laidOut();
       // A picture in a document is an id, not bytes: fetch the ids this sheet
       // names before anything is measured, or the page is laid out around
@@ -550,35 +607,46 @@ function DocumentPage({
       // the copy is still `display: none` when it would print. Give it one real
       // layout first, or a chart's canvas and a diagram's SVG have no box to
       // draw into and the sheets come out with empty rectangles on them.
-      if (pages && sheet.current) {
-        await layOutForPrint(sheet.current, () => embedsReady(), paperSheet(pages).widthIn);
+      if (sheet.current) {
+        await layOutForPrint(sheet.current, () => embedsReady(), paperSheet(sheetPaper).widthIn);
       }
-      let result;
-      if (pages) {
-        // The paper, both ways: the writer is told the same width and height
-        // the stylesheet's `@page` names, so WebView2 cannot fall back to its
-        // own Letter sheet. The document's markers do the cutting.
-        const sheetSize = paperSheet(pages);
-        result = await exportPdf(title.trim() || "Document", sheetSize);
-      } else {
-        // One page as tall as the document, in inches — `null` when there is
-        // nothing to measure and the writer should keep its sheets.
-        const pageHeight = sheet.current ? await pageHeightIn(sheet.current) : null;
-        result = await exportPdf(title.trim() || "Document", { widthIn: 8.5, heightIn: pageHeight });
-      }
+      // The paper, both ways: the writer is told the same width and height the
+      // stylesheet's `@page` names, so WebView2 cannot fall back to its own
+      // Letter sheet. The page wrappers do the cutting.
+      const result = await exportPdf(request.fileName, paperSheet(sheetPaper));
       // A platform with a silent writer has written the file, or the person
       // cancelled the dialog. Without one, the system's print dialog is where
       // "Save as PDF" lives.
       if (!result.direct) await printDialog();
+      return { ok: true };
     } catch (error) {
-      window.alert(
-        error instanceof Error ? error.message : "Could not export this document as a PDF.",
-      );
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : "Could not export this document.",
+      };
     } finally {
       paper?.();
       setExporting(false);
-      setPrintCopy(null);
+      setPrintPages(null);
     }
+  };
+
+  const exportFromMenu = () => {
+    const total = totalPagesNow();
+    const entered = exportRange.trim();
+    const selection = entered ? parsePageSelection(exportRange, total) : null;
+    if (selection?.error) {
+      setExportError(selection.error);
+      return;
+    }
+    setExportError("");
+    setOptionsOpen(false);
+    void runExport({
+      pages: selection?.pages ?? null,
+      fileName: exportFileName(title || "Document", selection?.pages ?? null, total),
+    }).then((result) => {
+      if (!result.ok) window.alert(result.error);
+    });
   };
 
   return (
@@ -647,10 +715,28 @@ function DocumentPage({
                 <span><strong>{raw ? "Back to document" : readOnly ? "View Markdown" : "Edit Markdown"}</strong><small>{raw ? "Return to the formatted document" : readOnly ? "View the source" : "View and edit the source"}</small></span>
               </button>
               <div className="ws-document-options-divider" />
-              <button type="button" className="ws-document-option" disabled={exporting} onClick={() => void exportDocument()}>
-                <FileDown aria-hidden="true" />
-                <span><strong>{exporting ? "Exporting…" : "Export as PDF…"}</strong><small>Save the document as a PDF file</small></span>
-              </button>
+              <div className="ws-document-export-row">
+                <button type="button" className="ws-document-option ws-document-export-button" disabled={exporting} onClick={exportFromMenu}>
+                  <FileDown aria-hidden="true" />
+                  <span><strong>{exporting ? "Exporting…" : "Export PDF"}</strong><small>Empty pages = all</small></span>
+                </button>
+                <input
+                  className="text-input ws-document-export-pages"
+                  type="text"
+                  inputMode="numeric"
+                  dir="ltr"
+                  value={exportRange}
+                  placeholder="1-3, 7"
+                  title="Pages to export; leave empty for all"
+                  aria-label="Pages to export"
+                  disabled={exporting}
+                  onChange={(event) => {
+                    setExportRange(event.target.value);
+                    setExportError("");
+                  }}
+                />
+              </div>
+              {exportError ? <p className="ws-document-export-error" role="alert">{exportError}</p> : null}
               {!readOnly && (
                 <>
                   <div className="ws-document-options-divider" />
@@ -788,10 +874,15 @@ function DocumentPage({
       {/* The sheet, and only the sheet: `index.css` hides the window in the
           print media and shows this. It is mounted for the length of the
           export, so nothing is drawn twice while a person is writing. */}
-      {printCopy !== null &&
+      {printPages !== null &&
         createPortal(
-          <div className="ws-print" ref={sheet} data-pages={pages ?? undefined}>
-            <DocumentMarkdown markdown={printCopy} imageLoading="eager" />
+          <div className="ws-print" ref={sheet} data-pages={pages ?? "a4"}>
+            {printPages.map((page) => (
+              <section className="ws-print-page" data-page={page.number} key={page.number}>
+                <DocumentMarkdown markdown={page.markdown} imageLoading="eager" />
+                <footer className="ws-print-page-footer">Page {page.number}</footer>
+              </section>
+            ))}
           </div>,
           document.body,
         )}

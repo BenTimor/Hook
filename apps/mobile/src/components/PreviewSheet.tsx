@@ -1,12 +1,36 @@
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Flag, X } from "lucide-react";
 
 import {
+  DocumentExportDialog,
+  PreviewQuickActions,
   ReportContentDialog,
   WorkspacePreview,
   reportableFrom,
+  type DocumentExportRequest,
+  type DocumentExportResult,
+  type WorkspaceDocument,
   type WorkspacePreviewBody,
 } from "@hook/chat";
+import {
+  DocumentMarkdown,
+  ensurePictures,
+  embedsReady,
+  paginateMarkdown,
+  pictureIdsIn,
+  readDocumentMeta,
+  splitMarkdownPages,
+  withDocumentMeta,
+} from "@hook/markdown";
+import {
+  laidOut,
+  layOutForPrint,
+  paperSheet,
+  picturesReady,
+  printDialog,
+  withPaper,
+} from "../../../workspace/src/lib/pdf";
 
 import { mobile } from "../lib/api";
 import { BACK_LAYER, useBackHandler } from "../lib/back";
@@ -21,16 +45,35 @@ import { useMobileChat } from "../store/useMobileChat";
  * it draws is identical — `WorkspacePreview` takes the JSON `workspace_preview`
  * returned and owns no frame.
  */
-export function PreviewSheet() {
+export function PreviewSheet({
+  onOpenWorkspace,
+}: {
+  onOpenWorkspace?: (document: WorkspaceDocument) => void;
+}) {
   const preview = useMobileChat((s) => s.preview);
   const open = useMobileChat((s) => s.previewOpen);
   const setOpen = useMobileChat((s) => s.setPreviewOpen);
   const [reporting, setReporting] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportChanged, setExportChanged] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [printPages, setPrintPages] = useState<{ number: number; markdown: string }[] | null>(null);
+  const sheet = useRef<HTMLDivElement>(null);
 
   // The gesture closes the sheet before it closes the chat, and the report
   // dialog before the sheet.
   useBackHandler(BACK_LAYER.sheet, open, () => setOpen(false));
   useBackHandler(BACK_LAYER.dialog, open && reporting, () => setReporting(false));
+
+  const previewDocument =
+    preview?.active && preview.kind === "document" ? preview.document : undefined;
+  const pageSize = previewDocument
+    ? readDocumentMeta(previewDocument.markdown).pages ?? "a4"
+    : "a4";
+  const totalPages = useMemo(() => {
+    if (!previewDocument) return 1;
+    return splitMarkdownPages(paginateMarkdown(previewDocument.markdown, pageSize)).length;
+  }, [previewDocument, pageSize]);
 
   if (!preview?.active || !open) return null;
 
@@ -49,6 +92,59 @@ export function PreviewSheet() {
   };
   const reportTarget = page ? null : reportableFrom(body);
   const canReport = Boolean(reportTarget && reportTarget.excerpt.trim());
+
+  const openExport = () => {
+    if (!previewDocument) return;
+    setExportChanged(false);
+    setExportOpen(true);
+    void mobile
+      .wsRequest("GET", `/documents/${previewDocument.id}`)
+      .then((result) => {
+        const current = (result as { document?: WorkspaceDocument }).document;
+        if (current && current.rev !== previewDocument.rev) setExportChanged(true);
+      })
+      .catch(() => {
+        // A preview from a sleeping host can still export the copy on screen.
+      });
+  };
+
+  const runExport = async (request: DocumentExportRequest): Promise<DocumentExportResult> => {
+    if (!previewDocument || exporting) return { ok: false, error: "Another export is already running." };
+    const markdown = previewDocument.markdown;
+    const size = readDocumentMeta(markdown).pages ?? "a4";
+    setExporting(true);
+    const paper = withPaper(size);
+    try {
+      const all = splitMarkdownPages(paginateMarkdown(markdown, size));
+      const wanted = request.pages ?? all.map((page) => page.number);
+      const chosen = all
+        .filter((page) => wanted.includes(page.number))
+        .map((page) => ({
+          number: page.number,
+          markdown: withDocumentMeta(markdown, page.markdown),
+        }));
+      setPrintPages(chosen);
+      const printMarkdown = chosen.map((page) => page.markdown).join("\n");
+      await laidOut();
+      await ensurePictures(pictureIdsIn(printMarkdown));
+      await picturesReady();
+      if (sheet.current) {
+        await layOutForPrint(sheet.current, () => embedsReady(), paperSheet(size).widthIn);
+      }
+      const result = await mobile.exportPdf(request.fileName, paperSheet(size));
+      if (!result.direct) await printDialog();
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : "Could not export this PDF.",
+      };
+    } finally {
+      paper();
+      setExporting(false);
+      setPrintPages(null);
+    }
+  };
 
   return (
     <div className="sheet-backdrop" onMouseDown={() => setOpen(false)}>
@@ -69,6 +165,16 @@ export function PreviewSheet() {
                 : "Hook Workspace"}
             </div>
           </div>
+          {previewDocument && (
+            <PreviewQuickActions
+              onOpenWorkspace={onOpenWorkspace ? () => {
+                setOpen(false);
+                onOpenWorkspace(previewDocument);
+              } : undefined}
+              onExport={openExport}
+              exporting={exporting}
+            />
+          )}
           {canReport && reportTarget ? (
             <button
               className="icon-btn"
@@ -123,6 +229,30 @@ export function PreviewSheet() {
             }
           />
         ) : null}
+
+        {previewDocument && (
+          <DocumentExportDialog
+            open={exportOpen}
+            title={previewDocument.title}
+            totalPages={totalPages}
+            changed={exportChanged}
+            onClose={() => setExportOpen(false)}
+            onExport={runExport}
+          />
+        )}
+
+        {printPages !== null &&
+          createPortal(
+            <div className="ws-print" ref={sheet} data-pages={pageSize}>
+              {printPages.map((page) => (
+                <section className="ws-print-page" data-page={page.number} key={page.number}>
+                  <DocumentMarkdown markdown={page.markdown} imageLoading="eager" />
+                  <footer className="ws-print-page-footer">Page {page.number}</footer>
+                </section>
+              ))}
+            </div>,
+            document.body,
+          )}
       </div>
     </div>
   );
