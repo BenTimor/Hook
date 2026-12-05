@@ -2540,6 +2540,83 @@ export function toggleLinePrefix(state: EditorState, kind: LinePrefix): Transact
   };
 }
 
+/** A line's hidden block prefix, repeated when a line splits in the middle. */
+function linePrefix(text: string): string {
+  const info = shape(text);
+  if (info.kind === "heading" || info.kind === "list") return text.slice(0, info.content);
+  if (info.quote > 0) return text.slice(0, info.quote);
+  return "";
+}
+
+/**
+ * Enter inside an inline run, without splitting its markers.
+ *
+ * The markers are invisible, so the caret at the start of bold text sits after
+ * `**`; a plain newline there would move the words away from the opening marker
+ * and leave `**` on a line of its own. At the start this opens a line above the
+ * run, at the end one below it, and in the middle it closes the run and opens a
+ * new one on the next line. A list, quote or heading prefix is repeated, so the
+ * line keeps its block as well as its formatting.
+ *
+ * Returns `null` outside an inline run, so Enter keeps its ordinary meaning.
+ */
+export function enterInline(state: EditorState): TransactionSpec | null {
+  if (state.readOnly) return null;
+  if (state.selection.ranges.length !== 1) return null;
+  const selection = state.selection.main;
+  if (!selection.empty) return null;
+  const position = selection.from;
+  const doc = state.doc;
+  if (isCode(state, position)) return null;
+
+  const construct = constructsBetween(
+    state,
+    Math.max(0, position - 1),
+    Math.min(doc.length, position + 1),
+  )
+    .filter(
+      (candidate) =>
+        candidate.kind === "style" &&
+        candidate.openTo < candidate.closeFrom &&
+        position >= candidate.openTo &&
+        position <= candidate.closeFrom,
+    )
+    .sort((left, right) => left.to - left.from - (right.to - right.from))[0];
+  if (!construct) return null;
+
+  const line = doc.lineAt(construct.from);
+  const prefix = linePrefix(line.text);
+  if (position <= construct.openTo) {
+    // Start of the text: open a line above the run, or above its whole block
+    // when the run sits after a list/quote/heading marker.
+    const at = prefix ? line.from : construct.from;
+    return {
+      changes: { from: at, insert: "\n" },
+      selection: EditorSelection.cursor(at),
+      scrollIntoView: true,
+      userEvent: "hook.format",
+    };
+  }
+  if (position >= construct.closeFrom) {
+    return {
+      changes: { from: construct.to, insert: "\n" },
+      selection: EditorSelection.cursor(construct.to + 1),
+      scrollIntoView: true,
+      userEvent: "hook.format",
+    };
+  }
+
+  const open = doc.sliceString(construct.from, construct.openTo);
+  const close = doc.sliceString(construct.closeFrom, construct.to);
+  const insert = `${close}\n${prefix}${open}`;
+  return {
+    changes: { from: position, insert },
+    selection: EditorSelection.cursor(position + close.length + 1 + prefix.length + open.length),
+    scrollIntoView: true,
+    userEvent: "hook.format",
+  };
+}
+
 /**
  * Enter inside a heading, without losing the heading.
  *

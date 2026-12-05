@@ -42,11 +42,19 @@ export interface PageFill {
   starts: number[];
   /** How much of the last page is taken, in pixels: what an export would print. */
   used: number;
+  /**
+   * How much of every page is taken, oldest first. A page that was cut early
+   * by a `::pagebreak` is short here, and its missing paper is what the editor
+   * adds to the gap before the next sheet. There is one entry more than there
+   * are starts: the last page has no start of its own.
+   */
+  pages: number[];
 }
 
 export function pageStarts({ doc, height, pageHeight, forced = [] }: PagePlan): PageFill {
   const forcedSet = new Set(forced);
   const starts: number[] = [];
+  const pages: number[] = [];
   let used = 0;
   let started = false;
 
@@ -54,14 +62,16 @@ export function pageStarts({ doc, height, pageHeight, forced = [] }: PagePlan): 
     const text = doc.line(number).text;
     const tall = height(number);
 
-    // A marker is a rule, not content, and a blank line is never a page on its
-    // own: both take their space, and neither starts the next page — including
-    // the first one.
-    if (isPageBreakLine(text) || !text.trim()) {
+    // A marker is a rule, not content: it takes its space on the page it ends,
+    // and the line after it starts the next one (the caller names that line).
+    if (isPageBreakLine(text)) {
       used += tall;
       continue;
     }
 
+    // A blank line is content with no words. It counts toward the sheet like
+    // any other line, so pressing Enter past the foot of a page opens the next
+    // page instead of growing the one on screen.
     if (!started) {
       started = true;
       used = tall;
@@ -71,6 +81,7 @@ export function pageStarts({ doc, height, pageHeight, forced = [] }: PagePlan): 
     // A break the page already starts at would be a page holding nothing.
     const asked = forcedSet.has(number);
     if (asked || used + tall > pageHeight) {
+      pages.push(used);
       starts.push(number);
       used = tall;
       continue;
@@ -78,5 +89,13 @@ export function pageStarts({ doc, height, pageHeight, forced = [] }: PagePlan): 
     used += tall;
   }
 
-  return { starts, used };
+  pages.push(used);
+  if (started && isPageBreakLine(doc.line(doc.lines).text)) {
+    // A final marker has no line after it to carry the break, so its empty
+    // sheet is a start past the last line. It is still one whole page.
+    starts.push(doc.lines + 1);
+    pages.push(0);
+  }
+
+  return { starts, used, pages };
 }

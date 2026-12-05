@@ -63,26 +63,39 @@ test("a paragraph flows onto the next page between two of its lines", () => {
   assert.deepEqual(plan(text).slice(0, 1), [11]);
 });
 
-test("a blank line is never a page of its own", () => {
+test("a blank line that does not fit starts the next page", () => {
   const text = `${lines(9)}\n\n${lines(3, "after")}`;
-  // Line 10 is blank: it takes its ten pixels at the foot of page one, and the
-  // page starts at line 11 under it.
+  // Line 10 is blank: it is still the line that ran past the foot of page one,
+  // so it starts page two. Entering empty lines must not stretch the sheet.
   const starts = pageStarts({
     doc: source(text),
     height: () => 10,
     pageHeight: 95,
   }).starts;
-  assert.deepEqual(starts, [11]);
+  assert.deepEqual(starts, [10]);
 });
 
 test("a page break starts a page whether the page is full or not", () => {
   const text = ["one", "::pagebreak", "two", "three"].join("\n");
-  // The caller names the line under the marker: line 3 is `two`.
+  // The caller names the line after the marker: line 3 is `two`.
   assert.deepEqual(plan(text, 1000, [3]), [3]);
   // A break the page already starts at does not make an empty page: a marker
   // on the document's first line leaves one page, not two.
   const leading = ["::pagebreak", "one", "two"].join("\n");
   assert.deepEqual(plan(leading, 1000, [2]), []);
+});
+
+test("the line after a marker starts the page even when it is blank", () => {
+  const text = ["one", "::pagebreak", "", "two"].join("\n");
+  const fill = pageStarts({
+    doc: source(text),
+    height: () => 10,
+    pageHeight: 1000,
+    forced: [3],
+  });
+  // The blank line is page two's first line; the words after it stay there.
+  assert.deepEqual(fill.starts, [3]);
+  assert.deepEqual(fill.pages, [20, 20]);
 });
 
 test("the last page reports how much of it is taken", () => {
@@ -93,4 +106,33 @@ test("the last page reports how much of it is taken", () => {
   assert.equal(filled.starts.length, 0);
   const two = pageStarts({ doc: source(lines(12)), height: () => 10, pageHeight: 100 });
   assert.equal(two.used, 20);
+});
+
+test("every page reports how much of its own paper is used", () => {
+  // Two lines and the marker take page one to 30; the forced line three (line
+  // four in the text) then uses only 10 of the second sheet.
+  const text = ["one", "two", "::pagebreak", "three"].join("\n");
+  const fill = pageStarts({ doc: source(text), height: () => 10, pageHeight: 100, forced: [4] });
+  assert.deepEqual(fill.starts, [4]);
+  assert.deepEqual(fill.pages, [30, 10]);
+  assert.equal(fill.used, 10);
+});
+
+test("a final page break opens a full empty page", () => {
+  // With a newline after the marker there is a line for the next page to
+  // start on, even though it is blank.
+  const text = ["one", "two", "::pagebreak", ""].join("\n");
+  const filled = pageStarts({ doc: source(text), height: () => 10, pageHeight: 100, forced: [4] });
+  assert.deepEqual(filled.starts, [4]);
+  assert.deepEqual(filled.pages, [30, 10]);
+
+  // A marker with nothing after it has no line to carry the break; the page
+  // still exists, and `paged.ts` gives it the whole sheet.
+  const end = pageStarts({
+    doc: source(["one", "two", "::pagebreak"].join("\n")),
+    height: () => 10,
+    pageHeight: 100,
+  });
+  assert.deepEqual(end.starts, [4]);
+  assert.deepEqual(end.pages, [30, 0]);
 });

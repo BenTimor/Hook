@@ -164,19 +164,31 @@ rows written before this rule are adopted when the service starts.
   **A4 / Scroll** button on the document's bar is that setting: it writes
   `::meta{pages=a4}` (or `pages=letter`) into the Markdown, so the paper travels
   with the text and an agent can read it. Pages are a layout over the same
-  Markdown — turning them on moves no words — and a page that fills up is a
-  sheet as tall as the paper, followed by a thin seam and the next sheet,
-  measured from the editor's own lines. A page that ends three lines in is still
-  a whole sheet, so the document looks the way its PDF shows it. `::pagebreak`
-  on a line of its own starts a page exactly there, in the editor, in a preview
-  and in the PDF; the toolbar's page-break button writes it at the caret's line.
-  The switch warns before it turns pages on: the document is laid out again, and
-  turning pages off does not bring the page boundaries back. The choice is per
-  document (there is no project-wide default), and the bar shows which mode is
-  on without opening anything. A half-width surface — the chat's side panel, the
-  phone sheet — reads the document as one column and draws each break as the
-  same seam; a PDF of a paginated document is as many A4 (or Letter) pages as
-  the document says.
+  Markdown — turning them on moves no words — and every page is the paper
+  itself: 210×297mm for A4, 8.5×11in for Letter, measured from the paper and
+  never from its content. A page that ends three lines in is still a whole
+  sheet; the editor draws the paper it is short of before the seam and the next
+  sheet. Empty lines count toward the sheet, so pressing Enter past the foot of
+  a page opens the next one. An empty page is full height too, whether a
+  `::pagebreak` is typed by hand, written by the chat agent, or left at the very
+  end of the document.
+  `::pagebreak` on a line of its own starts a page exactly there, in the editor,
+  in a preview and in the PDF; the toolbar's page-break button writes it at the
+  caret's line, and **Create new page** at the foot of the editor adds one after
+  the last sheet and puts the caret on it; it appears only when the scroll is at
+  or near the end. Enter in bold, italic or another inline run keeps the run
+  together by opening the line above or below it, or closing and reopening it
+  when the line splits. Changing the paper (A4 or Letter)
+  re-lays the document out at once, without a restart: the caret stays where it
+  was. The switch warns before it turns pages on: the document is laid out
+  again, and turning pages off does not bring the page boundaries back. The
+  choice is per document (there is no project-wide default), and the bar shows
+  which mode is on without opening anything. A
+  half-width surface — the chat's side panel, the Hook Browser dock, the phone
+  sheet — deliberately reads the document as one column, with each break as the
+  same seam instead of a page frame; it never draws half a sheet. A PDF of a
+  paginated document has the screen's page count and cuts at the screen's
+  breaks.
   In the formatted editor, Backspace and Delete remove an adjacent image as a unit.
   Hover over a web link for its address and open action, or Ctrl-click it to open.
   Document options also offers Markdown source editing, Export as PDF and
@@ -187,11 +199,13 @@ rows written before this rule are adopted when the service starts.
   names, the system print dialog everywhere else. The file is **one page as tall
   as the document**, so it reads the way the document scrolls in Workspace, on a
   plain white sheet with no Hook canvas behind it — unless the document is laid
-  out as pages, which prints its own paper and cuts the sheets at its breaks.
-  Only the silent writer can be
-  told how tall a page is: the system print dialog — the export on a platform
-  without one — keeps its own sheets, and so does a document longer than a PDF
-  page can be (200 inches). The toolbar's direction button
+  out as pages, which prints its own paper at 100% real size. The export copy
+  gets a `::pagebreak` at every automatic page start the editor measured (in the
+  copy only; the document is not changed), so the PDF has the same page count
+  and the same cuts as the screen, including an empty last page. Only the silent
+  writer can be told how tall a page is: the system print dialog — the export
+  on a platform without one — keeps its own sheets, and so does a document
+  longer than a PDF page can be (200 inches). The toolbar's direction button
   asks the document itself: with nothing selected it
   writes `::meta{direction=rtl}` as the first line (or takes it off), and with a
   selection it fences those lines in `:::rtl` … `:::` (or `:::ltr`), a second

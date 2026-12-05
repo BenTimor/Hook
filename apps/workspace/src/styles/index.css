@@ -2963,6 +2963,13 @@
 .ws-source-indicator:hover { filter: brightness(0.97); }
 @media (max-width: 650px) { .ws-source-return { display: none; } }
 
+.ws-editor-frame {
+  position: relative;
+  display: flex;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+}
 .ws-editor {
   flex: 1;
   width: 100%;
@@ -2971,6 +2978,33 @@
   overflow: hidden;
   padding: 24px;
 }
+
+/* The page action is a desk for the last sheet, not a toolbar: it floats at
+   the foot of the editing surface in pages mode only, and stays reachable
+   after the final page. It writes the same `::pagebreak` the toolbar writes. */
+.ws-new-page {
+  position: absolute;
+  z-index: 5;
+  inset-inline: 0;
+  bottom: 16px;
+  display: inline-flex;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  align-items: center;
+  gap: 7px;
+  margin-inline: auto;
+  padding: 8px 13px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--ivory);
+  box-shadow: var(--shadow-md, 0 12px 30px rgba(30, 39, 29, 0.14));
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 580;
+}
+.ws-new-page svg { width: 15px; height: 15px; color: var(--accent); }
+.ws-new-page:hover { border-color: rgba(var(--accent-rgb), 0.35); background: var(--accent-soft); color: var(--accent); }
+.ws-new-page:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* ג”€ג”€ Editor: live preview ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ */
 
@@ -3273,6 +3307,29 @@
   .ws-print[data-pages] {
     max-width: none;
   }
+  /* The editor measured the cuts on lines, not on the read view's paragraph
+     spacing. With every automatic start now an explicit `::pagebreak`, this
+     copy only has to fit inside those cuts: the spacing a page adds is removed
+     so a margin cannot push one more line onto a sheet the editor did not
+     print. */
+  .ws-print[data-pages] .hook-doc > :is(p, ul, ol, blockquote, pre, table, h1, h2, h3, h4, h5, h6) {
+    margin-block: 0;
+  }
+  .ws-print[data-pages] .hook-doc li {
+    margin-block: 0;
+  }
+  /* The editor already decided where every break is; the read view must not
+     add one of its own by avoiding a split inside a table or after a heading. */
+  .ws-print[data-pages] .hook-doc pre,
+  .ws-print[data-pages] .hook-doc table,
+  .ws-print[data-pages] .hook-doc img,
+  .ws-print[data-pages] .hook-doc h1,
+  .ws-print[data-pages] .hook-doc h2,
+  .ws-print[data-pages] .hook-doc h3,
+  .ws-print[data-pages] .hook-doc h4 {
+    break-inside: auto;
+    break-after: auto;
+  }
   .ws-print[data-pages] .hook-pagebreak {
     break-after: page;
     margin: 0;
@@ -3280,10 +3337,8 @@
     height: 0;
     background: none;
   }
-  .ws-print[data-pages] .hook-pagebreak:last-child {
-    /* A break at the very end would print a blank sheet after it. */
-    break-after: auto;
-  }
+  /* No `:last-child` exception: a final marker is an empty page on screen, and
+     the PDF has to carry the same sheet. */
 
   /* The margins, in the one place both writers read them: the system print
      dialog through this rule, and WebView2 through the page height the export

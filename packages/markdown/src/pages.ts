@@ -108,6 +108,40 @@ export function pageBreakLine(): string {
 }
 
 /**
+ * The document with a `::pagebreak` before every automatic page start.
+ *
+ * The editor knows where a page filled up; a read view and a PDF do not. This
+ * turns the measured starts into the one thing those surfaces understand, so
+ * they cut at the same line instead of guessing from a different layout. A
+ * start that already has a marker above it is left alone, and a start past the
+ * last line (the empty page a final marker opens) needs nothing added.
+ *
+ * `starts` are 1-based Markdown line numbers, the same numbering the dialect's
+ * own `pageBreakMarks` uses. The text is only ever given a line the dialect
+ * already defines; nothing a reader sees changes but the page boundary.
+ */
+export function insertPageBreaks(markdown: string, starts: readonly number[]): string {
+  if (starts.length === 0) return markdown;
+  const lines = markdown.split(/\r?\n/);
+  const startsAt = new Set(starts);
+  const out: string[] = [];
+  const markerAbove = () => {
+    let previous = out.length - 1;
+    while (previous >= 0 && !out[previous].trim()) previous -= 1;
+    return previous >= 0 && isPageBreakLine(out[previous]);
+  };
+
+  for (let index = 0; index < lines.length; index += 1) {
+    if (startsAt.has(index + 1) && !markerAbove()) out.push(pageBreakLine());
+    out.push(lines[index]);
+  }
+  // A start beyond the last line is a page the document already opens with a
+  // trailing marker: there is no text line to put anything in front of.
+  if (starts.some((line) => line > lines.length) && !markerAbove()) out.push(pageBreakLine());
+  return out.join("\n");
+}
+
+/**
  * The page breaks a document holds, as a person or an agent reading the text
  * sees them: the line number of each marker, and the first words under it.
  *

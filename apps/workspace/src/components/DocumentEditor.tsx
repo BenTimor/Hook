@@ -9,9 +9,13 @@ import {
   documentDirection,
   documentPages,
   enterHeading,
+  enterInline,
   formatAssist,
   insertPageBreak,
+  insertPageBreaks,
+  isPageBreakLine,
   linkAt,
+  pageBreakLine,
   livePreview,
   pageMetrics,
   readDocumentMeta,
@@ -49,7 +53,7 @@ import {
 import { history, historyKeymap, indentWithTab, defaultKeymap, undo, redo } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
-import { ArrowLeftRight, Bold, Italic, Underline, Highlighter, Heading1, Heading2, Heading3, Info, Link, List, ListOrdered, ListTodo, Quote, Code, CodeXml, Strikethrough, Minus, Table2, Undo2, Redo2, ALargeSmall, ImagePlus, SeparatorHorizontal } from "lucide-react";
+import { ArrowLeftRight, Bold, Italic, Underline, Highlighter, Heading1, Heading2, Heading3, Info, Link, List, ListOrdered, ListTodo, Quote, Code, CodeXml, Strikethrough, Minus, Table2, Undo2, Redo2, ALargeSmall, ImagePlus, SeparatorHorizontal, FilePlus2 } from "lucide-react";
 
 import { openExternal } from "../lib/bridge";
 import { documentImageSource, embedDocumentImage, prepareDocumentImage } from "../lib/documentImages";
@@ -80,6 +84,13 @@ import { pictureUpload } from "../lib/bridge";
 export interface DocumentEditorHandle {
   /** The buffer as it is right now, unsaved edits included. */
   markdown: () => string;
+  /**
+   * The buffer as a read view or a PDF should cut it: every automatic page
+   * start becomes a `::pagebreak` in the copy, so the export breaks where the
+   * screen does instead of paginating the read view's different layout. The
+   * editor's own text is untouched.
+   */
+  printMarkdown: () => string;
   /**
    * Lay the document out as pages on this paper, or back into one column. It is
    * an edit like any other — the metadata line — so it saves itself.
@@ -141,6 +152,8 @@ export function DocumentEditor({
   // The paper it is laid out on, from the same line — `null` is one column.
   const [pages, setPages] = useState<PageSize | null>(null);
   const [pageLabel, setPageLabel] = useState("");
+  /** The page button belongs to the foot of the document, not the viewport. */
+  const [nearEnd, setNearEnd] = useState(false);
   // What the toolbar should draw as pressed, from the caret and any armed
   // format. A string key keeps a keystroke that changes nothing from
   // re-rendering the editor.
@@ -186,6 +199,17 @@ export function DocumentEditor({
   // 900 ms save has not sent yet.
   useImperativeHandle(ref, () => ({
     markdown: () => view.current?.state.doc.toString() ?? initial.current,
+    printMarkdown: () => {
+      const editor = view.current;
+      if (!editor) return initial.current;
+      const breaks = editor.state.field(pageBreaks, false);
+      if (!breaks?.lines.length) return editor.state.doc.toString();
+      const doc = editor.state.doc;
+      const starts = breaks.lines.map((from) =>
+        from >= doc.length ? doc.lines + 1 : doc.lineAt(from).number,
+      );
+      return insertPageBreaks(doc.toString(), starts);
+    },
     setPages: (size: PageSize | null) => {
       const editor = view.current;
       if (!editor || editor.state.readOnly) return;
@@ -235,6 +259,19 @@ export function DocumentEditor({
     if (next === activeKey.current) return;
     activeKey.current = next;
     setActive(next);
+  };
+
+  /**
+   * Whether the reader is at the foot of the scrolling area. The page button
+   * is a "continue at the end" action, so it appears only when the end is in
+   * reach; a page halfway up the scroll has no use for it.
+   */
+  const refreshNearEnd = () => {
+    const editor = view.current;
+    if (!editor) return;
+    const scroller = editor.scrollDOM;
+    const remaining = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+    setNearEnd(remaining <= 160);
   };
 
   useEffect(() => {
@@ -334,7 +371,14 @@ export function DocumentEditor({
     setDirection(directionRef.current);
     pagesRef.current = setup.pages;
     setPages(setup.pages);
+    const onScroll = () => refreshNearEnd();
+    instance.scrollDOM.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
+    const nearFrame = window.requestAnimationFrame(refreshNearEnd);
     return () => {
+      window.cancelAnimationFrame(nearFrame);
+      instance.scrollDOM.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
       if (compact && scheduleTimer.current !== null) {
         window.clearTimeout(scheduleTimer.current);
         scheduleTimer.current = null;
@@ -396,7 +440,19 @@ export function DocumentEditor({
       effects: pageCompartment.current.reconfigure(pagedExtensions(raw ? null : pages)),
     });
     if (raw) setPageLabel("");
+    const frame = window.requestAnimationFrame(refreshNearEnd);
+    return () => window.cancelAnimationFrame(frame);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pages, raw]);
+
+  // Page bands change the scroll height without a scroll event. The label is
+  // refreshed by every measurement, so it is also the cue to ask again whether
+  // the bottom is now in reach.
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(refreshNearEnd);
+    return () => window.cancelAnimationFrame(frame);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pageLabel]);
 
   const openLink = (editor: EditorView) => {
     if (editor.state.readOnly) return;
@@ -523,6 +579,31 @@ export function DocumentEditor({
     }
   };
 
+  /**
+   * Add a sheet after the last one. The marker is the whole edit — nothing
+   * visible is written — and the caret lands on the new page before the editor
+   * scrolls it into view. If a final marker already opened an empty page, the
+   * button brings the caret to that page instead of writing a second marker the
+   * layout would not make into a third sheet.
+   */
+  const createPage = () => {
+    const editor = view.current;
+    if (!editor || editor.state.readOnly) return;
+    const { state } = editor;
+    const doc = state.doc;
+    let last = doc.lines;
+    while (last > 1 && !doc.line(last).text.trim()) last -= 1;
+    const emptyPage = isPageBreakLine(doc.line(last).text);
+    const insert = emptyPage ? "" : doc.length ? `\n\n${pageBreakLine()}\n\n` : `${pageBreakLine()}\n\n`;
+    editor.dispatch({
+      changes: insert ? { from: doc.length, insert } : [],
+      selection: { anchor: doc.length + insert.length },
+      scrollIntoView: true,
+      userEvent: "input",
+    });
+    editor.focus();
+  };
+
   // A task description is never printed as pages, so its editor offers no page
   // break: a marker there would mean nothing to anybody.
   const shown = compact ? tools.filter((tool) => tool.label !== "Page break") : tools;
@@ -610,6 +691,18 @@ export function DocumentEditor({
         </div>, window.document.body
       )}
       {!imageOpen && imageError && <p className="ws-image-error" role="alert">{imageError}</p>}
+      <div className="ws-editor-frame">
+      {pages && nearEnd && !raw && !readOnly && !compact ? (
+        <button
+          type="button"
+          className="ws-new-page"
+          title="Create a new page at the end of the document"
+          onClick={createPage}
+        >
+          <FilePlus2 aria-hidden="true" />
+          <span>Create new page</span>
+        </button>
+      ) : null}
       <div
         className="ws-editor"
         data-source={raw}
@@ -646,6 +739,13 @@ export function DocumentEditor({
           if (event.key !== "Enter" || event.shiftKey || event.ctrlKey || event.metaKey ||
               event.altKey || event.nativeEvent.isComposing || !editor ||
               event.target !== editor.contentDOM) return;
+          const formatted = raw ? null : enterInline(editor.state);
+          if (formatted) {
+            event.preventDefault();
+            event.stopPropagation();
+            editor.dispatch(formatted);
+            return;
+          }
           const heading = raw ? null : enterHeading(editor.state);
           if (heading) {
             event.preventDefault();
@@ -675,6 +775,7 @@ export function DocumentEditor({
           });
         }}
       />
+      </div>
       <Dialog open={imageOpen} title="Add an image" onClose={() => { if (!imageBusy) setImageOpen(false); }}
         footer={<>
           <button type="button" className="btn btn-ghost" disabled={imageBusy} onClick={() => setImageOpen(false)}>Cancel</button>

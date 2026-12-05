@@ -529,7 +529,11 @@ function DocumentPage({
     if (exporting) return;
     setOptionsOpen(false);
     setExporting(true);
-    const markdown = editor.current?.markdown() ?? loaded.markdown ?? "";
+    const current = editor.current?.markdown() ?? loaded.markdown ?? "";
+    // The screen's automatic page starts are not in the text. They become
+    // `::pagebreak` lines in this copy only, so the PDF cuts where the editor
+    // cut instead of paginating a read view with different margins.
+    const markdown = pages ? (editor.current?.printMarkdown() ?? current) : current;
     setPrintCopy(markdown);
     // A document laid out as pages prints on the paper it named, at the page's
     // own size: its `::pagebreak` markers do the cutting, and the dialog's page
@@ -546,10 +550,16 @@ function DocumentPage({
       // the copy is still `display: none` when it would print. Give it one real
       // layout first, or a chart's canvas and a diagram's SVG have no box to
       // draw into and the sheets come out with empty rectangles on them.
-      if (pages && sheet.current) await layOutForPrint(sheet.current, () => embedsReady());
+      if (pages && sheet.current) {
+        await layOutForPrint(sheet.current, () => embedsReady(), paperSheet(pages).widthIn);
+      }
       let result;
       if (pages) {
-        result = await exportPdf(title.trim() || "Document", { ...paperSheet(pages), heightIn: null });
+        // The paper, both ways: the writer is told the same width and height
+        // the stylesheet's `@page` names, so WebView2 cannot fall back to its
+        // own Letter sheet. The document's markers do the cutting.
+        const sheetSize = paperSheet(pages);
+        result = await exportPdf(title.trim() || "Document", sheetSize);
       } else {
         // One page as tall as the document, in inches — `null` when there is
         // nothing to measure and the writer should keep its sheets.

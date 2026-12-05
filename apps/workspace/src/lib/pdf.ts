@@ -21,9 +21,11 @@
  *    dialog cannot be told how tall a page is.
  *
  * A document laid out as pages (`::meta{pages=a4}`) is the one case where the
- * height is not measured: the paper is a fixed size, so the writer is told the
- * page and the document's own `break-after: page` does the cutting. The sheet
- * is then as many pages as the document says, on the paper it named.
+ * height is not measured: the paper is a fixed size, so the writer is told both
+ * sides of it. The screen's automatic page starts are written into this copy as
+ * `::pagebreak` lines (`markdown::insertPageBreaks`), and `break-after: page`
+ * does the cutting; the PDF is then the pages the editor showed, on the paper
+ * it named.
  */
 
 import { PAPERS, type PageSize } from "@hook/markdown";
@@ -114,8 +116,8 @@ export async function picturesReady(selector = ".ws-print img", timeout = 4000):
 }
 
 /** The column the sheet's words get on paper, in CSS pixels. */
-function sheetContentWidth(): number {
-  return (SHEET.widthIn - (2 * SHEET.marginInlineMm) / MM_PER_INCH) * PX_PER_INCH;
+function sheetContentWidth(widthIn: number): number {
+  return (widthIn - (2 * SHEET.marginInlineMm) / MM_PER_INCH) * PX_PER_INCH;
 }
 
 /**
@@ -165,9 +167,10 @@ export async function pageHeightIn(sheet: HTMLElement): Promise<number | null> {
 export async function layOutForPrint(
   sheet: HTMLElement,
   work: () => Promise<void> | void,
+  widthIn: number = SHEET.widthIn,
 ): Promise<void> {
   sheet.dataset.measure = "";
-  sheet.style.width = `${sheetContentWidth()}px`;
+  sheet.style.width = `${sheetContentWidth(widthIn)}px`;
   try {
     await laidOut();
     await work();

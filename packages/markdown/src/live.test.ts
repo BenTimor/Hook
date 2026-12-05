@@ -14,6 +14,7 @@ import {
   documentDirection,
   documentPages,
   enterHeading,
+  enterInline,
   formatAssist,
   insertPageBreak,
   livePreview,
@@ -778,6 +779,39 @@ test("a bullet list selection of several lines has one item per line", () => {
   const undone: EditorState[] = [];
   undo({ state: listed, dispatch: (transaction) => undone.push(transaction.state) });
   assert.equal(undone[0]?.doc.toString(), text);
+});
+
+test("Enter at the start of bold text opens a line above it", () => {
+  const state = formatState("**bold**", 2);
+  const next = state.update(enterInline(state)!).state;
+  assert.equal(next.doc.toString(), "\n**bold**");
+  assert.equal(next.selection.main.head, 0, "the run stays together below the line");
+});
+
+test("Enter at the end of bold text opens a line below it", () => {
+  const state = formatState("**bold**", 6);
+  const next = state.update(enterInline(state)!).state;
+  assert.equal(next.doc.toString(), "**bold**\n");
+  assert.equal(next.selection.main.head, 9);
+});
+
+test("Enter inside bold text closes and reopens the run", () => {
+  const state = formatState("**bold**", 4);
+  const next = state.update(enterInline(state)!).state;
+  assert.equal(next.doc.toString(), "**bo**\n**ld**");
+  assert.equal(next.selection.main.head, 9, "the caret is at the start of the second run");
+});
+
+test("Enter inside bold text in a list keeps the list marker", () => {
+  const state = formatState("- **bold**", 6);
+  const next = state.update(enterInline(state)!).state;
+  assert.equal(next.doc.toString(), "- **bo**\n- **ld**");
+});
+
+test("Enter inside bold text in a heading keeps the heading", () => {
+  const state = formatState("## **bold**", 7);
+  const next = state.update(enterInline(state)!).state;
+  assert.equal(next.doc.toString(), "## **bo**\n## **ld**");
 });
 
 test("Enter at the start of a heading opens a paragraph above it", () => {

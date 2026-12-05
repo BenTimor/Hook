@@ -12,7 +12,12 @@
 
 /* A document is a page, not a fragment: the same `hook-doc` numbers the
    Workspace window draws (tokens.css), inside the frame it gets there. The
-   panel is narrower than a window, so only the breathing room is smaller. */
+   panel is narrower than a window, so only the breathing room is smaller.
+
+   A narrow surface deliberately does not draw paper sheets: the preview panel,
+   the Hook Browser dock and the phone sheet read a paginated document as one
+   column, with `::pagebreak` drawn as the seam. Fit-to-width A4 would be either
+   unreadably small or clipped; half a page is the one thing it must not be. */
 .preview-doc-page {
   /* The page-break seam spans the card, not the text column: this is the
      padding it has to reach past (`tokens.css`). */

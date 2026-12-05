@@ -3,16 +3,20 @@
  *
  * The document is still one buffer of lines — pages are a layout over it, never
  * a second copy of the text. The layout is drawn with one block widget per page
- * boundary: the two margins it stands in for, in paper, with a thin strip of
- * canvas between the sheets. Every page is therefore a whole sheet, as tall as
- * it prints; the last one too, because the paper it is short of is the content's
- * own bottom padding (`--page-tail`, set when the page is measured). Nothing is
- * written to the Markdown, so turning pages off puts the document back together
- * and leaves every `::pagebreak` where the person (or the agent) put it.
+ * boundary: the paper the page above is short of, its bottom margin, a thin
+ * strip of canvas, and the next page's top margin. Every page is therefore a
+ * whole sheet, as tall as it prints; the last one too, because the paper it is
+ * short of is the content's own bottom padding (`--page-tail`, set when the
+ * page is measured). Nothing is written to the Markdown, so turning pages off
+ * puts the document back together and leaves every `::pagebreak` where the
+ * person (or the agent) put it.
  *
  * Where a page fills up is measured from CodeMirror's own line geometry — the
  * height of each line's block, added up — so the bands the editor draws can
- * never move their own boundaries: measuring again gives the same answer.
+ * never move their own boundaries: the height a band adds is taken back off the
+ * line it sits above. A page cut early by a `::pagebreak` gets the missing
+ * paper in that band, which is what stops a short page from looking half a
+ * sheet tall.
  *
  * The exception, deliberately, is `::pagebreak`: it is a rule, not a
  * measurement, so the line under it always starts a page.
@@ -49,7 +53,14 @@ export interface PagedPaper {
  * laid out as three pieces and only the middle one is canvas.
  */
 class PageBand extends WidgetType {
-  constructor(readonly paper: PagedPaper) {
+  /**
+   * `tail` is the paper the page above is short of. A page cut early by a
+   * `::pagebreak` still has to end at the foot of its sheet, so the gap before
+   * the next page is the unused content plus the two margins and the seam. The
+   * measurement adds the same number back, which is why the band can grow
+   * without moving the page boundary it sits on.
+   */
+  constructor(readonly paper: PagedPaper, readonly tail: number) {
     super();
   }
 
@@ -57,7 +68,8 @@ class PageBand extends WidgetType {
     return (
       other.paper.size === this.paper.size &&
       other.paper.marginPx === this.paper.marginPx &&
-      other.paper.seamPx === this.paper.seamPx
+      other.paper.seamPx === this.paper.seamPx &&
+      other.tail === this.tail
     );
   }
 
@@ -73,7 +85,7 @@ class PageBand extends WidgetType {
       return element;
     };
     band.append(
-      piece("cm-page-band-margin", this.paper.marginPx),
+      piece("cm-page-band-margin", this.paper.marginPx + this.tail),
       piece("cm-page-band-seam", this.paper.seamPx),
       piece("cm-page-band-margin", this.paper.marginPx),
     );
@@ -82,13 +94,15 @@ class PageBand extends WidgetType {
   }
 
   get estimatedHeight() {
-    return this.paper.bandPx;
+    return this.paper.bandPx + this.tail;
   }
 }
 
 /** The pages the editor has measured: where each one starts, and its shape. */
 export interface PageBreaks {
   lines: number[];
+  /** The band before each start, in the same order as `lines`. */
+  bands: number[];
   paper: PagedPaper;
 }
 
@@ -109,7 +123,7 @@ export const noPaper: PagedPaper = {
  * anything else (the page number under the caret) can read the same thing.
  */
 export const pageBreaks = StateField.define<PageBreaks>({
-  create: () => ({ lines: [], paper: noPaper }),
+  create: () => ({ lines: [], bands: [], paper: noPaper }),
   update(value, transaction) {
     for (const effect of transaction.effects) {
       if (effect.is(setPageBreaks)) return effect.value;
@@ -130,14 +144,22 @@ export const pageBreaks = StateField.define<PageBreaks>({
       const doc = state.doc;
       const ranges: ReturnType<Decoration["range"]>[] = [];
       let last = -1;
-      for (const raw of value.lines) {
+      for (let index = 0; index < value.lines.length; index += 1) {
+        const raw = value.lines[index];
         // Clamped to a line start: a mapped position can land inside a line
-        // after an edit, and a band belongs between two lines, not in one.
-        const from = doc.lineAt(Math.min(Math.max(raw, 0), doc.length)).from;
-        if (from <= last) continue;
+        // after an edit, and a band belongs between two lines, not in one. A
+        // start at the end of the document is the empty page a final
+        // `::pagebreak` opened, and belongs after the last line, not on it.
+        const from = raw >= doc.length
+          ? doc.length
+          : doc.lineAt(Math.min(Math.max(raw, 0), doc.length)).from;
+        if (from < last) continue;
         ranges.push(
           Decoration.widget({
-            widget: new PageBand(value.paper),
+            widget: new PageBand(
+              value.paper,
+              Math.max(0, (value.bands[index] ?? value.paper.bandPx) - value.paper.bandPx),
+            ),
             block: true,
             side: -1,
           }).range(from),
@@ -201,15 +223,17 @@ export function pagedEditor(paper: PagedPaper) {
       private measure() {
         const view = this.view;
         if (!view.dom.isConnected) return;
-        const applied = view.state.field(pageBreaks, false) ?? { lines: [], paper };
-        const next = measure(view, applied.lines, paper);
+        const applied = view.state.field(pageBreaks, false) ?? { lines: [], bands: [], paper };
+        const next = measure(view, applied, paper);
         // The paper the last page is short of is the content's own bottom
         // padding: a document that stops three lines into a sheet still shows a
         // whole sheet, the way its PDF does.
         view.dom.style.setProperty("--page-tail", `${next.tail}px`);
         const same =
           next.lines.length === applied.lines.length &&
-          next.lines.every((from, index) => from === applied.lines[index]);
+          next.lines.every((from, index) => from === applied.lines[index]) &&
+          next.bands.length === applied.bands.length &&
+          next.bands.every((height, index) => height === applied.bands[index]);
         if (same) {
           this.attempts = 0;
           return;
@@ -219,7 +243,7 @@ export function pagedEditor(paper: PagedPaper) {
         // one that sees the bands it is about to replace, so it wins.
         if (this.attempts >= 6) return;
         this.attempts += 1;
-        view.dispatch({ effects: setPageBreaks.of({ lines: next.lines, paper }) });
+        view.dispatch({ effects: setPageBreaks.of({ lines: next.lines, bands: next.bands, paper }) });
       }
     },
   );
@@ -230,19 +254,22 @@ export function pagedEditor(paper: PagedPaper) {
  * Where the pages start, and how much of the last one is still paper.
  *
  * Each line's height is its own block's, so a page boundary is a sum of
- * heights: the bands the editor draws between pages never enter the arithmetic,
- * and measuring the document again cannot move the answer it gave last time.
+ * heights: the band the editor draws before a page is taken back off that
+ * line, and measuring the document again cannot move the answer it gave last
+ * time. `bands` is the paper every page is short of plus its margins and seam.
  */
 export interface PageMeasure {
   /** The first line of every page after the first, as document positions. */
   lines: number[];
+  /** The band before each start, in the same order as `lines`. */
+  bands: number[];
   /** The paper the last page is short of, in pixels. */
   tail: number;
 }
 
 export function measure(
   view: EditorView,
-  applied: readonly number[],
+  applied: PageBreaks,
   paper: PagedPaper,
 ): PageMeasure {
   const doc = view.state.doc;
@@ -250,31 +277,38 @@ export function measure(
   // CodeMirror reports there is the band *and* the line under it — so that one
   // height is taken back off. Only that line: a page boundary is the sum of the
   // heights above it, which is what the bands themselves can never move.
-  const banded = new Set(applied.map((from) => doc.lineAt(from).from));
+  const bandByLine = new Map<number, number>();
+  for (let index = 0; index < applied.lines.length; index += 1) {
+    const raw = applied.lines[index];
+    const start = raw >= doc.length
+      ? doc.length
+      : doc.lineAt(Math.min(Math.max(raw, 0), doc.length)).from;
+    bandByLine.set(start, applied.bands[index] ?? paper.bandPx);
+  }
   const height = (lineNumber: number) => {
     const line = doc.line(lineNumber);
     const block = view.lineBlockAt(line.from);
-    return block.bottom - block.top - (banded.has(line.from) ? paper.bandPx : 0);
+    return block.bottom - block.top - (bandByLine.get(line.from) ?? 0);
   };
 
-  // The line under a marker must start the page. The marker is a rule to a page
-  // and a line of text to CodeMirror, so it is found in the document, not in
-  // the geometry.
+  // The line after a marker must start the page, even when it is blank: a
+  // person pressing Enter on a fresh page is still on that page. The marker is
+  // a rule to a page and a line of text to CodeMirror, so it is found in the
+  // document, not in the geometry.
   const forced: number[] = [];
-  for (let number = 1; number <= doc.lines; number += 1) {
-    if (!isPageBreakLine(doc.line(number).text)) continue;
-    let next = number + 1;
-    while (next <= doc.lines && !doc.line(next).text.trim()) next += 1;
-    if (next <= doc.lines) forced.push(next);
+  for (let number = 1; number < doc.lines; number += 1) {
+    if (isPageBreakLine(doc.line(number).text)) forced.push(number + 1);
   }
 
   const fill = pageStarts({ doc, height, pageHeight: paper.contentHeightPx, forced });
+  const paperShort = (used: number) =>
+    Math.max(0, Math.min(paper.contentHeightPx, Math.round(paper.contentHeightPx - used)));
   return {
-    lines: fill.starts.map((line) => doc.line(line).from),
-    tail: Math.max(
-      0,
-      Math.min(paper.contentHeightPx, Math.round(paper.contentHeightPx - fill.used)),
+    lines: fill.starts.map((line) => line > doc.lines ? doc.length : doc.line(line).from),
+    bands: fill.starts.map((_line, index) =>
+      paper.bandPx + paperShort(fill.pages[index] ?? paper.contentHeightPx),
     ),
+    tail: paperShort(fill.pages[fill.pages.length - 1] ?? fill.used),
   };
 }
 

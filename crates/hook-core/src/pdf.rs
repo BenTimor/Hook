@@ -16,8 +16,9 @@
 //! cut at the fold: the window measures the printed copy and hands its height
 //! over ([`page_height`]), so the PDF reads the way the document scrolls in
 //! Workspace. A document laid out as pages is the exception: its paper is a
-//! fixed size (`::meta{pages=a4}`), the window names it ([`page_width`]), and
-//! its own page breaks cut the sheets. A sheet that cannot be one page of paper
+//! fixed size (`::meta{pages=a4}`), the window names both sides of it
+//! ([`page_width`] and [`page_height`]), and the page breaks the editor
+//! measured cut the sheets. A sheet that cannot be one page of paper
 //! — an empty one, or one longer than a PDF page can be — keeps the ordinary
 //! sheets.
 //!
@@ -54,6 +55,14 @@ const MAX_STEM_BYTES: usize = 120;
 /// as pages names its own paper instead, and that is what [`page_width`] hands
 /// back.
 const PAGE_WIDTH_IN: f64 = 8.5;
+
+/// The page margins, in inches: `SHEET` in
+/// `apps/workspace/src/lib/pdf.ts` and `@page` in the stylesheet carry the same
+/// 18mm block and 16mm inline margins. Setting them here as well as in CSS is
+/// what keeps WebView2 from choosing its own margins (and its own smaller text
+/// area) for the sheet the window measured.
+const PAGE_MARGIN_BLOCK_IN: f64 = 18.0 / 25.4;
+const PAGE_MARGIN_INLINE_IN: f64 = 16.0 / 25.4;
 
 /// The shortest page the writer is asked for, in inches.
 ///
@@ -204,8 +213,8 @@ fn start(
     // page. No header and footer: the sheet is the document, not a browser
     // printout with a URL under it. The width is the window's — the paper it
     // measured at, or the page a document named — and the height is the sheet
-    // the window measured: one page for the whole document, unless it was
-    // handed `None` (a document laid out as pages, which cuts its own).
+    // the window measured: one page for the whole document, or one sheet of a
+    // document laid out as pages, which cuts its own.
     let environment: ICoreWebView2Environment6 = platform
         .environment()
         .cast()
@@ -215,7 +224,14 @@ fn start(
     unsafe {
         let _ = settings.SetShouldPrintBackgrounds(true);
         let _ = settings.SetShouldPrintHeaderAndFooter(false);
+        // 100% real size, not "fit to page": the window was measured in paper
+        // inches and the sheet is written in the same inches.
+        let _ = settings.SetScaleFactor(1.0);
         let _ = settings.SetPageWidth(width);
+        let _ = settings.SetMarginTop(PAGE_MARGIN_BLOCK_IN);
+        let _ = settings.SetMarginBottom(PAGE_MARGIN_BLOCK_IN);
+        let _ = settings.SetMarginLeft(PAGE_MARGIN_INLINE_IN);
+        let _ = settings.SetMarginRight(PAGE_MARGIN_INLINE_IN);
         if let Some(height) = page {
             let _ = settings.SetPageHeight(height);
         }
