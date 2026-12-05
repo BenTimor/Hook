@@ -48,6 +48,12 @@ export interface Rule {
    */
   dir?: "ltr" | "rtl";
   /**
+   * A block that sets the alignment of the paragraphs it wraps instead of
+   * drawing a box. It carries `data-align` on the read view and no heading:
+   * `:::align{at=center}` … `:::`. The value itself is in `align.ts`.
+   */
+  align?: true;
+  /**
    * A marker written on one line of its own — `::pagebreak` — instead of a
    * fence around a body. It has no closing fence, no heading and no label, and
    * the editor draws it as the edge it is.
@@ -140,6 +146,15 @@ export const RULES: readonly Rule[] = [
     family: "direction",
     dir: direction,
   })),
+  {
+    names: ["align"],
+    scope: "block",
+    element: "div",
+    className: "hook-align",
+    family: "alignment",
+    align: true,
+    carries: ["at"],
+  },
   {
     names: [PAGE_BREAK_NAME],
     scope: "block",

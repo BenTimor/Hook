@@ -120,6 +120,17 @@ rows written before this rule are adopted when the service starts.
   rendered at all ׳’ג‚¬ג€ it is shown as the text it is ׳’ג‚¬ג€ which is why every surface
   (the Workspace window, the chat side panel and the phone) draws the same
   document the same way, without a sanitizer.
+  **Alignment is a block directive too**, not an HTML attribute or a class:
+  `:::align{at=center}` wraps whole paragraphs and draws nothing itself. `start`
+  and `end` follow the paragraph's direction; `left` and `right` are accepted
+  on read but never written. Headings align, a list item or quote holds one with
+  its container prefix, and a table cell keeps its own column alignment — an
+  align fence aimed at a table is refused. Align fences never nest. **Clear
+  alignment** removes the fence, returning the paragraph to its direction's
+  default rather than forcing the left. The toolbar's alignment menu offers
+  Start (with its physical side), Center, End and Justify, with Ctrl/Cmd+E/L/R/J
+  and Ctrl/Cmd+Shift+E to clear. The value is in the Markdown, so it survives
+  reopening, export, an agent's edit and Copy (which drops the fence).
   **`document-markdown.md` is the syntax**, written for a person and for
   the chat agent at once: the rules, where each works, what stays literal, the
   traps and the document options. The agent reads it on demand through the

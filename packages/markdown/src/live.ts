@@ -18,7 +18,7 @@ import {
   type WidgetType,
   type ViewUpdate,
 } from "@codemirror/view";
-import { syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 
 import { canonical, ruleFor, type Rule } from "./rules.ts";
 import { parseInline, type Construct } from "./parse.ts";
@@ -31,6 +31,7 @@ import {
 } from "./meta.ts";
 import { pageBreakLine, type PageSize } from "./pages.ts";
 import { readAttributes, type DataBlock } from "./blocks.ts";
+import { readAlign, type Align, type WritableAlign } from "./align.ts";
 
 /**
  * The live editor's half of the dialect.
@@ -351,6 +352,8 @@ interface BlockSpan {
   closeLine: number;
   closeFrom: number;
   closeTo: number;
+  /** The `{…}` settings written after the label. */
+  attrs: Record<string, string>;
 }
 
 const blockCache = new WeakMap<Text, BlockSpan[]>();
@@ -368,22 +371,25 @@ function blockSpans(doc: Text): BlockSpan[] {
 
   for (let number = 1; number <= doc.lines; number += 1) {
     const line = doc.line(number);
-    const colon = line.text.search(/\S/);
-    if (colon < 0 || line.text[colon] !== ":") continue;
+    // A block may sit inside a quote, where its fence is written after the
+    // `>` prefix. The prefix is structure too, so every offset below is measured
+    // from the line's beginning and the quote is added back in.
+    const quote = shape(line.text).quote;
+    const inner = line.text.slice(quote);
 
-    const opener = BLOCK_OPEN.exec(line.text);
+    const opener = BLOCK_OPEN.exec(inner);
     if (opener) {
       const rule = ruleFor(opener[3], "block");
       if (!rule) continue;
       const indent = opener[1].length;
-      const nameFrom = indent + opener[2].length;
+      const nameFrom = quote + indent + opener[2].length;
       const nameEnd = nameFrom + opener[3].length;
       const label = opener[4];
       const span: BlockSpan = {
         rule,
         fence: opener[2].length,
         openLine: number,
-        openFrom: line.from + indent,
+        openFrom: line.from + quote + indent,
         nameFrom: line.from + nameFrom,
         nameTo: line.from + nameEnd,
         labelFrom: line.from + (label === undefined ? nameEnd : nameEnd + 1),
@@ -392,18 +398,19 @@ function blockSpans(doc: Text): BlockSpan[] {
         closeLine: 0,
         closeFrom: 0,
         closeTo: 0,
+        attrs: readAttributes(opener[5]),
       };
       spans.push(span);
       open.push(span);
       continue;
     }
 
-    const closer = BLOCK_CLOSE.exec(line.text);
+    const closer = BLOCK_CLOSE.exec(inner);
     if (!closer) continue;
     while (open.length > 0 && open[open.length - 1].fence <= closer[2].length) {
       const span = open.pop() as BlockSpan;
       span.closeLine = number;
-      span.closeFrom = line.from + closer[1].length;
+      span.closeFrom = line.from + quote + closer[1].length;
       span.closeTo = line.to;
     }
   }
@@ -420,6 +427,11 @@ function spanAt(spans: readonly BlockSpan[], number: number): BlockSpan | null {
     if (number >= span.openLine && number <= end) found = span;
   }
   return found;
+}
+
+/** The alignment an align fence names, or null for a missing/unknown value. */
+function spanAlign(span: BlockSpan): Align | null {
+  return span.rule.align ? readAlign(span.attrs.at) : null;
 }
 
 /**
@@ -510,6 +522,11 @@ export function decorationsFor(
     if (span.rule.dir) {
       mark(position, "cm-dir-body");
       lineDirections.set(position, span.rule.dir);
+      return;
+    }
+    if (span.rule.align) {
+      const align = spanAlign(span);
+      if (align) mark(position, `cm-align-${align}`);
       return;
     }
     const end = span.closeLine === 0 ? doc.lines : span.closeLine - 1;
@@ -623,7 +640,12 @@ export function decorationsFor(
       }
 
       if (span && span.openLine === number) {
-        if (span.rule.dir) {
+        if (span.rule.align) {
+          // The fence is a setting, never a box: hide the whole line, including
+          // a quote's `>` prefix, so only the aligned paragraphs show.
+          mark(line.from, "cm-align-head");
+          add(line.from, line.to, hide, true);
+        } else if (span.rule.dir) {
           // A direction wrapper reads as a quiet word, not as a box: the
           // passage below it flips, and that is what says what it does.
           mark(line.from, "cm-dir-head");
@@ -650,8 +672,13 @@ export function decorationsFor(
       }
 
       if (span && span.closeLine === number) {
-        mark(line.from, span.rule.dir ? "cm-dir-close" : "cm-callout-close");
-        add(span.closeFrom, span.closeTo, hide, true);
+        if (span.rule.align) {
+          mark(line.from, "cm-align-close");
+          add(line.from, line.to, hide, true);
+        } else {
+          mark(line.from, span.rule.dir ? "cm-dir-close" : "cm-callout-close");
+          add(span.closeFrom, span.closeTo, hide, true);
+        }
         number += 1;
         continue;
       }
@@ -666,6 +693,7 @@ export function decorationsFor(
       if (info.kind === "heading") {
         mark(line.from, `cm-h${info.level}`);
         if (info.quote > 0) mark(line.from, "cm-quote");
+        if (span?.rule.align) markBody(line.from, span, number);
         add(line.from, line.from + info.content, hide, true);
         const unit = readUnit(doc, number);
         emit(parseInline(unit.text), (offset) => toDoc(unit, offset));
@@ -2286,6 +2314,8 @@ export function activeFormats(state: EditorState): ReadonlySet<string> {
   for (let number = first.number; number <= last.number; number += 1) {
     infos.push(shape(state.doc.line(number).text));
   }
+  const alignment = alignmentAt(state);
+  if (alignment) active.add(`align-${alignment}`);
   // A line inside a fence or an indented code block is code, whatever it
   // starts with; the line buttons have nothing to say about it.
   if (!isCode(state, from)) {
@@ -2672,6 +2702,116 @@ export function enterHeading(state: EditorState): TransactionSpec | null {
     scrollIntoView: true,
     userEvent: "hook.format",
   };
+}
+
+/** The alignment the caret is inside, or null for the paragraph's default. */
+export function alignmentAt(state: EditorState): Align | null {
+  const number = state.doc.lineAt(state.selection.main.head).number;
+  let found: BlockSpan | null = null;
+  for (const span of blockSpans(state.doc)) {
+    if (!span.rule.align || span.closeLine === 0) continue;
+    if (number >= span.openLine && number <= span.closeLine) found = span;
+  }
+  return found ? spanAlign(found) : null;
+}
+
+/**
+ * Set, change or clear the alignment of the selected paragraphs.
+ *
+ * Alignment is a paragraph property, so the line range is widened to the whole
+ * paragraphs the selection touches before anything is written. An existing
+ * align fence in that range is folded in — its fences are removed and the body
+ * is fenced once with the new value — so an edit can never nest one alignment
+ * inside another. Clearing removes the fence and leaves the body; the paragraph
+ * then follows its own text direction again.
+ */
+export function setAlignment(state: EditorState, align: WritableAlign | null): TransactionSpec {
+  if (state.readOnly) return { changes: [] };
+  const selection = state.selection.main;
+  const doc = state.doc;
+  let first = doc.lineAt(selection.from).number;
+  let last = doc.lineAt(selection.to > selection.from ? selection.to - 1 : selection.to).number;
+
+  // The metadata line is the document's setting, never a paragraph.
+  if (first === 1 && isMetaLine(doc.line(1).text)) {
+    if (doc.lines === 1) return { changes: [] };
+    first = 2;
+    last = Math.max(last, 2);
+  }
+
+  // A part of a paragraph is the whole paragraph: alignment is never applied to
+  // one line of one.
+  while (first > 1 && continues(doc.line(first - 1).text, doc.line(first).text)) first -= 1;
+  while (last < doc.lines && continues(doc.line(last).text, doc.line(last + 1).text)) last += 1;
+
+  const spans = blockSpans(doc).filter((span) => span.rule.align && span.closeLine !== 0);
+  // Touching an existing fence means the whole fence is in the edit. Repeating
+  // this matters for an older document that already nested one alignment in
+  // another: both fences go, and the body is fenced once.
+  let widened = true;
+  while (widened) {
+    widened = false;
+    for (const span of spans) {
+      if (span.openLine > last || span.closeLine < first) continue;
+      const nextFirst = Math.min(first, span.openLine);
+      const nextLast = Math.max(last, span.closeLine);
+      if (nextFirst !== first || nextLast !== last) {
+        first = nextFirst;
+        last = nextLast;
+        widened = true;
+      }
+    }
+  }
+
+  const fenceLines = new Set<number>();
+  for (const span of spans) {
+    if (span.openLine < first || span.closeLine > last) continue;
+    fenceLines.add(span.openLine);
+    fenceLines.add(span.closeLine);
+  }
+
+  // A table cell has its own alignment; a document fence cannot be put inside
+  // one, so an action aimed at a table is left to the table.
+  if (selectionTouchesTable(state, first, last)) return { changes: [] };
+
+  const bodyLines: string[] = [];
+  for (let number = first; number <= last; number += 1) {
+    if (!fenceLines.has(number)) bodyLines.push(doc.line(number).text);
+  }
+  const body = bodyLines.join("\n");
+  const opening = doc.line(first).text;
+  const info = shape(opening);
+  const prefix = info.quote > 0 ? opening.slice(0, info.quote) : /^[ \t]*/.exec(opening)?.[0] ?? "";
+  const head = align ? `${prefix}:::align{at=${align}}` : "";
+  const replacement = align
+    ? body.trim()
+      ? `${head}\n${body}\n${prefix}:::`
+      : `${head}\n\n${prefix}:::`
+    : body.trim()
+      ? body
+      : "";
+
+  const from = doc.line(first).from;
+  const to = doc.line(last).to;
+  if (doc.sliceString(from, to) === replacement) return { changes: [] };
+  const bodyStart = from + (align ? head.length + 1 : 0);
+  return {
+    changes: { from, to, insert: replacement },
+    selection: EditorSelection.range(bodyStart, bodyStart + body.length),
+    scrollIntoView: true,
+    userEvent: "hook.format",
+  };
+}
+
+/** Whether any selected line belongs to a GFM table. */
+function selectionTouchesTable(state: EditorState, first: number, last: number): boolean {
+  const tree = ensureSyntaxTree(state, state.doc.length, 100) ?? syntaxTree(state);
+  for (let number = first; number <= last; number += 1) {
+    let node = tree.resolveInner(state.doc.line(number).from, 1);
+    while (node.parent && node.name !== "Table") node = node.parent;
+    if (node.name === "Table") return true;
+  }
+  return false;
 }
 
 /**

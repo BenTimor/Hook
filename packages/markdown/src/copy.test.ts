@@ -10,8 +10,17 @@ import { copyableMarkdown } from "./copy.ts";
  */
 
 test("a direction wrapper copies as the lines inside it", () => {
-  assert.equal(copyableMarkdown(":::rtl\nשלום, עולם\n:::"), "שלום, עולם");
+  assert.equal(copyableMarkdown(":::rtl\n?c?????, ?�?????\n:::"), "?c?????, ?�?????");
   assert.equal(copyableMarkdown("before\n:::ltr\nHello\n:::\nafter"), "before\nHello\nafter");
+});
+
+test("an alignment wrapper copies as the paragraphs inside it", () => {
+  assert.equal(copyableMarkdown(":::align{at=center}\n# Title\n:::"), "# Title");
+  assert.equal(
+    copyableMarkdown("before\n:::align{at=justify}\none\ntwo\n:::\nafter"),
+    "before\none\ntwo\nafter",
+  );
+  assert.equal(copyableMarkdown("> :::align{at=end}\n> one\n> :::"), "> one");
 });
 
 test("the top line's direction is not part of the message", () => {

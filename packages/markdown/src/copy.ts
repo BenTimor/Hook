@@ -4,10 +4,11 @@ import { ruleFor } from "./rules.ts";
 /**
  * What Copy puts on the clipboard for a reply.
  *
- * A direction marker is structure, not text, and it is never drawn: `:::rtl` and
- * its closing `:::` flip what they hold, and the `::meta{direction=…}` line on
- * the top says how the whole thing reads. Copying them gives the reader fences
- * that only Hook understands, so a copy keeps the message and drops its markers.
+ * A direction or alignment marker is structure, not text, and it is never
+ * drawn: `:::rtl` and `:::align{at=center}` flip or align what they hold, and
+ * the `::meta{direction=…}` line on the top says how the whole thing reads.
+ * Copying them gives the reader fences that only Hook understands, so a copy
+ * keeps the message and drops its markers.
  *
  * Nothing else is touched: the body between the fences is exactly what was
  * written, and a line inside a fenced code block is text like any other — a
@@ -17,7 +18,7 @@ import { ruleFor } from "./rules.ts";
 export function copyableMarkdown(markdown: string): string {
   const lines = markdown.split(/\r?\n/);
   const kept: string[] = [];
-  /** The block fences still open, each with whether it only sets a direction. */
+  /** The block fences still open, each with whether it is structure only. */
   const open: boolean[] = [];
   let code: { char: string; size: number } | null = null;
 
@@ -41,9 +42,10 @@ export function copyableMarkdown(markdown: string): string {
 
     const block = blockFence(line);
     if (block?.name) {
-      const direction = Boolean(ruleFor(block.name, "block")?.dir);
-      open.push(direction);
-      if (!direction) kept.push(line);
+      const rule = ruleFor(block.name, "block");
+      const structure = Boolean(rule?.dir || rule?.align);
+      open.push(structure);
+      if (!structure) kept.push(line);
       continue;
     }
     if (block) {
@@ -60,11 +62,12 @@ export function copyableMarkdown(markdown: string): string {
 }
 
 /**
- * `:::note[Title]` or a bare `:::`, on a line of its own. A labelled opening is
- * a fence too: it has to be counted, or the closing fence after it would be
- * taken for a direction wrapper's own.
+ * `:::note[Title]`, `:::align{at=center}` or a bare `:::`, on a line of its own
+ * (a quote's `>` prefixes included). A labelled opening is a fence too: it has
+ * to be counted, or the closing fence after it would be taken for a direction
+ * or alignment wrapper's own.
  */
-const FENCE = /^ {0,3}:{3,}([A-Za-z][\w-]*)?(?:\[[^\]\n]*\])?[ \t]*$/;
+const FENCE = /^((?: {0,3}> ?)* {0,3}):{3,}([A-Za-z][\w-]*)?(?:\[[^\]\n]*\])?\s*(?:\{[^}\n]*\})?\s*$/;
 
 /** Three or more backticks or tildes, then an info string: a code block opens. */
 const CODE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
@@ -72,7 +75,7 @@ const CODE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 function blockFence(line: string): { name: string | null } | null {
   const fence = FENCE.exec(line);
   if (!fence) return null;
-  return { name: fence[1] ?? null };
+  return { name: fence[2] ?? null };
 }
 
 function codeOpen(line: string): { char: string; size: number } | null {

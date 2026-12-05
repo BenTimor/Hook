@@ -159,6 +159,36 @@ test("a direction wrapper is not a callout and holds any block", async () => {
   assert.match(html, /<mark class="hook-mark">b<\/mark>/);
 });
 
+test("an alignment wrapper carries its value and has no heading", async () => {
+  assert.equal(
+    await render(":::align{at=center}\n## Quarterly report\n:::"),
+    '<div class="hook-align" data-align="center"><h2>Quarterly report</h2></div>',
+  );
+  assert.equal(
+    await render(":::align{at=justify}\nbody\n:::"),
+    '<div class="hook-align" data-align="justify"><p>body</p></div>',
+  );
+  assert.equal(
+    await render(":::align{at=sideways}\nbody\n:::"),
+    '<div class="hook-align"><p>body</p></div>',
+  );
+});
+
+test("an alignment wrapper holds a quote and a list, and never nests", async () => {
+  assert.match(
+    await render("> :::align{at=end}\n> body\n> :::"),
+    /<blockquote>\s*<div class="hook-align" data-align="end"><p>body<\/p><\/div>/,
+  );
+  assert.match(
+    await render("- item\n\n  :::align{at=start}\n  body\n  :::"),
+    /<li>\s*<p>item<\/p>\s*<div class="hook-align" data-align="start"><p>body<\/p><\/div>/,
+  );
+  const nested = await render(":::align{at=center}\n:::align{at=end}\ntext\n:::\n:::");
+  assert.equal(nested.match(/class="hook-align"/g)?.length, 1);
+  assert.match(nested, /:::align\{at=end\}/);
+  assert.match(nested, /<p>text<\/p>/);
+});
+
 test("math is LaTeX, and it renders as MathML", async () => {
   const html = await render(String.raw`The area is $\pi r^2$, so $x^2$ grows.`);
   assert.match(html, /<math/);

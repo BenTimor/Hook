@@ -204,6 +204,47 @@ line on the top of a reply sets the whole message.
 A reply's Copy button leaves the markers out: they are structure, not text, so
 what is pasted is the message with its plain Markdown and no `:::rtl` fences.
 
+## Alignment
+
+A paragraph's alignment is written in the document, as a fence over whole
+paragraphs. The fence draws nothing of its own:
+
+````markdown
+:::align{at=center}
+## Quarterly report
+:::
+
+:::align{at=start}
+This paragraph begins on the side the document reads from.
+:::
+````
+
+- Values are `center`, `start`, `end` and `justify`. `start` and `end` are
+  logical: they follow the paragraph's direction, so `start` is the left in an
+  English document and the right in a Hebrew one.
+- `left` and `right` are read as the physical sides an older document may hold.
+  Hook never writes them; the toolbar and the agent write the four words above.
+- Alignment is a paragraph property. A fence around a heading centres the
+  heading. A fence with no value, or with a value Hook does not know, has no
+  effect: its paragraphs read as they would without it.
+- A list item and a quote can hold one, with the container's indent or `>`
+  prefix. A table cell cannot: a table's own column alignment is the only
+  alignment inside it, and an align fence aimed at a table is refused rather
+  than written.
+- An align fence inside another align fence is an error, not a setting. Keep one
+  fence around the paragraph.
+- To clear it, remove the fence (the toolbar's **Clear alignment** does this).
+  The paragraph then follows its text direction again — it is not forced to the
+  left. A document with no align fences reads exactly as it did before this
+  directive existed.
+- Copy leaves the fence out, like a direction marker: the words are what is
+  pasted. The PDF and the read view print the alignment; Markdown export keeps
+  the fence as text.
+- In the editor, the alignment menu is the toolbar button. Ctrl/Cmd+E centres,
+  Ctrl/Cmd+L starts, Ctrl/Cmd+R ends, Ctrl/Cmd+J justifies, and
+  Ctrl/Cmd+Shift+E clears. The buttons name both the meaning and the physical
+  side — **Start (right)** in a Hebrew document.
+
 ## Pages and page breaks
 
 A document is one endless column unless it says otherwise. The metadata line at

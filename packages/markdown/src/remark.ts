@@ -1,4 +1,5 @@
 import { ruleFor, type Rule } from "./rules.ts";
+import { readAlign } from "./align.ts";
 import { blockBody, declaredAttributes } from "./blocks.ts";
 import { isDirectiveLabel, type MdastNode } from "./parse.ts";
 import { META_NAME } from "./meta.ts";
@@ -21,7 +22,7 @@ import { META_NAME } from "./meta.ts";
 export function documentDirectives() {
   return (tree: MdastNode, file: { value?: unknown }) => {
     const source = typeof file?.value === "string" ? file.value : "";
-    rewrite(tree, source);
+    rewrite(tree, source, 0);
   };
 }
 
@@ -79,7 +80,7 @@ const PHRASING = new Set([
   "textDirective",
 ]);
 
-function rewrite(parent: MdastNode, source: string) {
+function rewrite(parent: MdastNode, source: string, alignDepth: number) {
   const children = parent.children;
   if (!children) return;
 
@@ -108,7 +109,7 @@ function rewrite(parent: MdastNode, source: string) {
           break;
         }
         node.data = { ...node.data, hName: rule.element, hProperties: { className: rule.className } };
-        rewrite(node, source);
+        rewrite(node, source, alignDepth);
         break;
       }
       case "containerDirective":
@@ -121,21 +122,32 @@ function rewrite(parent: MdastNode, source: string) {
           node.children = [];
           break;
         }
-        rewrite(node, source);
+        rewrite(node, source, alignDepth + (rule?.align ? 1 : 0));
         if (!rule) {
           index += unwrapUnknown(node, children, index, literal);
           break;
         }
+        // An align fence inside another align fence would silently override
+        // the outer one. Keep both fences visible and the body as it was read:
+        // a nested alignment is an error in the text, not a second setting.
+        if (rule.align && alignDepth > 0) {
+          index += unwrapUnknown(node, children, index, literal);
+          break;
+        }
+        const align = rule.align ? readAlign(node.attributes?.at) : null;
         node.data = {
           ...node.data,
           hName: rule.element,
           hProperties: rule.dir
             ? { className: rule.className, dir: rule.dir }
-            : { className: rule.className },
+            : rule.align
+              ? { className: rule.className, ...(align ? { "data-align": align } : {}) }
+              : { className: rule.className },
         };
-        // A direction wrapper is not a box: it flips what it holds and has no
-        // heading of its own, and a bare marker has no body to head either.
-        if (rule.dir || rule.bare) break;
+        // A direction or alignment wrapper is not a box: it flips or aligns
+        // what it holds and has no heading of its own, and a bare marker has no
+        // body to head either.
+        if (rule.dir || rule.align || rule.bare) break;
         ensureTitle(node, rule);
         break;
       }
@@ -150,7 +162,7 @@ function rewrite(parent: MdastNode, source: string) {
         break;
       }
       default:
-        rewrite(node, source);
+        rewrite(node, source, alignDepth);
     }
   }
 }

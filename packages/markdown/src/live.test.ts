@@ -8,6 +8,7 @@ import { Direction, WidgetType, type EditorView } from "@codemirror/view";
 import {
   MARK_FORMATS,
   activeFormats,
+  alignmentAt,
   applyRule,
   blockDecorations,
   decorationsFor,
@@ -21,6 +22,7 @@ import {
   protectMeta,
   repairTransaction,
   ruleFormat,
+  setAlignment,
   setDocumentDirection,
   setDocumentPages,
   settle,
@@ -1118,6 +1120,76 @@ test("a replacement that covered the line does not bring a copy back", () => {
   const text = `${META}\none\ntwo`;
   const inserted = `${META}\n:::rtl\none\ntwo\n:::`;
   assert.equal(write(text, { from: 0, to: text.length, insert: inserted }), inserted);
+});
+
+// ── Alignment ────────────────────────────────────────────────────────────────
+
+test("alignment fences whole paragraphs, even from a partial selection", () => {
+  const text = "before\n\none\ntwo\n\nafter";
+  const state = stateFor(text, text.indexOf("one") + 1, text.indexOf("two") + 2);
+  const next = state.update(setAlignment(state, "center")).state;
+  assert.equal(next.doc.toString(), "before\n\n:::align{at=center}\none\ntwo\n:::\n\nafter");
+  // The paragraphs it fenced stay selected, so the next action is about them.
+  assert.equal(next.sliceDoc(next.selection.main.from, next.selection.main.to), "one\ntwo");
+  const classes = lineClasses(next);
+  assert.match(classes.get(3) ?? "", /cm-align-head/);
+  assert.match(classes.get(4) ?? "", /cm-align-center/);
+  assert.match(classes.get(5) ?? "", /cm-align-center/);
+  assert.match(classes.get(6) ?? "", /cm-align-close/);
+  assert.equal(alignmentAt(next), "center");
+});
+
+test("clearing alignment removes the fence and returns the paragraph to its direction", () => {
+  const wrapped = ":::align{at=center}\none\ntwo\n:::";
+  const state = stateFor(wrapped, wrapped.indexOf("one"), wrapped.indexOf("two") + 3);
+  const next = state.update(setAlignment(state, null)).state;
+  assert.equal(next.doc.toString(), "one\ntwo");
+  assert.equal(alignmentAt(next), null);
+});
+
+test("changing alignment changes the value and never writes a second fence", () => {
+  const wrapped = ":::align{at=center}\none\n:::";
+  const state = stateFor(wrapped, wrapped.indexOf("one"));
+  const next = state.update(setAlignment(state, "end")).state;
+  assert.equal(next.doc.toString(), ":::align{at=end}\none\n:::");
+  assert.equal(alignmentAt(next), "end");
+});
+
+test("an alignment fence keeps a quote's prefix and a list item's indent", () => {
+  const quoted = "> one";
+  const quoteState = stateFor(quoted, quoted.indexOf("one"));
+  assert.equal(
+    quoteState.update(setAlignment(quoteState, "center")).state.doc.toString(),
+    "> :::align{at=center}\n> one\n> :::",
+  );
+
+  const indented = "  one";
+  const indentState = stateFor(indented, indented.indexOf("one"));
+  assert.equal(
+    indentState.update(setAlignment(indentState, "start")).state.doc.toString(),
+    "  :::align{at=start}\n  one\n  :::",
+  );
+});
+
+test("a heading takes alignment, and an unknown value reads as no alignment", () => {
+  const text = "## Title";
+  const state = stateFor(text, 3);
+  const next = state.update(setAlignment(state, "center")).state;
+  assert.equal(next.doc.toString(), ":::align{at=center}\n## Title\n:::");
+  assert.equal(alignmentAt(next), "center");
+  assert.match(lineClasses(next).get(2) ?? "", /cm-align-center/);
+  assert.doesNotMatch(lineClasses(next).get(2) ?? "", /cm-callout/);
+
+  const unknown = ":::align{at=sideways}\ntext\n:::";
+  assert.equal(alignmentAt(stateFor(unknown, unknown.indexOf("text"))), null);
+});
+
+test("the toolbar's alignment state follows the caret", () => {
+  const text = ":::align{at=justify}\ntext\n:::\nplain";
+  const inside = activeFormats(stateFor(text, text.indexOf("text")));
+  assert.ok(inside.has("align-justify"));
+  const outside = activeFormats(stateFor(text, text.indexOf("plain")));
+  assert.ok(!outside.has("align-justify"));
 });
 
 /** A stand-in for the editor's MathWidget: only its presence matters here. */

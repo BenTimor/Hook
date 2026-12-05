@@ -108,9 +108,13 @@ export {
   renderMath,
 } from "./math.ts";
 
+export { ALIGN_VALUES, readAlign, writeAlign } from "./align.ts";
+export type { Align, WritableAlign } from "./align.ts";
+
 export {
   MARK_FORMATS,
   activeFormats,
+  alignmentAt,
   applyRule,
   blockDecorations,
   constructsBetween,
@@ -128,6 +132,7 @@ export {
   repairBlockDelete,
   repairTransaction,
   ruleFormat,
+  setAlignment,
   setDocumentDirection,
   setDocumentPages,
   toggleDirection,

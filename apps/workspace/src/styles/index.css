@@ -3077,6 +3077,16 @@
 .cm-dir-close { font-size: 0; line-height: 9px; }
 .cm-dir-body { padding-inline: 10px !important; }
 
+/* An alignment fence is a setting, not a box: its own lines shrink away and
+   the paragraphs it holds take the alignment the fence names. */
+.cm-align-head, .cm-align-close { font-size: 0; line-height: 9px; }
+.cm-align-start { text-align: start; }
+.cm-align-end { text-align: end; }
+.cm-align-center { text-align: center; }
+.cm-align-justify { text-align: justify; }
+.cm-align-left { text-align: left; }
+.cm-align-right { text-align: right; }
+
 /* A data block — a chart, a sketch, a diagram — is data for a renderer, not
    Markdown: the editor shows it as the source it is, in a box of its own, and
    never decorates a line of it. The drawing appears in the preview panel and on
@@ -3107,6 +3117,16 @@
 .ws-color-options { display: flex; gap: 6px; }
 .ws-color-swatch { display: grid; width: 32px; height: 32px; place-items: center; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--panel); font-size: 15px; font-weight: 650; }
 .ws-color-swatch:hover, .ws-color-swatch:focus-visible { outline: 2px solid var(--sage); outline-offset: 1px; }
+
+/* Alignment's picker names the physical side beside the logical meaning. */
+.ws-align-popover { position: fixed; z-index: 100; width: 222px; padding: 8px; border: 1px solid var(--line-strong); border-radius: 13px; background: var(--ivory); box-shadow: var(--shadow-md); animation: ws-select-in 130ms cubic-bezier(.2,.8,.2,1) both; }
+.ws-align-popover-title { padding: 5px 8px 7px; color: var(--ink-3); font-size: 11px; font-weight: 600; }
+.ws-align-options { display: grid; gap: 2px; }
+.ws-align-option { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px; border-radius: 7px; color: var(--ink-2); text-align: start; font-size: 12px; }
+.ws-align-option svg { width: 15px; height: 15px; flex: 0 0 15px; }
+.ws-align-option:hover, .ws-align-option:focus-visible { background: var(--accent-soft); color: var(--accent); outline: none; }
+.ws-align-option.is-active { background: var(--accent-soft); color: var(--accent); }
+.ws-align-clear { margin-top: 3px; border-top: 1px solid var(--line); border-radius: 0 0 7px 7px; color: var(--ink-3); }
 .cm-quote { border-left: 2px solid var(--sage); color: var(--ink-3); padding-left: 12px !important; }
 /* A list item is a real list line: the Markdown marker is hidden, and the line
    draws a bullet (or number, or checkbox) of its own. Each nesting level gets

@@ -22,6 +22,7 @@ import {
   renderMath,
   ruleFor,
   ruleFormat,
+  setAlignment,
   setDocumentPages,
   toggleDirection,
   toggleInline,
@@ -32,6 +33,7 @@ import {
   type PageSize,
   type Rule,
   type TextDirection,
+  type WritableAlign,
 } from "@hook/markdown";
 import {
   Annotation,
@@ -53,7 +55,7 @@ import {
 import { history, historyKeymap, indentWithTab, defaultKeymap, undo, redo } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
-import { ArrowLeftRight, Bold, Italic, Underline, Highlighter, Heading1, Heading2, Heading3, Info, Link, List, ListOrdered, ListTodo, Quote, Code, CodeXml, Strikethrough, Minus, Table2, Undo2, Redo2, ALargeSmall, ImagePlus, SeparatorHorizontal, FilePlus2 } from "lucide-react";
+import { ArrowLeftRight, AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Italic, Underline, Highlighter, Heading1, Heading2, Heading3, Info, Link, List, ListOrdered, ListTodo, Quote, Code, CodeXml, Strikethrough, Minus, Table2, Undo2, Redo2, ALargeSmall, ImagePlus, SeparatorHorizontal, FilePlus2, RemoveFormatting } from "lucide-react";
 
 import { openExternal } from "../lib/bridge";
 import { documentImageSource, embedDocumentImage, prepareDocumentImage } from "../lib/documentImages";
@@ -170,6 +172,9 @@ export function DocumentEditor({
   const [colorMenu, setColorMenu] = useState<{ top: number; left: number } | null>(null);
   const colorButton = useRef<HTMLButtonElement>(null);
   const colorPopover = useRef<HTMLDivElement>(null);
+  const [alignMenu, setAlignMenu] = useState<{ top: number; left: number } | null>(null);
+  const alignButton = useRef<HTMLButtonElement>(null);
+  const alignPopover = useRef<HTMLDivElement>(null);
   const linkSelection = useRef<{ from: number; to: number; label?: string } | null>(null);
   const view = useRef<EditorView | null>(null);
   const pendingImages = useRef<{ editor: EditorView; position: number } | null>(null);
@@ -233,6 +238,18 @@ export function DocumentEditor({
     window.addEventListener("keydown", escape);
     return () => { window.removeEventListener("pointerdown", close); window.removeEventListener("keydown", escape); };
   }, [colorMenu]);
+  useEffect(() => {
+    if (!alignMenu) return;
+    const close = (event: PointerEvent) => {
+      if (!alignButton.current?.contains(event.target as Node) && !alignPopover.current?.contains(event.target as Node)) setAlignMenu(null);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { setAlignMenu(null); alignButton.current?.focus(); }
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", escape);
+    return () => { window.removeEventListener("pointerdown", close); window.removeEventListener("keydown", escape); };
+  }, [alignMenu]);
 
   /** Save after a pause; the parent owns the revision the write is based on. */
   const scheduleTimer = useRef<number | null>(null);
@@ -287,6 +304,11 @@ export function DocumentEditor({
           { key: "Mod-i", run: (target) => runFormat(target, MARK_FORMATS.italic) },
           { key: "Mod-k", run: (target) => { openLink(target); return true; } },
           { key: "Mod-u", run: (target) => runRuleFormat(target, "underline") },
+          { key: "Mod-e", run: (target) => runAlignment(target, "center") },
+          { key: "Mod-l", run: (target) => runAlignment(target, "start") },
+          { key: "Mod-r", run: (target) => runAlignment(target, "end") },
+          { key: "Mod-j", run: (target) => runAlignment(target, "justify") },
+          { key: "Mod-Shift-e", run: (target) => runAlignment(target, null) },
           ...defaultKeymap,
           ...historyKeymap,
           indentWithTab,
@@ -609,6 +631,23 @@ export function DocumentEditor({
   const shown = compact ? tools.filter((tool) => tool.label !== "Page break") : tools;
   const pressed = new Set(active.split(" ").filter(Boolean));
 
+  const physical = direction === "rtl" ? { start: "right", end: "left" } : { start: "left", end: "right" };
+  const alignOptions: { value: WritableAlign; label: string; Icon: typeof AlignLeft }[] = [
+    { value: "start", label: `Start (${physical.start})`, Icon: physical.start === "right" ? AlignRight : AlignLeft },
+    { value: "center", label: "Center", Icon: AlignCenter },
+    { value: "end", label: `End (${physical.end})`, Icon: physical.end === "right" ? AlignRight : AlignLeft },
+    { value: "justify", label: "Justify", Icon: AlignJustify },
+  ];
+  const activeAlign = alignOptions.find((option) => pressed.has(`align-${option.value}`))?.value;
+
+  const changeAlignment = (value: WritableAlign | null) => {
+    const editor = view.current;
+    if (!editor || editor.state.readOnly) return;
+    editor.dispatch(setAlignment(editor.state, value));
+    editor.focus();
+    setAlignMenu(null);
+  };
+
   return (
     <div className={compact ? "ws-editor-shell ws-editor-compact" : "ws-editor-shell"}>
       <div className="ws-editor-toolbar" role="toolbar" aria-label="Document formatting">
@@ -642,6 +681,24 @@ export function DocumentEditor({
             <span>{direction === "rtl" ? "RTL" : "LTR"}</span>
           </button>
         ) : null}
+        <button
+          ref={alignButton}
+          type="button"
+          className={`ws-editor-tool${activeAlign ? " is-active" : ""}`}
+          aria-label="Paragraph alignment"
+          title="Paragraph alignment"
+          aria-expanded={Boolean(alignMenu)}
+          aria-pressed={Boolean(activeAlign)}
+          disabled={readOnly}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            if (alignMenu) { setAlignMenu(null); return; }
+            const rect = alignButton.current?.getBoundingClientRect();
+            if (rect) setAlignMenu({ top: rect.bottom + 7, left: Math.max(8, Math.min(rect.left, window.innerWidth - 230)) });
+          }}
+        >
+          <AlignCenter aria-hidden="true" />
+        </button>
         {pages && pageLabel ? (
           <span className="ws-editor-pages" aria-live="polite" title="The page the caret is on">
             {pageLabel}
@@ -687,6 +744,28 @@ export function DocumentEditor({
                   setColorMenu(null);
                 }}><span aria-hidden="true">A</span></button>
             ))}
+          </div>
+        </div>, window.document.body
+      )}
+      {alignMenu && createPortal(
+        <div ref={alignPopover} className="ws-align-popover" role="group" aria-label="Paragraph alignment" style={{ top: alignMenu.top, left: alignMenu.left }}>
+          <div className="ws-align-popover-title">Paragraph alignment</div>
+          <div className="ws-align-options">
+            {alignOptions.map(({ value, label, Icon }) => (
+              <button key={value} type="button" className={`ws-align-option${activeAlign === value ? " is-active" : ""}`}
+                aria-label={label} title={label} aria-pressed={activeAlign === value}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => changeAlignment(value)}>
+                <Icon aria-hidden="true" />
+                <span>{label}</span>
+              </button>
+            ))}
+            <button type="button" className="ws-align-option ws-align-clear" aria-label="Clear alignment" title="Clear alignment (Ctrl/Cmd+Shift+E)"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => changeAlignment(null)}>
+              <RemoveFormatting aria-hidden="true" />
+              <span>Clear alignment</span>
+            </button>
           </div>
         </div>, window.document.body
       )}
@@ -1200,6 +1279,13 @@ function runLine(kind: LinePrefix) {
     view.dispatch(toggleLinePrefix(view.state, kind));
     return true;
   };
+}
+
+/** A paragraph-alignment shortcut. */
+function runAlignment(view: EditorView, align: WritableAlign | null): boolean {
+  if (view.state.readOnly) return false;
+  view.dispatch(setAlignment(view.state, align));
+  return true;
 }
 
 function markColor(editor: EditorView, color: string): boolean {

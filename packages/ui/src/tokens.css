@@ -627,6 +627,18 @@ textarea {
    formatted editor and every read-only surface — the Workspace window, the
    chat side panel and the phone sheet — draw a document the same way. */
 
+/* Alignment is a paragraph property, not a box: the wrapper is only a place to
+   carry it. `start`/`end` follow the paragraph's direction; `left`/`right` are
+   the physical spellings an older document may already hold. */
+.hook-align[data-align="start"] { text-align: start; }
+.hook-align[data-align="end"] { text-align: end; }
+.hook-align[data-align="center"] { text-align: center; }
+.hook-align[data-align="justify"] { text-align: justify; }
+.hook-align[data-align="left"] { text-align: left; }
+.hook-align[data-align="right"] { text-align: right; }
+.hook-doc > .hook-align:first-child > :first-child { margin-top: 0; }
+.hook-doc > .hook-align:last-child > :last-child { margin-bottom: 0; }
+
 .hook-color-green { color: #386349; }
 .hook-color-blue { color: #365f88; }
 .hook-color-red { color: #a4423a; }
