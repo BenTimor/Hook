@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { applyTheme, type Theme } from "@hook/ui";
 import type { ChatQuestionAnswers, DraftImage } from "@hook/chat";
 
 import { mobile } from "../lib/api";
@@ -90,6 +91,7 @@ interface MobileState {
   declineQuestion: (messageId: string) => Promise<void>;
   setPreviewOpen: (open: boolean) => void;
   setAdvanced: (enabled: boolean) => Promise<void>;
+  setTheme: (theme: Theme) => Promise<void>;
   /** Reload Hook's catalogue and the credit balance. */
   loadModels: () => Promise<void>;
   /** Answer this chat with `ref`, and remember it for the next one. */
@@ -155,6 +157,7 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         mobile.devices(),
         mobile.slashCommands(),
       ]);
+      applyTheme(settings.theme);
       set({
         auth,
         settings,
@@ -456,6 +459,12 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         chat.id === chatId ? { ...chat, model: ref ?? undefined } : chat,
       ),
     }));
+  },
+
+  async setTheme(theme) {
+    const settings = await mobile.setTheme(theme);
+    applyTheme(settings.theme);
+    set({ settings });
   },
 
   async setAdvanced(enabled) {

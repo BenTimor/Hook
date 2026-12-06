@@ -38,11 +38,14 @@ export async function highlight(code: string, lang: string): Promise<string> {
   try {
     html = await codeToHtml(code, {
       lang: language || "text",
-      theme: "github-light",
+      themes: { light: "github-light", dark: "github-dark" },
     });
   } catch {
     try {
-      html = await codeToHtml(code, { lang: "text", theme: "github-light" });
+      html = await codeToHtml(code, {
+        lang: "text",
+        themes: { light: "github-light", dark: "github-dark" },
+      });
     } catch {
       html = `<pre><code>${escapeHtml(code)}</code></pre>`;
     }

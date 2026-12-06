@@ -1,0 +1,72 @@
+# Hook appearance
+
+Hook is a daily AI and Workspace tool. Keep its existing Inter and JetBrains
+Mono typography, layout, density, radii, responsive behaviour and interactions.
+The dark direction is calm, restrained and neutral, with Hook green as a small
+recognizable signal. Colour changes must not alter Light Mode.
+
+## Palette and roles
+
+`packages/ui/src/tokens.css` is the source of truth. Use the existing
+`data-theme` mechanism and shared `ThemeChoice`; do not add a parallel theme.
+
+| Role | Dark token | Value |
+| --- | --- | --- |
+| Main canvas | `--canvas` | `#1a1a1a` |
+| Navigation rail | `--surface-sidebar` | `#151515` |
+| Quiet panel | `--panel` | `#202020` |
+| Raised content / composer | `--panel-strong`, `--ivory` | `#242424` |
+| Dialog, menu, tooltip, notification | `--surface-overlay` | `#282828` |
+| Hover | `--panel-hover` | `#303030` |
+| Selected control | `--surface-selected` | `#353535` |
+| Divider | `--line` | `#383838` |
+| Primary text | `--ink` | `#f0f0ed` |
+| Secondary text | `--ink-2` | `#bcbcbc` |
+| Supporting text | `--ink-3`, `--ink-4` | `#a0a0a0`, `#9b9b9b` |
+| Hook green | `--accent` | `#a3b899` |
+| Primary action / hover | `--action`, `--action-hover` | `#416d50`, `#4b7a5b` |
+| Primary action text | `--on-action` | `#ffffff` |
+
+Green belongs on primary actions, the send button, keyboard focus, links and
+small meaningful selected indicators. Secondary actions, user messages,
+navigation fills, tooltips, notifications and table headers stay neutral.
+Filled CTAs use the deeper forest `--action` palette with white text; keep
+`--accent` lighter for readable links and focus on charcoal. Use
+`--action-active` for press feedback and `--action-border` for a clear boundary.
+`--accent-soft` deliberately resolves to neutral gray in Dark Mode: existing
+components also use that token for large regions.
+
+Semantic success is the cooler `--ok`; warning, error and information have
+their own tokens. Document colour annotations and Workspace status labels use
+these shared roles. Never use a light-paper colour literal in a dark override.
+Prefer opaque layers and subtle borders; avoid green gradients, glows and deep
+shadows. Shadow colours use `--shade-rgb`, never the light text's `--ink-rgb`.
+
+## States and rendering
+
+Keep the existing short press, reveal and disclosure transitions and shared
+reduced-motion fallback. Keyboard focus uses a visible green outline. The
+composer's border owns its textarea focus indicator, avoiding a second box.
+Disabled controls stay neutral and keep their existing interaction semantics.
+
+Code uses a neutral `--surface-code` with Shiki's dark syntax colours. Canvas
+charts read semantic tokens and redraw on theme changes; CSS alone cannot
+recolour a canvas. Light chart defaults remain the print palette. Keep the
+shared print reset and white-paper export contract intact.
+
+## Evidence and future checks
+
+The user's Claude-inspired direction supplies the restraint, not a replacement
+layout. [Carbon's colour guidance](https://www.carbondesignsystem.com/building-blocks/foundations/color/overview)
+supports semantic roles and progressively lighter dark layers;
+[WCAG contrast guidance](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html)
+sets the 4.5:1 normal-text target.
+
+Validated in browser previews: desktop chat/history, enabled and disabled
+composer, syntax highlighting, model menu, settings, report selection,
+Workspace project, table, board, task details, document, filters and phone
+home/settings at 390 × 844. Charts and highlighted code were also checked
+through a temporary renderer fixture in both themes. Sampled stable rendered
+text and 32 token foreground/surface pairs met 4.5:1. This is a contrast sample,
+not a full accessibility certification. Recheck hover, focus, theme changes,
+print/export and narrow screens when changing these roles.

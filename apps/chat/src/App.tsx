@@ -31,6 +31,7 @@ export default function App() {
   );
 
   const maximized = useWindowState();
+  const theme = useChatStore((s) => s.settings?.theme ?? "light");
   const signedIn = Boolean(auth?.signedIn);
   // A window with no account is a window all the same: the shortcuts, the
   // workspace switch and the chat surface below read this, and only the
@@ -126,7 +127,7 @@ export default function App() {
         <LoginScreen maximized={maximized} />
         <UpdatePrompt showBanner={false} />
         <Toaster
-          theme="light"
+          theme={theme}
           position="bottom-center"
           offset={104}
           gap={8}
@@ -181,7 +182,7 @@ export default function App() {
       <AgentInspector />
       <SettingsSheet />
       <Toaster
-        theme="light"
+        theme={theme}
         position="bottom-center"
         offset={104}
         gap={8}

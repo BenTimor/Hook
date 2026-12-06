@@ -12,6 +12,7 @@ import "./styles/index.css";
 import "../../workspace/src/styles/index.css";
 
 import { setPictureLoader } from "@hook/markdown";
+import { applyTheme, cachedTheme } from "@hook/ui";
 
 import App from "./App";
 import { api } from "./lib/bridge";
@@ -21,6 +22,12 @@ import { isMac } from "./lib/utils";
 // and the side panel. The Workspace half imported above draws through the same
 // loader, because it is the same module.
 setPictureLoader(api.pictureDataUrl);
+
+// The first frame is painted before `get_settings` answers; the backend is the
+// source of truth once it does. This also covers the login screen, which the
+// store's workspace load never reaches.
+applyTheme(cachedTheme());
+void api.getSettings().then((settings) => applyTheme(settings.theme)).catch(() => {});
 
 // The macOS window keeps its native title bar and traffic lights as an overlay
 // (tauri.macos.conf.json), so the CSS hides the Windows buttons and leaves the

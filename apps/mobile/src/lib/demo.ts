@@ -1,3 +1,4 @@
+import { cachedTheme, type Theme } from "@hook/ui";
 import type {
   AppInfo,
   AuthView,
@@ -270,6 +271,7 @@ let chats: Chat[] = [
 
 let seq = 10;
 let advancedMode = false;
+let theme: Theme = cachedTheme();
 
 /** Design-time account state. `?plan=free`, `?sync=off` preview the other side. */
 const demoParams = new URLSearchParams(window.location.search);
@@ -589,6 +591,7 @@ export const demo = {
     return {
       projectsDir: "",
       advancedMode,
+      theme,
       plan: demoPlan,
       cloudSync: demoCloudSync,
       customProvider: demoProvider,
@@ -660,6 +663,11 @@ export const demo = {
       balance: 12.4,
       enforced: true,
     };
+  },
+
+  async setTheme(value: Theme): Promise<SettingsView> {
+    theme = value;
+    return this.getSettings();
   },
 
   async setAdvancedMode(enabled: boolean): Promise<SettingsView> {

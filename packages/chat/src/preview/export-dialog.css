@@ -66,8 +66,13 @@
   color: #7d5b14;
 }
 
+[data-theme="dark"] .doc-export-changed {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
 .doc-export-error {
-  color: #a4463d;
+  color: var(--danger);
 }
 
 .doc-export-file {
@@ -87,7 +92,7 @@
 .doc-export-reason {
   flex: 1;
   min-width: 0;
-  color: #a4463d;
+  color: var(--danger);
   font-size: 11.5px;
   line-height: 1.35;
 }

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { isTauri } from "@hook/ui";
+import { cachedTheme, isTauri } from "@hook/ui";
 
 import type {
   Board,
@@ -61,6 +61,7 @@ export interface CustomProvider {
 export interface SettingsView {
   projectsDir: string;
   advancedMode: boolean;
+  theme: "light" | "dark";
   plan: string | null;
   cloudSync: boolean;
   customProvider: CustomProvider | null;
@@ -79,6 +80,7 @@ export interface SyncView {
 
 /** The browser preview's account, for the Settings dialog. */
 let demoCloudSync = true;
+let demoTheme: "light" | "dark" = cachedTheme();
 let demoProvider: CustomProvider | null = null;
 let demoWeekStart: WeekStart = "auto";
 const demoBoardPrefs = new Map<string, { state: BoardPrefs; rev: number }>();
@@ -842,10 +844,25 @@ export const api = {
       : Promise.resolve({
           projectsDir: "",
           advancedMode: false,
+          theme: demoTheme,
           plan: "pro",
           cloudSync: demoCloudSync,
           customProvider: demoProvider,
         }),
+
+  setTheme: (theme: "light" | "dark"): Promise<SettingsView> => {
+    if (!isTauri()) demoTheme = theme;
+    return isTauri()
+      ? invoke<SettingsView>("set_theme", { theme })
+      : Promise.resolve({
+          projectsDir: "",
+          advancedMode: false,
+          theme: demoTheme,
+          plan: "pro",
+          cloudSync: demoCloudSync,
+          customProvider: demoProvider,
+        });
+  },
 
   /** The account-wide switch: turning it off here turns it off in Hook too. */
   async setCloudSync(enabled: boolean): Promise<SettingsView> {
@@ -855,6 +872,7 @@ export const api = {
       : {
           projectsDir: "",
           advancedMode: false,
+          theme: demoTheme,
           plan: "pro",
           cloudSync: demoCloudSync,
           customProvider: demoProvider,
@@ -872,6 +890,7 @@ export const api = {
       : {
           projectsDir: "",
           advancedMode: false,
+          theme: demoTheme,
           plan: "pro",
           cloudSync: demoCloudSync,
           customProvider: demoProvider,
@@ -885,6 +904,7 @@ export const api = {
       : {
           projectsDir: "",
           advancedMode: false,
+          theme: demoTheme,
           plan: "pro",
           cloudSync: demoCloudSync,
           customProvider: demoProvider,

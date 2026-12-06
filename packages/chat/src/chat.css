@@ -48,7 +48,7 @@
   border-radius: 50%;
   background: var(--ivory);
   color: var(--ink-2);
-  box-shadow: 0 6px 18px rgba(var(--ink-rgb), 0.14);
+  box-shadow: 0 6px 18px rgba(var(--shade-rgb), 0.14);
   cursor: pointer;
   transition: opacity 140ms ease, transform 140ms ease, color 120ms ease;
 }
@@ -106,12 +106,12 @@
   max-width: 82%;
   padding: 9px 14px 10px;
   border-radius: 18px 18px 6px 18px;
-  background: var(--accent);
-  border: 1px solid var(--line-soft);
+  background: var(--bubble-bg);
+  border: 1px solid var(--bubble-line);
   box-shadow: var(--shadow-xs);
   font-size: 14.5px;
   line-height: 1.55;
-  color: var(--ivory);
+  color: var(--bubble-ink);
   white-space: pre-wrap;
   word-break: break-word;
   user-select: text;
@@ -211,7 +211,7 @@
 
 .pill-btn[data-primary="true"] {
   background: var(--accent);
-  color: var(--ivory);
+  color: var(--on-accent);
 }
 
 .pill-btn[data-primary="true"]:hover {
@@ -409,7 +409,7 @@
   border: 1px solid rgba(192, 57, 43, 0.14);
   font-size: 12.5px;
   line-height: 1.5;
-  color: #8f3225;
+  color: var(--danger);
   user-select: text;
 }
 
@@ -569,7 +569,7 @@
   height: 30px;
   border-radius: 50%;
   background: var(--accent);
-  color: var(--ivory);
+  color: var(--on-accent);
   transition: background 140ms, transform 140ms var(--ease), opacity 140ms;
 }
 
@@ -1806,7 +1806,7 @@
   border: 1.5px solid var(--line-strong);
   border-radius: 50%;
   background: var(--ivory);
-  color: var(--ivory);
+  color: var(--on-accent);
 }
 
 .q-mark[data-multi] {
@@ -2125,7 +2125,7 @@
      top edge, so the seam reads as depth inside the button, not only as a
      shadow outside its frame. */
   box-shadow:
-    inset 0 3px 5px -3px rgba(var(--ink-rgb), 0.16),
+    inset 0 3px 5px -3px rgba(var(--shade-rgb), 0.16),
     var(--shadow-md);
   transition: border-color 180ms var(--ease), box-shadow 180ms var(--ease);
 }
@@ -2136,7 +2136,7 @@
      the top is the seam the block shares with the composer. Offsets draw the
      side strips only, where a spread ring would trace the seam as well. */
   box-shadow:
-    inset 0 3px 5px -3px rgba(var(--ink-rgb), 0.16),
+    inset 0 3px 5px -3px rgba(var(--shade-rgb), 0.16),
     var(--shadow-lg),
     -3px 0 0 0 rgba(var(--accent-rgb), 0.07),
     3px 0 0 0 rgba(var(--accent-rgb), 0.07),
@@ -2189,7 +2189,7 @@
   border: 1px solid var(--line, rgba(0, 0, 0, 0.1));
   border-radius: 999px;
   background: transparent;
-  color: var(--muted, #777);
+  color: var(--ink-3);
   font: inherit;
   font-size: 12px;
   line-height: 1.2;
@@ -2197,7 +2197,7 @@
 }
 .model-picker-btn:hover:not(:disabled),
 .model-picker-btn.is-open {
-  color: var(--text, #222);
+  color: var(--ink);
   border-color: var(--line-strong, rgba(0, 0, 0, 0.2));
 }
 .model-picker-btn:disabled {
@@ -2213,7 +2213,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--muted, #888);
+  color: var(--ink-3);
   font-weight: 500;
 }
 .model-picker-provider::after {
@@ -2227,7 +2227,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text, #222);
+  color: var(--ink);
   font-weight: 550;
 }
 
@@ -2242,7 +2242,7 @@
   flex-direction: column;
   border: 1px solid var(--line, rgba(0, 0, 0, 0.12));
   border-radius: 14px;
-  background: var(--surface, #fff);
+  background: var(--ivory);
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.18);
   overflow: hidden;
 }
@@ -2260,7 +2260,7 @@
   gap: 8px;
   padding: 10px 12px;
   border-bottom: 1px solid var(--line, rgba(0, 0, 0, 0.08));
-  color: var(--muted, #888);
+  color: var(--ink-3);
 }
 .model-picker-search input {
   flex: 1;
@@ -2268,7 +2268,7 @@
   border: 0;
   outline: 0;
   background: transparent;
-  color: var(--text, #222);
+  color: var(--ink);
   font: inherit;
   font-size: 13px;
 }
@@ -2293,11 +2293,11 @@
   font-weight: 650;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: var(--muted, #888);
+  color: var(--ink-3);
 }
 .model-group-hint {
   font-size: 10.5px;
-  color: var(--muted, #999);
+  color: var(--ink-4);
 }
 
 .model-row {
@@ -2316,10 +2316,10 @@
   cursor: pointer;
 }
 .model-row:hover {
-  background: var(--hover, rgba(0, 0, 0, 0.05));
+  background: rgba(var(--ink-rgb), 0.05);
 }
 .model-row.is-active {
-  background: var(--hover, rgba(0, 0, 0, 0.05));
+  background: rgba(var(--ink-rgb), 0.05);
 }
 .model-row-text {
   display: flex;
@@ -2329,23 +2329,55 @@
 }
 .model-row-name {
   font-size: 13px;
-  color: var(--text, #222);
+  color: var(--ink);
 }
 .model-row-hint {
   font-size: 11px;
-  color: var(--muted, #999);
+  color: var(--ink-4);
 }
 
 .model-picker-empty {
   margin: 0;
   padding: 16px 12px;
   font-size: 12.5px;
-  color: var(--muted, #888);
+  color: var(--ink-3);
 }
 
 .model-picker-footer {
   border-top: 1px solid var(--line, rgba(0, 0, 0, 0.08));
   padding: 9px 12px;
   font-size: 11.5px;
-  color: var(--muted, #888);
+  color: var(--ink-3);
+}
+
+@media screen {
+  [data-theme="dark"] .composer { background: var(--panel-strong); border-color: var(--line-strong); box-shadow: var(--shadow-sm); backdrop-filter: none; }
+  [data-theme="dark"] .composer:focus-within { border-color: var(--accent); box-shadow: var(--shadow-sm); }
+  /* The attached model tab continues the composer's frame in every state. */
+  [data-theme="dark"] .composer .composer-model-under {
+    border-color: inherit;
+    /* The input casts a short shadow onto the attached tab, as in Light Mode. */
+    box-shadow:
+      inset 0 4px 6px -3px rgba(var(--shade-rgb), 0.6),
+      var(--shadow-sm);
+    /* The parent animates the inherited border; do not animate it twice. */
+    transition: box-shadow 180ms var(--ease);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  [data-theme="dark"] .composer textarea:focus-visible { outline: none; }
+  [data-theme="dark"] .model-picker-search input:focus-visible { outline: none; }
+  [data-theme="dark"] :is(.send-btn, .pill-btn[data-primary="true"]):not(:disabled):not([data-stop="true"]) {
+    background: var(--action);
+    color: var(--on-action);
+    box-shadow: inset 0 0 0 1px var(--action-border);
+  }
+  [data-theme="dark"] :is(.send-btn, .pill-btn[data-primary="true"]):hover:not(:disabled):not([data-stop="true"]) { background: var(--action-hover); }
+  [data-theme="dark"] :is(.send-btn, .pill-btn[data-primary="true"]):active:not(:disabled):not([data-stop="true"]) { background: var(--action-active); }
+  [data-theme="dark"] .send-btn:disabled { background: var(--surface-selected); color: var(--ink-4); }
+  [data-theme="dark"] .send-btn[data-stop="true"] { background: var(--surface-selected); color: var(--ink); }
+  [data-theme="dark"] .send-btn[data-stop="true"]:hover { background: var(--line-strong); }
+  [data-theme="dark"] :is(.model-picker-panel, .command-menu) { background: var(--surface-overlay); border-color: var(--line-strong); box-shadow: var(--shadow-md); }
+  [data-theme="dark"] :is(.model-row:hover, .model-row.is-active) { background: var(--panel-hover); }
+  [data-theme="dark"] .model-row.is-active .model-row-name { color: var(--accent); }
 }

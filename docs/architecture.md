@@ -22,8 +22,9 @@ crates/hook-core/src/          the backend every product links
   runtime.rs    locate the bundled engine, write its models.json
   guard.rs      the guard extension, materialized from the binary
   update.rs     release index, update policy, checksum-checked installer
-  settings.rs   projects folder, memory switch, advanced-mode fallback, the
-                personal endpoint and its change stamp
+  settings.rs   projects folder, memory switch, light/dark palette,
+                advanced-mode fallback, the personal endpoint and its change
+                stamp
   projects.rs   folder scanning, stable account ids, descriptions, containment
   git.rs        bundled git (Windows) or system git, managed config,
                 repository preparation

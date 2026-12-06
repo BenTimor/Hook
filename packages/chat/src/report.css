@@ -100,7 +100,7 @@
 .report-chip[data-active="true"] {
   background: var(--accent);
   border-color: transparent;
-  color: var(--ivory);
+  color: var(--on-accent);
 }
 
 .report-field {
@@ -175,5 +175,5 @@
 .report-error {
   margin: 0;
   font-size: 12.2px;
-  color: #8f3225;
+  color: var(--danger);
 }

@@ -413,6 +413,11 @@ export const api = {
       ? invoke<SettingsView>("set_advanced_mode", { enabled })
       : mock.setAdvancedMode(enabled),
 
+  setTheme: (theme: "light" | "dark"): Promise<SettingsView> =>
+    isTauri()
+      ? invoke<SettingsView>("set_theme", { theme })
+      : mock.setTheme(theme),
+
   /**
    * The account-wide cloud-sync switch. It is stored on the account, so this
    * also turns sync off in Hook Workspace and on the phone.

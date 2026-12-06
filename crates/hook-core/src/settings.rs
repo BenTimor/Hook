@@ -167,6 +167,11 @@ pub struct Settings {
     /// not the normal conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advanced_mode: Option<bool>,
+    /// This product's colour palette: `light` or `dark`. It belongs to this
+    /// computer, not the account, because a bright window in one room and a
+    /// dark one in another are both reasonable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
     /// This computer runs Hook on its own: no account, no sync, no call to
     /// hookcode.io of any kind. It is the answer someone gave at the login
     /// screen by choosing "Continue without an account", and it is this
@@ -472,6 +477,28 @@ impl SettingsStore {
     pub fn set_advanced_mode(&self, enabled: bool) -> Result<(), String> {
         let mut data = lock(&self.data);
         data.advanced_mode = Some(enabled);
+        self.save_locked(&data)
+    }
+
+    /// This product's palette. A file written before the setting existed is
+    /// light, which is what every window looked like until now.
+    pub fn theme(&self) -> String {
+        match lock(&self.data).theme.as_deref() {
+            Some("dark") => "dark".to_string(),
+            _ => "light".to_string(),
+        }
+    }
+
+    pub fn set_theme(&self, theme: &str) -> Result<(), String> {
+        let theme = match theme {
+            "light" | "dark" => theme,
+            _ => return Err("The theme must be light or dark.".into()),
+        };
+        let mut data = lock(&self.data);
+        if data.theme.as_deref() == Some(theme) {
+            return Ok(());
+        }
+        data.theme = Some(theme.to_string());
         self.save_locked(&data)
     }
 
@@ -1027,6 +1054,23 @@ mod tests {
         assert!(SettingsStore::new(&tmp).advanced_mode());
         store.set_advanced_mode(false).unwrap();
         assert!(!SettingsStore::new(&tmp).advanced_mode());
+    }
+
+    #[test]
+    fn theme_is_light_until_it_is_changed_and_refuses_a_third_palette() {
+        let tmp = std::env::temp_dir().join(format!("hook-settings-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let store = SettingsStore::new(&tmp);
+        assert_eq!(store.theme(), "light");
+        // A file written before the palette existed is light, not black.
+        fs::write(tmp.join("settings.json"), r#"{ "projectsDir": null }"#).unwrap();
+        assert_eq!(SettingsStore::new(&tmp).theme(), "light");
+        store.set_theme("dark").unwrap();
+        assert_eq!(store.theme(), "dark");
+        assert_eq!(SettingsStore::new(&tmp).theme(), "dark");
+        assert!(store.set_theme("sepia").is_err());
+        store.set_theme("light").unwrap();
+        assert_eq!(SettingsStore::new(&tmp).theme(), "light");
     }
 
     #[test]

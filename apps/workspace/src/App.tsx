@@ -7,6 +7,7 @@ import {
   TextFieldDialog,
   WindowControls,
   WorkspaceMark,
+  applyTheme,
   useWindowState,
 } from "@hook/ui";
 import { ChatDock, type DocumentExportRequest, type DocumentExportResult } from "@hook/chat";
@@ -48,6 +49,9 @@ export default function App() {
 
   useEffect(() => {
     void api.authStatus().then(setAuth);
+    // The palette is this product's, and the login screen is already painted
+    // before the Settings dialog has been opened once.
+    void api.getSettings().then((settings) => applyTheme(settings.theme));
     return onAuthEvent(setAuth);
   }, []);
 

@@ -269,7 +269,7 @@ body {
   max-height: calc(100dvh - env(safe-area-inset-top) - 12px);
   border-radius: 20px 20px 0 0;
   background: var(--canvas);
-  box-shadow: 0 -18px 48px -28px rgba(var(--ink-rgb), 0.42);
+  box-shadow: 0 -18px 48px -28px rgba(var(--shade-rgb), 0.42);
   animation: sheet-up 240ms var(--ease);
 }
 
@@ -403,9 +403,9 @@ body {
   overflow-y: auto;
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: rgba(255, 253, 249, 0.98);
-  box-shadow: 0 18px 42px -20px rgba(var(--ink-rgb), 0.45),
-    0 2px 8px -4px rgba(var(--ink-rgb), 0.18);
+  background: rgba(var(--paper-rgb), 0.98);
+  box-shadow: 0 18px 42px -20px rgba(var(--shade-rgb), 0.45),
+    0 2px 8px -4px rgba(var(--shade-rgb), 0.18);
   transform-origin: 50% 0;
   animation: menu-in 200ms cubic-bezier(0.32, 0.72, 0, 1);
 }
@@ -792,10 +792,10 @@ body {
   padding: 9px 10px;
   border: 1px solid rgba(var(--ink-rgb), 0.075);
   border-radius: 15px;
-  background: rgba(255, 253, 249, 0.86);
+  background: rgba(var(--paper-rgb), 0.86);
   box-shadow:
-    0 24px 40px -32px rgba(var(--ink-rgb), 0.55),
-    0 2px 6px rgba(var(--ink-rgb), 0.04);
+    0 24px 40px -32px rgba(var(--shade-rgb), 0.55),
+    0 2px 6px rgba(var(--shade-rgb), 0.04);
   transform: rotate(var(--hero-rotate));
   animation: hero-float 9s ease-in-out infinite;
 }
@@ -1149,8 +1149,8 @@ body {
   font-weight: 600;
   letter-spacing: -0.01em;
   box-shadow:
-    0 1px 2px rgba(var(--ink-rgb), 0.04),
-    0 10px 22px -20px rgba(var(--ink-rgb), 0.35);
+    0 1px 2px rgba(var(--shade-rgb), 0.04),
+    0 10px 22px -20px rgba(var(--shade-rgb), 0.35);
 }
 
 .signin .signin-local:active {
@@ -1239,7 +1239,7 @@ body {
   padding: 2px 8px;
   border-radius: 999px;
   border: 1px solid var(--line);
-  background: rgba(255, 253, 249, 0.7);
+  background: rgba(var(--paper-rgb), 0.7);
   font-size: 10.5px;
   font-weight: 600;
   letter-spacing: 0.01em;
@@ -1311,7 +1311,7 @@ body {
   padding: 0 12px;
   border-radius: 10px;
   border: 1px solid var(--line);
-  background: rgba(255, 253, 249, 0.9);
+  background: rgba(var(--paper-rgb), 0.9);
   font: inherit;
   font-size: 14.5px;
   color: var(--ink);
@@ -1454,7 +1454,7 @@ body {
     calc(env(safe-area-inset-bottom) + 10px);
   border-right: 1px solid var(--line-soft);
   background: var(--canvas);
-  box-shadow: 22px 0 52px -34px rgba(var(--ink-rgb), 0.48);
+  box-shadow: 22px 0 52px -34px rgba(var(--shade-rgb), 0.48);
   transform: translateX(-100%);
   /* One transition for both directions: opening and closing are the same
      surface moving, so a flick and the X are indistinguishable at the end. */
@@ -1542,7 +1542,7 @@ body {
   padding: 0 10px;
   border: 1px solid var(--line-soft);
   border-radius: 11px;
-  background: rgba(255, 253, 249, 0.52);
+  background: rgba(var(--paper-rgb), 0.52);
   color: var(--ink-4);
 }
 
@@ -1895,7 +1895,7 @@ body {
   padding: 0 11px;
   border: 1px solid var(--line-soft);
   border-radius: 999px;
-  background: rgba(255, 253, 249, 0.58);
+  background: rgba(var(--paper-rgb), 0.58);
   color: var(--ink-3);
   font-size: 11.5px;
   font-weight: 550;
@@ -1960,7 +1960,7 @@ body {
   padding: 13px 13px;
   border: 1px solid var(--line-soft);
   border-radius: 14px;
-  background: rgba(255, 253, 249, 0.58);
+  background: rgba(var(--paper-rgb), 0.58);
   text-align: left;
 }
 
@@ -2214,6 +2214,26 @@ body {
 
 /* A document on its way to a PDF: the same sheet the Workspace window draws,
    reduced to what a phone prints. It is never on screen. */
+/* The phone uses the shared neutral dark palette, with opaque layers so the
+   Android WebView keeps the same compositing behaviour as Light Mode. */
+@media screen {
+  [data-theme="dark"] .signin { background: var(--canvas); }
+  [data-theme="dark"] .signin::before { background: var(--surface-sidebar); box-shadow: none; }
+  [data-theme="dark"] .signin .signin-primary { box-shadow: none; }
+  [data-theme="dark"] .chat-drawer { background: var(--surface-sidebar); }
+  [data-theme="dark"] :is(.sheet, .chat-menu) { background: var(--surface-overlay); border-color: var(--line-strong); }
+  [data-theme="dark"] :is(.chat-menu-backdrop, .chat-drawer-backdrop, .sheet-backdrop) { background: var(--scrim); }
+  [data-theme="dark"] .phone-input { background: var(--panel); border-color: var(--control-border); }
+  [data-theme="dark"] .drawer-new {
+    background: var(--action);
+    color: var(--on-action);
+    box-shadow: inset 0 0 0 1px var(--action-border);
+  }
+  [data-theme="dark"] .drawer-new:hover { background: var(--action-hover); }
+  [data-theme="dark"] .drawer-new:active { background: var(--action-active); }
+  [data-theme="dark"] .toast { color: var(--ink); background: var(--surface-overlay); }
+}
+
 .ws-print { display: none; }
 
 @media print {

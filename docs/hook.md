@@ -1,13 +1,22 @@
 # Using Hook
 
-The settings sheet, advanced mode (thinking, tool calls, commands, compaction), and the keyboard.
+The settings sheet, appearance (light/dark), advanced mode (thinking, tool calls, commands, compaction), and the keyboard.
 
 ## The settings sheet
 
-The Settings sheet (gear in the sidebar footer) holds the account, Import
-history, **Advanced** mode, Memory, Sync, the projects folder and updates.
-Provider and model settings — and everything about the coding engine — stay
-compiled into the build.
+The Settings sheet (gear in the sidebar footer) holds Appearance (Light or
+Dark), the account, Import history, **Advanced** mode, Memory, Sync, the
+projects folder and updates. Provider and model settings �?" and everything
+about the coding engine �?" stay compiled into the build.
+
+**Appearance** is this computer's palette, not the account's: a dark window in
+one room and a light one on another machine are both reasonable. It is stored
+as `theme` in this product's `settings.json`, applied to the window and the
+embedded Workspace, and Hook Workspace has the same choice in its own Settings
+dialog. The phone offers the same choice in Settings. Dark Mode uses neutral
+charcoal surfaces, lighter raised panels and restrained Hook green for primary
+actions and focus. Status colours remain separate from the brand accent. A
+document still exports and prints on white paper.
 
 ## Advanced mode
 

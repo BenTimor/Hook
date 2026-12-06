@@ -5,5 +5,8 @@ export { WorkspaceMark } from "./WorkspaceMark";
 export { WindowControls } from "./WindowControls";
 export { isTauri, useWindowState, win } from "./window";
 export { Dialog, TextFieldDialog } from "./Dialog";
+export { ThemeChoice } from "./ThemeChoice";
+export type { Theme } from "./theme";
+export { applyTheme, cachedTheme } from "./theme";
 export { SignInCard } from "./SignInCard";
 export type { SignInCardProps, SignInState } from "./SignInCard";

@@ -62,11 +62,34 @@ ${block.body}`;
     if (!canvas) return;
     let instance: { destroy: () => void } | null = null;
     let cancelled = false;
+    let repaint: (() => void) | null = null;
+    let print: (() => void) | null = null;
+    const observer = new MutationObserver(() => repaint?.());
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    const beforePrint = () => print?.();
+    const afterPrint = () => repaint?.();
+    window.addEventListener("beforeprint", beforePrint);
+    window.addEventListener("afterprint", afterPrint);
     void loadChart()
       .then((Chart) => {
         if (cancelled) return;
-        instance = new Chart(canvas, chartConfig(data) as never) as unknown as { destroy: () => void };
-        setDrawn(true);
+        const draw = (printing = false) => {
+          instance?.destroy();
+          const css = getComputedStyle(canvas);
+          const token = (name: string) => css.getPropertyValue(name).trim();
+          const dark = !printing && css.colorScheme === "dark";
+          const palette = dark ? {
+            ink: token("--ink-2"),
+            grid: token("--line"),
+            paper: token("--ivory"),
+            colors: ["--accent", "--info", "--warning", "--ok", "--danger", "--semantic-purple"].map(token),
+          } : undefined;
+          instance = new Chart(canvas, chartConfig(data, palette) as never) as unknown as { destroy: () => void };
+          setDrawn(true);
+        };
+        repaint = () => draw();
+        print = () => draw(true);
+        draw();
       })
       .catch((error: unknown) => {
         // Never a silent blank box: a chart that cannot draw says why.
@@ -74,6 +97,9 @@ ${block.body}`;
       });
     return () => {
       cancelled = true;
+      observer.disconnect();
+      window.removeEventListener("beforeprint", beforePrint);
+      window.removeEventListener("afterprint", afterPrint);
       instance?.destroy();
     };
   }, [data, element]);

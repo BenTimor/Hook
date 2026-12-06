@@ -1369,6 +1369,8 @@ pub struct SettingsView {
     /// The conversation shows thinking and tool calls, and the sidebar shows
     /// every coding-agent transcript. See `SettingsStore::advanced_mode`.
     pub advanced_mode: bool,
+    /// This product's colour palette: `light` or `dark`.
+    pub theme: String,
     /// `free`, `plus` or `pro`; `None` on a local preview build.
     pub plan: Option<String>,
     /// The account-level cloud-sync switch. Free accounts never sync whatever
@@ -1398,6 +1400,7 @@ fn settings_view(state: &AppState) -> SettingsView {
         projects,
         trashed: state.projects.trashed(),
         advanced_mode: state.advanced_mode(),
+        theme: state.settings.theme(),
         plan: state.auth.plan(),
         cloud_sync: state.auth.cloud_sync().unwrap_or(true),
         local_only: state.settings.local_only(),
@@ -1516,6 +1519,14 @@ pub async fn set_advanced_mode(
     } else {
         state.settings.set_advanced_mode(enabled)?;
     }
+    Ok(settings_view(&state))
+}
+
+/// This product's palette. It is device-local, not account state: a dark
+/// window on one computer does not turn the phone dark.
+#[tauri::command]
+pub fn set_theme(state: State<'_, Arc<AppState>>, theme: String) -> Result<SettingsView, String> {
+    state.settings.set_theme(&theme)?;
     Ok(settings_view(&state))
 }
 

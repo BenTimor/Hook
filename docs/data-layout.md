@@ -34,8 +34,9 @@ same crate without a window, uses `$XDG_DATA_HOME` (or
                            (see docs/pictures.md)
   images\<chat id>\        pictures of a chat written before they had one home;
                            still read, never written
-  settings.json            projects folder, memory switch, the advanced-mode
-                           fallback, and a personal model endpoint and key if
+  settings.json            projects folder, memory switch, the light/dark
+                           palette, the advanced-mode fallback, and a personal
+                           model endpoint and key if
                            one was entered (0600 on Unix). A paid account with
                            cloud sync on also has one encrypted copy on the
                            account, so the other products adopt it.

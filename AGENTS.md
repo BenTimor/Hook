@@ -311,8 +311,9 @@ bash.
   switch, the shared advanced-mode preference and the free message window
   (`/api/auth/me`, `/api/auth/preferences`).
 - `crates/hook-core/src/settings.rs` — this *product's* `settings.json`: the
-  projects folder, the memory switch, this device's answer for advanced mode (a
-  fallback when the account has none), the personal model endpoint with the
+  projects folder, the memory switch, this device's palette, this device's
+  answer for advanced mode (a fallback when the account has none), the personal
+  model endpoint with the
   stamp of when it was last set or cleared, and the folders a controller starred
   in this machine's remote folder picker (`pinned_folders`: paths on this
   computer, so they are not account data). The key is never in the account
@@ -1463,6 +1464,25 @@ Changing one side of a boundary is the most common way to break this repo.
   the Tailwind plugin — the phone does not, so `--font-sans` was undefined there
   and every message rendered in Times. Declare it in `:root` and repeat it in
   `@theme` for the utility build.
+- **The palette, or anything that paints a surface:** `packages/ui/src/tokens.css`
+  (the `[data-theme="dark"]` block, `--paper-rgb`, `--shade-rgb`, the print
+  reset and `ThemeChoice`) → `packages/ui/src/theme.ts` (`cachedTheme`,
+  `applyTheme`) → each product's `main.tsx` paints the cache before the
+  first read and its settings read applies the backend answer →
+  `settings.rs` (`theme`, `set_theme`) → `commands::set_theme` and
+  `SettingsView.theme` → each product's `bridge.ts` / `types.ts` / mock → the
+  Settings surface. A new light-looking literal (`rgba(255, 253, 249, …)`) is a
+  dark-mode bug: use `var(--paper-rgb)`; a shadow that is light on dark paper
+  uses `var(--shade-rgb)`. Print/export must keep the light palette, so leave
+  the `@media print` reset in place.
+  Dark surfaces are neutral charcoal, with green reserved for primary actions,
+  focus and small selected details. `--accent-soft` is neutral in Dark Mode
+  because legacy consumers also use it for panels and table headers. Semantic
+  status colours live in the shared dark token block, not component literals.
+  Filled CTAs use `--action` / `--on-action` (forest green / white); the lighter
+  `--accent` is for readable links and focus indicators on charcoal.
+  Canvas charts read those tokens in `ChartBlock.tsx`, redraw on a theme change,
+  and use the light `chartConfig` defaults for print.
 - **AI reporting / Store policy 11.16, and reporting people:** `ReportDialog.tsx`
   + `MessageItem.tsx` → `bridge.ts`/`types.ts` → `commands::report_message` →
   `reports.rs` → `server/reports.mjs` → the `ai_reports` table →

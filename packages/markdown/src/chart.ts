@@ -144,18 +144,26 @@ export function readNumber(text: string): number | null | undefined {
   return Number.isFinite(value) ? value : undefined;
 }
 
-export function chartConfig(data: ChartData) {
-  const ink = "#5f5a51";
-  const grid = "rgba(63, 57, 43, 0.08)";
+export interface ChartPalette {
+  ink: string;
+  grid: string;
+  paper: string;
+  colors: readonly string[];
+}
+
+export function chartConfig(data: ChartData, palette?: ChartPalette) {
+  const ink = palette?.ink ?? "#5f5a51";
+  const grid = palette?.grid ?? "rgba(63, 57, 43, 0.08)";
+  const colors = palette?.colors.length ? palette.colors : CHART_COLORS;
   const stacked = data.stacked && (data.type === "bar" || data.type === "area" || data.type === "line");
 
   const datasets = data.series.map((series, index) => {
-    const color = CHART_COLORS[index % CHART_COLORS.length];
+    const color = colors[index % colors.length];
     if (data.type === "pie") {
       return {
         data: series.values.map((value) => value ?? 0),
-        backgroundColor: data.labels.map((_, at) => CHART_COLORS[at % CHART_COLORS.length]),
-        borderColor: "#fffdf9",
+        backgroundColor: data.labels.map((_, at) => colors[at % colors.length]),
+        borderColor: palette?.paper ?? "#fffdf9",
         borderWidth: 1,
       };
     }

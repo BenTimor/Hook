@@ -3,6 +3,7 @@
  * It lets the interface be designed and reviewed without the Tauri shell, and
  * gives the real app a graceful no-runtime fallback.
  */
+import { cachedTheme } from "@hook/ui";
 import type {
   CreditBalance,
   ModelCatalogue,
@@ -552,6 +553,10 @@ const demoLogin = () =>
  * the desktop one. `?advanced=1` starts with it on. */
 let MOCK_ADVANCED =
   new URLSearchParams(window.location.search).get("advanced") === "1";
+let MOCK_THEME: "light" | "dark" =
+  new URLSearchParams(window.location.search).get("theme") === "dark"
+    ? "dark"
+    : new URLSearchParams(window.location.search).get("theme") === "light" ? "light" : cachedTheme();
 
 /** Coding projects, in the tab only. Removing one moves it to the tab's trash,
  * so the settings screen can be clicked through without the desktop shell. */
@@ -1119,6 +1124,7 @@ export const mock = {
     return {
       projectsDir: "C:/Users/you/Documents/Hook",
       advancedMode: MOCK_ADVANCED,
+      theme: MOCK_THEME,
       plan: MOCK_PLAN,
       cloudSync: MOCK_CLOUD_SYNC,
       customProvider: MOCK_PROVIDER,
@@ -1176,6 +1182,11 @@ export const mock = {
 
   async setAdvancedMode(enabled: boolean): Promise<SettingsView> {
     MOCK_ADVANCED = enabled;
+    return mock.getSettings();
+  },
+
+  async setTheme(theme: "light" | "dark"): Promise<SettingsView> {
+    MOCK_THEME = theme;
     return mock.getSettings();
   },
 

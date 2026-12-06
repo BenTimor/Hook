@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Cloud, CloudOff, KeyRound } from "lucide-react";
 
-import { Dialog } from "@hook/ui";
+import { Dialog, ThemeChoice, applyTheme, type Theme } from "@hook/ui";
 
 import { api, openExternal, type AuthView, type SettingsView, type SyncView } from "../lib/bridge";
 
@@ -50,7 +50,9 @@ export function WorkspaceSettings({
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState("");
   const [models, setModels] = useState<string[]>([]);
-  const [busy, setBusy] = useState<"load" | "save" | "remove" | "sync" | null>(null);
+  const [busy, setBusy] = useState<
+    "load" | "save" | "remove" | "sync" | "theme" | null
+  >(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -64,6 +66,7 @@ export function WorkspaceSettings({
     void Promise.all([api.getSettings(), api.authRefresh(), api.syncStatus()])
       .then(([nextSettings, nextAuth, nextSync]) => {
         if (!alive) return;
+        applyTheme(nextSettings.theme);
         setSettings(nextSettings);
         setAuth(nextAuth);
         setSync(nextSync);
@@ -84,6 +87,26 @@ export function WorkspaceSettings({
   const limit = quota?.limit ?? 100;
   const percent = Math.min(100, Math.round((used / Math.max(1, limit)) * 100));
 
+  const changeTheme = async (theme: Theme) => {
+    const previous = settings;
+    applyTheme(theme);
+    setSettings(previous ? { ...previous, theme } : previous);
+    setBusy("theme");
+    setError(null);
+    setNotice(null);
+    try {
+      const next = await api.setTheme(theme);
+      setSettings(next);
+      applyTheme(next.theme);
+    } catch (caught) {
+      applyTheme(previous?.theme ?? "light");
+      setSettings(previous);
+      setError(textOf(caught));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const saveProvider = async () => {
     setBusy("save");
     setError(null);
@@ -101,6 +124,7 @@ export function WorkspaceSettings({
   };
 
   const syncOff = settings?.cloudSync === false;
+  const theme: Theme = settings?.theme ?? "light";
 
   return (
     <Dialog
@@ -118,6 +142,24 @@ export function WorkspaceSettings({
       }
     >
       <div className="ws-settings">
+        <section className="ws-settings-block">
+          <div className="ws-settings-label">
+            <span>Appearance</span>
+            <span className="ws-settings-tag">
+              {theme === "dark" ? "Dark" : "Light"}
+            </span>
+          </div>
+          <ThemeChoice
+            value={theme}
+            onChange={(next) => void changeTheme(next)}
+            disabled={busy !== null}
+          />
+          <p className="ws-settings-help">
+            The palette belongs to this product on this computer. A document
+            still exports and prints on white paper.
+          </p>
+        </section>
+
         <section className="ws-settings-block">
           <div className="ws-settings-label">
             <span>Plan</span>

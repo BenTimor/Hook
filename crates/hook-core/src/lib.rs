@@ -280,6 +280,7 @@ pub fn builder(
             commands::delete_project,
             commands::restore_project,
             commands::set_advanced_mode,
+            commands::set_theme,
             commands::set_custom_provider,
             commands::save_provider,
             commands::delete_provider,

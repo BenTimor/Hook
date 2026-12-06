@@ -418,6 +418,8 @@ export interface SettingsView {
   trashed: TrashedProject[];
   /** Thinking, tool calls and the coding-agent inspector are shown. */
   advancedMode: boolean;
+  /** This product's palette: `light` or `dark`. */
+  theme: "light" | "dark";
   /** `free`, `plus` or `pro`. Null on a local preview build. */
   plan: string | null;
   /** The account-wide cloud-sync switch. */

@@ -22,6 +22,7 @@ import { useUpdateStore } from "../store/useUpdateStore";
 import { ImportSection } from "./ImportSection";
 import { MemorySection } from "./MemorySection";
 import { AboutSection } from "./AboutSection";
+import { ThemeChoice, type Theme } from "@hook/ui";
 import { MachinesSection } from "@hook/chat";
 
 function textOf(error: unknown): string {
@@ -595,6 +596,7 @@ export function SettingsSheet() {
   const settings = useChatStore((s) => s.settings);
   const chooseProjectsDir = useChatStore((s) => s.chooseProjectsDir);
   const setAdvancedMode = useChatStore((s) => s.setAdvancedMode);
+  const setTheme = useChatStore((s) => s.setTheme);
   const devices = useChatStore((s) => s.devices);
   const renameDevice = useChatStore((s) => s.renameDevice);
   const setDeviceRemote = useChatStore((s) => s.setDeviceRemote);
@@ -625,6 +627,8 @@ export function SettingsSheet() {
 
   if (!open) return null;
 
+  const theme: Theme = settings?.theme ?? "light";
+
   return (
     <div className="sheet-backdrop" onMouseDown={close}>
       <div
@@ -642,6 +646,24 @@ export function SettingsSheet() {
         </div>
 
         <div className="sheet-body">
+          <section className="sheet-section">
+            <div className="sheet-label">
+              <span>Appearance</span>
+              <span className="status" data-on={theme === "dark"}>
+                {theme === "dark" ? "Dark" : "Light"}
+              </span>
+            </div>
+            <ThemeChoice
+              value={theme}
+              onChange={(next) => void setTheme(next)}
+            />
+            <p className="sheet-help">
+              Dark mode paints this window and the Workspace view inside it.
+              Hook Workspace has the same choice in its own Settings. It does
+              not change what a document exports or prints: paper stays white.
+            </p>
+          </section>
+
           <section className="sheet-section">
             <div className="sheet-label">
               <span>Account</span>

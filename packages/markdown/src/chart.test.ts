@@ -148,3 +148,18 @@ test("every series gets a colour from the dialect", () => {
   assert.equal(new Set(colours).size, colours.length);
   assert.ok(colours.every((colour) => (CHART_COLORS as readonly string[]).includes(colour)));
 });
+
+test("a screen palette colours labels, grid and series without changing print defaults", () => {
+  const palette = { ink: "#bcbcbc", grid: "#383838", paper: "#242424", colors: ["#a3b899", "#9dbfe8"] };
+  const data = readChart(chart(SALES, { unit: "$k" }));
+  const dark = chartConfig(data, palette);
+  assert.equal(dark.options.scales?.x.ticks.color, palette.ink);
+  assert.equal(dark.options.scales?.y.title.color, palette.ink);
+  assert.equal(dark.options.scales?.y.grid.color, palette.grid);
+  assert.deepEqual(dark.data.datasets.map((series) => series.borderColor), palette.colors);
+  const pie = chartConfig(readChart(chart(SALES, { type: "pie" })), palette);
+  assert.equal(pie.data.datasets[0].borderColor, palette.paper);
+  assert.deepEqual(pie.data.datasets[0].backgroundColor, [palette.colors[0], palette.colors[1], palette.colors[0]]);
+  assert.equal(chartConfig(data).options.scales?.x.ticks.color, "#5f5a51");
+  assert.equal(chartConfig(data, { ...palette, colors: [] }).data.datasets[0].borderColor, CHART_COLORS[0]);
+});

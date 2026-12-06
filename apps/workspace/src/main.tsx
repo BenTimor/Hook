@@ -8,6 +8,7 @@ import "@hook/ui/tokens.css";
 import "./styles/index.css";
 
 import { setPictureLoader } from "@hook/markdown";
+import { applyTheme, cachedTheme } from "@hook/ui";
 
 import App from "./App";
 import { pictureDataUrl } from "./lib/bridge";
@@ -15,6 +16,10 @@ import { pictureDataUrl } from "./lib/bridge";
 // One id for every picture: a document's Markdown names it, and this is how
 // this window turns one into something an <img> can draw.
 setPictureLoader(pictureDataUrl);
+
+// Paint the last chosen palette before the backend answers; `App` adopts the
+// stored setting when the window opens.
+applyTheme(cachedTheme());
 
 // The macOS window keeps its native title bar and traffic lights as an overlay,
 // so the CSS leaves the top-left to the system and the rail clears it.

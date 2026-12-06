@@ -169,6 +169,7 @@ export interface CreditBalance {
 export interface SettingsView {
   projectsDir: string;
   advancedMode: boolean;
+  theme: "light" | "dark";
   plan: string | null;
   cloudSync: boolean;
   customProvider: CustomProvider | null;

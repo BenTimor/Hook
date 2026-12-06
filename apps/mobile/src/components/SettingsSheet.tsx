@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { CloudOff, KeyRound, LogOut, X } from "lucide-react";
 import { MachinesSection } from "@hook/chat";
+import { ThemeChoice, type Theme } from "@hook/ui";
 
 import { mobile } from "../lib/api";
 import { BACK_LAYER, useBackHandler } from "../lib/back";
@@ -190,6 +191,20 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
   const settings = useMobileChat((s) => s.settings);
   const sync = useMobileChat((s) => s.sync);
   const setAdvanced = useMobileChat((s) => s.setAdvanced);
+  const setTheme = useMobileChat((s) => s.setTheme);
+  const [themeBusy, setThemeBusy] = useState(false);
+  const [themeError, setThemeError] = useState<string | null>(null);
+  const changeTheme = async (theme: Theme) => {
+    setThemeBusy(true);
+    setThemeError(null);
+    try {
+      await setTheme(theme);
+    } catch (error) {
+      setThemeError(textOf(error));
+    } finally {
+      setThemeBusy(false);
+    }
+  };
   const setCloudSync = useMobileChat((s) => s.setCloudSync);
   const refreshSync = useMobileChat((s) => s.refreshSync);
   const devices = useMobileChat((s) => s.devices);
@@ -236,6 +251,11 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
         </header>
 
         <div className="sheet-body settings">
+          <div className="settings-block">
+            <div className="settings-label">Appearance</div>
+            <ThemeChoice value={settings?.theme ?? "light"} onChange={(theme) => void changeTheme(theme)} disabled={!settings || themeBusy} />
+            {themeError && <p className="settings-help" role="alert">{themeError}</p>}
+          </div>
           <div className="settings-block">
             <div className="settings-label">
               <span>Plan</span>

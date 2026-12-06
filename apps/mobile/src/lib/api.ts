@@ -245,6 +245,9 @@ export const mobile = {
   getSettings: (): Promise<SettingsView> =>
     isTauri() ? invoke<SettingsView>("get_settings") : demo.getSettings(),
 
+  setTheme: (theme: "light" | "dark"): Promise<SettingsView> =>
+    isTauri() ? invoke<SettingsView>("set_theme", { theme }) : demo.setTheme(theme),
+
   /** Commands the composer may offer. Empty unless advanced mode is on. */
   slashCommands: (): Promise<SlashCommand[]> =>
     isTauri() ? invoke<SlashCommand[]>("slash_commands") : demo.slashCommands(),

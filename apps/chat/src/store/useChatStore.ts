@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { toast } from "sonner";
+import { applyTheme } from "@hook/ui";
 
 import {
   api,
@@ -142,6 +143,8 @@ interface ChatStore {
   closeSettings: () => void;
   refreshSettings: () => Promise<void>;
   setAdvancedMode: (enabled: boolean) => Promise<void>;
+  /** This product's palette; it applies at once and is then saved. */
+  setTheme: (theme: "light" | "dark") => Promise<void>;
   /** Turn the account-wide cloud sync on or off (paid plans only). */
   setCloudSync: (enabled: boolean) => Promise<void>;
   /** Re-read whether data is moving; Settings polls it while open. */
@@ -250,6 +253,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
         api.devices(),
         api.slashCommands(),
       ]);
+    applyTheme(settings.theme);
     set({
       commands,
       info,
@@ -1085,6 +1089,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
     refreshSettings: async () => {
       try {
         const settings = await api.getSettings();
+        applyTheme(settings.theme);
         set({ settings });
       } catch (error) {
         toast.error(textOf(error));
@@ -1144,6 +1149,21 @@ export const useChatStore = create<ChatStore>((set, get) => {
         // after the switch is turned off.
         set({ commands: await api.slashCommands() });
       } catch (error) {
+        set({ settings: previous });
+        toast.error(textOf(error));
+      }
+    },
+
+    setTheme: async (theme) => {
+      const previous = get().settings;
+      applyTheme(theme);
+      if (previous) set({ settings: { ...previous, theme } });
+      try {
+        const settings = await api.setTheme(theme);
+        applyTheme(settings.theme);
+        set({ settings });
+      } catch (error) {
+        applyTheme(previous?.theme ?? "light");
         set({ settings: previous });
         toast.error(textOf(error));
       }
