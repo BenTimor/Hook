@@ -2,7 +2,6 @@ import { useRef, useState } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   CloudOff,
-  Ellipsis,
   FolderOpen,
   FolderInput,
   Pencil,
@@ -52,8 +51,15 @@ export function ChatRow({ chat, active, streaming }: Props) {
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState(chat.title);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuPoint, setMenuPoint] = useState({ x: 0, y: 0 });
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const cancelled = useRef(false);
+  const rowRef = useRef<HTMLDivElement>(null);
+
+  const openMenuAt = (point: { x: number; y: number }) => {
+    setMenuPoint(point);
+    setMenuOpen(true);
+  };
 
   const beginRename = () => {
     cancelled.current = false;
@@ -73,17 +79,30 @@ export function ChatRow({ chat, active, streaming }: Props) {
 
   return (
     <div
+      ref={rowRef}
       className="row"
       role="button"
       tabIndex={0}
       data-active={active}
-      data-menu-open={menuOpen}
       onClick={() => void select(chat.id)}
       onDoubleClick={beginRename}
+      onContextMenu={(event) => {
+        if ((event.target as HTMLElement).closest("input")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        openMenuAt({ x: event.clientX, y: event.clientY });
+      }}
       onKeyDown={(event) => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           void select(chat.id);
+        } else if (
+          event.key === "ContextMenu" ||
+          (event.shiftKey && event.key === "F10")
+        ) {
+          event.preventDefault();
+          const rect = event.currentTarget.getBoundingClientRect();
+          openMenuAt({ x: rect.left + 24, y: rect.top + rect.height / 2 });
         }
       }}
     >
@@ -155,14 +174,16 @@ export function ChatRow({ chat, active, streaming }: Props) {
       {streaming && <span className="row-live live-dot" />}
 
       <DropdownMenu.Root open={menuOpen} onOpenChange={setMenuOpen}>
+        {/* The menu is the row's right-click menu. Radix still needs a trigger
+            to anchor the popper, so this one is a 1px invisible point at the
+            pointer; the row's own contextmenu handler is what opens it. */}
         <DropdownMenu.Trigger asChild>
           <button
-            className="row-tail"
-            aria-label="Chat options"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <Ellipsis strokeWidth={1.9} />
-          </button>
+            className="row-menu-anchor"
+            style={{ left: menuPoint.x, top: menuPoint.y }}
+            aria-hidden="true"
+            tabIndex={-1}
+          />
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal>
           <DropdownMenu.Content
@@ -171,6 +192,10 @@ export function ChatRow({ chat, active, streaming }: Props) {
             sideOffset={4}
             collisionPadding={10}
             onClick={(event) => event.stopPropagation()}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              rowRef.current?.focus();
+            }}
           >
             <DropdownMenu.Item className="menu-item" onSelect={() => void togglePin(chat.id)}>
               {chat.pinned ? <PinOff strokeWidth={1.8} /> : <Pin strokeWidth={1.8} />}

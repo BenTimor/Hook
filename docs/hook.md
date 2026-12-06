@@ -122,6 +122,8 @@ not the display preference.
 | `Shift + Enter` | New line |
 | `Esc` | Stop generating |
 | Double-click a title | Rename |
+| Right-click a chat | Pin, rename or delete it |
+| `Shift + F10` | The same menu from the keyboard |
 
 ---
 

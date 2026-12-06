@@ -324,32 +324,17 @@
   font-weight: 500;
 }
 
-.row-tail {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  flex: 0 0 20px;
-  border-radius: 5px;
-  color: var(--ink-3);
+/* The anchor is the pointer's position, not a visible control: the row itself
+   is right-clicked, and Radix only needs a 1px element to hang the menu from. */
+.row-menu-anchor {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  background: transparent;
   opacity: 0;
-  transition: opacity 120ms, background 120ms;
-}
-
-.row:hover .row-tail,
-.row[data-menu-open="true"] .row-tail {
-  opacity: 1;
-}
-
-.row-tail:hover {
-  background: rgba(var(--ink-rgb), 0.07);
-  color: var(--ink);
-}
-
-.row-tail svg {
-  width: 14px;
-  height: 14px;
+  pointer-events: none;
 }
 
 .live-dot {
