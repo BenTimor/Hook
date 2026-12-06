@@ -17,6 +17,8 @@ export function Dialog({
   children,
   footer,
   width = 460,
+  className,
+  bodyClassName,
 }: {
   open: boolean;
   title: string;
@@ -25,6 +27,8 @@ export function Dialog({
   children?: ReactNode;
   footer?: ReactNode;
   width?: number;
+  className?: string;
+  bodyClassName?: string;
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const restore = useRef<HTMLElement | null>(null);
@@ -66,7 +70,7 @@ export function Dialog({
       }}
     >
       <div
-        className="dlg"
+        className={className ? `dlg ${className}` : "dlg"}
         role="dialog"
         aria-modal="true"
         aria-label={title}
@@ -82,7 +86,11 @@ export function Dialog({
             <X strokeWidth={1.9} />
           </button>
         </header>
-        {children ? <div className="dlg-body">{children}</div> : null}
+        {children ? (
+          <div className={bodyClassName ? `dlg-body ${bodyClassName}` : "dlg-body"}>
+            {children}
+          </div>
+        ) : null}
         {footer ? <div className="dlg-foot">{footer}</div> : null}
       </div>
     </div>,

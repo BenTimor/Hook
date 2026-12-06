@@ -249,8 +249,11 @@ reads it, and only the first `/` separates: a model id may itself carry one.
 Up to **20** OpenAI-compatible endpoints per product, each with its own name,
 key and model (`settings.rs::providers`). Requests go straight there: no Hook
 headers, no metering, no credits. The model list is pulled from the endpoint's
-own `/models` (`provider::fetch_models`, the *Load models* button in Settings),
-and the chosen model is what the chat uses, named `<provider-id>/<model>`.
+own `/models` (`provider::fetch_models`, the *Find models* button in Settings),
+and the chosen model is what the chat uses, named `<provider-id>/<model>`. When
+`/models` fails or returns nothing, a short dialog names the provider and asks
+for a model name; the manual field also appears behind it, and remains available
+from **Enter a model name instead**.
 
 The key is stored in that product's `settings.json` on this computer, and every
 endpoint is also kept encrypted on the account (`server/provider.mjs`: one row

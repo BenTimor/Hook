@@ -13,8 +13,8 @@ backend, no agent tools in the chat agent's toolset, and `coding_not_included`
 from the proxy if a stale client tries anyway. With a personal endpoint the
 engine is pointed at that endpoint and model instead of Hook's proxy.
 
-- **Projects** live in one folder (default `~/Documents/Hook`), configured in the
-  Settings sheet. Every chat can use every project. Each project carries a short
+- **Projects** live in one folder (default `~/Documents/Hook`), configured in
+  Settings → **Devices & Projects**. Every chat can use every project. Each project carries a short
   description the chat agent maintains — that description is how it finds the
   right project later.
 - **Instructions travel with the code.** `remember_in_project` writes a line

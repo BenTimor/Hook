@@ -1,18 +1,21 @@
 import { useEffect, useState } from "react";
 import {
   ArrowUpCircle,
+  Brain,
   Cloud,
   CloudOff,
   Cpu,
   FolderOpen,
   GitBranch,
+  Info,
   KeyRound,
+  Laptop,
   LogIn,
   LogOut,
   RefreshCw,
+  SlidersHorizontal,
   Trash2,
   UserRound,
-  X,
 } from "lucide-react";
 
 import { api, openExternal } from "../lib/bridge";
@@ -22,7 +25,15 @@ import { useUpdateStore } from "../store/useUpdateStore";
 import { ImportSection } from "./ImportSection";
 import { MemorySection } from "./MemorySection";
 import { AboutSection } from "./AboutSection";
-import { ThemeChoice, type Theme } from "@hook/ui";
+import {
+  Dialog,
+  ModelFallbackDialog,
+  SettingsLayout,
+  Switch,
+  ThemeChoice,
+  type SettingsPage,
+  type Theme,
+} from "@hook/ui";
 import { MachinesSection } from "@hook/chat";
 
 function textOf(error: unknown): string {
@@ -199,54 +210,45 @@ function ProjectList({
 function CreditsSection() {
   const credits = useChatStore((s) => s.credits);
   const auth = useChatStore((s) => s.auth);
-  const catalogue = useChatStore((s) => s.catalogue);
   const loadModels = useChatStore((s) => s.loadModels);
 
   if (!auth?.signedIn) return null;
 
   return (
-    <section className="sheet-section">
-      <div className="sheet-label">
+    <section className="credits-card">
+      <div className="credits-card-head">
         <span>Credits</span>
         <span className="status" data-on={(credits?.balance ?? 0) > 0}>
-          {credits ? `$${credits.balance.toFixed(2)}` : "—"}
+          {credits
+            ? credits.enforced
+              ? "Prepaid balance"
+              : "Metering off"
+            : "…"}
         </span>
       </div>
 
-      <p className="sheet-help">
-        Hook's own models are paid from a prepaid balance, in dollars. There are
-        no plans or subscriptions: a request is served only while the balance
-        covers it, and the model providers you add yourself are free — they bill
-        you directly.
-        {catalogue?.providers?.length
-          ? ` This server offers ${catalogue.providers.length} provider${catalogue.providers.length === 1 ? "" : "s"}.`
-          : ""}
-      </p>
-
-      {credits && !credits.enforced ? (
-        <p className="sheet-help">
-          Metering is not switched on for this server yet, so requests are not
-          being charged.
-        </p>
-      ) : null}
+      <strong className="credits-amount">
+        {credits ? `$${credits.balance.toFixed(2)}` : "…"}
+      </strong>
+      <span className="credits-caption">For Hook's own models</span>
 
       {credits && credits.enforced && credits.balance <= 0 ? (
         <p className="sheet-help bad">
-          The balance is empty, so Hook's models refuse requests. Add credits, or
-          add a model provider below and use that instead.
+          The balance is empty, so Hook's models refuse requests.
         </p>
       ) : null}
 
-      <div className="path-row">
-        <button className="btn" onClick={() => void loadModels()}>
-          Refresh balance
-        </button>
+      <div className="credits-actions">
         <button
-          className="btn btn-ghost"
+          className="btn btn-primary"
           onClick={() => void openExternal("https://hookcode.io/")}
           title="Where credits are bought"
         >
           Add credits
+        </button>
+        <button className="btn btn-ghost" onClick={() => void loadModels()}>
+          <RefreshCw strokeWidth={1.9} />
+          Refresh balance
         </button>
       </div>
     </section>
@@ -270,6 +272,9 @@ function ModelSection() {
     Boolean(settings?.plan) && settings?.plan !== "free" && settings?.cloudSync;
 
   const [editing, setEditing] = useState<string | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [manualModel, setManualModel] = useState(false);
+  const [fallbackOpen, setFallbackOpen] = useState(false);
   const [name, setName] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
@@ -286,6 +291,7 @@ function ModelSection() {
     setBaseUrl(current?.baseUrl ?? "");
     setModel(current?.model ?? "");
     setModels(current?.models ?? []);
+    setManualModel(Boolean(current?.model) && !current?.models?.length);
     // Never read a stored key back into the window: an empty field means
     // "keep the key already saved".
     setApiKey("");
@@ -293,12 +299,29 @@ function ModelSection() {
 
   const reset = () => {
     setEditing(null);
+    setFormOpen(false);
+    setManualModel(false);
+    setFallbackOpen(false);
     setName("");
     setBaseUrl("");
     setApiKey("");
     setModel("");
     setModels([]);
     setError(null);
+  };
+
+  const startNew = () => {
+    setEditing(null);
+    setFormOpen(true);
+    setManualModel(false);
+    setFallbackOpen(false);
+    setName("");
+    setBaseUrl("");
+    setApiKey("");
+    setModel("");
+    setModels([]);
+    setError(null);
+    setNotice(null);
   };
 
   const loadModelList = async () => {
@@ -312,12 +335,18 @@ function ModelSection() {
         ? await api.providerModels(editing)
         : await api.customModels(baseUrl, apiKey);
       setModels(list);
-      setNotice(
-        list.length
-          ? `${list.length} model${list.length === 1 ? "" : "s"} found. Pick one or type another.`
-          : "The endpoint returned no models. Type the model name instead.",
-      );
+      if (list.length) {
+        setManualModel(false);
+        setNotice(
+          `${list.length} model${list.length === 1 ? "" : "s"} found. Choose one.`,
+        );
+      } else {
+        setManualModel(true);
+        setFallbackOpen(true);
+      }
     } catch (caught) {
+      setManualModel(true);
+      setFallbackOpen(true);
       setError(textOf(caught));
     } finally {
       setBusy(null);
@@ -362,6 +391,9 @@ function ModelSection() {
     }
   };
 
+  const modelOptions =
+    model && !models.includes(model) ? [model, ...models] : models;
+
   return (
     <section className="sheet-section">
       <div className="sheet-label">
@@ -390,6 +422,7 @@ function ModelSection() {
                 className="provider-row-main"
                 onClick={() => {
                   setEditing(provider.id);
+                  setFormOpen(true);
                   setError(null);
                   setNotice(null);
                 }}
@@ -412,83 +445,151 @@ function ModelSection() {
         </ul>
       ) : null}
 
-      <div className="provider-form">
-        <label className="provider-field">
-          <span>Name</span>
-          <input
-            className="text-input"
-            spellCheck={false}
-            autoComplete="off"
-            placeholder="Groq"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-          />
-        </label>
-        <label className="provider-field">
-          <span>Endpoint</span>
-          <input
-            className="text-input"
-            spellCheck={false}
-            autoComplete="off"
-            placeholder="https://api.openai.com/v1"
-            value={baseUrl}
-            onChange={(event) => setBaseUrl(event.target.value)}
-          />
-        </label>
-        <label className="provider-field">
-          <span>API key</span>
-          <input
-            className="text-input"
-            type="password"
-            spellCheck={false}
-            autoComplete="off"
-            placeholder={current?.hasKey ? "Saved — leave blank to keep it" : "sk-…"}
-            value={apiKey}
-            onChange={(event) => setApiKey(event.target.value)}
-          />
-        </label>
-        <label className="provider-field">
-          <span>Model</span>
-          <input
-            className="text-input"
-            spellCheck={false}
-            autoComplete="off"
-            list="hook-custom-models"
-            placeholder="gpt-4o-mini"
-            value={model}
-            onChange={(event) => setModel(event.target.value)}
-          />
-          <datalist id="hook-custom-models">
-            {models.map((id) => (
-              <option key={id} value={id} />
-            ))}
-          </datalist>
-        </label>
-        <div className="path-row">
-          <button
-            className="btn"
-            onClick={() => void loadModelList()}
-            disabled={busy !== null || (!editing && !baseUrl.trim())}
-            title="Ask the endpoint for its model list"
-          >
-            <Cpu strokeWidth={1.9} />
-            {busy === "load" ? "Loading…" : "Load models"}
-          </button>
-          <button
-            className="btn btn-primary"
-            onClick={() => void save()}
-            disabled={busy !== null || !baseUrl.trim() || !model.trim()}
-          >
-            <KeyRound strokeWidth={1.9} />
-            {busy === "save" ? "Saving…" : editing ? "Save changes" : "Add provider"}
-          </button>
-          {editing ? (
+      {formOpen ? (
+        <div className="provider-form">
+          <label className="provider-field">
+            <span>Name</span>
+            <input
+              className="text-input"
+              spellCheck={false}
+              autoComplete="off"
+              placeholder="Groq"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+            />
+          </label>
+          <label className="provider-field">
+            <span>Endpoint</span>
+            <input
+              className="text-input"
+              spellCheck={false}
+              autoComplete="off"
+              placeholder="https://api.openai.com/v1"
+              value={baseUrl}
+              onChange={(event) => setBaseUrl(event.target.value)}
+            />
+          </label>
+          <label className="provider-field">
+            <span>API key</span>
+            <input
+              className="text-input"
+              type="password"
+              spellCheck={false}
+              autoComplete="off"
+              placeholder={current?.hasKey ? "Saved — leave blank to keep it" : "sk-…"}
+              value={apiKey}
+              onChange={(event) => setApiKey(event.target.value)}
+            />
+          </label>
+          {modelOptions.length > 0 && !manualModel ? (
+            <label className="provider-field">
+              <span>Model</span>
+              <select
+                className="text-input provider-select"
+                value={model}
+                onChange={(event) => setModel(event.target.value)}
+              >
+                <option value="">Choose a model</option>
+                {modelOptions.map((id) => (
+                  <option key={id} value={id}>
+                    {id}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="inline-link"
+                onClick={() => setManualModel(true)}
+              >
+                Enter a model name instead
+              </button>
+            </label>
+          ) : manualModel || model ? (
+            <label className="provider-field">
+              <span>
+                Model{" "}
+                {manualModel && modelOptions.length === 0 ? (
+                  <em className="provider-optional">(Optional)</em>
+                ) : null}
+              </span>
+              <input
+                className="text-input"
+                spellCheck={false}
+                autoComplete="off"
+                placeholder="gpt-4o-mini"
+                value={model}
+                onChange={(event) => setModel(event.target.value)}
+              />
+              {modelOptions.length > 0 ? (
+                <button
+                  type="button"
+                  className="inline-link"
+                  onClick={() => setManualModel(false)}
+                >
+                  Use the model list
+                </button>
+              ) : null}
+            </label>
+          ) : (
+            <p className="sheet-help">
+              Find the endpoint&apos;s models after filling in the connection, or{" "}
+              <button
+                type="button"
+                className="inline-link"
+                onClick={() => setManualModel(true)}
+              >
+                enter a model name manually
+              </button>
+              .
+            </p>
+          )}
+          <div className="path-row">
+            <button
+              className="btn"
+              onClick={() => void loadModelList()}
+              disabled={busy !== null || (!editing && !baseUrl.trim())}
+              title="Ask the endpoint for its model list"
+            >
+              <Cpu strokeWidth={1.9} />
+              {busy === "load"
+                ? "Finding models..."
+                : modelOptions.length
+                  ? "Refresh models"
+                  : "Find models"}
+            </button>
+            <button
+              className="btn btn-primary"
+              onClick={() => void save()}
+              disabled={busy !== null || !baseUrl.trim() || !model.trim()}
+            >
+              <KeyRound strokeWidth={1.9} />
+              {busy === "save" ? "Saving…" : editing ? "Save changes" : "Add provider"}
+            </button>
             <button className="btn btn-ghost" onClick={reset} disabled={busy !== null}>
               Cancel
             </button>
-          ) : null}
-        </div>
+          </div>
       </div>
+      ) : (
+        <div className="path-row">
+          <button className="btn" onClick={startNew}>
+            <KeyRound strokeWidth={1.9} />
+            Add provider
+          </button>
+        </div>
+      )}
+
+      <ModelFallbackDialog
+        open={fallbackOpen}
+        provider={name.trim() || baseUrl.trim()}
+        onClose={() => setFallbackOpen(false)}
+        onConfirm={(nextModel) => {
+          setError(null);
+          setModel(nextModel);
+          setManualModel(true);
+          setFallbackOpen(false);
+        }}
+      />
 
       {error && <p className="sheet-help bad">{error}</p>}
       {notice && <p className="sheet-help">{notice}</p>}
@@ -546,13 +647,13 @@ function SyncControl() {
 
   return (
     <>
-      <label className="memory-note advanced-toggle">
-        <input
-          type="checkbox"
+      <label className="settings-toggle-row">
+        <span className="settings-toggle-copy">Sync my chats to the cloud</span>
+        <Switch
+          label="Sync my chats to the cloud"
           checked={enabled}
-          onChange={(event) => void setCloudSync(event.target.checked)}
+          onChange={(checked) => void setCloudSync(checked)}
         />
-        Sync my chats to the cloud
       </label>
       <p className="sheet-help">
         On: your chats, projects, memories and pictures are available on every
@@ -612,40 +713,19 @@ export function SettingsSheet() {
   const closing = useUpdateStore((s) => s.closing);
   const checkUpdate = useUpdateStore((s) => s.check);
   const installUpdate = useUpdateStore((s) => s.install);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        close();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, close]);
-
-  if (!open) return null;
+  const [projectsOpen, setProjectsOpen] = useState(false);
 
   const theme: Theme = settings?.theme ?? "light";
 
-  return (
-    <div className="sheet-backdrop" onMouseDown={close}>
-      <div
-        className="sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Settings"
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <div className="sheet-head">
-          <h2>Settings</h2>
-          <button className="icon-btn" onClick={close} title="Close">
-            <X strokeWidth={2} />
-          </button>
-        </div>
-
-        <div className="sheet-body">
+  const pages: SettingsPage[] = [
+    {
+      id: "general",
+      label: "General",
+      description: "Appearance, and how much detail a conversation shows.",
+      group: "Personal",
+      icon: <SlidersHorizontal strokeWidth={1.8} />,
+      content: (
+        <>
           <section className="sheet-section">
             <div className="sheet-label">
               <span>Appearance</span>
@@ -664,6 +744,43 @@ export function SettingsSheet() {
             </p>
           </section>
 
+          <section className="sheet-section">
+            <div className="sheet-label">
+              <span>Advanced mode</span>
+              <span className="status" data-on={Boolean(settings?.advancedMode)}>
+                {settings?.advancedMode ? "On" : "Off"}
+              </span>
+            </div>
+            <label className="settings-toggle-row">
+              <span className="settings-toggle-copy">
+                Show thinking and tool calls
+              </span>
+              <Switch
+                label="Advanced mode"
+                checked={Boolean(settings?.advancedMode)}
+                onChange={(checked) => void setAdvancedMode(checked)}
+              />
+            </label>
+            <p className="sheet-help">
+              Every turn shows each message the model wrote, with the thinking
+              and tool calls between the messages folded into blocks you can
+              open again. It also adds the coding-agent tree and the controls
+              for starting a coding agent directly. With it off, only the last
+              message of each turn is shown. The switch belongs to your account,
+              so your phone follows it.
+            </p>
+          </section>
+        </>
+      ),
+    },
+    {
+      id: "account",
+      label: "Account & Plan",
+      description: "Your account, plan and prepaid balance.",
+      group: "Personal",
+      icon: <UserRound strokeWidth={1.8} />,
+      content: (
+        <>
           <section className="sheet-section">
             <div className="sheet-label">
               <span>Account</span>
@@ -685,7 +802,7 @@ export function SettingsSheet() {
                     title="Sign out"
                   >
                     <LogOut strokeWidth={1.9} />
-                    {authBusy ? "Signing out…" : "Sign out"}
+                    {authBusy ? "Signing out..." : "Sign out"}
                   </button>
                 </div>
                 <p className="sheet-help">
@@ -730,37 +847,45 @@ export function SettingsSheet() {
           </section>
 
           {auth?.signedIn && <CreditsSection />}
-
-          <ModelSection />
-
-          <ImportSection />
-
+        </>
+      ),
+    },
+    {
+      id: "models",
+      label: "Models",
+      description: "Hook's model service and any endpoint you bring yourself.",
+      group: "Personal",
+      icon: <Cpu strokeWidth={1.8} />,
+      content: <ModelSection />,
+    },
+    {
+      id: "memory",
+      label: "Memory",
+      description: "What Hook remembers between conversations.",
+      group: "Your data",
+      icon: <Brain strokeWidth={1.8} />,
+      content: <MemorySection />,
+    },
+    {
+      id: "data",
+      label: "Data & Sync",
+      description: "Cloud sync and history from another assistant.",
+      group: "Your data",
+      icon: <Cloud strokeWidth={1.8} />,
+      content: (
+        <>
           <section className="sheet-section">
             <div className="sheet-label">
-              <span>Advanced</span>
-            </div>
-            <label className="memory-note advanced-toggle">
-              <input
-                type="checkbox"
-                checked={Boolean(settings?.advancedMode)}
-                onChange={(event) => void setAdvancedMode(event.target.checked)}
-              />
-              Show thinking and tool calls
-            </label>
-            <p className="sheet-help">
-              Every turn shows each message the model wrote, with the thinking
-              and tool calls between the messages folded into blocks you can
-              open again, and the sidebar lists the coding agents with a
-              read-only view of what each one did. With it off, only the last
-              message of each turn is shown. Off by default, because it is a
-              lot of detail. The switch belongs to your account, so your phone
-              follows it.
-            </p>
-
-            <div className="sheet-subhead">
-              <span>
-                <CloudOff strokeWidth={1.8} />
-                Cloud sync
+              <span>Cloud sync</span>
+              <span
+                className="status"
+                data-on={settings?.cloudSync !== false && Boolean(auth?.signedIn)}
+              >
+                {!auth?.signedIn
+                  ? "Needs an account"
+                  : settings?.cloudSync === false
+                    ? "Off"
+                    : "On"}
               </span>
             </div>
             {auth?.signedIn ? (
@@ -773,19 +898,31 @@ export function SettingsSheet() {
             )}
           </section>
 
-          {auth?.signedIn && (
-            <section className="sheet-section">
-              <div className="sheet-label">
-                <span>Your machines</span>
-                <span className="status" data-on={devices?.state === "online"}>
-                  {devices?.state === "online" ? "Connected" : "…"}
-                </span>
-              </div>
-              <p className="sheet-help">
-                Run coding agents on a computer without being at it. Hook on
-                another computer appears here while it is running; a phone or
-                Hook Workspace can start work on any of them.
-              </p>
+          <ImportSection />
+        </>
+      ),
+    },
+    {
+      id: "devices",
+      label: "Devices & Projects",
+      description: "Computers that can run work, and where this one keeps projects.",
+      group: "Your machines",
+      icon: <Laptop strokeWidth={1.8} />,
+      content: (
+        <>
+          <section className="sheet-section">
+            <div className="sheet-label">
+              <span>Your machines</span>
+              <span className="status" data-on={devices?.state === "online"}>
+                {devices?.state === "online" ? "Connected" : "..."}
+              </span>
+            </div>
+            <p className="sheet-help">
+              Run coding agents on a computer without being at it. Hook on
+              another computer appears here while it is running; a phone or
+              Hook Workspace can start work on any of them.
+            </p>
+            {auth?.signedIn ? (
               <MachinesSection
                 machines={devices?.devices ?? []}
                 selfId={devices?.selfId ?? ""}
@@ -795,10 +932,12 @@ export function SettingsSheet() {
                 onSetRemote={(id, allowed) => setDeviceRemote(id, allowed)}
                 onRemove={(id) => removeDevice(id)}
               />
-            </section>
-          )}
-
-          <MemorySection />
+            ) : (
+              <p className="sheet-help muted">
+                Sign in to see the account&apos;s computers and allow work on them.
+              </p>
+            )}
+          </section>
 
           <section className="sheet-section">
             <div className="sheet-label">
@@ -809,9 +948,9 @@ export function SettingsSheet() {
               hand work to coding agents inside them.
             </p>
             <div className="path-row">
-              <code className="path-box">{settings?.projectsDir ?? "…"}</code>
+              <code className="path-box">{settings?.projectsDir ?? "..."}</code>
               <button className="btn" onClick={() => void chooseProjectsDir()}>
-                Choose…
+                Choose...
               </button>
               <button
                 className="btn btn-ghost"
@@ -825,29 +964,55 @@ export function SettingsSheet() {
             </div>
 
             {settings?.projects.length || settings?.trashed.length ? (
-              <ProjectList
-                projects={settings.projects}
-                trashed={settings.trashed}
-              />
+              projectsOpen ? (
+                <ProjectList
+                  projects={settings.projects}
+                  trashed={settings.trashed}
+                />
+              ) : (
+                <div className="path-row">
+                  <p className="sheet-help" style={{ flex: 1 }}>
+                    {settings.projects.length} project
+                    {settings.projects.length === 1 ? "" : "s"}
+                    {settings.trashed.length
+                      ? `, ${settings.trashed.length} in the trash`
+                      : ""}
+                    .
+                  </p>
+                  <button className="btn" onClick={() => setProjectsOpen(true)}>
+                    Manage projects
+                  </button>
+                </div>
+              )
             ) : (
               <p className="sheet-help muted">
                 No projects yet. Ask for something and the chat agent will create one.
               </p>
             )}
           </section>
-
+        </>
+      ),
+    },
+    {
+      id: "about",
+      label: "About",
+      description: "Version, updates and the license Hook is offered under.",
+      group: "Hook",
+      icon: <Info strokeWidth={1.8} />,
+      content: (
+        <>
           <section className="sheet-section">
             <div className="sheet-label">
               <span>Updates</span>
             </div>
             <div className="update-settings-row">
               <div className="update-settings-copy">
-                <strong>Hook {update?.current ?? version ?? "…"}</strong>
+                <strong>Hook {update?.current ?? version ?? "..."}</strong>
                 <span>
                   {update
                     ? update.available
                       ? `Version ${update.latest} is available.`
-                      : "You’re on the latest version."
+                      : "You're on the latest version."
                     : "Check whether a newer version is available."}
                 </span>
               </div>
@@ -859,9 +1024,9 @@ export function SettingsSheet() {
                 >
                   <ArrowUpCircle strokeWidth={1.9} />
                   {closing
-                    ? "Closing Hook…"
+                    ? "Closing Hook..."
                     : installing
-                      ? "Updating…"
+                      ? "Updating..."
                       : update?.channel === "store"
                         ? "Close Hook and update"
                         : "Update now"}
@@ -873,13 +1038,13 @@ export function SettingsSheet() {
                   disabled={checking}
                 >
                   <RefreshCw strokeWidth={1.9} className={checking ? "spin" : undefined} />
-                  {checking ? "Checking…" : "Check for updates"}
+                  {checking ? "Checking..." : "Check for updates"}
                 </button>
               )}
             </div>
             <p className="sheet-help">
               {update?.channel === "store"
-                ? "Updates come from the Microsoft Store. Hook closes so the Store can replace it — reopen it when the Store finishes. Your chats and projects stay where they are."
+                ? "Updates come from the Microsoft Store. Hook closes so the Store can replace it - reopen it when the Store finishes. Your chats and projects stay where they are."
                 : "Updates install from inside Hook and restart it. Your chats and projects stay where they are."}
               {update && update.minimum !== "0.0.0" ? (
                 <> Hook {update.minimum} is the oldest supported version.</>
@@ -888,14 +1053,25 @@ export function SettingsSheet() {
           </section>
 
           <AboutSection version={update?.current ?? version} />
+        </>
+      ),
+    },
+  ];
 
-          <p className="sheet-foot">
-            {auth?.signedIn
-              ? "Hook talks to its own account service. A model provider you enter is used from this computer only."
-              : "This computer has no account, so nothing here is sent to hookcode.io."}
-          </p>
-        </div>
-      </div>
-    </div>
+  return (
+    <Dialog
+      open={open}
+      title="Settings"
+      description={auth?.signedIn ? auth.email ?? "Signed in" : "This computer only"}
+      onClose={close}
+      width={920}
+      className="settings-dialog"
+      bodyClassName="settings-dialog-body"
+    >
+      <SettingsLayout
+        pages={pages}
+        storageKey="hook.chat.settings.page"
+      />
+    </Dialog>
   );
 }

@@ -2155,6 +2155,56 @@ body[data-preview-dragging="true"] iframe {
   flex: none;
 }
 
+.credits-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: rgba(var(--paper-rgb), 0.55);
+}
+
+.credits-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.credits-card-head .status {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.credits-amount {
+  margin-top: 10px;
+  font-size: 30px;
+  font-weight: 620;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.credits-caption {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.credits-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
 .inline-link {
   padding: 0;
   color: var(--accent);
@@ -2896,10 +2946,6 @@ body[data-preview-dragging="true"] iframe {
   color: var(--ink-3);
 }
 
-.advanced-toggle {
-  margin-top: 7px;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .agent-inspector {
     animation: none;
@@ -3037,6 +3083,21 @@ body[data-preview-dragging="true"] iframe {
   flex: 0 0 auto;
   width: 100%;
   height: 34px;
+}
+
+.provider-select {
+  padding-inline-end: 8px;
+}
+
+.provider-field .inline-link {
+  align-self: flex-start;
+  text-align: start;
+}
+
+.provider-optional {
+  font-style: normal;
+  font-weight: 500;
+  color: var(--ink-4);
 }
 
 .sheet-label .status[data-on="true"] {

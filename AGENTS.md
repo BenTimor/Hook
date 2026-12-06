@@ -669,6 +669,13 @@ bash.
   `apps/workspace/src/styles/index.css` decides what is on the sheet.
 - `packages/ui/src/tokens.css` — the design foundation (tokens, base elements,
   window chrome, prose, buttons/inputs). Both products import it first.
+- `packages/ui/src/SettingsLayout.tsx` - the two-pane Settings shell every
+  product shares: grouped categories on the left, one page on the right, and the
+  chosen page remembered in `localStorage`. A host supplies the pages and a
+  `storageKey`; account, sync and model behaviour stay in the product. Hook's
+  pages are General, Account & Plan, Models, Memory, Data & Sync, Devices &
+  Projects and About; Workspace has the subset it owns, and the phone presents
+  the same page names as an index.
 - `waitlist/LandingPage.tsx` — the one-screen landing hero and signup.
   `waitlist/SyncScene.tsx` draws the desktop-and-phone scene: a monitor and a
   phone standing square to the reader, both showing a real screenshot of the

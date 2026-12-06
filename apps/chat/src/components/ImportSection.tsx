@@ -157,8 +157,8 @@ export function ImportSection() {
       </div>
       <p className="sheet-help">
         Bring your conversations over from another assistant. Download your
-        export there, then choose the file here — it is read on this computer and
-        joins your history like any other chat.
+        export there, then choose the file here — it is read on this computer
+        and joins your history like any other chat.
       </p>
 
       <div className="import-list">
@@ -180,8 +180,8 @@ export function ImportSection() {
                   disabled={busy !== null}
                 >
                   {busy?.kind === "scan" && busy.vendor === vendor.key
-                    ? "Reading…"
-                    : "Choose file…"}
+                    ? "Reading..."
+                    : "Choose file..."}
                 </button>
               </div>
             </div>

@@ -1,13 +1,22 @@
 # Using Hook
 
-The settings sheet, appearance (light/dark), advanced mode (thinking, tool calls, commands, compaction), and the keyboard.
+The Settings dialog, appearance (light/dark), advanced mode (thinking, tool calls, commands, compaction), and the keyboard.
 
-## The settings sheet
+## The settings dialog
 
-The Settings sheet (gear in the sidebar footer) holds Appearance (Light or
-Dark), the account, Import history, **Advanced** mode, Memory, Sync, the
-projects folder and updates. Provider and model settings �?" and everything
-about the coding engine �?" stay compiled into the build.
+Settings (gear in the sidebar footer) is a two-pane dialog: grouped pages on the
+left, one subject on the right. The pages are **General** (Appearance and
+Advanced mode), **Account & Plan** (the account, plan and credits), **Models**
+(Hook's models and your own endpoints), **Memory**, **Data & Sync** (cloud sync
+and Import history), **Devices & Projects** (the account's computers and the
+projects folder) and **About** (version, updates and the license). The page you
+chose is remembered for the next time Settings opens.
+
+Management screens are one click away instead of being always open: a model
+provider is added or edited from **Models**, the project list from **Devices &
+Projects**, and an import starts from **Data & Sync**. Provider and model
+settings — and everything about the coding engine — stay compiled into the
+build.
 
 **Appearance** is this computer's palette, not the account's: a dark window in
 one room and a light one on another machine are both reasonable. It is stored
@@ -22,7 +31,7 @@ document still exports and prints on white paper.
 
 ![Advanced mode: what a turn did, and the plan of a live coding agent](assets/hook-advanced.png)
 
-Settings → **Advanced** turns on a debugging view of how answers are made. It is
+Settings → **General** → **Advanced mode** turns on a debugging view of how answers are made. It is
 off by default and belongs to the **account**, not to a machine or a product: a
 phone should show what the computer shows, not its own idea of the view. The app
 reads it from `/api/auth/me` and writes it through `POST /api/auth/preferences`

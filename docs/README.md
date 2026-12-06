@@ -13,7 +13,7 @@ obvious fix is sometimes wrong.
 | --- | --- |
 | [Getting started](getting-started.md) | Prerequisites, `pnpm app`, the mock provider, a build, and the outputs it leaves |
 | [Configure](configure.md) | `harness.config.toml`: the provider, the model, `[coding]`, `[memory]`, `[compact]` |
-| [Using Hook](hook.md) | The settings sheet, advanced mode (thinking, tool calls, commands, compaction), the keyboard |
+| [Using Hook](hook.md) | The Settings dialog, advanced mode (thinking, tool calls, commands, compaction), the keyboard |
 
 ## Products
 

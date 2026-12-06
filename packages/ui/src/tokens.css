@@ -1396,6 +1396,67 @@ textarea {
   pointer-events: none;
 }
 
+.settings-content .theme-choice {
+  align-self: flex-start;
+}
+
+/* The shared on/off control; a switch reads as a setting, not a form field. */
+.switch {
+  position: relative;
+  width: 42px;
+  height: 25px;
+  flex: 0 0 42px;
+  appearance: none;
+  border-radius: 999px;
+  background: rgba(var(--ink-rgb), 0.15);
+  cursor: pointer;
+  transition: background 160ms var(--ease);
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: var(--ivory);
+  box-shadow: var(--shadow-xs);
+  transition: transform 160ms var(--ease);
+}
+
+.switch:checked {
+  background: var(--accent);
+}
+
+.switch:checked::after {
+  transform: translateX(17px);
+}
+
+.switch:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.settings-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(var(--paper-rgb), 0.55);
+  cursor: pointer;
+}
+
+.settings-toggle-copy {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.8px;
+  color: var(--ink);
+}
+
 /* ── Dialogs ────────────────────────────────────────────────────────────────
    One backdrop, one panel, one header. Products pass a title and a footer;
    they do not re-implement the modal contract.
@@ -1486,6 +1547,134 @@ textarea {
   flex: initial;
   width: 100%;
   height: 36px;
+}
+
+.dlg-hint {
+  margin: 10px 0 0;
+  font-size: 11.8px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+/* ---------------------------------------------------------------------------
+ * Settings
+ *
+ * One shell for every product: grouped categories on the left, one subject on
+ * the right. A host supplies the Dialog and the pages; the layout owns the
+ * nav, the page scroll and the remembered page.
+ * ------------------------------------------------------------------------- */
+
+.settings-dialog {
+  height: min(720px, calc(100vh - 64px));
+  overflow: hidden;
+}
+
+.settings-dialog .dlg-head {
+  align-items: center;
+  padding: 16px 18px 14px 24px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.settings-dialog .dlg-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+.settings-layout {
+  display: flex;
+  width: 100%;
+  min-height: 0;
+}
+
+.settings-nav {
+  display: flex;
+  width: 216px;
+  flex: none;
+  flex-direction: column;
+  gap: 20px;
+  padding: 16px 10px 22px;
+  overflow-y: auto;
+  border-inline-end: 1px solid var(--line-soft);
+  background: rgba(var(--paper-rgb), 0.42);
+}
+
+.settings-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-nav-group-label {
+  padding: 0 10px 5px;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--ink-4);
+}
+
+.settings-nav-button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 12.8px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.settings-nav-button svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--ink-3);
+}
+
+.settings-nav-button:hover {
+  background: rgba(var(--ink-rgb), 0.055);
+  color: var(--ink);
+}
+
+.settings-nav-button[data-active="true"] {
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.settings-nav-button[data-active="true"] svg {
+  color: var(--accent);
+}
+
+.settings-content {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 24px;
+  padding: 24px 28px 32px;
+  overflow-y: auto;
+}
+
+.settings-intro {
+  max-width: 62ch;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-3);
+}
+
+.settings-content > :last-child {
+  margin-bottom: 0;
 }
 
 /* ---------------------------------------------------------------------------
