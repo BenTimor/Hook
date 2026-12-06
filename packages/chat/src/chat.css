@@ -2115,11 +2115,18 @@
   /* The box's own bottom edge is the seam, so the block has no top line. */
   border-top: 0;
   border-radius: 0 0 12px 12px;
-  /* The composer is glass because the conversation shows through it; this
-     block hangs outside that blur, so a translucent surface reads as a second,
-     weaker box. It is solid paper and takes the composer's focused border. */
-  background: var(--ivory);
-  box-shadow: var(--shadow-md);
+  /* The same glass as the composer, with its own blur because the block hangs
+     outside the composer's backdrop: one token for the colour and one filter
+     for the surface, so the two never drift apart. */
+  background: var(--panel-strong);
+  backdrop-filter: blur(24px) saturate(150%);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+  /* The input above it casts down onto the block: an inset shadow along the
+     top edge, so the seam reads as depth inside the button, not only as a
+     shadow outside its frame. */
+  box-shadow:
+    inset 0 3px 5px -3px rgba(var(--ink-rgb), 0.16),
+    var(--shadow-md);
   transition: border-color 180ms var(--ease), box-shadow 180ms var(--ease);
 }
 
@@ -2129,6 +2136,7 @@
      the top is the seam the block shares with the composer. Offsets draw the
      side strips only, where a spread ring would trace the seam as well. */
   box-shadow:
+    inset 0 3px 5px -3px rgba(var(--ink-rgb), 0.16),
     var(--shadow-lg),
     -3px 0 0 0 rgba(var(--accent-rgb), 0.07),
     3px 0 0 0 rgba(var(--accent-rgb), 0.07),
