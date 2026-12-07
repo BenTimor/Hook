@@ -1,0 +1,140 @@
+import { renderToStaticMarkup, renderToString } from "react-dom/server";
+import { GuidePage } from "./GuidePage";
+import { Waitlist } from "./Waitlist";
+import { guidePaths, origin, pages, product, questions, repository, setupSteps, type GuidePath } from "./publicContent";
+
+const schema = "https://schema.org";
+const organizationId = `${origin}/#organization`;
+const productId = `${origin}/#hook`;
+const organization = {
+  "@type": "Organization",
+  "@id": organizationId,
+  name: product.name,
+  url: origin,
+  logo: `${origin}/favicon.svg`,
+};
+
+const software = {
+  "@type": "SoftwareApplication",
+  "@id": productId,
+  name: product.name,
+  description: product.description,
+  url: `${origin}/`,
+  applicationCategory: "DeveloperApplication",
+  operatingSystem: ["Windows", "macOS"],
+  isAccessibleForFree: true,
+  license: `${repository}/blob/main/LICENSE`,
+  publisher: { "@id": organizationId },
+  offers: {
+    "@type": "Offer",
+    name: "Hook desktop from source",
+    description: product.desktopAccess,
+    price: 0,
+    priceCurrency: "USD",
+    url: `${repository}#quick-start`,
+  },
+};
+
+function metadata(title: string, description: string, path: string) {
+  return renderToStaticMarkup(
+    <>
+      <title>{title}</title>
+      <meta name="description" content={description} />
+      <link rel="canonical" href={origin + path} />
+    </>,
+  );
+}
+
+function jsonLd(graph: object[]) {
+  const data = JSON.stringify({ "@context": schema, "@graph": graph }).replaceAll("<", "\\u003c");
+  return `<script type="application/ld+json">${data}</script>`;
+}
+
+export function renderHome(template: string, prerender = true) {
+  const structuredData = jsonLd([
+    organization,
+    { "@type": "WebSite", "@id": `${origin}/#website`, name: product.name, url: origin, publisher: { "@id": organizationId } },
+    software,
+  ]);
+  const html = template.replace("<!-- public-metadata -->", () => metadata(product.title, product.description, "/") + structuredData);
+  if (!prerender) return html;
+  return html.replace('<div id="root"></div>', () => `<div id="root">${renderToString(<Waitlist />)}</div>`);
+}
+
+export function renderGuide(path: GuidePath) {
+  const page = pages[path];
+  const graph: object[] = [{
+    "@type": "BreadcrumbList",
+    itemListElement: [
+      { "@type": "ListItem", position: 1, name: "Hook", item: `${origin}/` },
+      { "@type": "ListItem", position: 2, name: page.title, item: origin + path },
+    ],
+  }];
+
+  if (path === "/faq") graph.push({
+    "@type": "FAQPage",
+    url: origin + path,
+    mainEntity: questions.map(({ question, answer }) => ({
+      "@type": "Question",
+      name: question,
+      acceptedAnswer: { "@type": "Answer", text: answer },
+    })),
+  });
+  if (path === "/getting-started") graph.push({
+    "@type": "HowTo",
+    name: page.title,
+    description: page.description,
+    url: origin + path,
+    step: setupSteps.map((step) => ({ "@type": "HowToStep", ...step })),
+  });
+  if (path === "/pricing") graph.push(organization, software);
+
+  return "<!doctype html>\n" + renderToStaticMarkup(
+    <html lang="en">
+      <head>
+        <meta charSet="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>{`${page.title} · Hook`}</title>
+        <meta name="description" content={page.description} />
+        <link rel="canonical" href={origin + path} />
+        <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+        <link rel="stylesheet" href="/legal.css" />
+      </head>
+      <body>
+        <GuidePage path={path} />
+      </body>
+    </html>,
+  ).replace("</head>", () => `${jsonLd(graph)}</head>`);
+}
+
+export function renderAuthorize(template: string) {
+  return template.replace("<!-- public-metadata -->", '<title>Authorize a device · Hook</title><meta name="robots" content="noindex" />');
+}
+
+const entries = Object.entries(pages);
+
+export function renderLlms() {
+  return [
+    "# Hook", "", `> ${product.description}`, "",
+    product.desktopAccess, product.providerBilling, product.payments, "",
+    "## Product", "",
+    `- [Home](${origin}/): Overview of Hook, desktop access and working across devices.`,
+    ...guidePaths.map((path) => `- [${pages[path].title}](${origin}${path}): ${pages[path].description}`),
+    "", "## Source and policies", "",
+    `- [Source code](${repository}): Inspect the source, read the license or follow the build instructions.`,
+    ...entries.filter(([path]) => path === "/privacy" || path === "/terms")
+      .map(([path, page]) => `- [${page.title}](${origin}${path}): ${page.description}`),
+    "",
+  ].join("\n");
+}
+
+export function renderSitemap() {
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+    ...["/", ...entries.map(([path]) => path)].map((path) => `  <url><loc>${origin}${path}</loc></url>`),
+    "</urlset>", "",
+  ].join("\n");
+}
+
+export { guidePaths };

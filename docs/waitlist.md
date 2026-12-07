@@ -36,7 +36,7 @@ older receipts require sign-in to associate new preferences with an identity.
 The public page in `waitlist/LandingPage.tsx` links directly to the source
 and desktop build instructions. It introduces Hook as free and open source and
 explains local use and account sync.
-The page is composed for one screen on desktop and scrolls on narrow phones.
+The landing is composed for one screen on desktop and typical phone viewports.
 The hero's scene (`waitlist/SyncScene.tsx`) is a monitor and a phone standing
 side by side, and both screens show a real screenshot of the app — the same Q1
 board on the desktop's panel and in the phone's sheet — so the "In your home
@@ -62,9 +62,50 @@ open-weight model rail is a continuous, fast marquee with no controls. It pauses
 on hover, keyboard focus, or while the page is hidden, and reduced motion stops
 it. The models shown are examples for users connecting their own provider.
 
+## Public pages and crawler checks
+
+- `pnpm waitlist:build` generates static HTML for the homepage and the three
+  public guides. React attaches the homepage signup and animation behavior
+  after load. The existing privacy and terms pages stay static.
+- Edit public product facts, setup steps, and FAQs in `waitlist/publicContent.ts`.
+  The page copy, JSON-LD, `llms.txt`, and sitemap are generated from those facts.
+  Release pricing changes only after the offers are available. The current
+  zero-price offer covers the desktop app built from source. A separate model
+  provider can charge for usage.
+- The site maintainer reviews changes to the root crawler policy in
+  `public/robots.txt` and to the generated map through the normal site deploy.
+  Search and user-requested reads are welcome. OpenAI and Anthropic training
+  crawlers are opted out. The device approval page has `noindex` and is omitted
+  from the map.
+- Run `pnpm exec vite preview --config waitlist.vite.config.mjs` after the build,
+  then `node scripts/check-waitlist-site.mjs http://localhost:4173`.
+  Run the same check against `https://hookcode.io` after publishing.
+
+### Baseline before the crawler update
+
+Captured on 7 December 2026 with direct HTTP GETs to hookcode.io. The two text
+routes were served the homepage body byte for byte, including
+`<div id="root"></div>`.
+
+| Direct GET | HTTP response | HTML content | Structured data |
+| --- | --- | --- | --- |
+| `/` | `200 text/html`, 1,211 bytes | Fails without JavaScript | No JSON-LD |
+| `/robots.txt`, `/llms.txt` | `200 text/html`, 1,211 bytes each | Fail as text routes | Not applicable |
+| `/getting-started`, `/pricing`, `/faq` | `200 text/html`, 1,211 bytes each | Fail as distinct pages | No JSON-LD |
+| `/privacy`, `/terms` | `200 text/html` | Pass, full legal copy | Not applicable |
+
+After deploying, test with search enabled in ChatGPT, Claude and Perplexity.
+Ask what Hook does, how it differs from a browser AI extension, and who bills
+for model usage. Run the questions once with the domain and once without it
+to distinguish page comprehension from discovery. Record cited URLs and
+factual errors when the release goes live and again two weeks later.
+The linked comparison post lists four principles and mentions five checks.
+The exact scoring checklist is needed to reproduce its score.
+
 ## Meta Pixel
 
-The production site loads the Meta Pixel (`1156718026779225`) for ad measurement.
+The production homepage and device approval page load the Meta Pixel
+(`1156718026779225`) for ad measurement.
 `waitlist/metaPixel.ts` owns the loader and activates it only in production builds,
 so `pnpm waitlist:dev` never sends events to Meta. Every page load sends `PageView`.
 The Google callback redirects a genuinely new signup to

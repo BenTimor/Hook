@@ -3,6 +3,7 @@ import githubMark from "./github-mark.svg?no-inline";
 import { ModelRail } from "./ModelRail";
 import { SyncScene } from "./SyncScene";
 import { developmentPreview } from "./devMode";
+import { product, repository } from "./publicContent";
 
 export function LandingPage({ visible, busy, checking, error, onSignup }: {
   visible: boolean;
@@ -19,6 +20,7 @@ export function LandingPage({ visible, busy, checking, error, onSignup }: {
             Start it here.
             <em>Finish it anywhere.</em>
           </h1>
+          <p className="landing-description">{product.intro}</p>
           <div className="landing-actions">
             <button
               className="account-start"
@@ -31,7 +33,7 @@ export function LandingPage({ visible, busy, checking, error, onSignup }: {
             </button>
             <a
               className="local-start"
-              href="https://github.com/BenTimor/Hook#quick-start"
+              href={`${repository}#quick-start`}
             >
               <img
                 className="local-start-mark"
@@ -52,7 +54,7 @@ export function LandingPage({ visible, busy, checking, error, onSignup }: {
             <p className="landing-note">
               {developmentPreview
                 ? "Local preview · Google sign-in skipped"
-                : "Open source · free on desktop · no account needed to start"}
+                : product.desktopAccess}
             </p>
           )}
         </div>

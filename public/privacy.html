@@ -5,7 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light" />
     <meta name="theme-color" content="#f5efe5" />
-    <meta name="description" content="How Hook handles your early-access waitlist profile, saved workspace, model requests and usage statistics." />
+    <meta name="description" content="What Hook stores locally, what can sync to your account, and what your configured model provider receives." />
+    <link rel="canonical" href="https://hookcode.io/privacy" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="stylesheet" href="/legal.css" />
     <title>Privacy · Hook</title>
@@ -23,8 +24,9 @@
       <p>
         Hook is an early-access desktop app for working with AI. This policy covers
         <strong>hookcode.io</strong> — the landing page, the early-access waitlist, desktop sign-in,
-        your saved workspace, and the model relay the app uses. Conversations and project code are
-        stored locally and, so you can continue on another computer, in your Hook account.
+        cloud sync, and the model relay. You can use the desktop app without a Hook account.
+        Conversations and project code are stored locally. An eligible account can sync supported
+        data when cloud sync is enabled.
       </p>
 
       <h2>What we collect</h2>
@@ -33,7 +35,7 @@
         <li>the verified email address on your Google Account;</li>
         <li>a stable Google account identifier (the OpenID <code>sub</code> value), so that joining twice does not create two entries;</li>
         <li>your name, if Google provides it;</li>
-        <li>the interests you select and your preference for a future Hook plan, including its displayed price and billing period;</li>
+        <li>the interests you select, plus any plan preference and displayed price you submitted through the former signup flow;</li>
         <li>your onboarding selections and changes as you make them, even if you leave before finishing;</li>
         <li>the date and time you joined, your current onboarding step, completion time if you finish, and your waitlist status.</li>
       </ul>
@@ -46,17 +48,16 @@
       <h2>The desktop app and model requests</h2>
       <p>
         Hook signs you in with Google through a short device code. The app stores an opaque access
-        token on your computer and sends it with model requests. Only a hash of that token is kept
+        token on your computer and sends it to Hook account services. Only a hash of that token is kept
         on our server, and it stops working when you sign out, when your access is revoked, or when
         you ask us to delete your account.
       </p>
       <h2>Your saved workspace</h2>
       <p>
-        Hook saves your conversations, their pictures, and each project's source code to your account
-        so the same work is available on every computer you sign in to. Conversations and pictures are
-        kept as JSON and image files in our database and storage volume; project code is kept as a
-        private git repository per project. The app does this automatically while you are signed in;
-        there is no separate upload step.
+        When cloud sync is available on your account and enabled, Hook can sync eligible conversations,
+        pictures, project data, and provider settings. Synced pictures are stored in our storage volume
+        and synced project code is kept in private Git repositories. A computer you use without an
+        account keeps this data local.
       </p>
       <p>
         Project repositories contain the files the coding agent saved, which may include configuration
@@ -72,8 +73,14 @@
         whole saved workspace deleted.
       </p>
       <p>
-        When you send a message or a coding agent makes a model request, the request is sent to our
-        relay at hookcode.io and forwarded to our model provider. Apart from the saved workspace
+        When you bring your own model endpoint, Hook sends model requests and any API key directly
+        to the endpoint you configured. If your eligible account syncs provider settings, Hook stores
+        an encrypted copy of the provider key on your account. Your provider handles requests under
+        its own privacy policy.
+      </p>
+      <p>
+        For requests that use the Hook model relay, the relay at hookcode.io forwards requests to
+        the model provider. Apart from the saved workspace
         described above, we do not store the text, pictures, tool definitions, or model replies for
         model requests. We do store the metadata needed to run and measure the service:
       </p>
@@ -144,7 +151,7 @@
       </p>
       <p>
         Your browser also uses session storage to remember your onboarding choices while you move
-        between screens. This stores your selected interests, plan preference, and onboarding step,
+        between screens. This stores your selected interests and onboarding step,
         and is cleared when your browser session ends. Choices that have not yet reached our server
         are also kept in local storage, associated with your Google account identifier, so they can
         be retried when you return with the same sign-in. They are removed after a successful save.
@@ -158,15 +165,14 @@
         limited page-view and signup events with Meta as described above; we never send Meta your email
         address or name from this site.
       </p>
-      <p>Your interests, plan preference, and partial onboarding progress help us understand what early members want to create with Hook and where they stop during signup. Choosing a plan records a preference and does not create a paid subscription. Token and cache statistics help us see how efficiently the app and its coding agents use the model, so we can improve them.</p>
+      <p>Your interests and partial onboarding progress help us understand what early members want to create with Hook and where they stop during signup. Any plan preference recorded by the former signup flow was a survey response. Token and cache statistics from the Hook model relay help us understand model usage.</p>
 
       <h2>Where it lives</h2>
       <p>
         The waitlist, account status, access tokens, saved conversations, project metadata, picture
         index and usage metadata are stored in a single SQLite database on a server we operate;
-        pictures and project repositories are stored in folders beside it. Model requests are relayed
-        to our provider, currently
-        DeepSeek; its handling of request content is governed by its own policy. Google's sign-in
+        pictures and project repositories are stored in folders beside it. Providers handle request
+        content under their own privacy policies. Google's sign-in
         itself is covered by <a href="https://policies.google.com/privacy" rel="noreferrer">Google's
         privacy policy</a>. The Meta Pixel is operated by Meta, and the information it collects from
         this site is covered by

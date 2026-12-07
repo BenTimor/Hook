@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
+import { guidePaths, pages } from "./publicContent";
 
 export function SiteLinks() {
   return (
@@ -16,7 +17,7 @@ export function SiteLinks() {
 export function SiteLinksDropdown() {
   const [mode, setMode] = useState<"closed" | "hover" | "pinned">("closed");
   const nav = useRef<HTMLElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
+  const button = useRef<HTMLElement>(null);
   const open = mode !== "closed";
 
   useEffect(() => {
@@ -49,11 +50,18 @@ export function SiteLinksDropdown() {
         if (!event.currentTarget.contains(event.relatedTarget)) setMode("closed");
       }}
     >
-      <button ref={button} type="button" aria-expanded={open} aria-controls="site-links-panel"
-        onClick={() => setMode(mode === "pinned" ? "closed" : "pinned")}>
-        Info <ChevronDown size={15} aria-hidden="true" />
-      </button>
-      <div id="site-links-panel" hidden={!open}><SiteLinks /></div>
+      <details open={open}>
+        <summary ref={button} onClick={(event) => {
+          event.preventDefault();
+          setMode(mode === "pinned" ? "closed" : "pinned");
+        }}>
+          Info <ChevronDown size={15} aria-hidden="true" />
+        </summary>
+        <div id="site-links-panel">
+          {guidePaths.map((path) => <a key={path} href={path}>{path === "/faq" ? "FAQ" : pages[path].title}</a>)}
+          <SiteLinks />
+        </div>
+      </details>
     </nav>
   );
 }

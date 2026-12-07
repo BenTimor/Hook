@@ -50,9 +50,11 @@ hookcode.io {
 		@hashed path /assets/*
 		header @hashed Cache-Control "public, max-age=31536000, immutable"
 
-		# Single-page site: unknown paths render the app, which shows its own state.
-		# {path}.html lets /privacy and /terms serve their static pages.
-		try_files {path} {path}.html {path}/index.html /index.html
+		# Public pages and the device sign-in shell have their own HTML files.
+		# Require an existing file so missing text metadata and paths return 404.
+		@pageSlash path /authorize/ /getting-started/ /pricing/ /faq/ /privacy/ /terms/
+		uri @pageSlash strip_suffix /
+		try_files {path} {path}.html {path}/index.html =404
 		file_server
 	}
 }

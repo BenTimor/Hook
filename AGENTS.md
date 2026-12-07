@@ -697,6 +697,9 @@ bash.
 
   `waitlist/ModelRail.tsx` runs a continuous marquee of
   open-weight models.
+  `waitlist/publicContent.ts` holds the public product facts, setup steps and
+  FAQ. `waitlist/prerender.tsx` uses those facts to render the site, JSON-LD,
+  sitemap and llms.txt at build time. `public/robots.txt` carries crawler policy.
   `waitlist/content.json` holds the shared onboarding copy and interest definitions.
 - `server/platform.mjs` — mounts waitlist, device login, download, sync, git,
   events, devices, the preview ticket route and the model proxy under `/api`.

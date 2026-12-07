@@ -1,10 +1,57 @@
 import { fileURLToPath } from "node:url";
+import { readFile } from "node:fs/promises";
 import react from "@vitejs/plugin-react";
 import { defineConfig, loadEnv } from "vite";
 
 const repo = fileURLToPath(new URL(".", import.meta.url));
 const root = fileURLToPath(new URL("./waitlist", import.meta.url));
 const ui = fileURLToPath(new URL("./packages/ui/src", import.meta.url));
+const templateFile = new URL("./waitlist/index.html", import.meta.url);
+const guides = new Set(["/getting-started", "/pricing", "/faq"]);
+
+function publicSite(developmentPreview) {
+  return {
+    name: "hook-public-site",
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        const path = new URL(req.url, "http://localhost").pathname.replace(/\/$/, "") || "/";
+        const templatePage = path === "/" || path === "/authorize";
+        if (!templatePage && !guides.has(path) && path !== "/llms.txt" && path !== "/sitemap.xml")
+          return next();
+        if (req.method !== "GET" && req.method !== "HEAD") return next();
+        try {
+          const site = await server.ssrLoadModule("/prerender.tsx");
+          if (path === "/llms.txt" || path === "/sitemap.xml") {
+            const llms = path === "/llms.txt";
+            res.setHeader("Content-Type", llms ? "text/plain; charset=utf-8" : "application/xml; charset=utf-8");
+            return res.end(llms ? site.renderLlms() : site.renderSitemap());
+          }
+          let html = "";
+          if (templatePage) {
+            const template = await server.transformIndexHtml(req.url, await readFile(templateFile, "utf8"));
+            html = path === "/" ? site.renderHome(template, !developmentPreview) : site.renderAuthorize(template);
+          } else {
+            html = site.renderGuide(path);
+          }
+          res.setHeader("Content-Type", "text/html; charset=utf-8");
+          res.end(html);
+        } catch (error) {
+          server.ssrFixStacktrace(error);
+          next(error);
+        }
+      });
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use((req, _res, next) => {
+        const url = new URL(req.url, "http://localhost");
+        const path = url.pathname.replace(/\/$/, "");
+        if (guides.has(path) || ["/authorize", "/privacy", "/terms"].includes(path))
+          req.url = `${path}.html${url.search}`;
+        next();
+      });
+    },
+  };
+}
 
 export default defineConfig(({ command }) => {
   const env = {
@@ -15,6 +62,7 @@ export default defineConfig(({ command }) => {
     command === "serve" && env.WAITLIST_DEV_MODE === "true";
   return {
     root,
+    appType: "mpa",
     envDir: repo,
     publicDir: "../public",
     resolve: {
@@ -23,6 +71,7 @@ export default defineConfig(({ command }) => {
     },
     plugins: [
       react(),
+      publicSite(developmentPreview),
       {
         name: "hook-waitlist-api",
         async configureServer(server) {

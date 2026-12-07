@@ -62,6 +62,14 @@ body {
   color: var(--accent);
 }
 
+.public-guide .top [aria-current] { color: var(--muted); font-size: .9rem; }
+.guide-intro { max-width: 55ch; margin: 1rem 0 2rem; color: var(--muted); }
+.guide-section { margin: 1.4rem 0; padding-top: 1rem; border-top: 1px solid var(--rule); }
+.guide-section h2 { margin-top: 0; }
+.guide-steps { padding-left: 1.3rem; }
+.guide-steps li { margin-bottom: 1rem; }
+.public-guide footer nav { display: flex; flex-wrap: wrap; gap: .6rem 1.2rem; }
+
 h1 {
   font-size: clamp(1.75rem, 4vw, 2.25rem);
   line-height: 1.15;

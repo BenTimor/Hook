@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+
+const base = process.argv[2] ?? "http://localhost:4173";
+const origin = "https://hookcode.io";
+const pages = new Map([
+  ["/", "Open-source AI chat and coding agents for developers."],
+  ["/getting-started", "Add provider"],
+  ["/pricing", "Any usage charges come from that provider."],
+  ["/faq", "How is Hook different from an AI browser extension?"],
+  ["/privacy", "directly"],
+  ["/terms", "That provider handles any charges for your model usage."],
+]);
+const readers = ["OAI-SearchBot", "ChatGPT-User", "Claude-SearchBot", "Claude-User", "PerplexityBot", "Perplexity-User"];
+
+async function get(path, type, userAgent) {
+  const response = await fetch(new URL(path, base), {
+    headers: userAgent ? { "user-agent": userAgent } : {},
+  });
+  assert.equal(response.status, 200, path);
+  assert.ok(response.headers.get("content-type")?.includes(type), path);
+  return response.text();
+}
+
+function schema(html) {
+  const match = html.match(/<script type="application\/ld\+json">([^]*?)<\/script>/);
+  assert.ok(match, "missing JSON-LD");
+  const data = JSON.parse(match[1]);
+  assert.equal(data["@context"], "https://schema.org");
+  return Object.fromEntries(data["@graph"].map((entry) => [entry["@type"], entry]));
+}
+
+const received = new Map();
+for (const [path, phrase] of pages) {
+  const html = await get(path, "text/html");
+  const main = html.match(/<main\b[^>]*>([^]*?)<\/main>/)?.[1] ?? "";
+  assert.match(main, /<h1\b/);
+  assert.match(html, /<title>[^<]*Hook[^<]*<\/title>/, path);
+  assert.ok(main.includes(phrase), `missing public copy in ${path}`);
+  assert.ok(html.includes(`rel="canonical" href="${origin}${path}"`), path);
+  received.set(path, html);
+}
+
+const home = schema(received.get("/"));
+for (const type of ["Organization", "WebSite", "SoftwareApplication"]) assert.ok(home[type], type);
+const guide = schema(received.get("/getting-started"));
+assert.ok(guide.BreadcrumbList);
+for (const step of guide.HowTo.step) assert.ok(received.get("/getting-started").includes(step.text), step.name);
+const faq = schema(received.get("/faq"));
+assert.ok(faq.BreadcrumbList);
+for (const item of faq.FAQPage.mainEntity) {
+  assert.ok(received.get("/faq").includes(item.name), item.name);
+  assert.ok(received.get("/faq").includes(item.acceptedAnswer.text), item.name);
+}
+const pricing = schema(received.get("/pricing"));
+assert.ok(pricing.BreadcrumbList);
+const offer = pricing.SoftwareApplication.offers;
+assert.equal(offer.price, 0);
+assert.ok(received.get("/pricing").includes(offer.description));
+assert.deepEqual(home.SoftwareApplication.offers, offer);
+assert.ok(received.get("/").includes(offer.description));
+
+const robots = await get("/robots.txt", "text/plain");
+const groups = robots.replace(/^#.*$/gm, "").trim().split(/\r?\n\r?\n/);
+for (const reader of [...readers, "*"]) {
+  const group = groups.find((entry) => entry.split(/\r?\n/).includes(`User-agent: ${reader}`));
+  assert.ok(group?.includes("Allow: /"), reader);
+  assert.doesNotMatch(group, /^Disallow: \/\s*$/m);
+}
+for (const trainer of ["GPTBot", "ClaudeBot"]) {
+  assert.match(groups.find((entry) => entry.includes(`User-agent: ${trainer}`)) ?? "", /^Disallow: \/\s*$/m);
+}
+assert.ok(robots.includes(`Sitemap: ${origin}/sitemap.xml`));
+const llms = await get("/llms.txt", "text/plain");
+const sitemap = await get("/sitemap.xml", "xml");
+for (const path of pages.keys()) {
+  assert.ok(llms.includes(`(${origin}${path}): `), path);
+  assert.ok(sitemap.includes(`<loc>${origin}${path}</loc>`), path);
+}
+assert.doesNotMatch(llms + sitemap, /\/authorize|\/api\//);
+assert.match(await get("/authorize", "text/html"), /name="robots" content="noindex"/);
+assert.equal((await fetch(new URL("/page-that-does-not-exist", base))).status, 404);
+
+const assets = new Set([...received.get("/").matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map(([, url]) => url));
+assert.ok(assets.size > 0);
+await Promise.all([...assets].map(async (url) => {
+  const response = await fetch(new URL(url, base), { method: "HEAD" });
+  assert.equal(response.status, 200, url);
+}));
+await Promise.all(readers.map(async (reader) => {
+  for (const path of ["/", "/pricing", "/faq"])
+    assert.equal(await get(path, "text/html", reader), received.get(path), `${path} for ${reader}`);
+}));
+console.log(`Verified ${pages.size} public pages, six crawler identities, structured data, discovery files, and routing at ${base}.`);

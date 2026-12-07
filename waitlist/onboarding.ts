@@ -48,7 +48,7 @@ export function restoreOnboarding(): OnboardingState {
     interests: [],
     planPreference: null,
   };
-  if (developmentPreview) return empty;
+  if (developmentPreview || typeof sessionStorage === "undefined") return empty;
   try {
     const saved = JSON.parse(sessionStorage.getItem(STORAGE_KEY) || "null");
     if (

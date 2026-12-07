@@ -1,4 +1,3 @@
-import { useReducedMotion } from "motion/react";
 // The site's image policy allows same-origin files, so keep these as URLs.
 import deepseek from "./model-icons/deepseek-color.svg?no-inline";
 import qwen from "./model-icons/qwen-color.svg?no-inline";
@@ -29,20 +28,16 @@ const models = [
 ];
 
 export function ModelRail({ visible }: { visible: boolean }) {
-  const reduceMotion = useReducedMotion();
-  // One pass is repeated so the loop can travel exactly half the track.
-  const passes = reduceMotion ? 1 : 2;
-
   return (
     <section
       className="model-rail"
       aria-labelledby="model-rail-title"
-      data-paused={!visible || reduceMotion}
+      data-paused={!visible}
     >
       <h2 id="model-rail-title">Plays well with the open models you love</h2>
       <div className="model-rail-viewport">
         <div className="model-rail-track">
-          {Array.from({ length: passes }, (_, pass) => (
+          {[0, 1].map((pass) => (
             <ul
               key={pass}
               className="model-rail-group"

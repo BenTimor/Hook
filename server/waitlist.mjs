@@ -25,7 +25,9 @@ app.use((_req, res, next) => {
 // falls through to the site.
 app.use(api.previewTunnel.middleware);
 app.use("/api", api.router);
-app.use(express.static(fileURLToPath(new URL("../dist-waitlist", import.meta.url))));
+app.use(express.static(fileURLToPath(new URL("../dist-waitlist", import.meta.url)), {
+  extensions: ["html"],
+}));
 
 const port = Number(process.env.PORT ?? 5173);
 const server = app.listen(port, () => console.log(`Hook waitlist listening on port ${port}`));
