@@ -92,14 +92,14 @@
   padding-block: clamp(6px, 1.4dvh, 18px);
 }
 
-/* A quiet entrance: the copy rises, the stage settles. Decorative only. */
+/* The copy rises and the device scene fades in. */
 @keyframes landing-rise {
   from { opacity: 0; transform: translateY(16px); }
   to { opacity: 1; transform: none; }
 }
-@keyframes landing-settle {
-  from { opacity: 0; transform: translateY(26px); }
-  to { opacity: 1; transform: none; }
+@keyframes landing-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes aurora-drift {
   from { transform: translate3d(-3%, -2%, 0) scale(1); opacity: .75; }
@@ -113,7 +113,7 @@
 .landing-intro > *:nth-child(4) { animation-delay: .24s; }
 .landing-intro > *:nth-child(5) { animation-delay: .31s; }
 .landing-intro > *:nth-child(6) { animation-delay: .37s; }
-.sync-scene { animation: landing-settle 1.15s var(--landing-ease) .12s both; }
+.sync-scene { animation: landing-fade 1.15s var(--landing-ease) .12s both; }
 
 .landing-intro h1 {
   max-width: none;
@@ -253,9 +253,6 @@
   position: relative;
   width: 100%;
   aspect-ratio: 1.5;
-  /* Set by the pointer: the devices drift a little towards the cursor. */
-  --shift-x: 0px;
-  --shift-y: 0px;
 }
 .sync-halo {
   position: absolute;
@@ -284,8 +281,6 @@
   position: absolute;
   inset: 0;
   z-index: 1;
-  transform: translate3d(var(--shift-x), var(--shift-y), 0);
-  transition: transform .8s var(--landing-ease);
 }
 .sync-devices::after {
   content: "";
@@ -675,8 +670,6 @@
   .sync-halo,
   .model-rail-track { animation: none; }
   .model-rail-group[aria-hidden="true"] { display: none; }
-  .device-pc,
-  .device-phone { transition: none; }
   .scene-bubble { display: none; }
   .account-start, .account-start svg, .local-start { transition: none; }
   .account-start:hover:not(:disabled) { transform: none; }

@@ -88,7 +88,6 @@ export function SyncScene() {
   const answerRef = useRef<HTMLDivElement>(null);
   const pcGlowRef = useRef<HTMLSpanElement>(null);
   const phoneGlowRef = useRef<HTMLSpanElement>(null);
-  const flyingRef = useRef(false);
 
   // A question leaves the desktop and lands on the phone; the answer comes
   // back. The Web Animations API drives both, so a message never waits for a
@@ -202,19 +201,16 @@ export function SyncScene() {
 
       // The desktop asks; the phone answers. The question shrinks on the way
       // over and becomes the message the phone already shows.
-      flyingRef.current = true;
       flight(ask, pcAsk, phoneAsk, phoneGlow, 0.72);
       await Promise.all(
         running.map((run) => run.finished.catch(() => undefined)),
       );
       if (cancelled) return;
       timer = window.setTimeout(() => {
-        flyingRef.current = true;
         flight(answer, phoneAnswer, pcAnswer, pcGlow, 0.72);
         void Promise.all(
           running.map((run) => run.finished.catch(() => undefined)),
         ).then(() => {
-          flyingRef.current = false;
           if (!cancelled) timer = window.setTimeout(play, HOLD_MS);
         });
       }, PAUSE_MS);
@@ -228,41 +224,12 @@ export function SyncScene() {
     };
   }, [reduced]);
 
-  // The devices drift a little towards the pointer. A shift, not a turn: the
-  // screens stay square to the reader and stay sharp. The drift holds still
-  // where it would fight the reader — under the pointer, and while a message
-  // is in flight, whose landing is measured against the devices.
-  const lean = (event: React.PointerEvent<HTMLDivElement>) => {
-    const stage = stageRef.current;
-    if (!stage || reduced) return;
-    const under = event.target as HTMLElement | null;
-    if (under?.closest?.(".device-pc, .device-phone")) return;
-    if (flyingRef.current) return;
-    const rect = stage.getBoundingClientRect();
-    const x = (event.clientX - rect.left) / rect.width - 0.5;
-    const y = (event.clientY - rect.top) / rect.height - 0.5;
-    stage.style.setProperty("--shift-x", `${(-x * 10).toFixed(1)}px`);
-    stage.style.setProperty("--shift-y", `${(y * 7).toFixed(1)}px`);
-  };
-
-  const settle = () => {
-    const stage = stageRef.current;
-    if (!stage) return;
-    stage.style.setProperty("--shift-x", "0px");
-    stage.style.setProperty("--shift-y", "0px");
-  };
-
   return (
     <figure className="sync-scene">
       <figcaption className="sync-title">
         In your home and in your pocket.
       </figcaption>
-      <div
-        className="sync-stage"
-        ref={stageRef}
-        onPointerMove={lean}
-        onPointerLeave={settle}
-      >
+      <div className="sync-stage" ref={stageRef}>
         <span className="sync-halo" aria-hidden="true" />
         <span className="sync-ring" aria-hidden="true" />
         <div className="sync-devices" aria-hidden="true">

@@ -686,11 +686,8 @@ bash.
   app (`waitlist/scene/*.jpg`, cut from `docs/assets/`). A message leaves the
   desktop's chat, shrinks on the way over and becomes the message the phone
   already shows; the answer flies back the other way. Both legs run on the Web
-  Animations API, and the devices drift a little towards the pointer — but the
-  drift holds still under the pointer and while a message is in flight, so a
-  screen never slides out from under the hand that reaches for it and a bubble
-  never lands beside its target. The screens are never turned in 3D on purpose:
-  a tilted layer resamples the shot and the text goes soft.   The monitor's stand
+  Animations API and land on fixed devices. The screens face the reader
+  directly to keep the screenshots sharp. The monitor's stand
   is drawn, not a photograph (`PcStand`): a slim neck in the frame's dark
   metal on a flat plate, hanging below the chin so nothing of it is ever on
   top of the screen.
