@@ -438,7 +438,11 @@ bash.
   "not in the cloud" mark in its history, and the product supplies it;
   `apps/workspace/src/lib/chatTransport.ts` is that adapter. `advancedMode()` on
   the transport is how the dock knows to draw a turn's thinking and tool calls
-  (`Thread showDetails`), and it is asked each time the panel opens.
+  (`Thread showDetails`), and it is asked each time the panel opens. Closing it
+  hides the mounted panel instead of unmounting it, so the draft, the selected
+  chat and the thread's scroll survive a close and reopen. Workspace puts it in
+  a container that becomes a drawer over the page below 720px of working width;
+  above that the split is fixed, with no resize handle.
 - `packages/chat/src/greeting.ts` — the one greeting catalog and its selection
   logic: six windows on the device's local clock (night wraps 23:00–04:59), a
   per-window shuffle kept in `localStorage` so all twelve lines appear before any

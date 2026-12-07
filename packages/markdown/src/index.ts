@@ -143,6 +143,7 @@ export {
   repairTransaction,
   ruleFormat,
   setAlignment,
+  setBlockDirection,
   setDocumentDirection,
   setDocumentPages,
   toggleDirection,

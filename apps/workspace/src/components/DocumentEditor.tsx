@@ -23,6 +23,7 @@ import {
   ruleFor,
   ruleFormat,
   setAlignment,
+  setBlockDirection,
   setDocumentPages,
   toggleDirection,
   toggleInline,
@@ -134,6 +135,7 @@ export function DocumentEditor({
   onSave,
   onPages,
   compact = false,
+  minimal = false,
 }: {
   /** Reaches the buffer for a copy nothing else can take: "Export as PDF". */
   ref?: Ref<DocumentEditorHandle>;
@@ -148,6 +150,8 @@ export function DocumentEditor({
   /** The paper the document was just laid out as, or null for one column. */
   onPages?: (size: PageSize | null) => void;
   compact?: boolean;
+  /** Bold, italic, underline and direction only: a description, not a page. */
+  minimal?: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
   // The document's own text direction, from its `::meta{direction=…}` line: it
@@ -381,10 +385,22 @@ export function DocumentEditor({
             lineHeight: "1.7",
             padding: "48px 0 56px",
           },
-          ".cm-content": { padding: "0 24px", maxWidth: "760px", margin: "0 auto", userSelect: "text" },
+          // A description sits inside a label (`font-weight: 650`), so the
+          // content sets its own weight: otherwise every typed word looks
+          // bold and the Bold button has nothing to show.
+          ".cm-content": {
+            padding: "0 24px",
+            maxWidth: "760px",
+            margin: "0 auto",
+            userSelect: "text",
+            fontWeight: "400",
+          },
           ".cm-line": { padding: "0 4px" },
           "&.cm-focused": { outline: "none" },
-          ".cm-cursor": { borderLeftColor: "var(--accent)" },
+          ".cm-cursor": {
+            borderLeftColor: "var(--ink)",
+            borderLeftWidth: "2px",
+          },
           "&.cm-focused .cm-selectionBackground, ::selection": {
             background: "rgba(var(--accent-rgb), 0.28)",
           },
@@ -632,9 +648,17 @@ export function DocumentEditor({
     editor.focus();
   };
 
-  // A task description is never printed as pages, so its editor offers no page
-  // break: a marker there would mean nothing to anybody.
-  const shown = compact ? tools.filter((tool) => tool.label !== "Page break") : tools;
+  // A description is not a document: it keeps the four formats it needs, and
+  // nothing that would ask a reader of the milestone to think in pages, lists,
+  // colours or callouts.
+  const described = tools.filter((tool) =>
+    ["Bold", "Italic", "Underline"].includes(tool.label),
+  );
+  const shown = minimal
+    ? described
+    : compact
+      ? tools.filter((tool) => tool.label !== "Page break")
+      : tools;
   const pressed = new Set(active.split(" ").filter(Boolean));
 
   const physical = direction === "rtl" ? { start: "right", end: "left" } : { start: "left", end: "right" };
@@ -655,7 +679,7 @@ export function DocumentEditor({
   };
 
   return (
-    <div className={compact ? "ws-editor-shell ws-editor-compact" : "ws-editor-shell"}>
+    <div className={`ws-editor-shell${compact ? " ws-editor-compact" : ""}${minimal ? " ws-editor-minimal" : ""}`}>
       <div className="ws-editor-toolbar" role="toolbar" aria-label="Document formatting">
         {shown.map(({ label, Icon, format, run }) => (
           <button key={label} className={`ws-editor-tool${format && pressed.has(format) ? " is-active" : ""}`} type="button" title={label} aria-label={label} aria-pressed={format ? pressed.has(format) : undefined} disabled={readOnly}
@@ -664,7 +688,32 @@ export function DocumentEditor({
             <Icon aria-hidden="true" />
           </button>
         ))}
-        {!compact ? (
+        {minimal ? (
+          (["rtl", "ltr"] as const).map((value) => (
+            <button
+              key={value}
+              type="button"
+              className={`ws-editor-tool ws-editor-direction${pressed.has(`dir-${value}`) ? " is-active" : ""}`}
+              aria-label={`${value.toUpperCase()} direction`}
+              title={
+                value === "rtl"
+                  ? "Right to left · select a paragraph to keep the page left to right"
+                  : "Left to right · select a paragraph to keep a Hebrew page left to right"
+              }
+              aria-pressed={pressed.has(`dir-${value}`)}
+              disabled={readOnly}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                const editor = view.current;
+                if (!editor) return;
+                editor.dispatch(setBlockDirection(editor.state, value));
+                editor.focus();
+              }}
+            >
+              <span dir="ltr">{value.toUpperCase()}</span>
+            </button>
+          ))
+        ) : !compact ? (
           <button
             type="button"
             className="ws-editor-tool ws-editor-direction"
@@ -687,45 +736,51 @@ export function DocumentEditor({
             <span>{direction === "rtl" ? "RTL" : "LTR"}</span>
           </button>
         ) : null}
-        <button
-          ref={alignButton}
-          type="button"
-          className={`ws-editor-tool${activeAlign ? " is-active" : ""}`}
-          aria-label="Paragraph alignment"
-          title="Paragraph alignment"
-          aria-expanded={Boolean(alignMenu)}
-          aria-pressed={Boolean(activeAlign)}
-          disabled={readOnly}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => {
-            if (alignMenu) { setAlignMenu(null); return; }
-            const rect = alignButton.current?.getBoundingClientRect();
-            if (rect) setAlignMenu({ top: rect.bottom + 7, left: Math.max(8, Math.min(rect.left, window.innerWidth - 230)) });
-          }}
-        >
-          <AlignCenter aria-hidden="true" />
-        </button>
-        {pages && pageLabel ? (
+        {!minimal ? (
+          <button
+            ref={alignButton}
+            type="button"
+            className={`ws-editor-tool${activeAlign ? " is-active" : ""}`}
+            aria-label="Paragraph alignment"
+            title="Paragraph alignment"
+            aria-expanded={Boolean(alignMenu)}
+            aria-pressed={Boolean(activeAlign)}
+            disabled={readOnly}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              if (alignMenu) { setAlignMenu(null); return; }
+              const rect = alignButton.current?.getBoundingClientRect();
+              if (rect) setAlignMenu({ top: rect.bottom + 7, left: Math.max(8, Math.min(rect.left, window.innerWidth - 230)) });
+            }}
+          >
+            <AlignCenter aria-hidden="true" />
+          </button>
+        ) : null}
+        {!minimal && pages && pageLabel ? (
           <span className="ws-editor-pages" aria-live="polite" title="The page the caret is on">
             {pageLabel}
           </span>
         ) : null}
-        <button ref={colorButton} type="button" className={`ws-editor-tool ws-color-trigger${pressed.has("color") ? " is-active" : ""}`} aria-label="Text color" title="Text color" aria-expanded={Boolean(colorMenu)} aria-pressed={pressed.has("color")} disabled={readOnly}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => {
-            if (colorMenu) { setColorMenu(null); return; }
-            const rect = colorButton.current?.getBoundingClientRect();
-            if (rect) setColorMenu({ top: rect.bottom + 7, left: Math.max(8, Math.min(rect.left, window.innerWidth - 240)) });
-          }}><ALargeSmall aria-hidden="true" /><span /></button>
-        <button type="button" className="ws-editor-tool" title="Add image" aria-label="Add image" disabled={readOnly || imageBusy}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => {
-            setImageUrl("");
-            setImageAlt("");
-            setImageFile(null);
-            setImageError("");
-            setImageOpen(true);
-          }}><ImagePlus aria-hidden="true" /></button>
+        {!minimal ? (
+          <button ref={colorButton} type="button" className={`ws-editor-tool ws-color-trigger${pressed.has("color") ? " is-active" : ""}`} aria-label="Text color" title="Text color" aria-expanded={Boolean(colorMenu)} aria-pressed={pressed.has("color")} disabled={readOnly}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              if (colorMenu) { setColorMenu(null); return; }
+              const rect = colorButton.current?.getBoundingClientRect();
+              if (rect) setColorMenu({ top: rect.bottom + 7, left: Math.max(8, Math.min(rect.left, window.innerWidth - 240)) });
+            }}><ALargeSmall aria-hidden="true" /><span /></button>
+        ) : null}
+        {!minimal ? (
+          <button type="button" className="ws-editor-tool" title="Add image" aria-label="Add image" disabled={readOnly || imageBusy}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              setImageUrl("");
+              setImageAlt("");
+              setImageFile(null);
+              setImageError("");
+              setImageOpen(true);
+            }}><ImagePlus aria-hidden="true" /></button>
+        ) : null}
         {readOnly && <span className="ws-editor-readonly">View only</span>}
       </div>
       {colorMenu && createPortal(

@@ -19,7 +19,7 @@
   background: var(--panel);
   backdrop-filter: blur(30px) saturate(150%);
   -webkit-backdrop-filter: blur(30px) saturate(150%);
-  border-right: 1px solid var(--line);
+  border-inline-end: 1px solid var(--line);
   -webkit-app-region: drag;
 }
 
@@ -90,12 +90,40 @@
 .ws-account-row > svg { margin-left: auto; color: var(--ink-4); }
 .ws-account-row:hover > svg { color: var(--ink-2); }
 
+/* The working half and the chat are one split. The container is what decides
+   whether both fit: at a narrow width the chat becomes a drawer over the page
+   instead of squeezing a roadmap milestone into a strip. */
+.ws-workbench {
+  display: flex;
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  container-type: inline-size;
+}
+
 .ws-pane {
   display: flex;
   flex: 1;
   min-width: 0;
   flex-direction: column;
   position: relative;
+}
+
+@container (max-width: 720px) {
+  .ws-workbench > .ws-chat-dock {
+    position: absolute;
+    z-index: 40;
+    inset-block: 0;
+    inset-inline-end: 0;
+    width: min(100%, 380px);
+    max-width: 100%;
+    box-shadow: -18px 0 48px -28px rgba(var(--shade-rgb), 0.42);
+  }
+
+  [dir="rtl"] .ws-workbench > .ws-chat-dock {
+    box-shadow: 18px 0 48px -28px rgba(var(--shade-rgb), 0.42);
+  }
 }
 
 .ws-head {
@@ -225,66 +253,6 @@
 .ws-empty .btn svg {
   width: 14px;
   height: 14px;
-}
-
-/* The chat dock: collapsed by default, opened from the pane head. */
-.ws-dock {
-  display: flex;
-  flex-direction: column;
-  width: 400px;
-  flex: 0 0 400px;
-  border-left: 1px solid var(--line);
-  background: var(--panel-strong);
-  backdrop-filter: blur(24px) saturate(150%);
-  -webkit-backdrop-filter: blur(24px) saturate(150%);
-  animation: dock-in 220ms var(--ease) both;
-}
-
-@keyframes dock-in {
-  from {
-    opacity: 0;
-    transform: translateX(8px);
-  }
-}
-
-.ws-dock-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 44px;
-  flex: 0 0 44px;
-  padding: 0 8px 0 14px;
-  -webkit-app-region: drag;
-}
-
-.ws-dock-head svg {
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-}
-
-.ws-dock-head span {
-  flex: 1;
-  font-size: 12.5px;
-  font-weight: 540;
-  color: var(--ink-2);
-}
-
-.ws-dock-head .icon-btn {
-  -webkit-app-region: no-drag;
-}
-
-.ws-dock-body {
-  flex: 1;
-  min-height: 0;
-  padding: 16px;
-}
-
-.ws-dock-note {
-  margin: 0;
-  font-size: 12.8px;
-  line-height: 1.55;
-  color: var(--ink-3);
 }
 
 /* Workspace home and invitation inbox */
@@ -710,18 +678,6 @@
   align-items: center;
   justify-content: center;
   padding: 24px;
-}
-
-/* A narrow window cannot hold a rail, a board and the dock at once. */
-@media (max-width: 1080px) {
-  .ws-dock {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 20;
-    box-shadow: var(--shadow-lg);
-  }
 }
 
 @media (max-width: 860px) {
@@ -2761,30 +2717,45 @@
   .ws-roadmap-list-date strong { font-size: 23px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .ws-timeline-node::before, .ws-milestone-focus::before { animation: none; }
+  .ws-timeline-node::before { animation: none; }
 }
-.ws-milestone-focus-backdrop { position: absolute; z-index: 30; inset: 0; display: grid; place-items: center; padding: 8px; background: rgba(31, 38, 30, 0.16); backdrop-filter: blur(6px); }
-.ws-milestone-focus { --orbit-a: rgba(54, 95, 136, 0.7); --orbit-b: rgba(47, 111, 109, 0.5); --orbit-c: rgba(var(--accent-rgb), 0.64); position: relative; display: flex; width: min(760px, calc(100vw - 40px), calc(100vh - 64px)); aspect-ratio: 1; flex-direction: column; align-items: center; justify-content: center; gap: 11px; padding: clamp(46px, 10%, 76px) clamp(48px, 12%, 92px) clamp(62px, 14%, 108px); border: 1px solid var(--line); border-radius: 50%; background: var(--ivory); box-shadow: 0 30px 100px rgba(36, 36, 30, 0.24); }
-.ws-milestone-focus::before { content: ""; position: absolute; inset: -4px; border-radius: 50%; background: conic-gradient(from 0deg, transparent 0deg, var(--orbit-a) 48deg, var(--orbit-b) 118deg, transparent 176deg, var(--orbit-c) 232deg, transparent 296deg, transparent 360deg); opacity: 0.78; pointer-events: none; -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px)); mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px)); animation: ws-milestone-orbit 28s linear infinite; }
-.ws-milestone-focus > * { position: relative; z-index: 1; }
-.ws-milestone-focus[data-status="planned"] { --orbit-a: rgba(182, 146, 78, 0.76); --orbit-b: rgba(208, 176, 106, 0.46); --orbit-c: rgba(143, 115, 51, 0.64); }
-.ws-milestone-focus[data-status="active"] { --orbit-a: rgba(93, 139, 181, 0.78); --orbit-b: rgba(126, 166, 199, 0.48); --orbit-c: rgba(54, 95, 136, 0.68); }
-.ws-milestone-focus[data-status="done"] { --orbit-a: rgba(79, 156, 114, 0.78); --orbit-b: rgba(122, 191, 149, 0.48); --orbit-c: rgba(47, 106, 72, 0.68); }
-.ws-milestone-focus-close { position: absolute; z-index: 2; top: clamp(24px, 5%, 38px); right: clamp(28px, 7%, 54px); display: grid; width: 32px; height: 32px; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: rgba(var(--paper-rgb), 0.8); color: var(--ink-3); }
+.ws-milestone-focus-backdrop { position: absolute; z-index: 30; inset: 0; display: grid; place-items: center; padding: 8px; overflow: hidden; background: rgba(31, 38, 30, 0.16); backdrop-filter: blur(6px); }
+/* A milestone is edited in a panel, not grown out of a circle: a circle at a
+   narrow width cannot hold a title, a date and a live editor without clipping
+   its own close button. The panel owns its scroll, so the roadmap behind it
+   never moves and the chat beside it is never covered in split mode. */
+.ws-milestone-focus { position: relative; display: flex; width: min(720px, 100%); height: min(700px, 100%); max-width: 100%; max-height: 100%; min-width: 0; flex-direction: column; gap: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 20px; background: var(--ivory); box-shadow: 0 30px 100px rgba(36, 36, 30, 0.24); }
+.ws-milestone-focus[data-status="planned"] { --milestone-accent: #7a5d28; --milestone-soft: rgba(182, 146, 78, 0.12); }
+.ws-milestone-focus[data-status="active"] { --milestone-accent: #365f88; --milestone-soft: rgba(54, 95, 136, 0.1); }
+.ws-milestone-focus[data-status="done"] { --milestone-accent: #2f6a48; --milestone-soft: rgba(56, 124, 84, 0.1); }
+.ws-milestone-focus-head { position: relative; z-index: 2; display: flex; flex: 0 0 auto; align-items: center; gap: 10px; padding-block: 12px 10px; padding-inline: 18px 14px; border-bottom: 1px solid var(--line-soft); background: linear-gradient(180deg, var(--panel), var(--ivory)); }
+.ws-milestone-focus-close { display: grid; width: 32px; height: 32px; flex: 0 0 32px; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: rgba(var(--paper-rgb), 0.8); color: var(--ink-3); }
 .ws-milestone-focus-close:hover { background: var(--panel); color: var(--ink); }
 .ws-milestone-focus-close svg { width: 16px; height: 16px; }
 .ws-milestone-focus-kicker { color: var(--ink-4); font-size: 9.5px; font-weight: 650; letter-spacing: 0.1em; text-transform: uppercase; }
-.ws-milestone-focus-statuses { justify-content: center; }
+.ws-milestone-focus-scroll { display: flex; flex: 1; min-height: 0; flex-direction: column; align-items: center; gap: 12px; padding: 16px 24px 20px; overflow: auto; }
+.ws-milestone-focus-statuses { flex-wrap: wrap; justify-content: center; }
 .ws-milestone-focus-title { width: 100%; padding: 2px 0; border: 0; background: transparent; color: var(--ink); font: inherit; font-size: clamp(21px, 3.4vw, 29px); font-weight: 600; letter-spacing: -0.03em; text-align: center; outline: none; }
 .ws-milestone-focus-title:focus { box-shadow: 0 1px 0 var(--line-strong); }
 .ws-milestone-focus-date, .ws-milestone-focus-notes { width: 100%; }
-.ws-milestone-focus-notes { text-align: left; }
-.ws-milestone-focus-notes textarea { min-height: 104px; resize: none; }
-.ws-milestone-focus-foot { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 10px; padding-top: 10px; border-top: 1px solid var(--line-soft); color: var(--ink-4); font-size: 10.5px; font-weight: 400; }
-.ws-milestone-focus-foot .ws-document-state { margin-right: auto; }
+.ws-milestone-focus-notes { align-items: stretch; text-align: start; }
+.ws-milestone-focus-notes .ws-editor-shell { min-width: 0; }
+.ws-milestone-focus-notes .ws-editor-compact { min-height: 330px; }
+.ws-milestone-focus-notes .ws-editor-compact .ws-editor-toolbar { padding-inline: 10px; }
+.ws-milestone-focus-notes .ws-editor-compact .cm-editor { min-height: 270px; }
+.ws-milestone-focus-foot { display: flex; flex: 0 0 auto; width: 100%; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 18px; border-top: 1px solid var(--line-soft); background: var(--ivory); color: var(--ink-4); font-size: 10.5px; font-weight: 400; }
+.ws-milestone-focus-foot .ws-document-state { margin-inline-end: auto; }
+@media (max-width: 620px) {
+  .ws-milestone-focus { border-radius: 16px; }
+  .ws-milestone-focus-scroll { padding: 12px 14px 16px; }
+  .ws-milestone-focus-head { padding-inline: 14px; }
+  .ws-milestone-focus-foot { padding-inline: 14px; }
+  .ws-milestone-focus-notes .ws-editor-compact .cm-content { padding-inline: 14px !important; }
+}
 @media (max-height: 620px) {
-  .ws-milestone-focus { gap: 8px; }
-  .ws-milestone-focus-notes textarea { min-height: 72px; }
+  .ws-milestone-focus-scroll { gap: 8px; padding-block: 10px; }
+  .ws-milestone-focus-notes .ws-editor-compact { min-height: 250px; }
+  .ws-milestone-focus-notes .ws-editor-compact .cm-editor { min-height: 190px; }
 }
 .ws-milestone-drawer { position: absolute; z-index: 20; top: 0; right: 0; bottom: 0; display: flex; width: 390px; max-width: calc(100vw - 44px); flex-direction: column; gap: 16px; padding: 16px 18px 18px; overflow: auto; border-left: 1px solid var(--line); background: rgba(var(--paper-rgb), 0.97); box-shadow: -24px 0 60px rgba(36, 36, 30, 0.13); backdrop-filter: blur(16px); }
 .ws-milestone-drawer-head { display: flex; align-items: center; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--line-soft); }
@@ -2926,8 +2897,10 @@
 .ws-editor-tool.is-active { background: var(--accent-soft); color: var(--accent); }
 .ws-editor-tool.is-active:hover:not(:disabled) { filter: brightness(0.97); }
 .ws-editor-tool:disabled { opacity: 0.4; cursor: default; }
-.ws-editor-direction { display: inline-flex; width: auto; flex: 0 0 auto; gap: 5px; padding: 0 9px; font-size: 9.5px; font-weight: 700; letter-spacing: 0.05em; }
+.ws-editor-direction { display: inline-flex; width: auto; flex: 0 0 auto; justify-content: center; gap: 5px; padding: 0 9px; font-size: 9.5px; font-weight: 700; letter-spacing: 0.05em; }
 .ws-editor-direction svg { width: 14px; height: 14px; }
+.ws-editor-minimal .ws-editor-toolbar { padding-inline: 10px; }
+.ws-editor-minimal .ws-editor-direction { min-width: 44px; padding-inline: 8px; }
 /* The page the caret is on, while the document is pages. */
 .ws-editor-pages { margin-inline-start: auto; padding-inline-start: 8px; color: var(--ink-3); font-size: 11px; white-space: nowrap; }
 .ws-image-form { display: grid; gap: 12px; }
@@ -3023,6 +2996,13 @@
   box-shadow: var(--shadow-sm);
 }
 .cm-placeholder { color: var(--ink-4); }
+/* The editor has no `drawSelection` layer, so the caret the browser draws is
+   the one a person sees. CodeMirror's base theme keeps that caret black unless
+   its own dark-theme facet is on; Hook's theme is the window's, so take it from
+   the same ink token instead. */
+.ws-editor .cm-content { caret-color: var(--ink) !important; }
+.ws-editor .cm-cursor,
+.ws-editor .cm-dropCursor { border-left-color: var(--ink); border-left-width: 2px; }
 .ws-editor[data-source="true"] .cm-scroller { font-family: var(--font-mono) !important; font-size: 13px; }
 
 .cm-h1 { font-size: 26px; font-weight: 620; letter-spacing: -0.025em; line-height: 1.3; }
@@ -4052,7 +4032,7 @@
   /* Keep the canvas quiet even on the more expressive Workspace views. */
   [data-theme="dark"] :is(.ws-milestones-page, .ws-brainstorm-map) { background: var(--canvas); }
   [data-theme="dark"] .ws-timeline-node[data-status] { background: var(--panel-strong); }
-  [data-theme="dark"] :is(.ws-timeline-node, .ws-milestone-focus)::before { opacity: 0.18; animation: none; }
+  [data-theme="dark"] .ws-timeline-node::before { opacity: 0.18; animation: none; }
   [data-theme="dark"] .ws-timeline-node[data-status] .ws-timeline-ring { border-color: var(--line-strong); box-shadow: none; }
   [data-theme="dark"] .ws-brainstorm-center { border-color: var(--line-strong); animation: none; box-shadow: var(--shadow-sm); }
   [data-theme="dark"] :is(.cm-code-block-line, .cm-data-head, .cm-data-close, .cm-data-body) { background: var(--surface-code); }

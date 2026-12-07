@@ -262,13 +262,27 @@ rows written before this rule are adopted when the service starts.
   status, title and description preview, connected by a line. It scrolls left
   to right with momentum and elastic edges, supports drag from anywhere and
   Ctrl + wheel zoom, and never jumps back to the start when you click a
-  milestone. Clicking a circle grows that circle into a large centered editor
-  (title, status, date and description) instead of opening a side drawer.
-  Hovering a gap or using the always-visible right-edge button adds another
-  milestone there, dated one day after the milestone before it. Milestones
-  themselves are not tree items. A Timeline/List switch at the top keeps the
-  same roadmap readable as rows (date, status, title and description), and the
-  choice is remembered on the device.
+  milestone. Clicking a circle opens that milestone in a centered panel
+  (title, status, date and description), never a side drawer. The panel owns its
+  vertical scroll and fits whatever room the page has, so the chat beside it
+  cannot clip the close button or the date. The description uses the same
+  Markdown editor as documents, with a deliberately small toolbar: bold,
+  italic, underline, and explicit RTL/LTR. Those buttons write the same
+  `**`, `*`, `:u[…]`/`:underline[…]`, `::meta{direction=…}` and
+  `:::rtl`/`:::ltr` forms a document does; the fences stay invisible, a second
+  press removes them, and undo reverses one choice. All other formatting stays
+  in documents. Hovering a gap or using the always-visible right-edge button
+  adds another milestone there, dated one day after the milestone before it.
+  Milestones themselves are not tree items. A Timeline/List switch at the top
+  keeps the same roadmap readable as rows (date, status, title and description),
+  and the choice is remembered on the device. The chat is a fixed-width split
+  beside the page, with no resize handle; when the two no longer fit (720px of
+  working space) it becomes a drawer over the page, closed by its own X. Closing
+  it hides the mounted panel, so the draft, the selected chat and its scroll
+  survive; reopening loses nothing. The split, the preview timeline and the
+  scrollbars use logical sides, so a Hebrew window flips them without a content
+  jump. The milestone's close control sits at the inline start, which keeps it
+  reachable when the chat is the drawer over the page.
 - **A brainstorm is a word with ideas around it.** It sits in the tree and the
   project overview like a roadmap. The page draws the brainstorm's name in the
   middle and places every idea around it, connected by a line. The name wraps

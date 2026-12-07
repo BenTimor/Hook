@@ -59,6 +59,7 @@ export function WorkspacePreview({
         <RoadmapPreview
           roadmap={body.roadmap}
           milestones={body.milestones ?? []}
+          linkMode={linkMode}
         />
       ) : null;
     case "brainstorm":
@@ -251,9 +252,11 @@ function milestoneDate(value: string | null): string {
 export function RoadmapPreview({
   roadmap,
   milestones,
+  linkMode = "ctrl",
 }: {
   roadmap: WorkspaceRoadmap;
   milestones: WorkspaceMilestone[];
+  linkMode?: "ctrl" | "tap";
 }) {
   const ordered = [...milestones].sort((left, right) => {
     if (left.dueDate && right.dueDate) return left.dueDate.localeCompare(right.dueDate);
@@ -289,14 +292,19 @@ export function RoadmapPreview({
                     {MILESTONE_STATUS[milestone.status].label}
                   </span>
                   {milestone.dueDate ? (
-                    <time dateTime={milestone.dueDate}>
+                    <time dateTime={milestone.dueDate} dir="ltr">
                       {milestoneDate(milestone.dueDate)}
                     </time>
                   ) : null}
                 </div>
-                <h3>{milestone.title || "Untitled"}</h3>
+                <h3 dir="auto">{milestone.title || "Untitled"}</h3>
                 {milestone.description.trim() ? (
-                  <p>{milestone.description}</p>
+                  <DocumentMarkdown
+                    markdown={milestone.description}
+                    className="preview-roadmap-description"
+                    linkMode={linkMode}
+                    onOpen={(url) => void openExternal(url)}
+                  />
                 ) : null}
               </div>
             </li>

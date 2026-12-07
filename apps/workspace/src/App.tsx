@@ -321,7 +321,8 @@ export function Workspace({
         onChat={onChat}
       />
 
-      <main className="ws-pane" data-dock={dockOpen}>
+      <div className="ws-workbench">
+        <main className="ws-pane">
         <header className="ws-head" data-tauri-drag-region>
           <div className="ws-head-left" data-tauri-drag-region>
             {back && project ? (
@@ -418,13 +419,15 @@ export function Workspace({
         </div>
       </main>
 
-      <ChatDock
-        transport={chatTransport}
-        open={dockOpen}
-        userName={auth.name}
-        suggestions={suggestions}
-        onClose={() => setDockOpen(false)}
-      />
+        <ChatDock
+          transport={chatTransport}
+          open={dockOpen}
+          userName={auth.name}
+          suggestions={suggestions}
+          onClose={() => setDockOpen(false)}
+          className="ws-chat-dock"
+        />
+      </div>
 
       <WorkspaceSettings open={settingsOpen} onClose={() => setSettingsOpen(false)} />
 

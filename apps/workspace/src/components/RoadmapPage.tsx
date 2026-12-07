@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { AnimatePresence, animate, motion, useDragControls, useMotionValue } from "motion/react";
 import { TextFieldDialog } from "@hook/ui";
+import { firstLine } from "@hook/markdown";
 import {
   CalendarDays,
   Check,
@@ -17,6 +18,7 @@ import {
 import type { Milestone, MilestoneStatus, Project } from "../lib/types";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
 import { DateCell } from "./DateCell";
+import { DocumentEditor } from "./DocumentEditor";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const EMPTY: never[] = [];
@@ -94,7 +96,7 @@ export function RoadmapPage({
   const [insertAfterId, setInsertAfterId] = useState<string | null>(null);
   const [newTitle, setNewTitle] = useState("");
   const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
+  const [descriptionDirty, setDescriptionDirty] = useState(false);
   const [dueDate, setDueDate] = useState("");
   const [status, setStatus] = useState<MilestoneStatus>("planned");
   const [saving, setSaving] = useState(false);
@@ -200,7 +202,7 @@ export function RoadmapPage({
   useEffect(() => {
     if (!selected) return;
     setTitle(selected.title);
-    setDescription(selected.description);
+    setDescriptionDirty(false);
     setDueDate(selected.dueDate ?? "");
     setStatus(selected.status);
   }, [selected?.id]);
@@ -462,6 +464,7 @@ export function RoadmapPage({
           {timeline.map((milestone, index) => {
             const active = milestone.id === selectedId;
             const date = dateBits(milestone.dueDate);
+            const preview = firstLine(milestone.description);
             return (
               <Fragment key={milestone.id}>
                 <motion.button
@@ -501,8 +504,8 @@ export function RoadmapPage({
                     </span>
                   ) : null}
                   <span className="ws-timeline-title">{milestone.title || "Untitled"}</span>
-                  {milestone.description.trim() ? (
-                    <span className="ws-timeline-preview">{milestone.description}</span>
+                  {preview ? (
+                    <span className="ws-timeline-preview" dir="auto">{preview}</span>
                   ) : null}
                 </motion.button>
                 <div className="ws-timeline-gap" data-edge={index === timeline.length - 1}>
@@ -530,6 +533,7 @@ export function RoadmapPage({
           {timeline.map((milestone) => {
             const active = milestone.id === selectedId;
             const date = dateBits(milestone.dueDate);
+            const preview = firstLine(milestone.description);
             return (
               <button
                 key={milestone.id}
@@ -564,9 +568,9 @@ export function RoadmapPage({
                       {STATUS.find((entry) => entry.id === milestone.status)?.label}
                     </span>
                   </span>
-                  {milestone.description.trim() ? (
+                  {preview ? (
                     <span className="ws-roadmap-list-preview" dir="auto">
-                      {milestone.description}
+                      {preview}
                     </span>
                   ) : null}
                 </span>
@@ -608,81 +612,97 @@ export function RoadmapPage({
               transition={{ type: "spring", stiffness: 280, damping: 30, mass: 0.8 }}
               onClick={(event) => event.stopPropagation()}
             >
-              <button
-                type="button"
-                className="ws-milestone-focus-close"
-                aria-label="Close milestone"
-                onClick={() => setEditorOpen(false)}
-              >
-                <X aria-hidden="true" />
-              </button>
-
-              <div className="ws-milestone-focus-kicker">Milestone</div>
-              <div className="ws-milestone-statuses ws-milestone-focus-statuses">
-                {STATUS.map(({ id: value, label, Icon }) => (
-                  <button
-                    key={value}
-                    type="button"
-                    className="ws-milestone-status"
-                    data-status={value}
-                    data-active={status === value}
-                    aria-pressed={status === value}
-                    disabled={readOnly}
-                    onClick={() => {
-                      setStatus(value);
-                      void save({ status: value });
-                    }}
-                  >
-                    <Icon aria-hidden="true" />
-                    <span>{label}</span>
-                  </button>
-                ))}
+              <div className="ws-milestone-focus-head">
+                <button
+                  type="button"
+                  className="ws-milestone-focus-close"
+                  aria-label="Close milestone"
+                  title="Close milestone"
+                  onClick={() => setEditorOpen(false)}
+                >
+                  <X aria-hidden="true" />
+                </button>
+                <div className="ws-milestone-focus-kicker">Milestone</div>
               </div>
 
-              <input
-                className="ws-milestone-focus-title"
-                value={title}
-                readOnly={readOnly}
-                aria-label="Milestone title"
-                onChange={(event) => setTitle(event.target.value)}
-                onBlur={() => {
-                  const next = title.trim();
-                  if (next && next !== selected.title) void save({ title: next });
-                }}
-              />
+              <div className="ws-milestone-focus-scroll">
+                <div className="ws-milestone-statuses ws-milestone-focus-statuses">
+                  {STATUS.map(({ id: value, label, Icon }) => (
+                    <button
+                      key={value}
+                      type="button"
+                      className="ws-milestone-status"
+                      data-status={value}
+                      data-active={status === value}
+                      aria-pressed={status === value}
+                      disabled={readOnly}
+                      onClick={() => {
+                        setStatus(value);
+                        void save({ status: value });
+                      }}
+                    >
+                      <Icon aria-hidden="true" />
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
 
-              <div className="ws-milestone-field ws-milestone-field-date ws-milestone-focus-date">
-                <span><CalendarDays aria-hidden="true" />Target date</span>
-                <DateCell
-                  value={dueDate}
-                  type="date"
-                  label="Target date"
-                  disabled={readOnly}
-                  onChange={(next) => {
-                    setDueDate(next);
-                    void save({ dueDate: next || null });
-                  }}
-                />
-              </div>
-
-              <label className="ws-milestone-field ws-milestone-notes ws-milestone-focus-notes">
-                <span>Description</span>
-                <textarea
-                  value={description}
+                <input
+                  className="ws-milestone-focus-title"
+                  dir="auto"
+                  value={title}
                   readOnly={readOnly}
-                  aria-label="Milestone description"
-                  placeholder="What does this milestone mean?"
-                  onChange={(event) => setDescription(event.target.value)}
+                  aria-label="Milestone title"
+                  onChange={(event) => setTitle(event.target.value)}
                   onBlur={() => {
-                    if (description !== selected.description) void save({ description });
+                    const next = title.trim();
+                    if (next && next !== selected.title) void save({ title: next });
                   }}
                 />
-              </label>
+
+                <div className="ws-milestone-field ws-milestone-field-date ws-milestone-focus-date">
+                  <span><CalendarDays aria-hidden="true" />Target date</span>
+                  <DateCell
+                    value={dueDate}
+                    type="date"
+                    label="Target date"
+                    disabled={readOnly}
+                    onChange={(next) => {
+                      setDueDate(next);
+                      void save({ dueDate: next || null });
+                    }}
+                  />
+                </div>
+
+                <div className="ws-milestone-field ws-milestone-notes ws-milestone-focus-notes">
+                  <span>Description</span>
+                  <DocumentEditor
+                    key={selected.id}
+                    document={{
+                      id: selected.id,
+                      projectId: selected.projectId,
+                      markdown: selected.description,
+                    }}
+                    raw={false}
+                    readOnly={readOnly}
+                    compact
+                    minimal
+                    onChange={setDescriptionDirty}
+                    onSave={async (markdown) => {
+                      if (!selected) return false;
+                      setSaving(true);
+                      const saved = await updateMilestone(selected.id, { description: markdown });
+                      setSaving(false);
+                      return saved;
+                    }}
+                  />
+                </div>
+              </div>
 
               <div className="ws-milestone-focus-foot">
-                <span className="ws-document-state" data-dirty={saving}>
-                  {!saving && <Check aria-hidden="true" />}
-                  {saving ? "Saving…" : "Saved"}
+                <span className="ws-document-state" data-dirty={saving || descriptionDirty}>
+                  {!(saving || descriptionDirty) && <Check aria-hidden="true" />}
+                  {saving || descriptionDirty ? "Saving…" : "Saved"}
                 </span>
                 <span>Updated {new Date(selected.updatedAt).toLocaleDateString("en-GB")}</span>
                 {!readOnly ? (

@@ -10,16 +10,32 @@
   width: 380px;
   flex: 0 0 380px;
   min-height: 0;
-  border-left: 1px solid rgba(var(--accent-rgb), 0.24);
+  border-inline-start: 1px solid rgba(var(--accent-rgb), 0.24);
   background: linear-gradient(160deg, var(--canvas-soft), var(--accent-soft));
   box-shadow: -8px 0 24px -20px rgba(var(--accent-rgb), 0.32);
   animation: dock-in 220ms var(--ease) both;
+}
+
+.dock[hidden] {
+  display: none;
 }
 
 @keyframes dock-in {
   from {
     opacity: 0;
     transform: translateX(8px);
+  }
+}
+
+[dir="rtl"] .dock {
+  box-shadow: 8px 0 24px -20px rgba(var(--accent-rgb), 0.32);
+  animation-name: dock-in-rtl;
+}
+
+@keyframes dock-in-rtl {
+  from {
+    opacity: 0;
+    transform: translateX(-8px);
   }
 }
 

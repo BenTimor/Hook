@@ -109,9 +109,12 @@ export function ChatDock({
   suggestions = [],
   blurb = "Ask anything. Hook can read what you are looking at.",
   notice,
+  className,
 }: {
   transport: ChatTransport;
   open: boolean;
+  /** Product layout on the dock itself, never on the conversation inside it. */
+  className?: string;
   /**
    * What the header's X does. A surface with nothing to close (chrome://hook in
    * a tab) passes nothing and gets no button.
@@ -367,8 +370,10 @@ export function ChatDock({
     }
   };
 
-  if (!open) return null;
-
+  // Kept mounted while hidden: a half-written message, the conversation's scroll
+  // position, and the chat a reader was in are memory, not something closing
+  // the panel should throw away. `hidden` is drawn by the dock's own stylesheet
+  // so the product's layout cannot accidentally show it again.
   const activeChat = chats.find((chat) => chat.id === activeId) ?? null;
   const listed = hits ?? chats;
   // Whether this conversation has anything a reader would see. The whole message
@@ -383,7 +388,11 @@ export function ChatDock({
   );
 
   return (
-    <aside className="dock" aria-label={`${title} chat`}>
+    <aside
+      className={className ? `dock ${className}` : "dock"}
+      aria-label={`${title} chat`}
+      hidden={!open}
+    >
       <header className="dock-head" data-tauri-drag-region>
         <button
           className="dock-heading"

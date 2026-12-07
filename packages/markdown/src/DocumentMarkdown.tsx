@@ -136,7 +136,10 @@ export const DocumentMarkdown = memo(function DocumentMarkdown({
   return (
     <div
       className={className ? `hook-doc ${className}` : "hook-doc"}
-      dir={direction === "rtl" ? "rtl" : undefined}
+      // A document with no `::meta` is left to right even when the product's
+      // own interface is Hebrew: its direction is in the text, not inherited
+      // from the window around it.
+      dir={direction}
     >
       <ReactMarkdown
         remarkPlugins={remarkPlugins as never}

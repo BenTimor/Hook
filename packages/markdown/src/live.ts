@@ -2316,6 +2316,10 @@ export function activeFormats(state: EditorState): ReadonlySet<string> {
   }
   const alignment = alignmentAt(state);
   if (alignment) active.add(`align-${alignment}`);
+  // The direction buttons read the passage's setting, or the page's when the
+  // caret is outside a `:::rtl`/`:::ltr` wrapper.
+  const direction = directionSpan(state);
+  active.add(`dir-${direction?.rule.dir ?? documentDirection(state)}`);
   // A line inside a fence or an indented code block is code, whatever it
   // starts with; the line buttons have nothing to say about it.
   if (!isCode(state, from)) {
@@ -2881,6 +2885,33 @@ function unwrapBlock(state: EditorState, span: BlockSpan): TransactionSpec {
     }
   }
   return { changes, scrollIntoView: true, userEvent: "hook.direction" };
+}
+
+/**
+ * Set a direction explicitly, rather than flipping the current one.
+ *
+ * A selected passage is wrapped in `:::rtl` or `:::ltr`; pressing the same
+ * direction again takes the wrapper off. With a caret this is the document's
+ * default, exactly like the one-button toggle. It is two transactions' worth of
+ * meaning but still one edit, so undo reverses the whole choice.
+ */
+export function setBlockDirection(
+  state: EditorState,
+  direction: TextDirection,
+): TransactionSpec {
+  if (state.readOnly) return { changes: [] };
+  const span = directionSpan(state);
+  if (span) {
+    if (span.rule.dir === direction) return unwrapBlock(state, span);
+    return {
+      changes: { from: span.nameFrom, to: span.nameTo, insert: direction },
+      scrollIntoView: true,
+      userEvent: "hook.direction",
+    };
+  }
+  if (state.selection.main.empty) return setDocumentDirection(state, direction);
+  const rule = ruleFor(direction, "block");
+  return rule ? wrapBlock(state, rule) : { changes: [] };
 }
 
 /**

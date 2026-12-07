@@ -23,6 +23,7 @@ import {
   repairTransaction,
   ruleFormat,
   setAlignment,
+  setBlockDirection,
   setDocumentDirection,
   setDocumentPages,
   settle,
@@ -1084,6 +1085,36 @@ test("the direction button fences the selection and the next press unwraps it", 
   assert.equal(wrapped.sliceDoc(wrapped.selection.main.from, wrapped.selection.main.to), "one\ntwo");
   const back = wrapped.update(toggleDirection(wrapped)).state;
   assert.equal(back.doc.toString(), text);
+});
+
+test("setBlockDirection writes either direction and a second press removes it", () => {
+  const text = "one\ntwo";
+  const state = stateFor(text, 0, text.length);
+  const rtl = state.update(setBlockDirection(state, "rtl")).state;
+  assert.equal(rtl.doc.toString(), ":::rtl\none\ntwo\n:::");
+  assert.ok(activeFormats(rtl).has("dir-rtl"));
+  assert.ok(!activeFormats(rtl).has("dir-ltr"));
+
+  // LTR is an explicit choice too, not "undo RTL": the passage keeps its
+  // selection and only the fence's word changes.
+  const ltr = rtl.update(setBlockDirection(rtl, "ltr")).state;
+  assert.equal(ltr.doc.toString(), ":::ltr\none\ntwo\n:::");
+  assert.equal(ltr.sliceDoc(ltr.selection.main.from, ltr.selection.main.to), "one\ntwo");
+  assert.ok(activeFormats(ltr).has("dir-ltr"));
+
+  const off = ltr.update(setBlockDirection(ltr, "ltr")).state;
+  assert.equal(off.doc.toString(), text);
+  assert.ok(activeFormats(off).has("dir-ltr"), "the page's own direction is what is pressed");
+});
+
+test("setBlockDirection on a caret changes the document's line", () => {
+  const state = stateFor("hello", 2);
+  const rtl = state.update(setBlockDirection(state, "rtl")).state;
+  assert.equal(rtl.doc.toString(), `${META}\nhello`);
+  assert.ok(activeFormats(rtl).has("dir-rtl"));
+  const ltr = rtl.update(setBlockDirection(rtl, "ltr")).state;
+  assert.equal(ltr.doc.toString(), "hello");
+  assert.ok(activeFormats(ltr).has("dir-ltr"));
 });
 
 test("the fence follows the document's direction", () => {
