@@ -38,6 +38,17 @@ tree to rename, delete, create inside it, or move it to another folder; the
 same menu opens from the plus on a project or folder. A board opens as a table
 with one task per row, the board's own columns across, and a grip to reorder
 the rows (the kanban is the second tab, not the only view).
+The rail has one saved order across folders, boards, documents, roadmaps and
+brainstorms. Opening, renaming or editing an item does not change that order;
+new items appear first in their folder. Drag between rows to reorder, onto a
+folder to move inside it, or onto the project to return to its top level.
+The insertion line or folder highlight shows the destination, and hovering
+over a folder opens it. **Move up / Move down** in the menu and
+**Alt+ArrowUp / Alt+ArrowDown** on a focused row offer the same ordering without
+dragging. Editors, managers and owners can move items within their project;
+viewers cannot. A folder cannot contain itself or its descendants. Order and
+folder changes are saved together by `PATCH /projects/:id/tree` and shared
+with the project; expansion is still saved only on this device.
 The project overview highlights boards and documents, with a plus beside each
 heading for editors and managers. The People button opens members and invitations.
 Below Boards and Documents, Quick access shows favorites first, then recently

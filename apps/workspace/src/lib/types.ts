@@ -240,6 +240,8 @@ export interface DocumentMeta {
   id: string;
   projectId: string;
   folderId: string | null;
+  /** Missing only when connected to a service predating manual tree order. */
+  position?: number;
   title: string;
   /** Present on a single document, absent in a listing. */
   markdown?: string;

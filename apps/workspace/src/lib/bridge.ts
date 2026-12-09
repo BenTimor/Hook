@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { cachedTheme, isTauri } from "@hook/ui";
+import { placeTreeItem, projectTreeItems, type TreeKind } from "./workspaceTree";
 
 import type {
   Board,
@@ -314,6 +315,10 @@ async function call<T>(
   return result.body as T;
 }
 
+function demoTreeHead(projectId: string, parentId: string | null): number {
+  return Math.min(0, ...projectTreeItems(demo, projectId).filter((item) => item.parentId === parentId).map((item) => item.position)) - 1;
+}
+
 /** Enough of an API to click around without the desktop shell. */
 function demoRequest(path: string, method: string, body?: unknown): unknown {
   const [root, id, resource] = path.split("?")[0].split("/").filter(Boolean);
@@ -387,13 +392,38 @@ function demoRequest(path: string, method: string, body?: unknown): unknown {
       }
     }
 
+    if (resource === "tree" && method === "PATCH") {
+      const items = projectTreeItems(demo, id);
+      const item = items.find((item) => item.id === payload.id && item.kind === payload.kind);
+      if (!item) throw new Error("That item no longer exists.");
+      const placed = placeTreeItem(items, item, payload.parentId as string | null, payload.beforeId as string | null);
+      const changes: import("./types").Change[] = [];
+      const apply = <T extends { id: string; position?: number; seq: number }>(list: T[], kind: TreeKind): T[] =>
+        list.map((entry) => {
+          const next = placed.find((candidate) => candidate.kind === kind && candidate.id === entry.id);
+          if (!next) return entry;
+          const parentKey = kind === "folder" ? "parentId" : "folderId";
+          const record = entry as T & { parentId?: string | null; folderId?: string | null };
+          if (entry.position === next.position && record[parentKey] === next.parentId) return entry;
+          const updated = { ...entry, [parentKey]: next.parentId, position: next.position, seq: ++demoSeq };
+          changes.push({ ...updated, kind, projectId: id, deleted: false, updatedAt: demoNow() });
+          return updated;
+        });
+      demo.folders = apply(demo.folders, "folder");
+      demo.boards = apply(demo.boards, "board");
+      demo.documents = apply(demo.documents, "document");
+      demo.roadmaps = apply(demo.roadmaps, "roadmap");
+      demo.brainstorms = apply(demo.brainstorms, "brainstorm");
+      return { changes };
+    }
+
     if (resource === "folders") {
       const folder: Folder = {
         id: demoId("fd"),
         projectId: id,
         parentId: (payload.parentId as string | null) ?? null,
         name: String(payload.name ?? "Folder"),
-        position: demoSeq,
+        position: demoTreeHead(id, (payload.parentId as string | null) ?? null),
         updatedAt: demoNow(),
         seq: demoSeq,
       };
@@ -411,7 +441,7 @@ function demoRequest(path: string, method: string, body?: unknown): unknown {
         view: payload.view === "board" ? "board" : "table",
         views: Array.isArray(payload.views) ? (payload.views as BoardView[]) : [],
         defaultView: typeof payload.defaultView === "string" ? payload.defaultView : null,
-        position: demoSeq,
+        position: demoTreeHead(id, (payload.folderId as string | null) ?? null),
         updatedAt: demoNow(),
         seq: demoSeq,
       };
@@ -423,6 +453,7 @@ function demoRequest(path: string, method: string, body?: unknown): unknown {
         id: demoId("dc"),
         projectId: id,
         folderId: (payload.folderId as string | null) ?? null,
+        position: demoTreeHead(id, (payload.folderId as string | null) ?? null),
         title: String(payload.title ?? "Untitled"),
         markdown: String(payload.markdown ?? ""),
         bytes: String(payload.markdown ?? "").length,
@@ -442,7 +473,7 @@ function demoRequest(path: string, method: string, body?: unknown): unknown {
         folderId: (payload.folderId as string | null) ?? null,
         name: String(payload.name ?? "Roadmap"),
         description: String(payload.description ?? ""),
-        position: demoSeq,
+        position: demoTreeHead(id, (payload.folderId as string | null) ?? null),
         updatedAt: demoNow(),
         seq: demoSeq,
       };
@@ -456,7 +487,7 @@ function demoRequest(path: string, method: string, body?: unknown): unknown {
         folderId: (payload.folderId as string | null) ?? null,
         name: String(payload.name ?? "Brainstorm"),
         description: String(payload.description ?? ""),
-        position: demoSeq,
+        position: demoTreeHead(id, (payload.folderId as string | null) ?? null),
         updatedAt: demoNow(),
         seq: demoSeq,
       };
@@ -935,6 +966,8 @@ export const api = {
 
   // ── Workspace ────────────────────────────────────────────────────────────
   projects: () => call<{ projects: Project[] }>("GET", "/projects"),
+  moveTreeItem: (projectId: string, item: { kind: TreeKind; id: string }, parentId: string | null, beforeId: string | null) =>
+    call<{ changes: import("./types").Change[] }>("PATCH", `/projects/${projectId}/tree`, { ...item, parentId, beforeId }),
   createProject: (name: string, description = "") =>
     call<{ project: Project }>("POST", "/projects", { name, description }),
   updateProject: (id: string, patch: { name?: string; description?: string }) =>

@@ -138,6 +138,75 @@ test("the role table is the one the routes use", () => {
   assert.equal(can("owner", "transfer"), true);
 });
 
+test("new tree items lead mixed siblings and editing a document does not move it", async (t) => {
+  const { request } = await setup(t);
+  const project = (await request("/projects", { method: "POST", body: { name: "Stable tree" } })).body.project;
+  const first = (await request(`/projects/${project.id}/documents`, { method: "POST", body: { title: "First", markdown: "Text" } })).body.document;
+  const board = (await request(`/projects/${project.id}/boards`, { method: "POST", body: { name: "Board" } })).body.board;
+  const last = (await request(`/projects/${project.id}/documents`, { method: "POST", body: { title: "Newest" } })).body.document;
+  assert.ok(last.position < board.position && board.position < first.position);
+  const opened = (await request(`/documents/${first.id}`)).body.document;
+  assert.equal(opened.position, first.position);
+  assert.equal(opened.seq, first.seq);
+  const edited = (await request(`/documents/${first.id}`, { method: "PATCH", body: { markdown: "Edited", baseRev: first.rev } })).body.document;
+  assert.equal(edited.position, first.position);
+  assert.equal(edited.rev, first.rev + 1);
+  assert.deepEqual((await request(`/projects/${project.id}/documents`)).body.documents.map((doc) => doc.id), [last.id, first.id]);
+  const changes = (await request("/changes?since=0")).body.changes;
+  for (const doc of [first, last]) {
+    const change = changes.find((item) => item.kind === "document" && item.id === doc.id);
+    assert.equal(change.createdAt, doc.createdAt, "cold-start feed and open response carry the same immutable sort key");
+    assert.equal(change.position, doc.position);
+  }
+});
+
+test("mixed tree order persists across reloads and keeps document revisions intact", async (t) => {
+  const { request, directory } = await setup(t);
+  const project = await sharedProject(request);
+  const board = (await request(`/projects/${project.id}/boards`, { method: "POST", body: { name: "Board" } })).body.board;
+  const doc = (await request(`/projects/${project.id}/documents`, { method: "POST", body: { title: "Document", markdown: "Keep this text" } })).body.document;
+  const moved = await request(`/projects/${project.id}/tree`, { method: "PATCH", token: EDITOR, body: { kind: "board", id: board.id, parentId: null, beforeId: doc.id } });
+  assert.equal(moved.status, 200);
+  assert.ok(moved.body.changes.some((change) => change.id === board.id && change.kind === "board"));
+  const db = new DatabaseSync(join(directory, "signups.sqlite"));
+  const before = db.prepare("SELECT position FROM ws_boards WHERE id = ?").get(board.id).position;
+  assert.ok(before < db.prepare("SELECT position FROM ws_documents WHERE id = ?").get(doc.id).position);
+  createWorkspaceRouter({ db });
+  assert.equal(db.prepare("SELECT position FROM ws_boards WHERE id = ?").get(board.id).position, before);
+  db.close();
+  const stored = (await request(`/documents/${doc.id}`)).body.document;
+  assert.equal(stored.rev, doc.rev);
+  assert.equal(stored.markdown, "Keep this text");
+  const newest = (await request(`/projects/${project.id}/roadmaps`, { method: "POST", body: { name: "New roadmap" } })).body.roadmap;
+  assert.ok(newest.position < before);
+  const feed = (await request(`/changes?since=${doc.seq}`)).body.changes;
+  assert.ok(feed.some((change) => change.id === doc.id && Number.isInteger(change.position)));
+});
+
+test("tree moves validate destinations, permissions and folder cycles before changing rows", async (t) => {
+  const { request } = await setup(t);
+  const project = await sharedProject(request);
+  const other = (await request("/projects", { method: "POST", body: { name: "Another project" } })).body.project;
+  const folder = (await request(`/projects/${project.id}/folders`, { method: "POST", body: { name: "Parent" } })).body.folder;
+  const child = (await request(`/projects/${project.id}/folders`, { method: "POST", body: { name: "Child", parentId: folder.id } })).body.folder;
+  const foreign = (await request(`/projects/${other.id}/folders`, { method: "POST", body: { name: "Foreign" } })).body.folder;
+  const doc = (await request(`/projects/${project.id}/documents`, { method: "POST", body: { title: "Document" } })).body.document;
+  const move = (body, token = OWNER) => request(`/projects/${project.id}/tree`, { method: "PATCH", token, body });
+  const base = { kind: "document", id: doc.id, parentId: null, beforeId: null };
+  assert.equal((await move({ kind: "folder", id: folder.id, parentId: child.id })).status, 400);
+  assert.equal((await move({ ...base, parentId: foreign.id })).status, 400);
+  assert.equal((await move({ ...base, beforeId: "missing" })).status, 400);
+  assert.equal((await move({ ...base, kind: "__proto__" })).status, 400);
+  const unchanged = (await request(`/documents/${doc.id}`)).body.document;
+  assert.equal(unchanged.seq, doc.seq);
+  assert.equal(unchanged.position, doc.position);
+  assert.equal((await move({ ...base, parentId: folder.id })).status, 200);
+  assert.equal((await request(`/documents/${doc.id}`)).body.document.folderId, folder.id);
+  const invite = (await request(`/projects/${project.id}/invites`, { method: "POST", body: { email: "outsider@example.test", role: "viewer" } })).body.invite;
+  await request(`/invites/${invite.id}/accept`, { method: "POST", token: OUTSIDER });
+  assert.equal((await move(base, OUTSIDER)).status, 403);
+});
+
 test("a project is created with its owner and listed by role", async (t) => {
   const { request } = await setup(t);
   const created = await request("/projects", {

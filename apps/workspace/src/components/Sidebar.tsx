@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import {
   ChevronRight,
   FilePlus2,
@@ -25,8 +25,10 @@ import { useWorkspaceStore } from "../store/useWorkspaceStore";
 import { PersonAvatar } from "./AssigneesPicker";
 import { CreateItemDialog, type CreateRequest } from "./CreateItem";
 import { PopupMenu, type MenuEntry } from "./PopupMenu";
+import { canMoveInto, projectTreeItems, type TreeItem } from "../lib/workspaceTree";
 
 const CAN_WRITE: Role[] = ["owner", "manager", "editor"];
+const TREE_ICONS = { folder: FolderIcon, board: KanbanSquare, document: FileText, roadmap: Route, brainstorm: Lightbulb };
 
 type Target =
   | { kind: "project"; id: string }
@@ -110,11 +112,8 @@ export function Sidebar({
   const renameDocument = useWorkspaceStore((state) => state.renameDocument);
   const renameRoadmap = useWorkspaceStore((state) => state.renameRoadmap);
   const renameBrainstorm = useWorkspaceStore((state) => state.renameBrainstorm);
-  const moveBoard = useWorkspaceStore((state) => state.moveBoard);
-  const moveDocument = useWorkspaceStore((state) => state.moveDocument);
-  const moveRoadmap = useWorkspaceStore((state) => state.moveRoadmap);
-  const moveBrainstorm = useWorkspaceStore((state) => state.moveBrainstorm);
-  const moveFolder = useWorkspaceStore((state) => state.moveFolder);
+  const moveTreeItem = useWorkspaceStore((state) => state.moveTreeItem);
+  const treeMoving = useWorkspaceStore((state) => state.treeMoving);
   const deleteProject = useWorkspaceStore((state) => state.deleteProject);
   const deleteFolder = useWorkspaceStore((state) => state.deleteFolder);
   const deleteBoard = useWorkspaceStore((state) => state.deleteBoard);
@@ -127,6 +126,46 @@ export function Sidebar({
   const [creating, setCreating] = useState<CreateRequest | null>(null);
   const [renaming, setRenaming] = useState<Rename | null>(null);
   const [removing, setRemoving] = useState<Remove | null>(null);
+  const [dragging, setDragging] = useState<TreeItem | null>(null);
+  const [dropHint, setDropHint] = useState<{ id: string; zone: "before" | "after" | "inside" } | null>(null);
+  const [announcement, setAnnouncement] = useState("");
+  const treeElement = useRef<HTMLDivElement>(null);
+  const expandTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hovering = useRef<string | null>(null);
+  const trees = new Map(projects.map((project) => [project.id, projectTreeItems({
+    folders: folders[project.id] ?? [], boards: boards[project.id] ?? [], documents: documents[project.id] ?? [],
+    roadmaps: roadmaps[project.id] ?? [], brainstorms: brainstorms[project.id] ?? [],
+  }, project.id)]));
+  const itemsById = new Map([...trees.values()].flat().map((item) => [item.id, item]));
+
+  const stopDrag = () => {
+    setDragging(null);
+    setDropHint(null);
+    hovering.current = null;
+    if (expandTimer.current !== null) clearTimeout(expandTimer.current);
+  };
+  useEffect(() => () => { if (expandTimer.current !== null) clearTimeout(expandTimer.current); }, []);
+
+  const reorder = async (item: TreeItem, offset: -1 | 1) => {
+    const siblings = (trees.get(item.projectId) ?? []).filter((entry) => entry.parentId === item.parentId);
+    const at = siblings.findIndex((entry) => entry.id === item.id);
+    if (at + offset < 0 || at + offset >= siblings.length) return;
+    const beforeId = offset < 0 ? siblings[at - 1].id : siblings[at + 2]?.id ?? null;
+    if (await moveTreeItem(item.projectId, item, item.parentId, beforeId)) setAnnouncement(`${item.label} moved ${offset < 0 ? "up" : "down"}.`);
+  };
+
+  const reorderEntries = (target: Target): MenuEntry[] => {
+    const item = itemsById.get(target.id);
+    const project = projects.find((project) => project.id === item?.projectId);
+    if (!item || !project || !CAN_WRITE.includes(project.role)) return [];
+    const siblings = (trees.get(item.projectId) ?? []).filter((entry) => entry.parentId === item.parentId);
+    const at = siblings.findIndex((entry) => entry.id === item.id);
+    return [
+      { kind: "action", label: "Move up", disabled: treeMoving || at === 0, onSelect: () => void reorder(item, -1) },
+      { kind: "action", label: "Move down", disabled: treeMoving || at === siblings.length - 1, onSelect: () => void reorder(item, 1) },
+      { kind: "separator" },
+    ];
+  };
 
   useEffect(() => {
     try {
@@ -287,11 +326,8 @@ export function Sidebar({
               ? findBrainstorm(target.id)?.brainstorm.folderId ?? null
               : findFolder(target.id)?.folder.parentId ?? null;
     const move = (folderId: string | null) => {
-      if (kind === "board") void moveBoard(target.id, folderId);
-      if (kind === "document") void moveDocument(target.id, folderId);
-      if (kind === "roadmap") void moveRoadmap(target.id, folderId);
-      if (kind === "brainstorm") void moveBrainstorm(target.id, folderId);
-      if (kind === "folder") void moveFolder(projectId, target.id, folderId);
+      const before = (trees.get(projectId) ?? []).find((item) => item.parentId === folderId && item.id !== target.id);
+      void moveTreeItem(projectId, { kind, id: target.id }, folderId, before?.id ?? null);
     };
     return [
       { kind: "heading", label: "Move to" },
@@ -584,12 +620,82 @@ export function Sidebar({
       setMenu({ x, y, target: { kind: options.kind, id: options.id } });
     const project = projects.find((candidate) => candidate.id === options.projectId);
     const canWrite = project ? CAN_WRITE.includes(project.role) : false;
+    const item = itemsById.get(options.id);
+    const destination = (event: DragEvent<HTMLDivElement>) => {
+      if (!dragging || !canWrite || treeMoving || dragging.projectId !== options.projectId || dragging.id === options.id) return null;
+      const rect = event.currentTarget.getBoundingClientRect();
+      const y = event.clientY - rect.top;
+      const container = options.kind === "project" || options.kind === "folder";
+      const zone: "inside" | "before" | "after" = options.kind === "project" ? "inside" : container && y > 7 && y < rect.height - 7 ? "inside" : y < rect.height / 2 ? "before" : "after";
+      const parentId = zone === "inside" ? options.kind === "project" ? null : options.id : item?.parentId ?? null;
+      const items = trees.get(options.projectId) ?? [];
+      if (!canMoveInto(items, dragging, parentId)) return null;
+      const siblings = items.filter((entry) => entry.parentId === parentId && entry.id !== dragging.id);
+      const at = siblings.findIndex((entry) => entry.id === options.id);
+      const beforeId = zone === "inside" ? siblings[0]?.id ?? null : zone === "before" ? options.id : siblings[at + 1]?.id ?? null;
+      return { zone, parentId, beforeId };
+    };
     return (
       <div
         key={options.kind + options.id}
         className="ws-row"
         data-kind={options.kind}
+        data-id={options.id}
         data-active={options.active}
+        data-dragging={dragging?.id === options.id || undefined}
+        data-drop={dropHint?.id === options.id ? dropHint.zone : undefined}
+        role="treeitem"
+        aria-level={options.depth + 1}
+        aria-selected={options.active}
+        aria-expanded={options.hasChildren ? Boolean(options.open) : undefined}
+        draggable={Boolean(item && canWrite && !treeMoving)}
+        onDragStart={(event) => {
+          if (!item || !canWrite || treeMoving) { event.preventDefault(); return; }
+          event.stopPropagation();
+          event.dataTransfer.effectAllowed = "move";
+          event.dataTransfer.setData("application/x-hook-workspace-item", item.id);
+          setDragging(item);
+        }}
+        onDragEnd={stopDrag}
+        onDragOver={(event) => {
+          const next = destination(event);
+          if (!next) { event.dataTransfer.dropEffect = "none"; return; }
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "move";
+          setDropHint({ id: options.id, zone: next.zone });
+          const tree = treeElement.current;
+          if (tree) {
+            const bounds = tree.getBoundingClientRect();
+            if (event.clientY < bounds.top + 32) tree.scrollTop -= 14;
+            else if (event.clientY > bounds.bottom - 32) tree.scrollTop += 14;
+          }
+          const hovered = next.zone === "inside" ? options.id : null;
+          if (hovering.current !== hovered) {
+            if (expandTimer.current !== null) clearTimeout(expandTimer.current);
+            hovering.current = hovered;
+            if (hovered) expandTimer.current = setTimeout(() => setExpanded((current) => ({ ...current, [hovered]: true })), 600);
+          }
+        }}
+        onDragLeave={(event) => {
+          if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+          if (dropHint?.id === options.id) setDropHint(null);
+          if (hovering.current === options.id) {
+            hovering.current = null;
+            if (expandTimer.current !== null) clearTimeout(expandTimer.current);
+          }
+        }}
+        onDrop={(event) => {
+          const next = destination(event);
+          if (!next || !dragging) return;
+          event.preventDefault();
+          const source = dragging;
+          stopDrag();
+          void moveTreeItem(options.projectId, source, next.parentId, next.beforeId).then((moved) => {
+            if (!moved) return;
+            if (next.zone === "inside") setExpanded((current) => ({ ...current, [options.id]: true }));
+            setAnnouncement(`${source.label} moved.`);
+          });
+        }}
         style={{ paddingLeft: 4 + options.depth * 13 }}
         onContextMenu={(event) => {
           event.preventDefault();
@@ -611,7 +717,14 @@ export function Sidebar({
           <span className="ws-row-toggle" aria-hidden="true" />
         )}
         <span className="ws-row-icon">{options.icon}</span>
-        <button className="ws-row-label" title={options.label} onClick={options.onOpen}>
+        <button className="ws-row-label" title={options.label} onClick={options.onOpen}
+          aria-keyshortcuts={canWrite && item ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+          onKeyDown={(event) => {
+            if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown") && canWrite && item && !treeMoving) {
+              event.preventDefault();
+              void reorder(item, event.key === "ArrowUp" ? -1 : 1);
+            }
+          }}>
           {options.label}
         </button>
         {canWrite && (options.kind === "project" || options.kind === "folder") ? (
@@ -648,118 +761,33 @@ export function Sidebar({
     );
   };
 
-  const leafRows = (
-    project: Project,
-    parentId: string | null,
-    depth: number,
-  ): ReactNode[] => {
-    const items: ReactNode[] = [];
-    for (const board of (boards[project.id] ?? []).filter(
-      (candidate) => parentOf(project.id, candidate.folderId) === parentId,
-    )) {
-      items.push(
-        row({
-          kind: "board",
-          id: board.id,
-          label: board.name,
-          depth,
-          projectId: project.id,
-          active: board.id === activeBoardId,
-          loaded: true,
-          icon: <KanbanSquare strokeWidth={1.8} />,
-          onOpen: () => void openBoard(board.id, project.id),
-        }),
-      );
-    }
-    for (const document of (documents[project.id] ?? []).filter(
-      (candidate) => parentOf(project.id, candidate.folderId) === parentId,
-    )) {
-      items.push(
-        row({
-          kind: "document",
-          id: document.id,
-          label: document.title || "Untitled",
-          depth,
-          projectId: project.id,
-          active: document.id === activeDocumentId,
-          loaded: true,
-          icon: <FileText strokeWidth={1.8} />,
-          onOpen: () => void openDocument(document.id, project.id),
-        }),
-      );
-    }
-    for (const roadmap of (roadmaps[project.id] ?? []).filter(
-      (candidate) => parentOf(project.id, candidate.folderId) === parentId,
-    )) {
-      items.push(
-        row({
-          kind: "roadmap",
-          id: roadmap.id,
-          label: roadmap.name || "Untitled",
-          depth,
-          projectId: project.id,
-          active: roadmap.id === activeRoadmapId,
-          loaded: true,
-          icon: <Route strokeWidth={1.8} />,
-          onOpen: () => void openRoadmap(roadmap.id, project.id),
-        }),
-      );
-    }
-    for (const brainstorm of (brainstorms[project.id] ?? []).filter(
-      (candidate) => parentOf(project.id, candidate.folderId) === parentId,
-    )) {
-      items.push(
-        row({
-          kind: "brainstorm",
-          id: brainstorm.id,
-          label: brainstorm.name || "Untitled",
-          depth,
-          projectId: project.id,
-          active: brainstorm.id === activeBrainstormId,
-          loaded: true,
-          icon: <Lightbulb strokeWidth={1.8} />,
-          onOpen: () => void openBrainstorm(brainstorm.id, project.id),
-        }),
-      );
-    }
-    return items;
-  };
-
-  const folderRows = (project: Project, parentId: string | null, depth: number): ReactNode[] =>
-    (folders[project.id] ?? [])
-      .filter((folder) => parentOf(project.id, folder.parentId) === parentId)
-      .flatMap((folder) => {
-        const loaded = boards[project.id] !== undefined;
-        const open = expanded[folder.id] ?? false;
-        const children = [
-          ...folderRows(project, folder.id, depth + 1),
-          ...leafRows(project, folder.id, depth + 1),
-        ];
-        return [
-          row({
-            kind: "folder",
-            id: folder.id,
-            label: folder.name,
-            depth,
-            projectId: project.id,
-            active: false,
-            open,
-            hasChildren: children.length > 0,
-            loaded,
-            icon: <FolderIcon strokeWidth={1.8} />,
-            onOpen: () => toggle(folder.id, project.id, loaded),
-          }),
-          ...(open ? children : []),
-        ];
-      });
+  const childrenRows = (project: Project, parentId: string | null, depth: number, visited = new Set<string>()): ReactNode[] =>
+    (trees.get(project.id) ?? []).filter((item) => item.parentId === parentId && !visited.has(item.id)).flatMap((item) => {
+      const nextVisited = new Set(visited).add(item.id);
+      const children = item.kind === "folder" ? childrenRows(project, item.id, depth + 1, nextVisited) : [];
+      const open = expanded[item.id] ?? false;
+      const Icon = TREE_ICONS[item.kind];
+      return [row({
+        kind: item.kind, id: item.id, label: item.label, depth, projectId: project.id,
+        active: item.id === activeBoardId || item.id === activeDocumentId || item.id === activeRoadmapId || item.id === activeBrainstormId,
+        loaded: true, icon: <Icon strokeWidth={1.8} />, open: item.kind === "folder" ? open : undefined,
+        hasChildren: item.kind === "folder" && children.length > 0,
+        onOpen: () => {
+          if (item.kind === "folder") toggle(item.id, project.id, true);
+          else if (item.kind === "board") void openBoard(item.id, project.id);
+          else if (item.kind === "document") void openDocument(item.id, project.id);
+          else if (item.kind === "roadmap") void openRoadmap(item.id, project.id);
+          else void openBrainstorm(item.id, project.id);
+        },
+      }), ...(open ? children : [])];
+    });
 
   const tree = projects.map((project) => {
     const loaded = boards[project.id] !== undefined;
         const open = expanded[project.id] ?? false;
         const children = open
           ? [
-              ...folderRows(project, null, 1),
-              ...leafRows(project, null, 1),
+              ...childrenRows(project, null, 1),
             ]
           : [];
         return (
@@ -900,13 +928,14 @@ export function Sidebar({
           <span>New project</span>
         </button>
 
-        <div className="ws-tree" role="tree" aria-label="Projects">
+        <div className="ws-tree" ref={treeElement} role="tree" aria-label="Projects">
           {projects.length === 0 ? (
             <p className="ws-tree-hint">No projects yet. Make the first one.</p>
           ) : (
             tree
           )}
         </div>
+        <span className="ws-tree-announcement" role="status" aria-live="polite">{announcement}</span>
 
         <div className="ws-rail-foot">
           <button
@@ -935,7 +964,7 @@ export function Sidebar({
         <PopupMenu
           x={menu.x}
           y={menu.y}
-          entries={entriesFor(menu.target)}
+          entries={[...reorderEntries(menu.target), ...entriesFor(menu.target)]}
           onClose={() => setMenu(null)}
         />
       ) : null}

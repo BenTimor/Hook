@@ -1,6 +1,7 @@
 import { create } from "zustand";
 
 import { ApiError, api, onWorkspaceChange } from "../lib/bridge";
+import { placeTreeItem, projectTreeItems, withDocumentTreeMetadata, type TreeKind } from "../lib/workspaceTree";
 import type {
   Board,
   BoardView,
@@ -52,6 +53,8 @@ interface WorkspaceState {
 
   cursor: number;
   syncing: boolean;
+  treeMoving: boolean;
+  moveTreeItem: (projectId: string, item: { kind: TreeKind; id: string }, parentId: string | null, beforeId: string | null) => Promise<boolean>;
 
   bootstrap: () => Promise<void>;
   refresh: () => Promise<void>;
@@ -190,7 +193,7 @@ function upsert<T extends { id: string; seq: number }>(items: T[], item: T): T[]
   // Keep the newer row instead of putting the old snapshot back on screen.
   if (existing && existing.seq > item.seq) return items;
   return existing
-    ? items.map((candidate) => (candidate.id === item.id ? item : candidate))
+    ? items.map((candidate) => (candidate.id === item.id ? { ...candidate, ...item } : candidate))
     : [...items, item];
 }
 
@@ -221,6 +224,47 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   folders: {},
   cursor: 0,
   syncing: false,
+  treeMoving: false,
+
+  async moveTreeItem(projectId, reference, parentId, beforeId) {
+    if (get().treeMoving) return false;
+    const state = get();
+    const items = projectTreeItems({
+      folders: state.folders[projectId] ?? [], boards: state.boards[projectId] ?? [],
+      documents: state.documents[projectId] ?? [], roadmaps: state.roadmaps[projectId] ?? [],
+      brainstorms: state.brainstorms[projectId] ?? [],
+    }, projectId);
+    const item = items.find((item) => item.id === reference.id && item.kind === reference.kind);
+    if (!item) return false;
+    try {
+      const placed = placeTreeItem(items, item, parentId, beforeId);
+      const siblings = items.filter((entry) => entry.parentId === parentId);
+      if (item.parentId === parentId && placed.every((entry, index) => entry.id === siblings[index]?.id)) return true;
+      const reorder = <T extends { id: string }>(list: T[], kind: TreeKind): T[] => list.map((entry) => {
+        const next = placed.find((candidate) => candidate.id === entry.id && candidate.kind === kind);
+        return next ? { ...entry, position: next.position, [kind === "folder" ? "parentId" : "folderId"]: next.parentId } : entry;
+      });
+      set({
+        treeMoving: true,
+        folders: { ...state.folders, [projectId]: reorder(state.folders[projectId] ?? [], "folder") },
+        boards: { ...state.boards, [projectId]: reorder(state.boards[projectId] ?? [], "board") },
+        documents: { ...state.documents, [projectId]: reorder(state.documents[projectId] ?? [], "document") },
+        roadmaps: { ...state.roadmaps, [projectId]: reorder(state.roadmaps[projectId] ?? [], "roadmap") },
+        brainstorms: { ...state.brainstorms, [projectId]: reorder(state.brainstorms[projectId] ?? [], "brainstorm") },
+      });
+      const result = await api.moveTreeItem(projectId, reference, parentId, beforeId);
+      for (const change of result.changes) applyChange(set, get, change);
+      return true;
+    } catch (error) {
+      // Recover from a stale destination, permission change or network failure
+      // without rolling back unrelated edits that arrived during the move.
+      await get().loadProjectContents(projectId);
+      set({ error: message(error) });
+      return false;
+    } finally {
+      set({ treeMoving: false });
+    }
+  },
 
   async bootstrap() {
     try {
@@ -245,7 +289,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       let cursor = get().cursor;
       for (let page = 0; page < 20; page += 1) {
         const result = await api.changes(cursor);
-        for (const change of result.changes) applyChange(set, get, change);
+        const changes = await withDocumentTreeMetadata(result.changes, get().documents, api.documents);
+        for (const change of changes) applyChange(set, get, change);
         if (result.cursor === cursor && result.changes.length === 0) break;
         cursor = result.cursor;
         set({ cursor });
@@ -1396,7 +1441,7 @@ function applyChange(
           ...state.documents,
           [projectId]: change.deleted
             ? (state.documents[projectId] ?? []).filter((item) => item.id !== change.id)
-            : upsert(state.documents[projectId] ?? [], change as unknown as DocumentMeta),
+            : upsert(state.documents[projectId] ?? [], { ...existing, ...change } as unknown as DocumentMeta),
         },
         activeDocumentId:
           change.deleted && state.activeDocumentId === change.id ? null : state.activeDocumentId,

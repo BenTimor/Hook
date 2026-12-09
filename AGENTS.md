@@ -111,7 +111,7 @@ pnpm test:release
 # read-only renderer (pure functions over Markdown, no window needed)
 pnpm test:markdown
 
-# Workspace editor updates: cursor preservation and undo across agent edits
+# Workspace: editor updates, cursor/undo preservation and stable tree ordering
 pnpm test:workspace
 
 # Dependency licenses (also runs in CI, after `pnpm install`)
@@ -738,6 +738,18 @@ bash.
 - `server/preview-tunnel.mjs` — `*.preview.hookcode.io`: mints a ticket and
   tunnels each HTTP request over the machine's outbound socket.
 - `server/workspace.mjs` — Workspace projects/boards/tasks/documents/members.
+  Sidebar siblings of all types share `position`; new items take the first
+  position in their destination. `PATCH /projects/:id/tree` moves/reorders a
+  row atomically, checks write access and folder ancestry, and returns feed
+  rows without document bodies. Documents gain a backwards-compatible
+  `position` column; edits never reorder the tree. `workspaceTree.ts` builds
+  the same mixed order in the desktop rail, including for older metadata.
+  The document feed includes `createdAt`; for older servers the client resolves
+  missing creation times from one listing per project before applying a feed
+  page, so opening a document never introduces its sort key for the first time.
+  The rail supports before/after/inside drops, auto-opening hovered folders,
+  Move up/down menu actions and Alt+ArrowUp/Down. The order belongs to the
+  project, while expansion remains a local preference.
 - `server/pictures.mjs` — the pictures a document shows: a `ws_pictures` row per
   project a picture belongs to (the id is the digest, so one file, one id) and
   the bytes under `WORKSPACE_PICTURES_ROOT` (default

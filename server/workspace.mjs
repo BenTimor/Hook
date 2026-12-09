@@ -64,6 +64,14 @@ const ACTIONS = {
   transfer: 4,
 };
 
+const TREE_TYPES = {
+  folder: { table: "folders", parent: "parent_id" },
+  board: { table: "boards", parent: "folder_id" },
+  document: { table: "documents", parent: "folder_id" },
+  roadmap: { table: "roadmaps", parent: "folder_id" },
+  brainstorm: { table: "brainstorms", parent: "folder_id" },
+};
+
 /** What a role may do. One table, used by every route and by the tests. */
 export function can(role, action) {
   const need = ACTIONS[action];
@@ -302,6 +310,12 @@ function migrate(db) {
     db.exec("ALTER TABLE ws_boards ADD COLUMN default_view TEXT");
   }
   const documentColumns = db.prepare("PRAGMA table_info(ws_documents)").all();
+  if (!documentColumns.some((column) => column.name === "position")) {
+    db.exec("ALTER TABLE ws_documents ADD COLUMN position INTEGER NOT NULL DEFAULT 0");
+    // Keep legacy documents in creation order; opening or editing is not a
+    // navigation preference. This runs only when the column is first added.
+    db.exec("UPDATE ws_documents SET position = -created_at");
+  }
   if (!documentColumns.some((column) => column.name === "direction")) {
     db.exec("ALTER TABLE ws_documents ADD COLUMN direction TEXT NOT NULL DEFAULT 'ltr'");
   }
@@ -1306,6 +1320,53 @@ export function createWorkspaceRouter({ db, env = {} }) {
 
   // ── Folders ───────────────────────────────────────────────────────────────
 
+  // One operation moves an item and orders mixed siblings atomically. The
+  // browser sends an anchor, never a partial batch of independent row writes.
+  router.patch("/projects/:id/tree", (req, res) => {
+    const projectId = req.params.id;
+    if (!actor(req, res, projectId, "write")) return;
+    const { kind, id, parentId, beforeId = null } = req.body ?? {};
+    if (!Object.hasOwn(TREE_TYPES, kind) || typeof id !== "string" ||
+        (parentId !== null && (typeof parentId !== "string" || !parentId)) ||
+        (beforeId !== null && typeof beforeId !== "string")) {
+      return badRequest(res, "Choose an item and a destination in this project.");
+    }
+    const spec = TREE_TYPES[kind];
+    const item = db.prepare(`SELECT * FROM ws_${spec.table} WHERE id = ? AND project_id = ? AND deleted_at IS NULL`).get(id, projectId);
+    if (!item) return notFound(res);
+    if (parentId !== null) {
+      let ancestor = parentId;
+      const visited = new Set();
+      while (ancestor) {
+        if (visited.has(ancestor) || (kind === "folder" && ancestor === id)) {
+          return badRequest(res, "A folder cannot be moved into itself or its descendants.");
+        }
+        visited.add(ancestor);
+        const folder = db.prepare("SELECT * FROM ws_folders WHERE id = ? AND project_id = ? AND deleted_at IS NULL").get(ancestor, projectId);
+        if (!folder) return badRequest(res, "That destination folder does not exist in this project.");
+        ancestor = folder.parent_id;
+      }
+    }
+    const original = treeSiblings(db, projectId, parentId);
+    const siblings = original.filter((entry) => entry.id !== id);
+    const index = beforeId === null ? siblings.length : siblings.findIndex((entry) => entry.id === beforeId);
+    if (index < 0) return badRequest(res, "The destination changed. Try moving the item again.");
+    siblings.splice(index, 0, { ...item, kind });
+    if (item[spec.parent] === parentId && siblings.every((entry, index) => entry.id === original[index]?.id)) {
+      return res.json({ changes: [] });
+    }
+    const changes = transaction(db, () => siblings.flatMap((entry, position) => {
+      const target = TREE_TYPES[entry.kind];
+      const fields = {};
+      if (entry.position !== position) fields.position = position;
+      if (entry.id === id && entry[target.parent] !== parentId) fields[target.parent] = parentId;
+      if (!Object.keys(fields).length) return [];
+      const saved = update(db, target.table, entry.id, fields);
+      return [shapeChange({ ...saved, markdown: undefined, kind: entry.kind })];
+    }));
+    res.json({ changes });
+  });
+
   router.get("/projects/:id/folders", (req, res) => {
     const id = req.params.id;
     if (!actor(req, res, id, "read")) return;
@@ -1325,7 +1386,7 @@ export function createWorkspaceRouter({ db, env = {} }) {
       project_id: id,
       parent_id: parent,
       name,
-      position: Number.isSafeInteger(req.body?.position) ? req.body.position : 0,
+      ...(Number.isSafeInteger(req.body?.position) ? { position: req.body.position } : {}),
     });
     res.status(201).json({ folder: shapeFolder(row) });
   });
@@ -1536,7 +1597,7 @@ export function createWorkspaceRouter({ db, env = {} }) {
       view,
       views: JSON.stringify(views),
       default_view: defaultView ?? null,
-      position: Number.isSafeInteger(req.body?.position) ? req.body.position : 0,
+      ...(Number.isSafeInteger(req.body?.position) ? { position: req.body.position } : {}),
     });
     res.status(201).json({ board: shapeBoard(row) });
   });
@@ -1965,7 +2026,7 @@ export function createWorkspaceRouter({ db, env = {} }) {
       folder_id: req.body?.folderId ?? null,
       name,
       description,
-      position: Number.isSafeInteger(req.body?.position) ? req.body.position : 0,
+      ...(Number.isSafeInteger(req.body?.position) ? { position: req.body.position } : {}),
       created_at: now(),
     });
     res.status(201).json({ roadmap: shapeRoadmap(row) });
@@ -2143,7 +2204,7 @@ export function createWorkspaceRouter({ db, env = {} }) {
       folder_id: req.body?.folderId ?? null,
       name,
       description,
-      position: Number.isSafeInteger(req.body?.position) ? req.body.position : 0,
+      ...(Number.isSafeInteger(req.body?.position) ? { position: req.body.position } : {}),
       created_at: now(),
     });
     res.status(201).json({ brainstorm: shapeBrainstorm(row) });
@@ -2415,7 +2476,7 @@ export function createWorkspaceRouter({ db, env = {} }) {
 
 function list(db, kind, projectId) {
   const order = kind === "documents"
-    ? "updated_at DESC"
+    ? "position, created_at DESC, id"
     : kind === "milestones"
       ? "CASE WHEN due_date IS NULL THEN 1 ELSE 0 END, due_date, position, updated_at"
       : "position, updated_at";
@@ -2442,12 +2503,43 @@ const PREFIX = {
   brainstorm_ideas: "bi",
 };
 
+function treeSiblings(db, projectId, parentId) {
+  const kinds = Object.keys(TREE_TYPES);
+  return Object.entries(TREE_TYPES).flatMap(([kind, spec]) => {
+    const created = kind === "document" ? "created_at" : "0 AS created_at";
+    const parent = parentId === null
+      ? `(${spec.parent} IS NULL OR ${spec.parent} NOT IN (SELECT id FROM ws_folders WHERE project_id = ? AND deleted_at IS NULL))`
+      : `${spec.parent} = ?`;
+    return db.prepare(`SELECT id, project_id, ${spec.parent}, position, ${created} FROM ws_${spec.table} WHERE project_id = ? AND ${parent} AND deleted_at IS NULL`)
+      .all(projectId, parentId ?? projectId).map((row) => ({ ...row, kind }));
+  }).sort((left, right) => left.position - right.position ||
+    kinds.indexOf(left.kind) - kinds.indexOf(right.kind) ||
+    (right.created_at ?? 0) - (left.created_at ?? 0) || left.id.localeCompare(right.id));
+}
+
+function treeHeadPosition(db, projectId, parentId) {
+  let minimum = 0;
+  for (const spec of Object.values(TREE_TYPES)) {
+    const parent = parentId === null
+      ? `(${spec.parent} IS NULL OR ${spec.parent} NOT IN (SELECT id FROM ws_folders WHERE project_id = ? AND deleted_at IS NULL))`
+      : `${spec.parent} = ?`;
+    const row = db.prepare(`SELECT MIN(position) AS position FROM ws_${spec.table} WHERE project_id = ? AND ${parent} AND deleted_at IS NULL`)
+      .get(projectId, parentId ?? projectId);
+    if (row.position !== null) minimum = Math.min(minimum, row.position);
+  }
+  return minimum - 1;
+}
+
 function insert(db, kind, values) {
   const columns = {
     id: values.id ?? newId(PREFIX[kind] ?? "ws"),
     ...values,
     updated_at: values.updated_at ?? now(),
   };
+  const tree = Object.values(TREE_TYPES).find((spec) => spec.table === kind);
+  if (tree && !Number.isSafeInteger(columns.position)) {
+    columns.position = treeHeadPosition(db, values.project_id, values[tree.parent] ?? null);
+  }
   columns.seq = nextSeq(db);
   const keys = [...Object.keys(columns), "seq"];
   db.prepare(
@@ -2457,6 +2549,13 @@ function insert(db, kind, values) {
 }
 
 function update(db, kind, id, fields) {
+  const tree = Object.values(TREE_TYPES).find((spec) => spec.table === kind);
+  if (tree && fields[tree.parent] !== undefined && !Number.isSafeInteger(fields.position)) {
+    const current = db.prepare(`SELECT * FROM ws_${kind} WHERE id = ?`).get(id);
+    if (current && current[tree.parent] !== fields[tree.parent]) {
+      fields = { ...fields, position: treeHeadPosition(db, current.project_id, fields[tree.parent]) };
+    }
+  }
   const keys = Object.keys(fields).filter((key) => key !== "conflict");
   const seq = nextSeq(db);
   const assignments = [...keys.map((key) => `${key} = ?`), "updated_at = ?", "seq = ?"];
@@ -2762,6 +2861,7 @@ function shapeDocument(row) {
     id: row.id,
     projectId: row.project_id,
     folderId: row.folder_id,
+    position: row.position,
     title: row.title,
     markdown: row.markdown,
     rev: row.rev,
@@ -2904,6 +3004,8 @@ function shapeChange(row) {
     case "document":
       Object.assign(change, {
         folderId: row.folder_id,
+        position: row.position,
+        createdAt: row.created_at,
         title: row.title,
         markdown: row.markdown,
         rev: row.rev,

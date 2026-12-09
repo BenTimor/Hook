@@ -10,7 +10,7 @@ pnpm typecheck                                  # the only static gate: every pa
 pnpm waitlist:test                              # API, auth, proxy, download, sync, git, devices, relay, preview, workspace
 pnpm test:release                               # "is this tree already published?"
 pnpm test:markdown                              # the document dialect: parser, live editor, renderer, reference
-pnpm test:workspace                             # agent edits: cursor mapping and undo preservation
+pnpm test:workspace                             # agent edits, cursor/undo preservation and tree order/moves
 pnpm test:greetings                             # greeting windows, boundaries, shuffle rotation and the first-name rule
 pnpm test:licenses                              # every dep still fits AGPL-3.0-only
 pnpm release                                    # build + publish the installers
@@ -52,6 +52,9 @@ manager, an agent comment
 that carries the conversation it came from, a stale document write that is refused
 with the current copy, folder nesting and deletion that keeps its contents, and
 account deletion that removes owned projects but not other people's.
+`pnpm test:workspace` also covers cold-start document ordering from older feeds
+without creation times: opening any document keeps the same order, metadata
+loads are grouped by project, and failed loads leave the feed page unapplied.
 `server/relay.test.mjs` drives two real WebSocket clients against the hub:
 presence, host/controller roles, RPC routing and timeout, per-chat fan-out,
 removal and the paid gate. `server/preview.test.mjs` mints a ticket, tunnels a
