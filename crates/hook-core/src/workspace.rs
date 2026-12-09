@@ -236,11 +236,11 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "workspace_boards",
-            "Boards hold the tasks. A board has typed columns: exactly one `status` column (whose options are the columns of the board view) and any of text, number, date, select, person. Read a board before adding tasks so you use its real column ids. A board also has personal **views** — a preset of filters and hidden columns for this person — and shared project views. Use `views` to read them, `create_view` / `update_view` / `delete_view` to change one, `share_view` to copy a personal view to the project, and `set_default_view` for a shared view only. `create_view` defaults to `scope: \"personal\"`; use `scope: \"project\"` only when the user asks to share it. A board default is set by a manager or owner. Pass `view: \"none\"` to set_default_view to clear it.",
+            "Boards hold the tasks. A board has typed columns: exactly one `status` column (whose options are the columns of the board view) and any of text, number, date, select, person. Read a board before adding tasks so you use its real column ids. A board also has personal **views** — a preset of filters and hidden columns for this person — and shared project views. Use `views` to read them, `create_view` / `update_view` / `delete_view` to change one, `share_view` to make the same view visible to project members without copying it, `set_view_visibility` to make it personal or project-visible (only its owner can do this), and `set_default_view` for a shared view only. `create_view` defaults to `scope: \"personal\"`; use `scope: \"project\"` only when the user asks to share it. A board default is set by a manager or owner. Pass `view: \"none\"` to set_default_view to clear it.",
             json!({
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["list", "get", "create", "update", "delete", "views", "create_view", "update_view", "delete_view", "share_view", "set_default_view"] },
+                    "action": { "type": "string", "enum": ["list", "get", "create", "update", "delete", "views", "create_view", "update_view", "delete_view", "share_view", "set_view_visibility", "set_default_view"] },
                     "project": { "type": "string" },
                     "board": { "type": "string", "description": "Board id (bd_…)." },
                     "name": { "type": "string", "description": "Board name, or the name of the view being created or renamed." },
@@ -251,7 +251,7 @@ pub fn definitions() -> Vec<Value> {
                         "description": "The board's columns. Each is {name, type, options?}. One type may be \"status\"; its options become the kanban columns.",
                         "items": { "type": "object" }
                     },
-                    "view": { "type": "string", "description": "A view id (vw_…) or its name, for update_view, delete_view, share_view and set_default_view." },
+                    "view": { "type": "string", "description": "A view id (vw_…) or its name, for update_view, delete_view, share_view, set_view_visibility and set_default_view." },
                     "views": { "type": "array", "items": { "type": "object" }, "description": "For create/update: the board's saved views in full. Prefer the view actions." },
                     "defaultView": { "type": "string", "description": "For create/update: the view id the board opens on, or null." },
                     "filters": { "type": "array", "items": { "type": "object" }, "description": "For create_view / update_view: filter rules. Each is {field, op, value}. `field` is a column id or \"title\" (the task title is the only free-text search; descriptions are not searched). `op` is is, is_not, contains, not_contains, gt, lt, between, empty or not_empty. Dates accept ISO dates or @today, @this_week, @last_7_days, @next_7_days. `value` is a string or an array of strings (any of); omit it for empty/not_empty. Rules combine with AND." },
@@ -261,6 +261,7 @@ pub fn definitions() -> Vec<Value> {
                     "groupBy": { "type": "string", "description": "For create_view / update_view: a status or select column id, or null." },
                     "layout": { "type": "string", "enum": ["table", "board"], "description": "For create_view / update_view: the view's layout." },
                     "scope": { "type": "string", "enum": ["personal", "project"], "description": "For create_view: personal by default. project shares it with everyone and requires editor." },
+                    "visibility": { "type": "string", "enum": ["private", "project"], "description": "For set_view_visibility: private means only the view owner; project means project members. Only the view owner may change this, and the id is preserved." },
                     "makeDefault": { "type": "boolean", "description": "For a project view: make it the board's default. A personal view cannot be the default; share it first." }
                 },
                 "required": ["action"]
@@ -620,7 +621,7 @@ async fn boards(client: &WorkspaceClient, args: &Value) -> ToolResult {
             client.patch(&format!("/boards/{board}"), body).await
         }
         "delete" => client.delete(&format!("/boards/{}", required(args, "board")?)).await,
-        "views" | "create_view" | "update_view" | "delete_view" | "set_default_view" => {
+        "views" | "create_view" | "update_view" | "delete_view" | "share_view" | "set_view_visibility" | "set_default_view" => {
             board_views(client, args, action(args)?).await
         }
         other => Err(format!("Unknown action: {other}")),
@@ -643,7 +644,7 @@ fn empty_board_state() -> Value {
 }
 
 async fn board_state(client: &WorkspaceClient, board_id: &str) -> Result<(Value, i64), String> {
-    let value = client.get(&format!("/boards/{board_id}/prefs")).await?;
+    let value = client.get(&format!("/boards/{board_id}/prefs?views=2")).await?;
     let state = value
         .get("state")
         .filter(|state| !state.is_null())
@@ -684,7 +685,7 @@ fn view_from_args(args: &Value, name: String) -> Result<Value, String> {
 }
 
 /// The view half of `workspace_boards`: personal views live in the user's own
-/// board state, while a project view is an explicit shared copy.
+/// board state. Visibility moves the same id between private and project storage.
 async fn board_views(client: &WorkspaceClient, args: &Value, action: String) -> ToolResult {
     let board_id = required(args, "board")?;
     let value = client.get(&format!("/boards/{board_id}")).await?;
@@ -774,57 +775,32 @@ async fn board_views(client: &WorkspaceClient, args: &Value, action: String) -> 
                 return save_board_state(client, &board_id, next, rev).await;
             }
             let index = find_view_index(&shared, &reference)?;
-            let mut views = shared.clone();
-            if let Some(name) = string(args, "name") {
-                views[index]["name"] = json!(name);
+            let id = shared[index]["id"].as_str().unwrap_or_default();
+            let mut patch = json!({ "rev": rev });
+            for key in ["name", "filters", "hiddenColumns", "columnOrder", "sort", "groupBy", "layout"] {
+                if let Some(value) = args.get(key) { patch[key] = value.clone(); }
             }
-            for key in ["filters", "hiddenColumns", "columnOrder", "sort", "groupBy", "layout"] {
-                if let Some(value) = args.get(key) {
-                    views[index][key] = value.clone();
-                }
-            }
-            let mut body = json!({ "views": views });
+            let saved = client.patch(&format!("/boards/{board_id}/views/{id}"), patch).await?;
             if args.get("makeDefault").and_then(Value::as_bool).unwrap_or(false) {
-                if let Some(id) = views[index]["id"].as_str() {
-                    body["defaultView"] = json!(id);
-                }
+                return client.patch(&format!("/boards/{board_id}"), json!({ "defaultView": id })).await;
             }
-            client.patch(&format!("/boards/{board_id}"), body).await
+            Ok(saved)
         }
-        "share_view" => {
+        "share_view" | "set_view_visibility" => {
             let reference = required(args, "view")?;
-            let index = find_view_index(&personal, &reference)?;
-            let mut view = personal[index].clone();
-            view["id"] = Value::Null;
-            let mut views = shared.clone();
-            views.push(view);
-            client
-                .patch(&format!("/boards/{board_id}"), json!({ "views": views }))
-                .await
+            let candidates: Vec<Value> = personal.iter().chain(shared.iter()).cloned().collect();
+            let index = find_view_index(&candidates, &reference)?;
+            let id = candidates[index]["id"].as_str().unwrap_or_default();
+            let visibility = if action == "share_view" { "project".to_string() } else { required(args, "visibility")? };
+            client.patch(&format!("/boards/{board_id}/views/{id}"), json!({ "visibility": visibility, "rev": rev })).await
         }
         "delete_view" => {
             let reference = required(args, "view")?;
-            let in_personal = personal.iter().any(|view| {
-                view["id"].as_str() == Some(&reference)
-                    || view["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&reference))
-            });
-            if scope != "project" && scope != "shared" && in_personal {
-                let index = find_view_index(&personal, &reference)?;
-                let mut views = personal.clone();
-                views.remove(index);
-                let mut next = state.clone();
-                next["views"] = json!(views);
-                if next["active"]["viewId"].as_str() == Some(&reference) {
-                    next["active"]["viewId"] = Value::Null;
-                }
-                return save_board_state(client, &board_id, next, rev).await;
-            }
-            let index = find_view_index(&shared, &reference)?;
-            let mut views = shared.clone();
-            views.remove(index);
-            client
-                .patch(&format!("/boards/{board_id}"), json!({ "views": views }))
-                .await
+            let candidates: Vec<Value> = if scope == "project" || scope == "shared" { shared.clone() }
+                else { personal.iter().chain(shared.iter()).cloned().collect() };
+            let index = find_view_index(&candidates, &reference)?;
+            let id = candidates[index]["id"].as_str().unwrap_or_default();
+            client.patch(&format!("/boards/{board_id}/views/{id}"), json!({ "remove": true, "rev": rev })).await
         }
         "set_default_view" => {
             let reference = required(args, "view")?;
@@ -2047,10 +2023,10 @@ fn action(args: &Value) -> Result<String, String> {
         .get("action")
         .and_then(Value::as_str)
         .ok_or_else(|| "Missing \"action\".".to_string())?;
-    const KNOWN: [&str; 19] = [
+    const KNOWN: [&str; 20] = [
         "list", "outline", "get", "create", "update", "edit", "delete", "invite",
         "set_role", "remove", "accept", "decline", "revoke", "views", "create_view",
-        "update_view", "delete_view", "share_view", "set_default_view",
+        "update_view", "delete_view", "share_view", "set_view_visibility", "set_default_view",
     ];
     if KNOWN.contains(&value) {
         Ok(value.to_string())
@@ -2463,7 +2439,7 @@ mod tests {
             .find(|tool| tool["function"]["name"] == "workspace_boards")
             .expect("workspace_boards is advertised");
         let actions = boards["function"]["parameters"]["properties"]["action"]["enum"].to_string();
-        for action in ["create_view", "update_view", "delete_view", "share_view", "set_default_view", "views"] {
+        for action in ["create_view", "update_view", "delete_view", "share_view", "set_view_visibility", "set_default_view", "views"] {
             assert!(actions.contains(&format!("\"{action}\"")), "{action} is not an action");
         }
         assert!(boards["function"]["parameters"]["properties"]["hiddenColumns"].is_object());

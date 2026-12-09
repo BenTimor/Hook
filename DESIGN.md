@@ -56,6 +56,25 @@ shared print reset and white-paper export contract intact.
 
 ## Evidence and future checks
 
+Workspace boards keep three stable levels: the title and New task action,
+saved-view tabs with personal/shared scope icons, then a compact toolbar with
+temporary title search, Filter, Display and a result count. Display owns layout,
+sorting, grouping and visible properties; the shared property schema belongs
+under Board settings. Meaningful edits to a named view reveal compact Modified,
+Save/Update and Reset controls in the toolbar; opening a view must not show
+them. Personal working state is remembered automatically, while named snapshots
+are saved explicitly. A lock beside each view switches visibility without a
+copy, and only its owner can toggle it. Visibility choices pair a lock with
+“Private (Only me)” and a people icon with “Shared”; keep both icons visible
+and put the current selection's checkmark at the end. Keep tabs horizontally scrollable with
+the New view plus immediately after the tabs, and let the toolbar wrap without
+squeezing the board title. Saved-view actions live in a right-click context menu
+(also Shift+F10 or touch long-press), keeping per-tab overflow buttons out of
+the navigation row.
+Menus use the shared overlay tokens and short reveal transition. Rows wait for
+the view and task snapshot, and only a deliberate reorder runs the row motion;
+loading and filtering must not animate an incorrect intermediate order.
+
 The user's Claude-inspired direction supplies the restraint, not a replacement
 layout. [Carbon's colour guidance](https://www.carbondesignsystem.com/building-blocks/foundations/color/overview)
 supports semantic roles and progressively lighter dark layers;

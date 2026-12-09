@@ -3,6 +3,7 @@ import type {
   BoardFilterRule,
   BoardSort,
   BoardView,
+  BoardWorkingState,
   Column,
   Task,
 } from "./types";
@@ -511,23 +512,18 @@ export function workingFromView(view: BoardView): {
   };
 }
 
-export function sameWorking(
-  left: {
-    filters: BoardFilterRule[];
-    hiddenColumns: string[];
-    columnOrder: string[];
-    sort: BoardSort | null;
-    groupBy: string | null;
-    layout: "table" | "board";
-  },
-  right: {
-    filters: BoardFilterRule[];
-    hiddenColumns: string[];
-    columnOrder: string[];
-    sort: BoardSort | null;
-    groupBy: string | null;
-    layout: "table" | "board";
-  },
-): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
+/** Compare meaning, not JSON insertion order or generated filter ids. */
+export function sameWorking(left: BoardWorkingState, right: BoardWorkingState, columnIds: readonly string[] = []): boolean {
+  const canonical = (state: BoardWorkingState) => ({
+    filters: state.filters.filter(isRuleActive).map((rule) => {
+      const values = ruleValues(rule).map((value) => value.trim().toLowerCase());
+      return { field: rule.field, op: rule.op, values: rule.op === "between" ? values : [...new Set(values)].sort() };
+    }).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+    hiddenColumns: [...new Set(state.hiddenColumns)].sort(),
+    columnOrder: [...new Set([...state.columnOrder, ...columnIds])],
+    sort: state.sort ? { field: state.sort.field, direction: state.sort.direction } : null,
+    groupBy: state.groupBy ?? null,
+    layout: state.layout,
+  });
+  return JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
 }

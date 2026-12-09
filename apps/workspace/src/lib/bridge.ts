@@ -321,7 +321,7 @@ function demoTreeHead(projectId: string, parentId: string | null): number {
 
 /** Enough of an API to click around without the desktop shell. */
 function demoRequest(path: string, method: string, body?: unknown): unknown {
-  const [root, id, resource] = path.split("?")[0].split("/").filter(Boolean);
+  const [root, id, resource, viewId] = path.split("?")[0].split("/").filter(Boolean);
   const payload = (body ?? {}) as Record<string, unknown>;
 
   if (path.startsWith("/changes")) {
@@ -534,19 +534,47 @@ function demoRequest(path: string, method: string, body?: unknown): unknown {
   }
 
   if (root === "boards") {
-    if (resource === "prefs") {
+    if (resource === "prefs" || resource === "views") {
+      const board = demo.boards.find((candidate) => candidate.id === id)!;
       const saved = demoBoardPrefs.get(String(id));
+      const baseline = { filters: [], hiddenColumns: [], columnOrder: [], sort: null, groupBy: board.columns.find(c => c.type === "status")?.id ?? null, layout: "table" as const };
+      const reply = (state: BoardPrefs | null, rev: number): BoardPrefsResponse => ({ state, rev, board, viewer: "local-preview", viewActions: true });
+      const current = saved?.state ?? { active: { viewId: null }, working: baseline, allTasks: baseline, views: [] };
       if (method === "GET") {
-        return { state: saved?.state ?? null, rev: saved?.rev ?? 0 } satisfies BoardPrefsResponse;
+        return reply(saved ? { ...current, views: current.views.map(v => ({ ...v, owner: "local-preview" })), working: current.working } : null, saved?.rev ?? 0);
       }
-      const rev = Number(payload.rev);
-      if (!Number.isSafeInteger(rev) || rev !== (saved?.rev ?? 0)) {
-        return { error: "This board view changed on another device." };
+      if (Number(payload.rev) !== (saved?.rev ?? 0)) throw new ApiError(409, "This board view changed on another device.", {});
+      let state: BoardPrefs;
+      if (resource === "views") {
+        const own = current.views.find(v => v.id === viewId);
+        const source = own ?? board.views?.find(v => v.id === viewId);
+        if (!source) throw new ApiError(404, "That view is no longer available.", {});
+        const visibility = payload.visibility ?? (own ? "private" : "project");
+        if ((payload.visibility || payload.remove) && (source.owner ?? (own ? "local-preview" : board.projectId)) !== "local-preview") throw new ApiError(403, "Only the view owner can change its visibility or delete it.", {});
+        const view = { ...source, ...(payload.name ? { name: String(payload.name) } : {}), owner: source.owner ?? "local-preview" };
+        state = { ...current, views: current.views.filter(v => v.id !== viewId) };
+        board.views = (board.views ?? []).filter(v => v.id !== viewId);
+        if (!payload.remove) {
+          if (visibility === "private") state.views.push(view);
+          else board.views.push(view);
+        }
+        if (board.defaultView === viewId && (payload.remove || visibility === "private")) board.defaultView = null;
+        if (payload.remove && state.active.viewId === viewId) state.active = { viewId: null };
+        if (payload.remove && current.active.viewId === viewId) state.working = state.allTasks ?? baseline;
+      } else {
+        const incoming = payload.state as BoardPrefs;
+        for (const edit of incoming.viewChanges ?? []) {
+          const existing = board.views?.find(v => v.id === edit.id);
+          if (!existing) throw new ApiError(404, "That shared view is no longer available.", {});
+          Object.assign(existing, edit);
+        }
+        const { viewChanges, ...clean } = incoming;
+        state = { ...clean, views: clean.views.map(v => ({ ...v, owner: "local-preview" })) };
       }
-      const state = payload.state as BoardPrefs;
-      const next = { state, rev: rev + 1 };
-      demoBoardPrefs.set(String(id), next);
-      return { state, rev: next.rev } satisfies BoardPrefsResponse;
+      board.seq = ++demoSeq;
+      const rev = (saved?.rev ?? 0) + 1;
+      demoBoardPrefs.set(String(id), { state, rev });
+      return reply(state, rev);
     }
     if (method === "PATCH") {
       demo.boards = demo.boards.map((board) =>
@@ -1006,9 +1034,11 @@ export const api = {
   ) => call<{ board: Board }>("PATCH", `/boards/${id}`, patch),
   deleteBoard: (id: string) => call<{ ok: true }>("DELETE", `/boards/${id}`),
   boardPrefs: (id: string) =>
-    call<BoardPrefsResponse>("GET", `/boards/${id}/prefs`),
+    call<BoardPrefsResponse>("GET", `/boards/${id}/prefs?views=2`),
   saveBoardPrefs: (id: string, state: BoardPrefs, rev: number) =>
     call<BoardPrefsResponse>("PATCH", `/boards/${id}/prefs`, { state, rev }),
+  updateBoardView: (boardId: string, viewId: string, patch: { visibility?: "private" | "project"; name?: string; remove?: boolean }, rev: number) =>
+    call<BoardPrefsResponse>("PATCH", `/boards/${boardId}/views/${viewId}`, { ...patch, rev }),
   userPrefs: () => call<WorkspaceUserPrefs>("GET", "/me/prefs"),
   saveUserPrefs: (weekStart: WeekStart) =>
     call<WorkspaceUserPrefs>("PATCH", "/me/prefs", { weekStart }),

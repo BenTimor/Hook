@@ -75,18 +75,32 @@ their template chose; the table no longer invents an assignee column.
 Opening or creating a board task shows its details, description and comments in
 a full task view with a properties sidebar for status, multiple assignees and
 dates. The description uses the document formatting toolbar and automatically
-saves edits. Back to board returns to the selected personal view. **Filter**
+saves edits. Back to board returns to the selected personal view. Saved views
+are tabs below the board title, with personal/shared scope icons. Right-click
+a saved view to rename, change visibility, set the default or delete it; Shift+F10 and
+touch long-press open the same menu. The adjacent **+** (New view) saves the current
+filters and display settings privately. Its lock switches the same view between
+private and project-member visibility, without a copy. Only the view's creator
+may change visibility or delete it, enforced by the server even for project
+owners. The always-visible title search is temporary and
+clears on switching views; use a Task title filter to save a search in a view.
+**Filter** opens a searchable property list directly, and active filter chips
+reopen their editor. Filtering
 narrows both the table and board views by any property, with operators chosen
 for its type; several rules combine with AND, and a rule's value list means any
 of. Dates accept absolute values and the relative tokens `@today`,
 `@this_week`, `@last_7_days` and `@next_7_days`, with a Week starts on choice
 saved on the account. The board view can group by any status or select property,
-and the table can be sorted by one property. **Columns** changes this person's
-visibility and display order; a narrow drag handle on each table header changes
+and tasks can be sorted by one property. **Display** owns Table/Kanban layout,
+sort, grouping, property visibility and personal column order. **Board settings
+→ Manage properties** edits the shared schema. A narrow drag handle on each table header changes
 column widths on this device only. The last row of the table is an inline quick
 add: click **New task**, type a title and press Enter to append it without
 opening the task view; if a filter would hide the new task, the window says so
-instead of letting it vanish.
+instead of letting it vanish. The list waits for personal preferences and task
+loading so it never flashes an unfiltered board. Manual task order uses
+position, creation time and id everywhere; filtered drags preserve the slots
+of hidden tasks and a property sort disables manual dragging.
 
 The important structural decision: **the workspace service is the product; the
 window is a client.** `server/workspace.mjs` owns projects, memberships,
@@ -354,12 +368,24 @@ rows written before this rule are adopted when the service starts.
   `groupBy`, `layout`, the active view and the person's private `views`. It is
   not put in the board row or the project changes feed, so one person's filter
   can never appear in another person's window. A personal view is saved with an
-  explicit Save; editing its filters while it is active shows Modified with Save
-  and Revert instead of mutating the snapshot. The working lens auto-saves.
+  explicit Save. Only meaningful changes show a compact Modified / Save changes
+  (Update view for shared views) and Reset action in the toolbar, without a
+  banner. Equality ignores JSON property order, generated rule ids and the
+  order of any-of selections. All tasks remembers its own personal lens.
+  The working lens auto-saves, with Saving / Saved / Retry feedback;
+  acknowledgements never replace a newer draft, and leaving flushes pending
+  edits before a reopen loads the saved state. An explicit shared-view update
+  carries only that view's settings in the preference request's `viewChanges`
+  outbox; the server commits both the snapshot and the personal state together.
   "All tasks" is a real personal choice too: it wins over the board default.
   Shared views stay on the board row (`views`, `default_view` in `ws_boards`).
-  An editor may create or edit a shared view; sharing a personal view copies it
-  to the project; only a manager or owner may set the board default. A board
+  An editor may create or edit a shared view. Each view has an immutable `owner`
+  account id. `PATCH /boards/:id/views/:viewId` moves it atomically between
+  scopes while preserving its id, name, settings and selection. Ownership
+  cannot be reassigned by a board or preference write. Existing shared views
+  without a recorded creator are adopted to the project owner once during
+  migration. Only a manager or owner may set the board default; making its view
+  private clears the default automatically. A board
   default is only the starting point for a person with no personal state.
   Column widths are the exception: they are device-local in `localStorage`
   because a phone and a desktop do not have the same pixels. Removing a member
@@ -400,9 +426,11 @@ rows written before this rule are adopted when the service starts.
   the user's token, so the server checks the user's real role. `document_markdown`
   is the one that answers from the binary: the dialect's reference, so a style it
   writes is a style documents can render. `workspace_boards` also owns views:
-  `views`, `create_view`, `update_view`, `delete_view`, `share_view` and
+  `views`, `create_view`, `update_view`, `delete_view`, `share_view`, `set_view_visibility` and
   `set_default_view`. `create_view` defaults to a personal view; `scope:
-  "project"` is the explicit shared copy, and `makeDefault` is accepted only
+  "project"` creates a project-visible view. `share_view` changes visibility
+  without copying, and only the view owner can use `set_view_visibility` to
+  lock/unlock it. `makeDefault` is accepted only
   for a shared view and enforced by the server for managers/owners.
   `workspace_tasks` `list` accepts `view`, `filters` or `search`, reports
   `total`/`shown`, and defaults to the whole board rather than a person's

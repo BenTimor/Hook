@@ -160,6 +160,28 @@ test("new tree items lead mixed siblings and editing a document does not move it
   }
 });
 
+test("task list and cold-start feed retain immutable ordering after edits", async (t) => {
+  const { request, directory } = await setup(t);
+  const project = (await request("/projects", { method: "POST", body: { name: "Task order" } })).body.project;
+  const board = (await request(`/projects/${project.id}/boards`, { method: "POST", body: { name: "Board" } })).body.board;
+  const tasks = [];
+  for (const title of ["First", "Second", "Third"]) {
+    const created = await request(`/boards/${board.id}/tasks`, { method: "POST", body: { title, position: 0 } });
+    assert.equal(created.status, 201);
+    tasks.push(created.body.task);
+  }
+  const db = new DatabaseSync(join(directory, "signups.sqlite"));
+  tasks.forEach((task, index) => db.prepare("UPDATE ws_tasks SET created_at = ? WHERE id = ?").run(index === 0 ? 1 : 2, task.id));
+  db.close();
+  await request(`/tasks/${tasks[0].id}`, { method: "PATCH", body: { title: "First, edited last" } });
+  const listed = (await request(`/boards/${board.id}/tasks`)).body.tasks;
+  const compare = (a, b) => a.position - b.position || a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  assert.deepEqual(listed.map((task) => task.id), [...listed].sort(compare).map((task) => task.id));
+  const feed = (await request("/changes?since=0")).body.changes.filter((change) => change.kind === "task");
+  assert.ok(feed.every((change) => Number.isFinite(change.createdAt)));
+  assert.deepEqual(feed.sort(compare).map((task) => task.id), listed.map((task) => task.id));
+});
+
 test("mixed tree order persists across reloads and keeps document revisions intact", async (t) => {
   const { request, directory } = await setup(t);
   const project = await sharedProject(request);
@@ -783,6 +805,94 @@ test("personal board state is per user, revisioned, and the default stays with m
   const cleaned = await request(`/boards/${board.id}/prefs`, { token: EDITOR });
   assert.deepEqual(cleaned.body.state.working.filters, []);
   assert.deepEqual(cleaned.body.state.views[0].filters, []);
+});
+
+test("a view keeps its id and creator across visibility changes; even the project owner cannot toggle another creator's view", async (t) => {
+  const { request } = await setup(t);
+  const project = await sharedProject(request);
+  const board = (await request(`/projects/${project.id}/boards`, { method: "POST", body: { name: "Visibility" } })).body.board;
+  const working = { filters: [], hiddenColumns: [], columnOrder: [], sort: null, groupBy: null, layout: "table" };
+  const created = await request(`/boards/${board.id}/prefs`, { method: "PATCH", token: EDITOR, body: { rev: 0,
+    state: { active: { viewId: "pv_owned" }, working, views: [{ id: "pv_owned", name: "My tasks", owner: "ws-owner", ...working }] } } });
+  assert.equal(created.body.state.views[0].owner, "ws-editor", "a private creator cannot be forged");
+  const publish = await request(`/boards/${board.id}/views/pv_owned`, { method: "PATCH", token: EDITOR, body: { visibility: "project", rev: 1 } });
+  assert.equal(publish.status, 200);
+  assert.deepEqual(publish.body.state.views, []);
+  assert.equal(publish.body.state.active.viewId, "pv_owned");
+  assert.equal(publish.body.board.views[0].id, "pv_owned");
+  assert.equal(publish.body.board.views[0].owner, "ws-editor");
+  const forbidden = await request(`/boards/${board.id}/views/pv_owned`, { method: "PATCH", body: { visibility: "private" } });
+  assert.equal(forbidden.status, 403, "project ownership does not grant view ownership");
+  const forged = await request(`/boards/${board.id}`, { method: "PATCH", body: { views: [{ ...publish.body.board.views[0], owner: "ws-owner" }] } });
+  assert.equal(forged.body.board.views[0].owner, "ws-editor", "ordinary board writes preserve the creator");
+  assert.equal((await request(`/boards/${board.id}`, { method: "PATCH", body: { views: [] } })).status, 403);
+  await request(`/boards/${board.id}`, { method: "PATCH", body: { defaultView: "pv_owned" } });
+  const stale = await request(`/boards/${board.id}/views/pv_owned`, { method: "PATCH", token: EDITOR, body: { visibility: "private", rev: 1 } });
+  assert.equal(stale.status, 409);
+  const lock = await request(`/boards/${board.id}/views/pv_owned`, { method: "PATCH", token: EDITOR, body: { visibility: "private", rev: 2 } });
+  assert.equal(lock.status, 200);
+  assert.deepEqual(lock.body.board.views, []);
+  assert.equal(lock.body.board.defaultView, null);
+  assert.equal(lock.body.state.views[0].id, "pv_owned");
+  assert.equal(lock.body.state.views[0].owner, "ws-editor");
+  const other = (await request(`/boards/${board.id}/prefs?views=2`)).body;
+  assert.equal(other.state?.views.some((view) => view.id === "pv_owned") ?? false, false);
+  assert.equal(other.board.views.length, 0);
+  const claim = await request(`/boards/${board.id}/prefs`, { method: "PATCH", body: { rev: 0,
+    state: { active: { viewId: null }, working, views: [{ id: "pv_owned", name: "Claimed", ...working }] } } });
+  assert.equal(claim.status, 403, "another account cannot claim a private identity");
+  const republish = await request(`/boards/${board.id}`, { method: "PATCH", body: { views: [{ id: "pv_owned", name: "Claimed", filters: [] }] } });
+  assert.equal(republish.status, 403, "old board writes cannot bypass a view's lock");
+});
+
+test("legacy shared views gain a stable owner and viewers can only manage their private views", async (t) => {
+  const { request, directory } = await setup(t);
+  const project = await sharedProject(request);
+  const board = (await request(`/projects/${project.id}/boards`, { method: "POST", body: { name: "Owners", views: [{ id: "vw_legacy", name: "Legacy", filters: [] }] } })).body.board;
+  const db = new DatabaseSync(join(directory, "signups.sqlite"));
+  db.prepare("UPDATE ws_boards SET views = ? WHERE id = ?").run(JSON.stringify([{ id: "vw_legacy", name: "Legacy", filters: [] }]), board.id);
+  createWorkspaceRouter({ db });
+  const adopted = JSON.parse(db.prepare("SELECT views FROM ws_boards WHERE id = ?").get(board.id).views);
+  assert.equal(adopted[0].owner, "ws-owner");
+  createWorkspaceRouter({ db });
+  assert.deepEqual(JSON.parse(db.prepare("SELECT views FROM ws_boards WHERE id = ?").get(board.id).views), adopted);
+  db.close();
+  const invited = (await request(`/projects/${project.id}/invites`, { method: "POST", body: { email: "outsider@example.test", role: "viewer" } })).body.invite;
+  await request(`/invites/${invited.id}/accept`, { method: "POST", token: OUTSIDER });
+  const working = { filters: [], hiddenColumns: [], columnOrder: [], sort: null, groupBy: null, layout: "table" };
+  const state = { active: { viewId: "pv_viewer" }, working, views: [{ id: "pv_viewer", name: "Private", ...working }] };
+  assert.equal((await request(`/boards/${board.id}/prefs`, { method: "PATCH", token: OUTSIDER, body: { state, rev: 0 } })).status, 200);
+  assert.equal((await request(`/boards/${board.id}/views/pv_viewer`, { method: "PATCH", token: OUTSIDER, body: { visibility: "project", rev: 1 } })).status, 403);
+  const edit = await request(`/boards/${board.id}/prefs`, { method: "PATCH", token: OUTSIDER, body: { rev: 1,
+    state: { ...state, viewChanges: [{ id: "vw_legacy", ...working }] } } });
+  assert.equal(edit.status, 403);
+  assert.equal((await request(`/boards/${board.id}/views/pv_viewer`, { method: "PATCH", token: OUTSIDER, body: { remove: true, rev: 1 } })).status, 200);
+});
+
+test("working filters remain personal until an explicit shared-view update, which preserves ownership and other views", async (t) => {
+  const { request } = await setup(t);
+  const project = await sharedProject(request);
+  const board = (await request(`/projects/${project.id}/boards`, { method: "POST", body: { name: "Explicit view updates",
+    views: [{ id: "vw_open", name: "Open tasks", filters: [] }, { id: "vw_other", name: "Other", filters: [] }] } })).body.board;
+  const working = { filters: [{ id: "fl_title", field: "title", op: "contains", value: "mine" }], hiddenColumns: [], columnOrder: [], sort: null, groupBy: null, layout: "table" };
+  const state = { active: { viewId: "vw_open" }, views: [], working };
+  const draft = await request(`/boards/${board.id}/prefs`, { method: "PATCH", token: EDITOR, body: { state, rev: 0 } });
+  assert.equal(draft.status, 200);
+  assert.deepEqual(draft.body.board.views[0].filters, []);
+  const reload = (await request(`/boards/${board.id}/prefs?views=2`, { token: EDITOR })).body;
+  assert.equal(reload.state.working.filters[0].value, "mine");
+  const saved = await request(`/boards/${board.id}/prefs`, { method: "PATCH", token: EDITOR, body: { rev: 1,
+    state: { ...state, viewChanges: [{ id: "vw_open", ...working, owner: "ws-editor", name: "Forged name" }] } } });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.board.views[0].filters[0].value, "mine");
+  assert.equal(saved.body.board.views[0].name, "Open tasks");
+  assert.equal(saved.body.board.views[0].owner, "ws-owner");
+  assert.deepEqual(saved.body.board.views[1], board.views[1]);
+  assert.equal(saved.body.state.viewChanges, undefined, "the outbox clears only after acknowledgement");
+  const failed = await request(`/boards/${board.id}/prefs`, { method: "PATCH", token: EDITOR, body: { rev: 2,
+    state: { ...state, viewChanges: [{ id: "vw_open", ...working, filters: [] }, { id: "vw_missing", ...working }] } } });
+  assert.equal(failed.status, 404);
+  assert.equal((await request(`/boards/${board.id}`)).body.board.views[0].filters[0].value, "mine", "failed batches are atomic");
 });
 test("flexible properties persist their types, options, hidden state and view", async (t) => {
   const { request } = await setup(t);

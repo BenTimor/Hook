@@ -420,7 +420,7 @@ export function Workspace({
             />
           ) : board ? (
             <>
-              <div className="ws-board-container" hidden={Boolean(task)}><BoardPage board={board} tasks={tasks} /></div>
+              <div className="ws-board-container" hidden={Boolean(task)}><BoardPage key={board.id} board={board} tasks={tasks} /></div>
               {task && <TaskPanel key={task.id} task={task} accountEmail={auth.email ?? null} />}
             </>
           ) : (

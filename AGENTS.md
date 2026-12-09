@@ -111,7 +111,7 @@ pnpm test:release
 # read-only renderer (pure functions over Markdown, no window needed)
 pnpm test:markdown
 
-# Workspace: editor updates, cursor/undo preservation and stable tree ordering
+# Workspace: editor updates, stable ordering and serialized board-view saves
 pnpm test:workspace
 
 # Dependency licenses (also runs in CI, after `pnpm install`)
@@ -1481,11 +1481,11 @@ Changing one side of a boundary is the most common way to break this repo.
   `pruneViews`, `ws_board_prefs`, `GET/PATCH /boards/:id/prefs`,
   `ws_user_prefs`, `GET/PATCH /me/prefs`, the `views`/`default_view` columns,
   and the board branch of the changes feed) →
-  `apps/workspace/src/components/{BoardViewsMenu,BoardColumnsMenu,BoardFilter}`
+  `apps/workspace/src/components/{BoardViewsMenu,BoardDisplayMenu,BoardFilter}`
   and `BoardView.tsx` (personal working state auto-saves; saved views are
   snapshots; All tasks is personal and wins over the board default) →
   `crates/hook-core/src/workspace.rs` (`workspace_boards` view actions with
-  `scope: "personal" | "project"` and `share_view`, `workspace_tasks` `list`
+  `scope: "personal" | "project"`, `share_view` and `set_view_visibility`, `workspace_tasks` `list`
   with `view`/`filters`/`search`/`weekStart`, and the board preview; the Rust
   evaluator must keep the same rules as the TS one) →
   `packages/chat/src/preview` (`view`/`total` on a board preview) →
@@ -1495,10 +1495,32 @@ Changing one side of a boundary is the most common way to break this repo.
   a `rev`; never put it in the board row or the project changes feed. Shared
   views/defaultView stay on `ws_boards`; editors manage shared views and only a
   manager/owner sets the default. Column widths are device-local. The server
-  validates a view against the columns written in the same request and prunes
+  gives every view an immutable `owner`; only that account changes visibility
+  or deletes it. `PATCH /boards/:id/views/:viewId` moves the same id atomically,
+  not a copy. Legacy shared views without a creator are adopted to the project
+  owner once. Never allow a raw board/prefs write to claim another private id.
+  It validates a view against the columns written in the same request and prunes
   rules for removed columns/options; keep that or an agent gets a filter that
   can never match. The agent's reads default to the whole board, not the
   person's active view.
+  Saved views are tabs with an adjacent plus; right-click, Shift+F10 or touch
+  long-press opens each saved view's management menu. Display owns
+  layout/sort/group/column visibility, and
+  Board settings owns the shared property schema. The toolbar's title search
+  is temporary and never saved into a view (explicit title filter rules still
+  are). `useBoardPreferences.ts` / `boardPreferenceWriter.ts` serialize saves,
+  coalesce drafts, flush on leave and ignore acknowledgements of older edits.
+  Compact Save/Update and Reset controls appear only after semantic settings
+  changes (`sameWorking` ignores JSON key order, rule ids and any-of ordering).
+  Explicit shared updates use the prefs request's `viewChanges` outbox, applied
+  atomically with the personal state; visibility actions wait for its writer.
+  Tasks wait for both the list and personal prefs; `boardTasks.ts` orders ties
+  by creation time and id, enriches older feeds only for the visible loaded
+  board and preserves hidden rows on
+  filtered drags. Manual drag is disabled under a property sort.
+  Never fetch every task's parent during cold-start hydration: historical
+  tasks can reference removed boards. Optional task ordering metadata must
+  not block the account feed or hide unrelated documents/folders/boards.
 - **Board templates and property types:** a template is configuration in
   `apps/workspace/src/lib/boardTemplates.ts`; it may only suggest a name, a set
   of board columns (properties), a default view and example rows, and it creates

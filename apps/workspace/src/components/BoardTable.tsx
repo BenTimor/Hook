@@ -113,12 +113,14 @@ export function BoardTable({
   filters = [],
   weekStart,
   onFilteredOut,
+  canReorder = true,
 }: {
   board: Board;
   tasks: Task[];
   filters?: BoardFilterRule[];
   weekStart?: EffectiveWeekStart;
   onFilteredOut?: () => void;
+  canReorder?: boolean;
 }) {
   const openTask = useWorkspaceStore((state) => state.openTask);
   const createTask = useWorkspaceStore((state) => state.createTask);
@@ -146,6 +148,7 @@ export function BoardTable({
   const quickCancelled = useRef(false);
   const table = useRef<HTMLDivElement>(null);
   const rowTops = useRef(new Map<string, number>());
+  const animateDrop = useRef(false);
 
   useEffect(() => {
     try {
@@ -169,13 +172,14 @@ export function BoardTable({
       const top = row.offsetTop;
       next.set(id, top);
       const previous = rowTops.current.get(id);
-      if (previous === undefined || previous === top) continue;
+      if (!animateDrop.current || previous === undefined || previous === top || window.matchMedia("(prefers-reduced-motion: reduce)").matches) continue;
       row.animate(
         [{ transform: `translateY(${previous - top}px)` }, { transform: "translateY(0)" }],
         { duration: 220, easing: "cubic-bezier(.2,.8,.2,1)" },
       );
     }
     rowTops.current = next;
+    animateDrop.current = false;
   });
 
   // Properties are explicit in the flexible model: a simple board should not
@@ -223,6 +227,8 @@ export function BoardTable({
       }, 0);
     }
     if (!source || source === targetId) return;
+    if (!canReorder) return;
+    animateDrop.current = true;
     const ids = tasks.map((task) => task.id).filter((id) => id !== source);
     let index = targetId ? ids.indexOf(targetId) : -1;
     if (index < 0) index = ids.length;
@@ -430,13 +436,25 @@ export function BoardTable({
             }}
           >
             <div className="ws-cell ws-cell-title">
-              <span
+              {canReorder ? <span
                 className="ws-grip"
                 draggable
                 role="button"
                 tabIndex={0}
-                title="Drag to reorder"
+                title="Drag to reorder, or use Alt + arrow keys"
                 aria-label={`Reorder ${task.title}`}
+                aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                onKeyDown={(event) => {
+                  if (!event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+                  event.preventDefault();
+                  const ids = tasks.map((item) => item.id);
+                  const at = ids.indexOf(task.id);
+                  const next = at + (event.key === "ArrowUp" ? -1 : 1);
+                  if (next < 0 || next >= ids.length) return;
+                  [ids[at], ids[next]] = [ids[next], ids[at]];
+                  animateDrop.current = true;
+                  void reorderTasks(board.id, ids);
+                }}
                 onDragStart={(event) => {
                   event.dataTransfer.effectAllowed = "move";
                   event.dataTransfer.setData("text/plain", task.id);
@@ -460,7 +478,7 @@ export function BoardTable({
                 }}
               >
                 <GripVertical strokeWidth={1.8} />
-              </span>
+              </span> : null}
               <button className="ws-cell-task" onClick={() => void openTask(task.id)}>
                 <span className="ws-cell-task-title">{task.title}</span>
                 {task.description ? (

@@ -1,309 +1,91 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Check, Filter, Plus, Search, X } from "lucide-react";
-
+import { ArrowLeft, Check, Filter, Search } from "lucide-react";
 import type { Board, BoardFilterRule, Column, FilterOp, Invite, Member, WeekStart } from "../lib/types";
-import {
-  dateTokenLabel,
-  dateWindow,
-  dateWindowLabel,
-  isDateToken,
-  newRuleId,
-  ruleValues,
-  TITLE_FIELD,
-  titleRule,
-  type EffectiveWeekStart,
-} from "../lib/boardFilters";
+import { dateTokenLabel, dateWindow, dateWindowLabel, isDateToken, newRuleId, ruleValues,
+  TITLE_FIELD, type EffectiveWeekStart } from "../lib/boardFilters";
 import { pendingPeople, personLabel } from "../lib/people";
 import { optionColor } from "./TaskStatus";
-
 export type { BoardFilterRule };
 
-/**
- * The board's filter menu.
- *
- * The title search is the one always-visible box, because free text is how
- * most filtering starts. Every column is reachable from "Add filter": options
- * and people are checklists, text is a contains box, numbers and dates take a
- * comparison. A rule is applied the moment it is chosen — there is no Apply
- * button — and "Clear all" is the way back.
- */
-export function BoardFilter({
-  board,
-  rules,
-  onChange,
-  members,
-  pending,
-  weekStart,
-  weekStartPreference,
-  onWeekStartChange,
+/** Choose a searchable property directly; chips reopen the same editor. */
+export function BoardFilter({ board, rules, onChange, members, pending, weekStart,
+  weekStartPreference, onWeekStartChange, disabled, editRequest,
 }: {
-  board: Board;
-  rules: BoardFilterRule[];
-  onChange: (next: BoardFilterRule[]) => void;
-  members: Member[];
-  pending: Invite[];
-  weekStart: EffectiveWeekStart;
-  weekStartPreference: WeekStart;
-  onWeekStartChange: (next: "sunday" | "monday") => void;
+  board: Board; rules: BoardFilterRule[]; onChange: (next: BoardFilterRule[]) => void;
+  members: Member[]; pending: Invite[]; weekStart: EffectiveWeekStart;
+  weekStartPreference: WeekStart; onWeekStartChange: (next: "sunday" | "monday") => void;
+  disabled: boolean; editRequest: { field: string; version: number } | null;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
-  const [adding, setAdding] = useState(false);
-
-  const activeCount = rules.filter(
-    (rule) => rule.op === "empty" || rule.op === "not_empty" || ruleValues(rule).length > 0,
-  ).length;
-  const searchRule = titleRule(rules);
-
+  const [query, setQuery] = useState("");
+  const activeCount = rules.filter((r) => r.op === "empty" || r.op === "not_empty" || ruleValues(r).length).length;
+  const columns: Column[] = [{ id: TITLE_FIELD, name: "Task title", type: "text" }, ...board.columns];
+  const show = (field: string | null = null) => {
+    const rect = trigger.current?.getBoundingClientRect();
+    if (!rect || disabled) return;
+    setPosition({ left: Math.max(12, Math.min(rect.left, window.innerWidth - 332)), top: Math.max(12, Math.min(rect.bottom + 8, window.innerHeight - 430)) });
+    setEditing(field); setQuery(""); setOpen(true);
+  };
+  useEffect(() => { if (editRequest) show(editRequest.field); }, [editRequest]);
   useEffect(() => {
     if (!open) return;
     const close = (event: PointerEvent) => {
-      if (!trigger.current?.contains(event.target as Node) && !menu.current?.contains(event.target as Node)) {
-        setOpen(false);
-      }
+      if (!trigger.current?.contains(event.target as Node) && !menu.current?.contains(event.target as Node)) setOpen(false);
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      if (editing || adding) {
-        setEditing(null);
-        setAdding(false);
-        return;
-      }
-      setOpen(false);
-      trigger.current?.focus();
+      if (editing) { setEditing(null); return; }
+      setOpen(false); trigger.current?.focus();
     };
-    const reposition = (event: Event) => {
-      if (event.type === "scroll" && event.target instanceof Node && menu.current?.contains(event.target)) return;
-      setOpen(false);
-    };
-    window.addEventListener("pointerdown", close);
-    window.addEventListener("keydown", escape);
-    window.addEventListener("resize", reposition);
-    window.addEventListener("scroll", reposition, true);
-    return () => {
-      window.removeEventListener("pointerdown", close);
-      window.removeEventListener("keydown", escape);
-      window.removeEventListener("resize", reposition);
-      window.removeEventListener("scroll", reposition, true);
-    };
-  }, [open, editing, adding]);
-
-  const show = () => {
-    const rect = trigger.current?.getBoundingClientRect();
-    if (!rect) return;
-    const width = 300;
-    const left = Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12));
-    const top = window.innerHeight - rect.bottom < 420 && rect.top > 440
-      ? rect.top - 430
-      : Math.min(rect.bottom + 8, window.innerHeight - 420);
-    setPosition({ top: Math.max(12, top), left });
-    setEditing(null);
-    setAdding(false);
-    setOpen(true);
-  };
-
-  const removeRule = (field: string) => {
-    onChange(rules.filter((rule) => rule.field !== field));
-  };
-
-  const applyRule = (field: string, op: FilterOp, value?: string | string[]) => {
+    const resize = () => setOpen(false);
+    window.addEventListener("pointerdown", close); window.addEventListener("keydown", escape); window.addEventListener("resize", resize);
+    return () => { window.removeEventListener("pointerdown", close); window.removeEventListener("keydown", escape); window.removeEventListener("resize", resize); };
+  }, [open, editing]);
+  const apply = (field: string, op: FilterOp, value?: string | string[]) => {
     const existing = rules.find((rule) => rule.field === field);
     if (value !== undefined && (Array.isArray(value) ? value.length === 0 : !value.trim())) {
-      if (existing) onChange(rules.filter((rule) => rule.id !== existing.id));
-      return;
+      onChange(rules.filter((rule) => rule.field !== field)); return;
     }
-    // Choosing an operator before choosing a value must not leave an inert
-    // rule behind: the editor is open, and the first value creates the rule.
     if (!existing && value === undefined && op !== "empty" && op !== "not_empty") return;
-    const next: BoardFilterRule = {
-      id: existing?.id ?? newRuleId(),
-      field,
-      op,
-      ...(value !== undefined ? { value } : {}),
-    };
-    onChange(
-      existing
-        ? rules.map((rule) => (rule.id === existing.id ? next : rule))
-        : [...rules, next],
-    );
+    const next = { id: existing?.id ?? newRuleId(), field, op, ...(value !== undefined ? { value } : {}) };
+    onChange(existing ? rules.map((rule) => rule.id === existing.id ? next : rule) : [...rules, next]);
   };
-
-  const setTitle = (value: string) => {
-    const existing = searchRule;
-    if (!value.trim()) {
-      if (existing) onChange(rules.filter((rule) => rule.id !== existing.id));
-      return;
-    }
-    const next: BoardFilterRule = {
-      id: existing?.id ?? newRuleId(),
-      field: TITLE_FIELD,
-      op: "contains",
-      value,
-    };
-    onChange(
-      existing
-        ? rules.map((rule) => (rule.id === existing.id ? next : rule))
-        : [...rules, next],
-    );
-  };
-
-  const editingColumn = editing ? board.columns.find((column) => column.id === editing) ?? null : null;
-  const filterable = board.columns;
-
-  return (
-    <>
-      <button
-        ref={trigger}
-        type="button"
-        className="btn btn-ghost ws-filter-trigger"
-        data-active={activeCount > 0}
-        aria-label="Filter tasks"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        onClick={() => (open ? setOpen(false) : show())}
-      >
-        <Filter />
-        Filter
-        {activeCount > 0 ? <span className="ws-filter-count">{activeCount}</span> : null}
-      </button>
-
-      {open && position
-        ? createPortal(
-            <div
-              ref={menu}
-              className="ws-filter-menu ws-filter-menu-wide"
-              style={{ top: position.top, left: position.left }}
-              role="dialog"
-              aria-label="Filter tasks"
-            >
-              {editingColumn ? (
-                <ColumnFilterEditor
-                  column={editingColumn}
-                  rule={rules.find((rule) => rule.field === editingColumn.id)}
-                  onBack={() => setEditing(null)}
-                  onApply={(op, value) => applyRule(editingColumn.id, op, value)}
-                  onClear={() => {
-                    removeRule(editingColumn.id);
-                    setEditing(null);
-                  }}
-                  members={members}
-                  pending={pending}
-                  weekStart={weekStart}
-                  weekStartPreference={weekStartPreference}
-                  onWeekStartChange={onWeekStartChange}
-                />
-              ) : adding ? (
-                <>
-                  <div className="ws-filter-head">
-                    <button type="button" className="ws-filter-back" onClick={() => setAdding(false)} aria-label="Back">
-                      <ArrowLeft aria-hidden="true" />
-                    </button>
-                    <h3>Add filter</h3>
-                  </div>
-                  {filterable.length === 0 ? (
-                    <p className="ws-select-empty">This board has no columns yet.</p>
-                  ) : (
-                    <div className="ws-filter-columns">
-                      {filterable.map((column) => {
-                        const active = rules.some((rule) => rule.field === column.id);
-                        return (
-                          <button
-                            key={column.id}
-                            type="button"
-                            className="ws-filter-column-row"
-                            data-active={active}
-                            onClick={() => {
-                              setEditing(column.id);
-                              setAdding(false);
-                            }}
-                          >
-                            <span className="ws-filter-column-name">{column.name}</span>
-                            <span className="ws-filter-column-type">{typeLabel(column.type)}</span>
-                            {active ? <Check aria-hidden="true" /> : <Plus aria-hidden="true" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <>
-                  <label className="ws-filter-search">
-                    <Search aria-hidden="true" />
-                    <input
-                      value={searchRule ? String(searchRule.value) : ""}
-                      placeholder="Search task titles…"
-                      aria-label="Search task titles"
-                      maxLength={200}
-                      onChange={(event) => setTitle(event.target.value)}
-                    />
-                    {searchRule ? (
-                      <button
-                        type="button"
-                        aria-label="Clear title search"
-                        onClick={() => removeRule(TITLE_FIELD)}
-                      >
-                        <X aria-hidden="true" />
-                      </button>
-                    ) : null}
-                  </label>
-
-                  {rules.filter((rule) => rule.field !== TITLE_FIELD).length === 0 ? (
-                    <p className="ws-filter-empty">No column filters yet. Add one to narrow the board.</p>
-                  ) : (
-                    <div className="ws-filter-active">
-                      {rules
-                        .filter((rule) => rule.field !== TITLE_FIELD)
-                        .map((rule) => {
-                          const column = board.columns.find((candidate) => candidate.id === rule.field);
-                          if (!column) return null;
-                          const summary = ruleSummary(board, rule, members, pending);
-                          return (
-                            <div className="ws-filter-active-row" key={rule.id}>
-                              <button
-                                type="button"
-                                className="ws-filter-active-main"
-                                onClick={() => setEditing(column.id)}
-                              >
-                                <span className="ws-filter-active-key">{column.name}</span>
-                                <span className="ws-filter-active-value">{summary}</span>
-                              </button>
-                              <button
-                                type="button"
-                                className="ws-filter-active-remove"
-                                aria-label={`Clear ${column.name} filter`}
-                                onClick={() => removeRule(column.id)}
-                              >
-                                <X aria-hidden="true" />
-                              </button>
-                            </div>
-                          );
-                        })}
-                    </div>
-                  )}
-
-                  <button type="button" className="ws-filter-add" onClick={() => setAdding(true)}>
-                    <Plus aria-hidden="true" /> Add filter
-                  </button>
-
-                  {activeCount > 0 ? (
-                    <div className="ws-filter-foot">
-                      <button type="button" onClick={() => onChange([])}>Clear all</button>
-                      <span>{activeCount} active</span>
-                    </div>
-                  ) : null}
-                </>
-              )}
-            </div>,
-            document.body,
-          )
-        : null}
-    </>
-  );
+  const column = columns.find((candidate) => candidate.id === editing);
+  return <>
+    <button ref={trigger} type="button" className="btn btn-ghost ws-filter-trigger" disabled={disabled}
+      data-active={activeCount > 0} aria-label="Filter tasks" aria-haspopup="dialog" aria-expanded={open}
+      onClick={() => open ? setOpen(false) : show()}><Filter aria-hidden="true" /> Filter
+      {activeCount > 0 ? <span className="ws-filter-count">{activeCount}</span> : null}
+    </button>
+    {open && position ? createPortal(<div ref={menu} className="ws-filter-menu ws-board-filter-menu" style={{ ...position, maxHeight: `min(520px, calc(100vh - ${position.top + 12}px))` }} role="dialog" aria-label="Filter tasks">
+      {column ? <ColumnFilterEditor key={column.id} column={column} rule={rules.find((r) => r.field === column.id)}
+        onBack={() => setEditing(null)} onApply={(op, value) => apply(column.id, op, value)}
+        onClear={() => onChange(rules.filter((rule) => rule.field !== column.id))}
+        members={members} pending={pending} weekStart={weekStart} weekStartPreference={weekStartPreference} onWeekStartChange={onWeekStartChange} /> : <>
+        <div className="ws-filter-head"><h3>Filter by property</h3></div>
+        <label className="ws-filter-search"><Search aria-hidden="true" /><input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find a property…" aria-label="Find a filter property" /></label>
+        <div className="ws-filter-columns">
+          {columns.filter((c) => c.name.toLowerCase().includes(query.toLowerCase())).map((c) => {
+            const rule = rules.find((r) => r.field === c.id);
+            return <button type="button" className="ws-filter-column-row" key={c.id} data-active={Boolean(rule)} onClick={() => setEditing(c.id)}>
+              <span className="ws-filter-column-name">{c.name}{rule ? <small>{ruleSummary(board, rule, members, pending)}</small> : null}</span>
+              {rule ? <Check aria-hidden="true" /> : <span className="ws-filter-column-type">{typeLabel(c.type)}</span>}
+            </button>;
+          })}
+          {!columns.some((c) => c.name.toLowerCase().includes(query.toLowerCase())) ? <p className="ws-select-empty">No matching properties.</p> : null}
+        </div>
+      </>}
+      <div className="ws-filter-foot"><span>{activeCount ? `${activeCount} active · all conditions must match` : "Changes apply as you choose"}</span>
+        {activeCount ? <button type="button" onClick={() => onChange([])}>Clear all</button> : null}
+        <button type="button" onClick={() => { setOpen(false); trigger.current?.focus(); }}>Done</button>
+      </div>
+    </div>, document.body) : null}
+  </>;
 }
 
 /** One column's value editor, chosen by the column's type. */
@@ -311,7 +93,7 @@ function ColumnFilterEditor({
   column,
   rule,
   onBack,
-  onApply,
+  onApply: apply,
   onClear,
   members,
   pending,
@@ -331,7 +113,12 @@ function ColumnFilterEditor({
   onWeekStartChange: (next: "sunday" | "monday") => void;
 }) {
   const values = rule ? ruleValues(rule) : [];
-  const op = rule?.op ?? defaultOp(column);
+  const [draftOp, setDraftOp] = useState<FilterOp>(rule?.op ?? defaultOp(column));
+  const op = rule?.op ?? draftOp;
+  const onApply = (next: FilterOp, value?: string | string[]) => {
+    setDraftOp(next);
+    apply(next, value);
+  };
   const invited = pendingPeople(members, pending);
   const people = [
     ...members.map((member) => ({
@@ -621,7 +408,8 @@ function DateFilterEditor({
             </button>
           </div>
           {token ? (
-            <span className="ws-week-start-range">{dateWindowLabel(dateWindow(token, weekStart))}</span>
+            <><span className="ws-week-start-range">{dateWindowLabel(dateWindow(token, weekStart))}</span>
+              <button type="button" className="ws-filter-clear" onClick={() => choose(op === "between" ? "between" : "is", [])}>Choose specific dates…</button></>
           ) : null}
 
           {token === "@this_week" ? (
@@ -847,8 +635,8 @@ export function ruleSummary(
   } else {
     text = values.join(", ");
   }
-  if (rule.op === "gt") return `after ${text}`;
-  if (rule.op === "lt") return `before ${text}`;
+  if (rule.op === "gt") return `greater than ${text}`;
+  if (rule.op === "lt") return `less than ${text}`;
   return isNot ? `not ${text}` : text;
 }
 

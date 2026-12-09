@@ -2,6 +2,7 @@ import { create } from "zustand";
 
 import { ApiError, api, onWorkspaceChange } from "../lib/bridge";
 import { placeTreeItem, projectTreeItems, withDocumentTreeMetadata, type TreeKind } from "../lib/workspaceTree";
+import { reorderVisibleTasks, sortBoardTasks, withTaskCreationTimes } from "../lib/boardTasks";
 import type {
   Board,
   BoardView,
@@ -40,6 +41,7 @@ interface WorkspaceState {
 
   boards: ById<Board[]>;
   tasks: ById<Task[]>;
+  taskLoads: ById<"loading" | "ready" | "error">;
   comments: ById<Comment[]>;
   documents: ById<DocumentMeta[]>;
   roadmaps: ById<Roadmap[]>;
@@ -79,7 +81,7 @@ interface WorkspaceState {
   /** Save a board's views, and which one it opens on. */
   saveBoardViews: (
     id: string,
-    views: BoardView[],
+    views: BoardView[] | undefined,
     defaultView?: string | null,
   ) => Promise<Board | null>;
   moveBoard: (id: string, folderId: string | null) => Promise<void>;
@@ -213,6 +215,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   activeBrainstormId: null,
   boards: {},
   tasks: {},
+  taskLoads: {},
   comments: {},
   documents: {},
   roadmaps: {},
@@ -289,7 +292,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       let cursor = get().cursor;
       for (let page = 0; page < 20; page += 1) {
         const result = await api.changes(cursor);
-        const changes = await withDocumentTreeMetadata(result.changes, get().documents, api.documents);
+        const state = get();
+        const visibleBoardId = state.activeBoardId && state.taskLoads[state.activeBoardId] === "ready" ? state.activeBoardId : null;
+        const [documents, tasks] = await Promise.all([
+          withDocumentTreeMetadata(result.changes, state.documents, api.documents),
+          withTaskCreationTimes(result.changes, state.tasks, api.tasks, visibleBoardId),
+        ]);
+        const changes = documents.map((change, index) => change.kind === "task" ? tasks[index] : change);
         for (const change of changes) applyChange(set, get, change);
         if (result.cursor === cursor && result.changes.length === 0) break;
         cursor = result.cursor;
@@ -425,11 +434,20 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       ...(owner ? { activeProjectId: owner } : {}),
     });
     if (!id) return;
+    set((state) => ({ taskLoads: { ...state.taskLoads, [id]: "loading" } }));
     try {
       const tasks = await api.tasks(id);
-      set((state) => ({ tasks: { ...state.tasks, [id]: tasks.tasks } }));
+      set((state) => ({
+        tasks: { ...state.tasks, [id]: sortBoardTasks(tasks.tasks.map((task) => {
+          const cached = state.tasks[id]?.find((item) => item.id === task.id);
+          // A legacy feed can be newer but lack immutable creation metadata.
+          // Keep its edits while filling the tie-breaker from the full list.
+          return cached && cached.seq > task.seq ? { ...task, ...cached, createdAt: task.createdAt } : task;
+        })) },
+        taskLoads: { ...state.taskLoads, [id]: "ready" },
+      }));
     } catch (error) {
-      set({ error: message(error) });
+      set((state) => ({ error: message(error), taskLoads: { ...state.taskLoads, [id]: "error" } }));
     }
     // Opening a board from the tree must not skip the people: an assignee with
     // no name to match against is a number in the table.
@@ -505,7 +523,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   async saveBoardViews(id, views, defaultView) {
     try {
       const updated = await api.updateBoard(id, {
-        views,
+        ...(views ? { views } : {}),
         ...(defaultView !== undefined ? { defaultView } : {}),
       });
       set((state) => ({
@@ -553,7 +571,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     try {
       const detail = await api.task(id);
       set((state) => ({
-        tasks: { ...state.tasks, [detail.task.boardId]: upsert(state.tasks[detail.task.boardId] ?? [], detail.task) },
+        tasks: { ...state.tasks, [detail.task.boardId]: sortBoardTasks(upsert(state.tasks[detail.task.boardId] ?? [], detail.task)) },
         comments: { ...state.comments, [id]: detail.comments },
       }));
     } catch (error) {
@@ -575,7 +593,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       set((state) => ({
         tasks: {
           ...state.tasks,
-          [boardId]: sortByPosition([...(state.tasks[boardId] ?? []), created.task]),
+          [boardId]: sortBoardTasks([...(state.tasks[boardId] ?? []), created.task]),
         },
         // Quick add creates a row in place; the other entry points still open
         // the new task.
@@ -594,10 +612,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       set((state) => ({
         tasks: {
           ...state.tasks,
-          [updated.task.boardId]: upsert(
+          [updated.task.boardId]: sortBoardTasks(upsert(
             state.tasks[updated.task.boardId] ?? [],
             updated.task,
-          ),
+          )),
         },
       }));
       return true;
@@ -610,12 +628,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   async reorderTasks(boardId, orderedIds) {
     const current = get().tasks[boardId] ?? [];
     const byId = new Map(current.map((task) => [task.id, task]));
-    const next = orderedIds
-      .map((id, position) => {
-        const task = byId.get(id);
-        return task ? { ...task, position } : null;
-      })
-      .filter((task): task is Task => task !== null);
+    const next = reorderVisibleTasks(current, orderedIds);
     // Optimistic: the rows move under the pointer before the round-trip.
     set((state) => ({ tasks: { ...state.tasks, [boardId]: next } }));
     const moved = next.filter((task) => byId.get(task.id)?.position !== task.position);
@@ -624,10 +637,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       await Promise.all(moved.map((task) => api.updateTask(task.id, { position: task.position })));
       const fresh = await api.tasks(boardId);
       set((state) => ({
-        tasks: { ...state.tasks, [boardId]: sortByPosition(fresh.tasks) },
+        tasks: { ...state.tasks, [boardId]: sortBoardTasks(fresh.tasks) },
       }));
     } catch (error) {
-      set((state) => ({ error: message(error), tasks: { ...state.tasks, [boardId]: current } }));
+      // Some writes may already have reached the server; recover its actual
+      // order instead of putting a stale snapshot over newer edits.
+      const fresh = await api.tasks(boardId).catch(() => null);
+      set((state) => ({ error: message(error), tasks: { ...state.tasks, [boardId]: sortBoardTasks(fresh?.tasks ?? current) } }));
     }
   },
 
@@ -1411,7 +1427,7 @@ function applyChange(
           ...state.tasks,
           [boardId]: change.deleted
             ? (state.tasks[boardId] ?? []).filter((item) => item.id !== change.id)
-            : sortByPosition(upsert(state.tasks[boardId] ?? [], task)),
+            : sortBoardTasks(upsert(state.tasks[boardId] ?? [], task)),
         },
         activeTaskId:
           change.deleted && state.activeTaskId === change.id ? null : state.activeTaskId,

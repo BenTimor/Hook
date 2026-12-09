@@ -1,14 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownUp, ArrowLeft, LayoutList, Pencil, Plus, Rows3, Settings2, Trash2, X } from "lucide-react";
+import { ArrowLeft, Check, LoaderCircle, MoreHorizontal, Pencil, Plus, Search, Settings2, Trash2, Undo2, X } from "lucide-react";
 import { firstLine } from "@hook/markdown";
 
-import { api, ApiError } from "../lib/bridge";
+import { api } from "../lib/bridge";
 import type {
   Board,
   BoardFilterRule,
-  BoardLayout,
   BoardPrefs,
-  BoardSort,
   BoardView,
   BoardWorkingState,
   Comment,
@@ -21,11 +19,10 @@ import {
   filterTasks,
   isRuleActive,
   newPersonalViewId,
-  newViewId,
   orderedRules,
   regionalWeekStart,
-  sameWorking,
   seedFromFilters,
+  sameWorking,
   sortTasks,
   weekStartFor,
 
@@ -34,14 +31,14 @@ import {
 import { pendingPeople, personLabel, taskAssignees } from "../lib/people";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
 import { AssigneesPicker, PersonAvatar } from "./AssigneesPicker";
-import { BoardColumnsMenu } from "./BoardColumnsMenu";
+import { BoardDisplayMenu } from "./BoardDisplayMenu";
+import { useBoardPreferences } from "../lib/useBoardPreferences";
 import { BoardFilter, ruleChip } from "./BoardFilter";
 import { BoardPropertiesDialog } from "./BoardPropertiesDialog";
 import { BoardTable } from "./BoardTable";
 import { BoardViewsMenu } from "./BoardViewsMenu";
 import { DocumentEditor } from "./DocumentEditor";
 import { PopupMenu, type MenuEntry } from "./PopupMenu";
-import { SelectMenu } from "./SelectMenu";
 import { optionColor, TaskStatus } from "./TaskStatus";
 
 export function BoardPage({ board, tasks }: { board: Board; tasks: Task[] }) {
@@ -61,55 +58,35 @@ export function BoardPage({ board, tasks }: { board: Board; tasks: Task[] }) {
   const canWrite = role !== "viewer";
   const canDefault = role === "manager" || role === "owner";
 
-  const [prefs, setPrefs] = useState<BoardPrefs>(() => initialBoardPrefs(board));
-  const [ready, setReady] = useState(false);
+  const { prefs, ready: prefsReady, status: saveStatus, error: prefsError, update: queuePrefs, retry: retryPrefs, viewer, busy, mutateView } =
+    useBoardPreferences(board.id, () => initialBoardPrefs(board));
+  const taskLoad = useWorkspaceStore((state) => state.taskLoads[board.id]);
+  const reopenBoard = useWorkspaceStore((state) => state.openBoard);
+  const [weekReady, setWeekReady] = useState(false);
+  const ready = prefsReady && weekReady;
+  const [search, setSearch] = useState("");
+  const [filterEdit, setFilterEdit] = useState<{ field: string; version: number } | null>(null);
+  const [boardMenu, setBoardMenu] = useState<{ x: number; y: number } | null>(null);
   const [weekStartPreference, setWeekStartPreference] = useState<WeekStart>("auto");
   const [weekStart, setWeekStart] = useState<EffectiveWeekStart>(() => regionalWeekStart());
   const [notice, setNotice] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [propertiesOpen, setPropertiesOpen] = useState(false);
-  const revRef = useRef(0);
-  const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
-  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
   useEffect(() => {
-    let cancelled = false;
-    setReady(false);
-    setPrefs(initialBoardPrefs(board));
-    revRef.current = 0;
-    setNotice(null);
-    Promise.all([api.boardPrefs(board.id), api.userPrefs()])
-      .then(([saved, user]) => {
-        if (cancelled) return;
-        const preference = user.weekStart;
-        setWeekStartPreference(preference);
-        setWeekStart(weekStartFor(preference));
-        if (saved.state) {
-          setPrefs(saved.state);
-          revRef.current = saved.rev;
-        } else {
-          setPrefs(initialBoardPrefs(board));
-          revRef.current = 0;
-        }
-        setReady(true);
-      })
-      .catch((error) => {
-        if (cancelled) return;
-        setNotice(error instanceof Error ? error.message : "Could not load this board's view.");
-        setReady(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-    // A different board starts from its own personal state.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [board.id]);
+    let live = true;
+    void api.userPrefs().then((user) => {
+      if (!live) return;
+      setWeekStartPreference(user.weekStart);
+      setWeekStart(weekStartFor(user.weekStart));
+    }).catch(() => undefined).finally(() => { if (live) setWeekReady(true); });
+    return () => { live = false; };
+  }, []);
 
   const activePersonal = prefs.views.find((view) => view.id === prefs.active.viewId) ?? null;
-  const activeShared =
-    (board.views ?? []).find((view) => view.id === prefs.active.viewId) ?? null;
+  const sharedViews = (board.views ?? []).map((view) => ({ ...view, ...prefs.viewChanges?.find((edit) => edit.id === view.id) }));
+  const activeShared = sharedViews.find((view) => view.id === prefs.active.viewId) ?? null;
   const active = activePersonal ?? activeShared;
-  const activeScope = activePersonal ? "personal" : activeShared ? "shared" : null;
+  const canSaveView = Boolean(activePersonal) || canWrite;
   const working = prefs.working;
   const hidden = new Set(working.hiddenColumns);
   const order = new Map(working.columnOrder.map((id, index) => [id, index]));
@@ -124,7 +101,6 @@ export function BoardPage({ board, tasks }: { board: Board; tasks: Task[] }) {
   const status = board.columns.find((column) => column.type === "status");
   const groupable = shown.columns.filter(
     (column) =>
-      !column.hidden &&
       (column.type === "status" || column.type === "select") &&
       (column.options?.length ?? 0) > 0,
   );
@@ -132,76 +108,35 @@ export function BoardPage({ board, tasks }: { board: Board; tasks: Task[] }) {
     working.groupBy && groupable.some((column) => column.id === working.groupBy)
       ? working.groupBy
       : status?.id ?? groupable[0]?.id ?? "";
-  const activeSnapshot = active ? workingForView(board, active) : null;
-  const dirty = activeSnapshot ? !sameWorking(working, activeSnapshot) : false;
-  const defaultGroup = status?.id ?? null;
-  const hasState =
-    Boolean(active) ||
-    filters.length > 0 ||
-    working.hiddenColumns.length > 0 ||
-    working.columnOrder.length > 0 ||
-    Boolean(working.sort) ||
-    Boolean(working.groupBy && working.groupBy !== defaultGroup);
-
-  const visibleTasks = useMemo(
-    () =>
-      sortTasks(
-        filterTasks(tasks, board.columns, filters, { weekStart }),
-        working.sort,
-        board.columns,
-      ),
-    [tasks, board.columns, filters, working.sort, weekStart],
-  );
-
-  const queuePrefs = (next: BoardPrefs, immediate = false) => {
-    setPrefs(next);
-    if (!ready) return;
-    if (saveTimer.current) {
-      clearTimeout(saveTimer.current);
-      saveTimer.current = null;
-    }
-    const send = () => {
-      saveQueue.current = saveQueue.current
-        .catch(() => undefined)
-        .then(async () => {
-          try {
-            const saved = await api.saveBoardPrefs(board.id, next, revRef.current);
-            revRef.current = saved.rev;
-            if (saved.state) setPrefs(saved.state);
-          } catch (error) {
-            if (error instanceof ApiError && error.status === 409) {
-              const latest = await api.boardPrefs(board.id);
-              if (latest.state) setPrefs(latest.state);
-              revRef.current = latest.rev;
-              setNotice("That view changed on another device. Reloaded the newer copy.");
-            } else {
-              setNotice(error instanceof Error ? error.message : "Could not save this board view.");
-            }
-          }
-        });
-    };
-    if (immediate) send();
-    else saveTimer.current = setTimeout(send, 450);
-  };
+  const effectiveFilters = useMemo<BoardFilterRule[]>(() => search.trim()
+      ? [...filters, { id: "temporary_search", field: "title", op: "contains", value: search.trim() }]
+      : filters, [filters, search]);
+  const visibleTasks = useMemo(() => sortTasks(filterTasks(tasks, board.columns, effectiveFilters, { weekStart }), working.sort, board.columns),
+    [tasks, board.columns, effectiveFilters, working.sort, weekStart]);
 
   const changeWorking = (patch: Partial<BoardWorkingState>) => {
-    queuePrefs({ ...prefs, working: { ...prefs.working, ...patch } });
+    if (busy) return;
+    const working = { ...prefs.working, ...patch };
+    const next: BoardPrefs = { ...prefs, working };
+    if (!active) next.allTasks = working;
+    queuePrefs(next);
   };
 
   const selectView = (id: string | null) => {
+    setSearch("");
     if (!id) {
       queuePrefs(
         {
           ...prefs,
           active: { viewId: null },
-          working: workingForView(board, null),
+          working: prefs.allTasks ?? workingForView(board, null),
         },
         true,
       );
       return;
     }
     const view = prefs.views.find((candidate) => candidate.id === id) ??
-      (board.views ?? []).find((candidate) => candidate.id === id);
+      sharedViews.find((candidate) => candidate.id === id);
     if (!view) return;
     queuePrefs({ ...prefs, active: { viewId: id }, working: workingForView(board, view) }, true);
   };
@@ -209,6 +144,7 @@ export function BoardPage({ board, tasks }: { board: Board; tasks: Task[] }) {
   const saveAsView = (name: string) => {
     const view: BoardView = {
       id: newPersonalViewId(),
+      owner: viewer ?? undefined,
       name,
       filters: working.filters,
       hiddenColumns: working.hiddenColumns,
@@ -227,124 +163,29 @@ export function BoardPage({ board, tasks }: { board: Board; tasks: Task[] }) {
     );
   };
 
-  const saveActiveView = () => {
-    if (!active) return;
-    if (activePersonal) {
-      queuePrefs(
-        {
-          ...prefs,
-          views: prefs.views.map((view) =>
-            view.id === activePersonal.id
-              ? {
-                  ...view,
-                  filters: working.filters,
-                  hiddenColumns: working.hiddenColumns,
-                  columnOrder: working.columnOrder,
-                  sort: working.sort,
-                  groupBy: working.groupBy,
-                  layout: working.layout,
-                }
-              : view,
-          ),
-        },
-        true,
-      );
-      return;
-    }
-    if (!canWrite) {
-      setNotice("This is a shared view; save a personal copy to change it.");
-      return;
-    }
-    const nextShared = (board.views ?? []).map((view) =>
-      view.id === activeShared?.id
-        ? {
-            ...view,
-            filters: working.filters,
-            hiddenColumns: working.hiddenColumns,
-            columnOrder: working.columnOrder,
-            sort: working.sort,
-            groupBy: working.groupBy,
-            layout: working.layout,
-          }
-        : view,
-    );
-    void saveBoardViews(board.id, nextShared);
+  const dirty = Boolean(active) && !sameWorking(
+    { ...working, groupBy: working.groupBy ?? status?.id ?? null }, workingForView(board, active), board.columns.map((column) => column.id),
+  );
+  const saveView = () => {
+    if (!active || !canSaveView || busy) return;
+    if (activePersonal) queuePrefs({ ...prefs, views: prefs.views.map((view) => view.id === active.id ? { ...view, ...working } : view) }, true);
+    else queuePrefs({ ...prefs, viewChanges: [
+      ...(prefs.viewChanges ?? []).filter((edit) => edit.id !== active.id), { id: active.id, ...working },
+    ] }, true);
+  };
+  const resetView = () => {
+    if (active) queuePrefs({ ...prefs, working: workingForView(board, active) }, true);
   };
 
-  const revertActiveView = () => {
-    if (!active) return;
-    queuePrefs({ ...prefs, working: workingForView(board, active) }, true);
-  };
-
-  const deleteView = (id: string) => {
-    const personal = prefs.views.some((view) => view.id === id);
-    if (personal) {
-      const nextViews = prefs.views.filter((view) => view.id !== id);
-      const nextActive = prefs.active.viewId === id ? null : prefs.active.viewId;
-      queuePrefs(
-        {
-          ...prefs,
-          views: nextViews,
-          active: { viewId: nextActive },
-          working: nextActive ? prefs.working : workingForView(board, null),
-        },
-        true,
-      );
-      return;
-    }
-    if (!canWrite) return;
-    if (board.defaultView === id && !canDefault) {
-      setNotice("Only a manager or owner can remove the default view.");
-      return;
-    }
-    const nextShared = (board.views ?? []).filter((view) => view.id !== id);
-    void saveBoardViews(
-      board.id,
-      nextShared,
-      board.defaultView === id ? null : undefined,
-    );
-    if (prefs.active.viewId === id) {
-      queuePrefs(
-        { ...prefs, active: { viewId: null }, working: workingForView(board, null) },
-        true,
-      );
-    }
-  };
-
+  const deleteView = (id: string) => void mutateView(id, { remove: true });
   const renameView = (id: string, name: string) => {
-    const personal = prefs.views.some((view) => view.id === id);
-    if (personal) {
-      queuePrefs({
-        ...prefs,
-        views: prefs.views.map((view) => (view.id === id ? { ...view, name } : view)),
-      });
-      return;
-    }
-    if (!canWrite) return;
-    void saveBoardViews(
-      board.id,
-      (board.views ?? []).map((view) => (view.id === id ? { ...view, name } : view)),
-    );
+    if (prefs.views.some((view) => view.id === id)) {
+      queuePrefs({ ...prefs, views: prefs.views.map((view) => view.id === id ? { ...view, name } : view) });
+    } else void mutateView(id, { name });
   };
-
-  const shareView = (id: string) => {
-    const view = prefs.views.find((candidate) => candidate.id === id);
-    if (!view) return;
-    if (!canWrite) {
-      setNotice("Only an editor, manager or owner can share a view with the project.");
-      return;
-    }
-    const shared: BoardView = { ...view, id: newViewId() };
-    void saveBoardViews(board.id, [...(board.views ?? []), shared]);
-    setNotice(`Shared “${view.name}” with the project.`);
-  };
-
+  const setVisibility = (id: string, visibility: "private" | "project") => void mutateView(id, { visibility });
   const setDefault = (id: string | null) => {
-    if (!canDefault) {
-      setNotice("Only a manager or owner can set the board's default view.");
-      return;
-    }
-    void saveBoardViews(board.id, board.views ?? [], id);
+    if (canDefault) void saveBoardViews(board.id, undefined, id);
   };
 
   const changeWeekStart = (next: "sunday" | "monday") => {
@@ -359,18 +200,13 @@ export function BoardPage({ board, tasks }: { board: Board; tasks: Task[] }) {
     );
   };
 
-  const changeLayout = (layout: BoardLayout) => changeWorking({ layout });
   const changeFilters = (next: BoardFilterRule[]) => changeWorking({ filters: next });
-  const changeColumns = (next: Set<string>) => changeWorking({ hiddenColumns: [...next] });
-  const changeOrder = (next: string[]) => changeWorking({ columnOrder: next });
-  const changeGroup = (next: string) => changeWorking({ groupBy: next });
-  const changeSort = (sort: BoardSort | null) => changeWorking({ sort });
   const moveColumn = (id: string, delta: number) => {
     const ids = orderedColumns.map((column) => column.id).filter((columnId) => columnId !== id);
     const current = orderedColumns.findIndex((column) => column.id === id);
     const index = Math.max(0, Math.min(ids.length, current + delta));
     ids.splice(index, 0, id);
-    changeOrder(ids);
+    changeWorking({ columnOrder: ids });
   };
 
   const clearFilters = () => changeFilters([]);
@@ -393,224 +229,95 @@ export function BoardPage({ board, tasks }: { board: Board; tasks: Task[] }) {
     setAdding(false);
     if (
       created &&
-      filters.some(isRuleActive) &&
-      filterTasks([created], board.columns, filters, { weekStart }).length === 0
+      effectiveFilters.some(isRuleActive) &&
+      filterTasks([created], board.columns, effectiveFilters, { weekStart }).length === 0
     ) {
-      setNotice("Created — not in this view. Clear filters to find it.");
+      setNotice("Created — not in this view. Clear search or filters to find it.");
     }
   };
 
-  const groupOptions = groupable.map((column) => ({ id: column.id, label: column.name }));
-  const sortOptions = [
-    { id: "manual", label: "Manual" },
-    { id: "title", label: "Title" },
-    ...board.columns.map((column) => ({ id: column.id, label: column.name })),
-  ];
-  const sortValue = working.sort ? working.sort.field : "manual";
-  const toggleSortDirection = () => {
-    if (!working.sort) return;
-    changeSort({ ...working.sort, direction: working.sort.direction === "asc" ? "desc" : "asc" });
-  };
-
+  const resultsReady = ready && taskLoad === "ready";
   return (
     <div className="ws-board-page">
-      <header className="ws-page-head">
-        <div className="ws-page-title">
-          <span className="ws-page-kicker">Board</span>
-          <h1>{board.name}</h1>
-          {board.description ? <p>{board.description}</p> : null}
-        </div>
-        <div className="ws-page-actions">
-          <BoardViewsMenu
-            board={{ ...board, views: board.views ?? [], defaultView: board.defaultView ?? null }}
-            personalViews={prefs.views}
-            activeId={prefs.active.viewId}
-            activeScope={activeScope}
-            dirty={dirty}
-            canEdit={canWrite}
-            canSetDefault={canDefault}
-            onSelect={selectView}
-            onSaveAs={saveAsView}
-            onSave={saveActiveView}
-            onRevert={revertActiveView}
-            onShare={shareView}
-            onRename={renameView}
-            onSetDefault={setDefault}
-            onDelete={deleteView}
-          />
-          <div className="ws-segment" role="tablist" aria-label="Board layout">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={working.layout === "table"}
-              data-active={working.layout === "table"}
-              onClick={() => changeLayout("table")}
-              title="Table view"
-            >
-              <Rows3 strokeWidth={1.8} />
-              Table
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={working.layout === "board"}
-              data-active={working.layout === "board"}
-              onClick={() => changeLayout("board")}
-              title="Board view"
-            >
-              <LayoutList strokeWidth={1.8} />
-              Board
-            </button>
-          </div>
-          <BoardFilter
-            board={{ ...board, columns: shown.columns }}
-            rules={filters}
-            onChange={changeFilters}
-            members={members}
-            pending={pending}
-            weekStart={weekStart}
-            weekStartPreference={weekStartPreference}
-            onWeekStartChange={changeWeekStart}
-          />
-          <BoardColumnsMenu
-            board={{ ...board, columns: shown.columns }}
-            hidden={hidden}
-            onChange={changeColumns}
-            scope="personal"
-            onMove={moveColumn}
-          />
-          {working.layout === "board" && groupable.length > 0 ? (
-            <div className="ws-group-by">
-              <span>Group</span>
-              <SelectMenu
-                className="ws-group-select"
-                value={groupBy}
-                options={groupOptions}
-                label="Group board by"
-                onChange={changeGroup}
-              />
-            </div>
-          ) : null}
-          <div className="ws-group-by">
-            <span>Sort</span>
-            <SelectMenu
-              className="ws-group-select"
-              value={sortValue}
-              options={sortOptions}
-              label="Sort tasks by"
-              onChange={(value) => {
-                if (value === "manual") changeSort(null);
-                else changeSort({ field: value, direction: working.sort?.direction ?? "asc" });
-              }}
-            />
-            {working.sort ? (
-              <button
-                type="button"
-                className="icon-btn"
-                title={`Sort ${working.sort.direction === "asc" ? "descending" : "ascending"}`}
-                aria-label={`Sort ${working.sort.direction === "asc" ? "descending" : "ascending"}`}
-                onClick={toggleSortDirection}
-              >
-                <ArrowDownUp strokeWidth={1.8} />
-              </button>
-            ) : null}
-          </div>
-          {canWrite ? (
-            <button
-              type="button"
-              className="btn btn-ghost"
-              title="Add, rename or reorder properties"
-              onClick={() => setPropertiesOpen(true)}
-            >
-              <Settings2 /> Properties
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={adding}
-            onClick={() => void addTask()}
-          >
-            <Plus /> New task
-          </button>
+      <header className="ws-board-heading">
+        <div className="ws-page-title"><span className="ws-page-kicker">Board</span><h1>{board.name}</h1>
+          {board.description ? <p>{board.description}</p> : null}</div>
+        <div className="ws-board-heading-actions">
+          {canWrite ? <button type="button" className="btn btn-primary" disabled={!resultsReady || adding} onClick={() => void addTask()}>
+            <Plus aria-hidden="true" /> New task
+          </button> : null}
+          <button type="button" className="icon-btn" aria-label="Board settings" onClick={(event) => {
+            const rect = event.currentTarget.getBoundingClientRect(); setBoardMenu({ x: rect.right - 200, y: rect.bottom + 6 });
+          }}><MoreHorizontal aria-hidden="true" /></button>
         </div>
       </header>
-
-      {notice ? (
-        <div className="ws-board-notice" role="status">
-          <span>{notice}</span>
-          <button type="button" onClick={() => setNotice(null)} aria-label="Dismiss notice">
-            <X aria-hidden="true" />
-          </button>
+      {boardMenu ? <PopupMenu x={boardMenu.x} y={boardMenu.y} onClose={() => setBoardMenu(null)} entries={[
+        { kind: "heading", label: "Settings for everyone" },
+        { kind: "action", label: "Manage properties…", icon: <Settings2 />, disabled: !canWrite, onSelect: () => setPropertiesOpen(true) },
+      ]} /> : null}
+      <BoardViewsMenu board={{ ...board, views: sharedViews }} personalViews={prefs.views} activeId={prefs.active.viewId} disabled={!ready || busy}
+        viewer={viewer} canEdit={canWrite} canSetDefault={canDefault} onSelect={selectView} onSaveAs={saveAsView}
+        onVisibility={setVisibility} onRename={renameView} onSetDefault={setDefault} onDelete={deleteView} />
+      <div className="ws-board-toolbar" aria-label="Board tools">
+        <label className="ws-board-search"><Search aria-hidden="true" />
+          <input value={search} disabled={!resultsReady} onChange={(event) => setSearch(event.target.value)} placeholder="Search tasks…" aria-label="Search task titles" />
+          {search ? <button type="button" aria-label="Clear search" onClick={() => setSearch("")}><X /></button> : null}
+        </label>
+        <div className="ws-board-tools">
+          <BoardFilter board={board} rules={filters} onChange={changeFilters} disabled={!ready || busy} editRequest={filterEdit}
+            members={members} pending={pending} weekStart={weekStart} weekStartPreference={weekStartPreference} onWeekStartChange={changeWeekStart} />
+          <BoardDisplayMenu board={board} columns={orderedColumns} working={working} disabled={!ready || busy} onChange={changeWorking} onMove={moveColumn} />
         </div>
-      ) : null}
-
-      {hasState ? (
-        <div className="ws-filter-bar" aria-label="Active board view">
-          {active ? (
-            <span className="ws-filter-view">
-              <span className="ws-filter-chip-key">{activeScope === "shared" ? "Shared view" : "View"}</span>
-              {active.name}
-              {dirty ? <em>Modified</em> : null}
-            </span>
-          ) : null}
-          {orderedRules(filters).map((rule) => {
-            const chip = ruleChip(board, rule, members, pending);
-            return (
-              <span className="ws-filter-chip" key={rule.id}>
-                <span className="ws-filter-chip-key">{chip.key}</span>
-                <span>{chip.value}</span>
-                <button
-                  type="button"
-                  aria-label={`Clear ${chip.key} filter`}
-                  onClick={() => changeFilters(filters.filter((entry) => entry.id !== rule.id))}
-                >
-                  <X aria-hidden="true" />
-                </button>
-              </span>
-            );
-          })}
-          <span className="ws-filter-count" aria-live="polite">
-            {visibleTasks.length} of {tasks.length}
-          </span>
-          {dirty ? (
-            <>
-              <button type="button" className="ws-filter-clear" onClick={saveActiveView}>
-                Save view
-              </button>
-              <button type="button" className="ws-filter-clear" onClick={revertActiveView}>
-                Revert
-              </button>
-            </>
-          ) : null}
-          {filters.length > 0 ? (
-            <button type="button" className="ws-filter-clear" onClick={clearFilters}>
-              Clear filters
+        <span className="ws-board-results-count" aria-live="polite">{resultsReady ? `${visibleTasks.length} of ${tasks.length} tasks` : "Loading view…"}</span>
+        {dirty && ready ? <div className="ws-view-edits" role="group" aria-label="Unsaved view changes">
+          <span className="ws-view-modified">Modified</span>
+          {canSaveView ? <button type="button" className="btn btn-primary ws-view-save" disabled={busy} onClick={saveView}>
+            {activeShared ? "Update view" : "Save changes"}
+          </button> : null}
+          <button type="button" className="icon-btn" aria-label="Reset view" title="Discard changes and restore the saved view" disabled={busy} onClick={resetView}><Undo2 /></button>
+        </div> : null}
+        {!dirty || saveStatus === "error" ? <span className="ws-board-save-status" data-status={saveStatus} role="status">
+          {ready && (saveStatus === "saving" ? <><LoaderCircle className="ws-spinning" /> Saving…</> : saveStatus === "error" ?
+            <button type="button" onClick={() => void retryPrefs()}>Not saved · Retry</button> : <><Check /> Saved</>)}
+        </span> : null}
+      </div>
+      {prefsError || notice ? <div className="ws-board-notice" role="status"><span>{prefsError ?? notice}</span>
+        {prefsError ? <button type="button" onClick={() => void retryPrefs()}>Retry</button> : <button type="button" onClick={() => setNotice(null)} aria-label="Dismiss notice"><X /></button>}
+      </div> : null}
+      {filters.length > 0 ? <div className="ws-filter-bar" aria-label="Active filters">
+        {orderedRules(filters).map((rule) => {
+          const chip = ruleChip(board, rule, members, pending);
+          return <span className="ws-filter-chip ws-editable-filter" key={rule.id}>
+            <button type="button" disabled={busy} aria-label={`Edit ${chip.key} filter`} onClick={() => setFilterEdit({ field: rule.field, version: Date.now() })}>
+              <span className="ws-filter-chip-key">{chip.key}</span><span>{chip.value}</span>
             </button>
-          ) : null}
-        </div>
-      ) : null}
-
+            <button type="button" disabled={busy} aria-label={`Clear ${chip.key} filter`} onClick={() => changeFilters(filters.filter((r) => r.id !== rule.id))}><X aria-hidden="true" /></button>
+          </span>;
+        })}
+        <button type="button" className="ws-filter-clear" disabled={busy} onClick={clearFilters}>Clear filters</button>
+      </div> : null}
       <BoardPropertiesDialog board={board} open={propertiesOpen} onClose={() => setPropertiesOpen(false)} />
 
-      {tasks.length > 0 && visibleTasks.length === 0 && filters.some(isRuleActive) ? (
+      <div id="board-results" role="tabpanel" aria-label={active?.name ?? "All tasks"} aria-busy={!resultsReady}>
+      {taskLoad === "error" ? <div className="ws-board-no-matches"><strong>Could not load the tasks.</strong><button type="button" className="btn" onClick={() => void reopenBoard(board.id, board.projectId)}>Try again</button></div> :
+      !resultsReady ? <div className="ws-board-loading" role="status" aria-label="Loading board"><span /><span /><span /><span /></div> :
+      tasks.length > 0 && visibleTasks.length === 0 && (filters.some(isRuleActive) || search.trim()) ? (
         <div className="ws-board-no-matches" role="status">
           <strong>No tasks match this view.</strong>
           <span>
-            {tasks.length} {tasks.length === 1 ? "task is" : "tasks are"} hidden by filters.
+            {tasks.length} {tasks.length === 1 ? "task is" : "tasks are"} hidden by {search.trim() ? "your search or filters" : "filters"}.
           </span>
-          <button type="button" className="btn" onClick={clearFilters}>
-            Clear filters
-          </button>
+          <button type="button" className="btn" onClick={() => { setSearch(""); clearFilters(); }}>Clear search and filters</button>
         </div>
       ) : working.layout === "table" ? (
         <BoardTable
           key={board.id}
           board={shown}
           tasks={visibleTasks}
-          filters={filters}
+          canReorder={!working.sort && canWrite}
+          filters={effectiveFilters}
           weekStart={weekStart}
-          onFilteredOut={() => setNotice("Created — not in this view. Clear filters to find it.")}
+          onFilteredOut={() => setNotice("Created — not in this view. Clear search or filters to find it.")}
         />
       ) : (
         <BoardColumns
@@ -618,11 +325,12 @@ export function BoardPage({ board, tasks }: { board: Board; tasks: Task[] }) {
           board={shown}
           tasks={visibleTasks}
           groupBy={groupBy}
-          filters={filters}
+          filters={effectiveFilters}
           weekStart={weekStart}
-          onFilteredOut={() => setNotice("Created — not in this view. Clear filters to find it.")}
+          onFilteredOut={() => setNotice("Created — not in this view. Clear search or filters to find it.")}
         />
       )}
+      </div>
     </div>
   );
 }
@@ -635,6 +343,7 @@ function initialBoardPrefs(board: Board): BoardPrefs {
     active: { viewId: shared?.id ?? null },
     working: workingForView(board, shared),
     views: [],
+    allTasks: workingForView(board, null),
   };
 }
 
@@ -642,7 +351,7 @@ function workingForView(board: Board, view: BoardView | null): BoardWorkingState
   const status = board.columns.find((column) => column.type === "status");
   return {
     filters: view?.filters ?? [],
-    hiddenColumns: view?.hiddenColumns ?? [],
+    hiddenColumns: view?.hiddenColumns ?? board.columns.filter((column) => column.hidden).map((column) => column.id),
     columnOrder: view?.columnOrder ?? [],
     sort: view?.sort ?? null,
     groupBy: view?.groupBy ?? status?.id ?? null,
@@ -685,13 +394,11 @@ export function BoardColumns({
     board.columns.find(
       (column) =>
         column.id === groupBy &&
-        !column.hidden &&
         (column.type === "status" || column.type === "select") &&
         (column.options?.length ?? 0) > 0,
     ) ??
     board.columns.find(
       (column) =>
-        !column.hidden &&
         (column.type === "status" || column.type === "select") &&
         (column.options?.length ?? 0) > 0,
     );

@@ -103,6 +103,8 @@ export interface BoardSort {
 
 export interface BoardView {
   id: string;
+  /** Immutable account subject of the view's creator. */
+  owner?: string;
   name: string;
   filters: BoardFilterRule[];
   hiddenColumns?: string[];
@@ -126,11 +128,17 @@ export interface BoardPrefs {
   active: { viewId: string | null };
   working: BoardWorkingState;
   views: BoardView[];
+  allTasks?: BoardWorkingState;
+  /** Pending explicit updates to shared views; acknowledged responses remove this outbox. */
+  viewChanges?: Array<BoardWorkingState & { id: string }>;
 }
 
 export interface BoardPrefsResponse {
   state: BoardPrefs | null;
   rev: number;
+  board?: Board;
+  viewer?: string;
+  viewActions?: boolean;
 }
 
 export type WeekStart = "auto" | "sunday" | "monday";

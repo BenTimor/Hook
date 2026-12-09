@@ -10,7 +10,7 @@ pnpm typecheck                                  # the only static gate: every pa
 pnpm waitlist:test                              # API, auth, proxy, download, sync, git, devices, relay, preview, workspace
 pnpm test:release                               # "is this tree already published?"
 pnpm test:markdown                              # the document dialect: parser, live editor, renderer, reference
-pnpm test:workspace                             # agent edits, cursor/undo preservation and tree order/moves
+pnpm test:workspace                             # editor updates, tree/task ordering and board-view save races
 pnpm test:greetings                             # greeting windows, boundaries, shuffle rotation and the first-name rule
 pnpm test:licenses                              # every dep still fits AGPL-3.0-only
 pnpm release                                    # build + publish the installers
@@ -55,6 +55,14 @@ account deletion that removes owned projects but not other people's.
 `pnpm test:workspace` also covers cold-start document ordering from older feeds
 without creation times: opening any document keeps the same order, metadata
 loads are grouped by project, and failed loads leave the feed page unapplied.
+It also checks stable task ties across feed/list responses, hidden rows during
+filtered reordering, optional legacy metadata for the visible board, cold
+starts with removed task parents and failed metadata lookups, and serialized board-preference
+saves: delayed acknowledgements, debounced drafts on leave, failures and retry.
+View equality also covers normalized JSON, filter ids, option order and real
+assignee/sort/layout changes. Server tests exercise same-id visibility moves,
+immutable ownership (including project-owner denial), stale revisions, private
+isolation and atomic explicit updates to shared view settings.
 `server/relay.test.mjs` drives two real WebSocket clients against the hub:
 presence, host/controller roles, RPC routing and timeout, per-chat fan-out,
 removal and the paid gate. `server/preview.test.mjs` mints a ticket, tunnels a

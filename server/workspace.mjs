@@ -325,6 +325,14 @@ function migrate(db) {
   }
   db.exec("CREATE INDEX IF NOT EXISTS ws_milestones_roadmap ON ws_milestones (roadmap_id, position)");
   db.prepare("INSERT OR IGNORE INTO ws_seq (id, next) VALUES (1, 0)").run();
+  // Old shared views did not record their creator. Adopt them to the project
+  // owner once; new views always keep the authenticated creator's identity.
+  for (const board of db.prepare("SELECT b.id, b.views, p.owner_subject FROM ws_boards b JOIN ws_projects p ON p.id = b.project_id WHERE b.deleted_at IS NULL AND b.views != '[]'").all()) {
+    const views = JSON.parse(board.views);
+    if (views.some((view) => !view.owner)) {
+      update(db, "boards", board.id, { views: JSON.stringify(views.map((view) => ({ ...view, owner: view.owner || board.owner_subject }))) });
+    }
+  }
   // Milestones used to be project items; adopt the old rows into one roadmap
   // per project so their timeline survives the model change.
   const stranded = db
@@ -641,7 +649,7 @@ function parseViews(raw, columns, idPrefix = "vw", max = 40) {
   if (!Array.isArray(raw) || raw.length > max) return null;
   const views = [];
   const ids = new Set();
-  const idPattern = new RegExp(`^${idPrefix}_[A-Za-z0-9_-]{1,24}$`);
+  const idPattern = /^(?:pv|vw)_[A-Za-z0-9_-]{1,32}$/;
   for (const entry of raw) {
     if (!entry || typeof entry !== "object") return null;
     const name = text(entry.name, 40);
@@ -768,7 +776,7 @@ function normalizePersonalViews(raw, columns) {
     const name = text(entry.name, 40);
     if (!name) continue;
     const id =
-      typeof entry.id === "string" && /^pv_[A-Za-z0-9_-]{1,24}$/.test(entry.id)
+      typeof entry.id === "string" && /^(?:pv|vw)_[A-Za-z0-9_-]{1,32}$/.test(entry.id)
         ? entry.id
         : newId("pv");
     if (ids.has(id)) continue;
@@ -803,7 +811,45 @@ function normalizePersonalState(raw, columns, sharedViews) {
     active: { viewId: activeViewId },
     working: normalizeWorking(source.working, columns),
     views,
+    ...(source.allTasks ? { allTasks: normalizeWorking(source.allTasks, columns) } : {}),
   };
+}
+
+function assignViewOwners(views, previous, subject) {
+  const owners = new Map(previous.map((view) => [view.id, view.owner]));
+  return views.map((view) => ({ ...view, owner: owners.get(view.id) || subject }));
+}
+
+function readBoardPrefs(db, boardId, subject) {
+  const row = db.prepare("SELECT rev, state FROM ws_board_prefs WHERE subject = ? AND board_id = ? AND deleted_at IS NULL").get(subject, boardId);
+  let state = null;
+  try { state = row ? JSON.parse(row.state) : null; } catch { /* Treat invalid legacy JSON as an empty state. */ }
+  return { state, rev: row?.rev ?? 0 };
+}
+
+function privateViewOwners(db, boardId) {
+  const owners = new Map();
+  for (const row of db.prepare("SELECT subject, state FROM ws_board_prefs WHERE board_id = ? AND deleted_at IS NULL").all(boardId)) {
+    try { for (const view of JSON.parse(row.state).views || []) owners.set(view.id, row.subject); } catch { /* Invalid legacy state has no views. */ }
+  }
+  return owners;
+}
+
+function writeBoardPrefs(db, board, subject, state, rev) {
+  db.prepare(`INSERT INTO ws_board_prefs (subject, board_id, project_id, rev, state, updated_at, deleted_at)
+    VALUES (?, ?, ?, ?, ?, ?, NULL) ON CONFLICT(subject, board_id) DO UPDATE SET
+    project_id = excluded.project_id, rev = excluded.rev, state = excluded.state, updated_at = excluded.updated_at, deleted_at = NULL`)
+    .run(subject, board.id, board.project_id, rev, JSON.stringify(state), now());
+}
+
+function ownedViewState(raw, columns, sharedViews, subject) {
+  const state = normalizePersonalState(raw, columns, sharedViews);
+  state.views = state.views.filter((view) => !sharedViews.some((shared) => shared.id === view.id))
+    .map((view) => ({ ...view, owner: subject }));
+  // The working lens can intentionally differ from the saved definition.
+  // Visibility changes preserve that draft; Save/Reset remain explicit.
+  if (raw?.active?.viewId && !state.active.viewId) state.working = state.allTasks ?? normalizeWorking({}, columns);
+  return state;
 }
 
 function parseWeekStart(value) {
@@ -1491,20 +1537,13 @@ export function createWorkspaceRouter({ db, env = {} }) {
     if (!who) return;
     const board = db.prepare("SELECT * FROM ws_boards WHERE id = ?").get(req.params.id);
     const columns = JSON.parse(board.columns);
-    const sharedViews = board.views ? JSON.parse(board.views) : [];
-    const row = db
-      .prepare(
-        "SELECT rev, state FROM ws_board_prefs WHERE subject = ? AND board_id = ? AND deleted_at IS NULL",
-      )
-      .get(who.subject, req.params.id);
-    if (!row) return res.json({ state: null, rev: 0 });
-    let raw;
-    try {
-      raw = JSON.parse(row.state);
-    } catch {
-      raw = null;
+    const shared = JSON.parse(board.views || "[]");
+    const saved = readBoardPrefs(db, board.id, who.subject);
+    if (req.query.views === "2") {
+      return res.json({ state: saved.state ? ownedViewState(saved.state, columns, shared, who.subject) : null,
+        rev: saved.rev, viewer: who.subject, viewActions: true, board: shapeBoard(board) });
     }
-    res.json({ state: normalizePersonalState(raw, columns, sharedViews), rev: row.rev });
+    res.json({ state: saved.state ? normalizePersonalState(saved.state, columns, shared) : null, rev: saved.rev });
   });
 
   router.patch("/boards/:id/prefs", (req, res) => {
@@ -1512,47 +1551,88 @@ export function createWorkspaceRouter({ db, env = {} }) {
     if (!projectId) return;
     const who = actor(req, res, projectId, "read");
     if (!who) return;
-    if (!req.body || typeof req.body.state !== "object" || req.body.state === null) {
-      return badRequest(res, "Send the board state.");
-    }
-    const rev = Number.isSafeInteger(req.body.rev) && req.body.rev >= 0 ? req.body.rev : null;
-    if (rev === null) return badRequest(res, "Send the revision you edited.");
+    if (!req.body?.state || typeof req.body.state !== "object") return badRequest(res, "Send the board state.");
     const board = db.prepare("SELECT * FROM ws_boards WHERE id = ?").get(req.params.id);
     const columns = JSON.parse(board.columns);
-    const sharedViews = board.views ? JSON.parse(board.views) : [];
-    const state = normalizePersonalState(req.body.state, columns, sharedViews);
-    const encoded = JSON.stringify(state);
-    if (encoded.length > 128 * 1024) {
-      return badRequest(res, "That board state is too large.", "board_prefs_too_large");
+    let shared = JSON.parse(board.views || "[]");
+    const current = readBoardPrefs(db, board.id, who.subject);
+    if (!Number.isSafeInteger(req.body.rev) || req.body.rev < 0) return badRequest(res, "Send the revision you edited.");
+    if (current.rev !== req.body.rev) return res.status(409).json({ error: {
+      message: "This board view changed on another device. Reload before saving.", type: "conflict_error", code: "stale_prefs",
+    }, rev: current.rev });
+    const edits = req.body.state.viewChanges;
+    if (edits !== undefined && (!Array.isArray(edits) || edits.length > 40)) return badRequest(res, "Those view changes are not valid.");
+    if (edits?.length && !can(who.role, "write")) return forbidden(res, "Only editors can change a shared view.");
+    for (const edit of edits || []) {
+      const index = shared.findIndex((view) => view.id === edit.id);
+      if (index < 0) return notFound(res, "That shared view is no longer available.");
+      // This outbox changes settings only: names, identities and ownership are
+      // never replaced by a stale autosave of another person's settings.
+      const settings = Object.fromEntries(["filters", "hiddenColumns", "columnOrder", "sort", "groupBy", "layout"]
+        .filter((key) => edit[key] !== undefined).map((key) => [key, edit[key]]));
+      const parsed = parseViews([{ ...shared[index], ...settings }], columns);
+      if (!parsed) return badRequest(res, "Those view settings are not valid.");
+      shared[index] = { ...parsed[0], owner: shared[index].owner };
     }
-    const current = db
-      .prepare(
-        "SELECT rev FROM ws_board_prefs WHERE subject = ? AND board_id = ? AND deleted_at IS NULL",
-      )
-      .get(who.subject, req.params.id);
-    const currentRev = current?.rev ?? 0;
-    if (currentRev !== rev) {
-      return res.status(409).json({
-        error: {
-          message: "This board view changed on another device. Reload before saving.",
-          type: "conflict_error",
-          code: "stale_prefs",
-        },
-        rev: currentRev,
-      });
-    }
-    const nextRev = currentRev + 1;
-    db.prepare(
-      `INSERT INTO ws_board_prefs (subject, board_id, project_id, rev, state, updated_at, deleted_at)
-       VALUES (?, ?, ?, ?, ?, ?, NULL)
-       ON CONFLICT(subject, board_id) DO UPDATE SET
-         project_id = excluded.project_id,
-         rev = excluded.rev,
-         state = excluded.state,
-         updated_at = excluded.updated_at,
-         deleted_at = NULL`,
-    ).run(who.subject, req.params.id, projectId, nextRev, encoded, now());
-    res.json({ state, rev: nextRev });
+    const state = normalizePersonalState(req.body.state, columns, shared);
+    state.views = state.views.filter((view) => !shared.some((entry) => entry.id === view.id)).map((view) => ({ ...view, owner: who.subject }));
+    const privateOwners = privateViewOwners(db, board.id);
+    if (state.views.some((view) => privateOwners.has(view.id) && privateOwners.get(view.id) !== who.subject)) return forbidden(res, "That view belongs to another account.");
+    if (JSON.stringify(state).length > 128 * 1024) return badRequest(res, "That board state is too large.", "board_prefs_too_large");
+    const rev = current.rev + 1;
+    const updated = transaction(db, () => {
+      const row = edits?.length ? update(db, "boards", board.id, { views: JSON.stringify(shared) }) : board;
+      writeBoardPrefs(db, row, who.subject, state, rev);
+      return row;
+    });
+    res.json({ state, rev, viewer: who.subject, viewActions: true, board: shapeBoard(updated) });
+  });
+
+  // One identity moves atomically between account-private and project storage.
+  // Even a project owner cannot change another view creator's visibility.
+  router.patch("/boards/:id/views/:viewId", (req, res) => {
+    const projectId = projectIdOf(req, res, "ws_boards", req.params.id);
+    if (!projectId) return;
+    const who = actor(req, res, projectId, "read");
+    if (!who) return;
+    const board = db.prepare("SELECT * FROM ws_boards WHERE id = ?").get(req.params.id);
+    const columns = JSON.parse(board.columns);
+    let shared = JSON.parse(board.views || "[]");
+    const saved = readBoardPrefs(db, board.id, who.subject);
+    if (req.body?.rev !== undefined && saved.rev !== req.body.rev) return res.status(409).json({ error: {
+      message: "This view changed before the action. Try again.", type: "conflict_error", code: "stale_prefs",
+    }, rev: saved.rev });
+    const state = ownedViewState(saved.state, columns, shared, who.subject);
+    const privateView = state.views.find((view) => view.id === req.params.viewId);
+    const source = privateView || shared.find((view) => view.id === req.params.viewId);
+    if (!source) return notFound(res, "That view is no longer available.");
+    const previousScope = privateView ? "private" : "project";
+    const visibility = req.body?.visibility ?? previousScope;
+    if (!["private", "project"].includes(visibility)) return badRequest(res, "Choose private or project visibility.");
+    const remove = req.body?.remove === true;
+    if ((visibility !== previousScope || remove) && source.owner !== who.subject) return forbidden(res, "Only the view owner can change its visibility or delete it.");
+    if (!can(who.role, "write") && ((!privateView && !remove && visibility === "project") || (privateView && visibility === "project"))) return forbidden(res, "Only editors can publish or edit a shared view.");
+    const fields = Object.fromEntries(["name", "filters", "hiddenColumns", "columnOrder", "sort", "groupBy", "layout"]
+      .filter((key) => req.body?.[key] !== undefined).map((key) => [key, req.body[key]]));
+    const parsed = parseViews([{ ...source, ...fields }], columns);
+    if (!parsed) return badRequest(res, "Those view settings are not valid.");
+    const view = { ...parsed[0], owner: source.owner };
+    const replace = (list) => list.some((entry) => entry.id === view.id)
+      ? list.map((entry) => entry.id === view.id ? view : entry) : [...list, view];
+    state.views = visibility === "private" && !remove ? replace(state.views) : state.views.filter((entry) => entry.id !== view.id);
+    shared = visibility === "project" && !remove ? replace(shared) : shared.filter((entry) => entry.id !== view.id);
+    if (state.views.length > 40 || shared.length > 40) return badRequest(res, "This visibility already has 40 views. Delete one first.");
+    const defaultView = board.default_view === view.id && (remove || visibility === "private") ? null : board.default_view;
+    if (remove && state.active.viewId === view.id) state.active.viewId = null;
+    const nextState = ownedViewState(state, columns, shared, who.subject);
+    const rev = saved.rev + 1;
+    const updated = transaction(db, () => {
+      const changed = JSON.stringify(shared) !== board.views || defaultView !== board.default_view;
+      const row = changed ? update(db, "boards", board.id, { views: JSON.stringify(shared), default_view: defaultView }) : board;
+      writeBoardPrefs(db, row, who.subject, nextState, rev);
+      return row;
+    });
+    res.json({ state: nextState, rev, viewer: who.subject, viewActions: true, board: shapeBoard(updated) });
   });
 
   router.post("/projects/:id/boards", (req, res) => {
@@ -1581,7 +1661,8 @@ export function createWorkspaceRouter({ db, env = {} }) {
       ],
     );
     if (!columns) return badRequest(res, "Those columns are not valid.");
-    const views = parseViews(req.body?.views ?? [], columns);
+    const parsedViews = parseViews(req.body?.views ?? [], columns);
+    const views = parsedViews && assignViewOwners(parsedViews, [], who.subject);
     if (!views) return badRequest(res, "Those views are not valid.");
     const defaultView = parseDefaultView(req.body?.defaultView, views);
     if (defaultView === null && req.body?.defaultView) {
@@ -1652,7 +1733,14 @@ export function createWorkspaceRouter({ db, env = {} }) {
     if (req.body?.views !== undefined) {
       const parsed = parseViews(req.body.views, nextColumns);
       if (!parsed) return badRequest(res, "Those views are not valid.");
-      views = parsed;
+      if (views.some((view) => !parsed.some((next) => next.id === view.id) && view.owner !== who.subject)) {
+        return forbidden(res, "Only the view owner can delete a view.");
+      }
+      const privateOwners = privateViewOwners(db, existing.id);
+      if (parsed.some((view) => !views.some((old) => old.id === view.id) && privateOwners.has(view.id))) {
+        return forbidden(res, "Change a private view's visibility instead of copying its identity.");
+      }
+      views = assignViewOwners(parsed, views, who.subject);
       fields.views = JSON.stringify(views);
     } else if (fields.columns) {
       const pruned = pruneViews(views, nextColumns);
@@ -1716,7 +1804,7 @@ export function createWorkspaceRouter({ db, env = {} }) {
     if (!actor(req, res, projectId, "read")) return;
     const tasks = db
       .prepare(
-        "SELECT * FROM ws_tasks WHERE board_id = ? AND deleted_at IS NULL ORDER BY position, created_at",
+        "SELECT * FROM ws_tasks WHERE board_id = ? AND deleted_at IS NULL ORDER BY position, created_at, id",
       )
       .all(boardId)
       .map(shapeTask);
@@ -2989,6 +3077,7 @@ function shapeChange(row) {
         fields: row.fields ? JSON.parse(row.fields) : {},
         position: row.position,
         createdBy: row.created_by,
+        createdAt: row.created_at,
       });
       break;
     }

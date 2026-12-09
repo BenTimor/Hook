@@ -28,14 +28,23 @@ export function PopupMenu({
   y,
   entries,
   onClose,
+  autoFocus = false,
 }: {
   x: number;
   y: number;
   entries: MenuEntry[];
   onClose: () => void;
+  /** Keyboard-first context menus focus and navigate their enabled actions. */
+  autoFocus?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: x, top: y });
+
+  useEffect(() => {
+    if (!autoFocus) return;
+    const frame = requestAnimationFrame(() => ref.current?.querySelector<HTMLButtonElement>("[role=menuitem]:not(:disabled)")?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [autoFocus]);
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -77,6 +86,17 @@ export function PopupMenu({
       role="menu"
       ref={ref}
       style={{ left: pos.left, top: pos.top }}
+      onKeyDown={(event) => {
+        if (!autoFocus) return;
+        if (event.key === "Tab") { onClose(); return; }
+        if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const items = [...ref.current!.querySelectorAll<HTMLButtonElement>("[role=menuitem]:not(:disabled)")];
+        const at = items.indexOf(document.activeElement as HTMLButtonElement);
+        const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 :
+          (at + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+        items[next]?.focus();
+      }}
     >
       {entries.map((entry, index) => {
         if (entry.kind === "separator") {
@@ -103,16 +123,15 @@ export function PopupMenu({
               entry.onSelect();
             }}
           >
-            {entry.checked ? (
-              <span className="ws-menu-tick" aria-hidden="true">
-                ✓
-              </span>
-            ) : entry.icon ? (
+            {entry.icon ? (
               <span className="ws-menu-icon" aria-hidden="true">
                 {entry.icon}
               </span>
+            ) : entry.checked ? (
+              <span className="ws-menu-tick" aria-hidden="true">✓</span>
             ) : null}
             <span className="ws-menu-text">{entry.label}</span>
+            {entry.icon && entry.checked ? <span className="ws-menu-tick ws-menu-tick-trailing" aria-hidden="true">✓</span> : null}
           </button>
         );
       })}
