@@ -10,6 +10,7 @@ pnpm typecheck                                  # the only static gate: every pa
 pnpm waitlist:test                              # API, auth, proxy, download, sync, git, devices, relay, preview, workspace
 pnpm test:release                               # "is this tree already published?"
 pnpm test:markdown                              # the document dialect: parser, live editor, renderer, reference
+pnpm test:workspace                             # agent edits: cursor mapping and undo preservation
 pnpm test:greetings                             # greeting windows, boundaries, shuffle rotation and the first-name rule
 pnpm test:licenses                              # every dep still fits AGPL-3.0-only
 pnpm release                                    # build + publish the installers

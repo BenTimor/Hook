@@ -1712,24 +1712,32 @@ fn preview_parts(preview: &Value) -> PreviewParts {
     }
 }
 
-/// An agent changed something in Hook Workspace. If the panel is showing that
-/// entity, it is read again — a document edited from the chat used to keep the
-/// revision it was opened with until someone closed and reopened it.
-pub async fn workspace_changed(state: &AppState, chat_id: &str, args: &Value, result: &str) {
-    if result.is_empty() {
-        return;
-    }
+/// Tell the product to drain its existing changes feed after a successful write.
+/// No entity content travels in the event; the account API remains authoritative.
+fn notify_workspace_change(
+    events: &dyn crate::events::EventSink,
+    chat_id: &str,
+    args: &Value,
+    result: &str,
+) -> bool {
     let Ok(value) = serde_json::from_str::<Value>(result) else {
-        return;
+        return false;
     };
-    // A failed call changed nothing, and a read never needs the panel re-read.
-    if value.get("error").is_some() {
-        return;
-    }
-    if matches!(
+    if value.get("error").is_some() || !matches!(
         args.get("action").and_then(Value::as_str),
-        Some("list" | "get" | "outline" | "trash")
+        Some("create" | "update" | "edit" | "delete" | "restore" | "invite" | "set_role" | "remove" | "accept" | "decline"
+            | "create_view" | "update_view" | "share_view" | "delete_view" | "set_default_view")
     ) {
+        return false;
+    }
+    events.emit("hook://workspace-changed", json!({ "chatId": chat_id }));
+    true
+}
+
+/// Refresh the Workspace window even without a preview; refresh an existing
+/// preview too, without reopening a panel the reader closed.
+pub async fn workspace_changed(state: &AppState, chat_id: &str, args: &Value, result: &str) {
+    if !notify_workspace_change(state.events.as_ref(), chat_id, args, result) {
         return;
     }
     let Some((owner, kind, id)) = state.preview.workspace_target() else {
@@ -3230,6 +3238,32 @@ fn tool_calls_json(calls: &[ToolCallRecord]) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn successful_workspace_writes_notify_the_window_without_a_preview() {
+        #[derive(Default)]
+        struct Seen(Mutex<Vec<(String, Value)>>);
+        impl crate::events::EventSink for Seen {
+            fn emit_value(&self, event: &str, payload: Value) {
+                self.0.lock().unwrap().push((event.into(), payload));
+            }
+        }
+        let seen = Seen::default();
+        for action in ["create", "update", "edit", "delete", "create_view", "share_view", "set_role"] {
+            assert!(notify_workspace_change(&seen, "c1", &json!({ "action": action }), r#"{"ok":true}"#));
+        }
+        let events = seen.0.lock().unwrap();
+        assert_eq!(events.len(), 7);
+        assert!(events.iter().all(|(event, payload)| event == "hook://workspace-changed" && payload == &json!({ "chatId": "c1" })));
+        drop(events);
+        for action in ["get", "list", "outline", "trash", "views"] {
+            assert!(!notify_workspace_change(&seen, "c1", &json!({ "action": action }), r#"{"document":{}}"#));
+        }
+        assert!(!notify_workspace_change(&seen, "c1", &json!({ "action": "edit" }), r#"{"error":"Conflict"}"#));
+        assert!(!notify_workspace_change(&seen, "c1", &json!({ "action": "edit" }), "not JSON"));
+        assert!(!notify_workspace_change(&seen, "c1", &json!({}), r#"{"ok":true}"#));
+        assert_eq!(seen.0.lock().unwrap().len(), 7);
+    }
 
     fn chat_with(messages: Vec<Message>) -> Chat {
         let mut chat = Chat::new();

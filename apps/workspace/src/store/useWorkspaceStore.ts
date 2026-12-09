@@ -1,6 +1,6 @@
 import { create } from "zustand";
 
-import { ApiError, api } from "../lib/bridge";
+import { ApiError, api, onWorkspaceChange } from "../lib/bridge";
 import type {
   Board,
   BoardView,
@@ -184,13 +184,18 @@ interface WorkspaceState {
 const sortByPosition = <T extends { position: number; seq: number }>(items: T[]) =>
   [...items].sort((left, right) => left.position - right.position || left.seq - right.seq);
 
-function upsert<T extends { id: string }>(items: T[], item: T): T[] {
-  return items.some((candidate) => candidate.id === item.id)
+function upsert<T extends { id: string; seq: number }>(items: T[], item: T): T[] {
+  const existing = items.find((candidate) => candidate.id === item.id);
+  // A request started before an agent write can finish after its feed event.
+  // Keep the newer row instead of putting the old snapshot back on screen.
+  if (existing && existing.seq > item.seq) return items;
+  return existing
     ? items.map((candidate) => (candidate.id === item.id ? item : candidate))
     : [...items, item];
 }
 
 let poller: number | null = null;
+let refreshAgain = false;
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   ready: false,
@@ -234,7 +239,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   async refresh() {
     const { syncing } = get();
-    if (syncing) return;
+    if (syncing) { refreshAgain = true; return; }
     set({ syncing: true });
     try {
       let cursor = get().cursor;
@@ -255,6 +260,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       set({ error: message(error) });
     } finally {
       set({ syncing: false });
+      // A tool can finish after the in-flight response took its snapshot.
+      // Drain once more rather than losing that notification until the poll.
+      if (refreshAgain) {
+        refreshAgain = false;
+        void get().refresh();
+      }
     }
   },
 
@@ -663,7 +674,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           [projectId]: upsert(state.documents[projectId] ?? [], document),
         },
       }));
-      return document;
+      const latest = findDocument(get(), id);
+      return latest?.markdown !== undefined && latest.rev >= document.rev ? latest : document;
     } catch (error) {
       set({ error: message(error) });
       return null;
@@ -1377,18 +1389,17 @@ function applyChange(
     case "document": {
       const projectId = change.projectId;
       if (!projectId) return;
+      const existing = (state.documents[projectId] ?? []).find((item) => item.id === change.id);
+      if (existing && existing.seq > change.seq) return;
       set({
         documents: {
           ...state.documents,
           [projectId]: change.deleted
             ? (state.documents[projectId] ?? []).filter((item) => item.id !== change.id)
-            : upsert(state.documents[projectId] ?? [], {
-                ...(change as unknown as DocumentMeta),
-                // The open editor owns its buffer; a background update must not
-                // overwrite what the user is typing.
-                markdown: undefined,
-              }),
+            : upsert(state.documents[projectId] ?? [], change as unknown as DocumentMeta),
         },
+        activeDocumentId:
+          change.deleted && state.activeDocumentId === change.id ? null : state.activeDocumentId,
       });
       return;
     }
@@ -1565,6 +1576,7 @@ function upsertMember(
 
 function startPolling() {
   if (poller !== null) return;
+  onWorkspaceChange(() => void useWorkspaceStore.getState().refresh());
   poller = window.setInterval(() => {
     if (document.visibilityState === "visible") void useWorkspaceStore.getState().refresh();
   }, POLL_MS);

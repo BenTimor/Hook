@@ -1119,6 +1119,18 @@ export function onAuthEvent(callback: (view: AuthView) => void): () => void {
   };
 }
 
+/** A completed agent write invalidates Workspace's existing changes feed. */
+export function onWorkspaceChange(callback: () => void): () => void {
+  if (!isTauri()) {
+    window.addEventListener("hook://workspace-changed", callback);
+    return () => window.removeEventListener("hook://workspace-changed", callback);
+  }
+  const pending = listen<{ chatId: string }>("hook://workspace-changed", () => callback());
+  return () => {
+    void pending.then((off) => off()).catch(() => {});
+  };
+}
+
 /** Open an http(s) URL in the system browser. */
 export async function openExternal(url: string): Promise<void> {
   if (!isTauri()) {

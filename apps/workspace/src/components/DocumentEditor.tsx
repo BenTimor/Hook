@@ -49,6 +49,7 @@ import {
   EditorState,
   RangeSetBuilder,
   StateField,
+  Transaction,
 } from "@codemirror/state";
 import {
   Decoration,
@@ -71,6 +72,7 @@ import { measure, pageBreaks, pageLayoutOf, pageOf, pagedEditor } from "../lib/p
 import { DataBlockView, cachedPicture, ensurePictures, pictureRef, pictureRefFor, rememberPicture, type DataBlock } from "@hook/markdown";
 import { isTauri } from "@hook/ui";
 import { pictureUpload } from "../lib/bridge";
+import { documentTextChange } from "../lib/documentUpdates";
 
 /**
  * The document editor.
@@ -94,6 +96,10 @@ import { pictureUpload } from "../lib/bridge";
 export interface DocumentEditorHandle {
   /** The buffer as it is right now, unsaved edits included. */
   markdown: () => string;
+  /** Includes the debounce and an in-flight save, before React has rendered. */
+  isDirty: () => boolean;
+  /** A deliberate conflict resolution must not leave the old debounce running. */
+  cancelPendingSave: () => void;
   /**
    * The buffer as a read view or a PDF should cut it: every automatic page
    * start becomes a `::pagebreak` in the copy, so the export breaks where the
@@ -223,12 +229,22 @@ export function DocumentEditor({
   // must not reset the cursor.
   const documentId = document.id;
   const initial = useRef(document.markdown ?? "");
+  const acceptedText = useRef(initial.current);
+  const mountedId = useRef(documentId);
+  const localDirty = useRef(false);
 
   // The document as it stands, for a copy taken from outside the editor (the
   // PDF export): the buffer is the document, and it may hold a keystroke the
   // 900 ms save has not sent yet.
   useImperativeHandle(ref, () => ({
     markdown: () => view.current?.state.doc.toString() ?? initial.current,
+    isDirty: () => localDirty.current,
+    cancelPendingSave: () => {
+      if (scheduleTimer.current !== null) window.clearTimeout(scheduleTimer.current);
+      scheduleTimer.current = null;
+      editVersion.current += 1;
+      localDirty.current = false;
+    },
     printMarkdown: () => {
       const editor = view.current;
       if (!editor) return initial.current;
@@ -259,7 +275,18 @@ export function DocumentEditor({
   }), []);
 
   useEffect(() => {
-    initial.current = document.markdown ?? "";
+    const next = document.markdown ?? "";
+    const previous = acceptedText.current;
+    initial.current = next;
+    acceptedText.current = next;
+    const instance = view.current;
+    if (!instance || mountedId.current !== documentId || localDirty.current || previous === next) return;
+    const before = instance.state.doc.toString();
+    if (before === next) return;
+    instance.dispatch({
+      changes: documentTextChange(before, next),
+      annotations: [externalChange.of(true), Transaction.addToHistory.of(false)],
+    });
   }, [documentId, document.markdown]);
   useEffect(() => {
     if (!colorMenu) return;
@@ -313,14 +340,20 @@ export function DocumentEditor({
     if (scheduleTimer.current !== null) window.clearTimeout(scheduleTimer.current);
     if (immediately) {
       void saveRef.current(text).then((saved) => {
-        if (saved && version === editVersion.current) changeRef.current(false);
+        if (saved && version === editVersion.current) {
+          localDirty.current = false;
+          changeRef.current(false);
+        }
       });
       return;
     }
     scheduleTimer.current = window.setTimeout(() => {
       scheduleTimer.current = null;
       void saveRef.current(text).then((saved) => {
-        if (saved && version === editVersion.current) changeRef.current(false);
+        if (saved && version === editVersion.current) {
+          localDirty.current = false;
+          changeRef.current(false);
+        }
       });
     }, 900);
   };
@@ -405,8 +438,14 @@ export function DocumentEditor({
           if (update.docChanged && pending?.editor === update.view) {
             pending.position = update.changes.mapPos(pending.position, 1);
           }
-          if (update.docChanged) changeRef.current(true);
-          if (update.docChanged) schedule(update.state.doc.toString());
+          const edited = update.transactions.some((transaction) =>
+            transaction.docChanged && !transaction.annotation(externalChange),
+          );
+          if (edited) {
+            localDirty.current = true;
+            changeRef.current(true);
+            schedule(update.state.doc.toString());
+          }
           // An undo, or a paste carrying a metadata line, can change the
           // document's direction under the editor; follow it.
           const next = documentDirection(update.state);
@@ -468,6 +507,9 @@ export function DocumentEditor({
     });
     const instance = new EditorView({ state, parent: host.current });
     view.current = instance;
+    mountedId.current = documentId;
+    localDirty.current = false;
+    acceptedText.current = initial.current;
     refreshActive(state);
     // A document swap brings its own direction with it.
     directionRef.current = documentDirection(state);

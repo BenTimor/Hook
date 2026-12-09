@@ -105,6 +105,17 @@ rows written before this rule are adopted when the service starts.
 - **One cursor.** Every workspace row carries `seq` from one global counter;
   `GET /api/ws/changes?since=N` returns rows in projects the caller belongs to,
   tombstones included, bounded by rows and bytes. Clients keep the last `seq`.
+- **Agent changes appear in the open workspace.** A successful tool write
+  signals the window to fetch the existing changes feed immediately, even when
+  no preview panel is open. Changes that arrive during a fetch request one
+  follow-up fetch; the normal five-second poll still covers other windows and
+  processes. The open document adopts a newer revision in place, including its
+  paper, direction and orientation. External updates do not create autosaves or
+  undo entries, and keep the caret in unchanged text. An unsaved document draft
+  stays in the editor with **Load latest** / **Keep mine** choices; loading the
+  latest version cancels the old pending autosave. Task and milestone
+  descriptions also follow changes while their editor is clean. This uses
+  revision-based refresh, without introducing simultaneous text merging.
 - **Documents are Markdown.** The buffer is the document, so there is no
   round-trip to lose formatting. A formatting toolbar adds headings, lists,
   checklists, links, inline styles, code blocks, dividers and Markdown tables.

@@ -97,6 +97,7 @@ export function RoadmapPage({
   const [newTitle, setNewTitle] = useState("");
   const [title, setTitle] = useState("");
   const [descriptionDirty, setDescriptionDirty] = useState(false);
+  const previousSelected = useRef<Milestone | null>(null);
   const [dueDate, setDueDate] = useState("");
   const [status, setStatus] = useState<MilestoneStatus>("planned");
   const [saving, setSaving] = useState(false);
@@ -201,11 +202,14 @@ export function RoadmapPage({
 
   useEffect(() => {
     if (!selected) return;
-    setTitle(selected.title);
-    setDescriptionDirty(false);
-    setDueDate(selected.dueDate ?? "");
-    setStatus(selected.status);
-  }, [selected?.id]);
+    const previous = previousSelected.current;
+    const changed = previous?.id !== selected.id;
+    setTitle((current) => changed || current === previous?.title ? selected.title : current);
+    setDueDate((current) => changed || current === (previous?.dueDate ?? "") ? selected.dueDate ?? "" : current);
+    setStatus((current) => changed || current === previous?.status ? selected.status : current);
+    if (changed) setDescriptionDirty(false);
+    previousSelected.current = selected;
+  }, [selected]);
 
   useLayoutEffect(() => {
     const measure = () => {

@@ -111,6 +111,9 @@ pnpm test:release
 # read-only renderer (pure functions over Markdown, no window needed)
 pnpm test:markdown
 
+# Workspace editor updates: cursor preservation and undo across agent edits
+pnpm test:workspace
+
 # Dependency licenses (also runs in CI, after `pnpm install`)
 pnpm test:licenses
 
@@ -393,7 +396,16 @@ bash.
   `show_workspace` is what opens it the first time. Calling
   `workspace::execute` directly skips both — that is how a `workspace_preview`
   asked for from a direct chat used to answer with the entity and change
-  nothing.
+  nothing. Successful agent writes also emit `hook://workspace-changed` before
+  checking for an open preview. Workspace drains its account changes feed on
+  that event, coalescing a notification during a fetch into one further fetch;
+  the existing five-second poll covers other processes. The store retains a
+  document's updated body, and `DocumentPage` follows newer revisions when the
+  editor is clean or offers Load latest / Keep mine for an unsaved draft.
+  `DocumentEditor` applies accepted external text in place without saving it
+  back or adding it to undo history; the same path updates task and milestone
+  descriptions. `documentUpdates.ts` keeps unchanged text and cursor positions
+  outside the edit intact, with `pnpm test:workspace` covering the mapping.
 - `crates/hook-core/src/{provider,import,update,reports}.rs` — SSE client
   (`ProviderTarget` resolves each turn to Hook's proxy or the user's own
   endpoint), the ChatGPT/Claude export readers, the release index and update

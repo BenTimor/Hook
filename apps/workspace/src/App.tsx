@@ -538,6 +538,7 @@ function DocumentPage({
   // save, and jumps when the user chooses to keep their text over someone
   // else's version.
   const baseRev = useRef(0);
+  const saveEpoch = useRef(0);
 
   useEffect(() => {
     setRaw(false);
@@ -585,6 +586,30 @@ function DocumentPage({
     if (document.activeElement?.classList.contains("ws-document-title")) return;
     setTitle(meta.title);
   }, [meta?.title]);
+
+  // The changes feed carries the body too. A clean editor follows it; a local
+  // draft keeps the existing conflict choice instead of being overwritten.
+  useEffect(() => {
+    if (!loaded || !meta || meta.rev <= baseRev.current) return;
+    let alive = true;
+    const accept = (next: DocumentMeta | null) => {
+      if (!alive || !next || next.rev <= baseRev.current) return;
+      const sameText = next.markdown === editor.current?.markdown();
+      if (!sameText && (dirty || editor.current?.isDirty())) {
+        setConflict(next);
+        return;
+      }
+      baseRev.current = next.rev;
+      setLoaded(next);
+      setConflict(null);
+      const paper = readDocumentMeta(next.markdown ?? "");
+      setPages(paper.pages);
+      setLayout(paper.layout);
+    };
+    if (meta.markdown !== undefined) accept(meta);
+    else void loadDocument(id).then(accept);
+    return () => { alive = false; };
+  }, [meta, loaded?.id, dirty, id, loadDocument]);
 
   if (!loaded) {
     return <section className="ws-empty">Opening…</section>;
@@ -842,20 +867,25 @@ function DocumentPage({
       {conflict ? (
         <div className="ws-conflict" role="alert">
           <span>
-            Someone else edited this document while you were writing. Your text
+            This document changed while you were writing. Your text
             is still in the editor.
           </span>
           <button
             className="btn"
             onClick={() => {
+              editor.current?.cancelPendingSave();
+              saveEpoch.current += 1;
               baseRev.current = conflict.rev;
               setLoaded(conflict);
+              const paper = readDocumentMeta(conflict.markdown ?? "");
+              setPages(paper.pages);
+              setLayout(paper.layout);
               setConflict(null);
               setDirty(false);
               setEpoch((value) => value + 1);
             }}
           >
-            Load theirs
+            Load latest
           </button>
           <button
             className="btn btn-primary"
@@ -881,14 +911,17 @@ function DocumentPage({
         forceSave={forceSave}
         onChange={setDirty}
         onSave={async (markdown) => {
+          const generation = saveEpoch.current;
           const result = await saveDocument(id, { markdown, baseRev: baseRev.current });
+          if (generation !== saveEpoch.current) return false;
           if (result.conflict) {
             setConflict(result.conflict);
             return false;
           }
           if (result.document) {
-            baseRev.current = result.document.rev;
-            setLoaded((current) => (current ? { ...current, rev: result.document!.rev } : current));
+            const saved = result.document;
+            baseRev.current = Math.max(baseRev.current, saved.rev);
+            setLoaded((current) => current && current.rev > saved.rev ? current : saved);
             return true;
           }
           return false;
