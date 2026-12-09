@@ -22,6 +22,7 @@ harness.config.toml
 Dockerfile
 .dockerignore
 infra
-scripts
+scripts/*
+!scripts/build-waitlist.mjs
 README.md
 harness.config.ci.toml

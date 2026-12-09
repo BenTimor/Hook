@@ -46,6 +46,9 @@ the server, `waitlist/content.json`, `release.config.json`, the manifests and
 rebuild. A copy, layout or stylesheet change therefore ships the static build
 alone and leaves the API container running; only a server, content or dependency
 change pays for `docker compose build`. `REBUILD_IMAGE=1` forces it locally.
+The Docker build includes every workspace member's manifest and the
+`scripts/build-waitlist.mjs` prerender entry point. Failed image builds print
+their full log so the actual error survives in the deployment job.
 
 Two repository secrets are required:
 

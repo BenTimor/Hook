@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -20,6 +20,13 @@ function fixture(files) {
 test("every site input exists", () => {
   const missing = siteInputs().filter((input) => !existsSync(join(root, input)));
   assert.deepEqual(missing, []);
+});
+
+test("every member manifest copied by Docker invalidates the image", () => {
+  const dockerfile = readFileSync(join(root, "Dockerfile"), "utf8");
+  const manifests = [...dockerfile.matchAll(/^COPY (\S+\/package\.json) /gm)].map((match) => match[1]);
+  assert.ok(manifests.length > 0);
+  assert.deepEqual(manifests.filter((manifest) => !siteInputs().includes(manifest)), []);
 });
 
 test("a change to what the container runs changes the hash", () => {

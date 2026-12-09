@@ -19,6 +19,7 @@ COPY apps/workspace/package.json apps/workspace/package.json
 COPY apps/mobile/package.json apps/mobile/package.json
 COPY packages/ui/package.json packages/ui/package.json
 COPY packages/chat/package.json packages/chat/package.json
+COPY packages/markdown/package.json packages/markdown/package.json
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store,sharing=locked \
     pnpm install --frozen-lockfile
 COPY . .
@@ -42,6 +43,7 @@ COPY apps/workspace/package.json apps/workspace/package.json
 COPY apps/mobile/package.json apps/mobile/package.json
 COPY packages/ui/package.json packages/ui/package.json
 COPY packages/chat/package.json packages/chat/package.json
+COPY packages/markdown/package.json packages/markdown/package.json
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store,sharing=locked \
     pnpm install --prod --frozen-lockfile --ignore-scripts
 COPY server ./server

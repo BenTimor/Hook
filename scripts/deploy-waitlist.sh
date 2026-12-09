@@ -262,7 +262,15 @@ fi
 
 if [ "$IMAGE_CHANGED" = 1 ]; then
   step "Rebuilding hook-waitlist"
-  ssh_do "cd '$DIR' && docker compose build waitlist" 2>&1 | tail -6
+  BUILD_LOG="$(mktemp)"
+  if ssh_do "cd '$DIR' && docker compose --progress plain build waitlist" > "$BUILD_LOG" 2>&1; then
+    tail -6 "$BUILD_LOG"
+    rm -f "$BUILD_LOG"
+  else
+    cat "$BUILD_LOG" >&2
+    rm -f "$BUILD_LOG"
+    exit 1
+  fi
 elif [ "$COMPOSE_CHANGED" = 1 ]; then
   step "Recreating hook-waitlist (docker-compose.yml changed)"
 elif [ "$ENV_CHANGED" = 1 ]; then

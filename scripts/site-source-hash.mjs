@@ -41,8 +41,10 @@ export function siteInputs() {
     "waitlist/content.json",
     "apps/chat/package.json",
     "apps/workspace/package.json",
+    "apps/mobile/package.json",
     "packages/ui/package.json",
     "packages/chat/package.json",
+    "packages/markdown/package.json",
   ];
 }
 
