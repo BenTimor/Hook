@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { EditorState, type Transaction } from "@codemirror/state";
+import { Compartment, EditorState, type Transaction } from "@codemirror/state";
 import { deleteCharBackward, deleteCharForward, history, undo } from "@codemirror/commands";
 import { Direction, WidgetType, type EditorView } from "@codemirror/view";
 
@@ -26,6 +26,7 @@ import {
   setBlockDirection,
   setDocumentDirection,
   setDocumentPages,
+  setPageLayouts,
   settle,
   settleSelection,
   toggleDirection,
@@ -36,8 +37,96 @@ import {
   type LiveOptions,
 } from "./live.ts";
 import { ruleFor } from "./rules.ts";
+import { documentLayouts } from "./pages.ts";
 
 type Range = { from: number; to: number; className?: string };
+
+test("turning a range restores the unselected pages after it", () => {
+  const doc = "::meta{direction=rtl pages=a4}\none\ntwo\nthree\nfour";
+  const state = EditorState.create({ doc });
+  const starts = [0, doc.indexOf("two"), doc.indexOf("three"), doc.indexOf("four")]
+    .map((from) => ({ from, layout: "portrait" as const }));
+  const next = state.update(setPageLayouts(state, "landscape", [2, 3], starts)).state;
+  assert.equal(next.doc.toString(), "::meta{direction=rtl pages=a4}\none\n::pagebreak{layout=landscape}\ntwo\nthree\n::pagebreak{layout=portrait}\nfour");
+});
+
+test("nonconsecutive pages are changed together and undo restores the whole edit", () => {
+  const doc = "::meta{pages=letter}\none\n::pagebreak\ntwo\n::pagebreak\nthree\n::pagebreak\nfour";
+  let state = EditorState.create({ doc, selection: { anchor: doc.indexOf("two") + 1 }, extensions: [history()] });
+  const original = state;
+  const starts = [0, doc.indexOf("two"), doc.indexOf("three"), doc.indexOf("four")]
+    .map((from) => ({ from, layout: "portrait" as const }));
+  state = state.update(setPageLayouts(state, "landscape", [1, 3], starts)).state;
+  const lines = state.doc.toString().split("\n");
+  const layouts = documentLayouts(state.doc.toString());
+  for (const [word, layout] of [["one", "landscape"], ["two", "portrait"], ["three", "landscape"], ["four", "portrait"]]) {
+    assert.equal(layouts[lines.indexOf(word)], layout);
+  }
+  assert.equal(state.doc.sliceString(state.selection.main.head - 1, state.selection.main.head + 2), "two");
+  assert.equal(undo({ state, dispatch: (transaction) => { state = transaction.state; } }), true);
+  assert.equal(state.doc.toString(), original.doc.toString());
+  assert.equal(state.selection.main.head, original.selection.main.head);
+});
+
+test("range changes preserve mixed unselected pages and reuse existing markers", () => {
+  const doc = "::meta{pages=a4}\none\n::pagebreak{layout=landscape}\n\ntwo\n::pagebreak{layout=portrait}\nthree";
+  const state = EditorState.create({ doc });
+  const starts = [
+    { from: 0, layout: "portrait" as const },
+    { from: doc.indexOf("\n\ntwo") + 1, layout: "landscape" as const },
+    { from: doc.indexOf("three"), layout: "portrait" as const },
+  ];
+  const next = state.update(setPageLayouts(state, "landscape", [3], starts)).state;
+  assert.equal(next.doc.toString(), doc.replace("::pagebreak{layout=portrait}", "::pagebreak{layout=landscape}"));
+  assert.equal((next.doc.toString().match(/::pagebreak/g) ?? []).length, 2);
+});
+
+test("an automatic blank page does not reuse the preceding page's marker", () => {
+  const doc = "::meta{pages=a4}\none\n::pagebreak\n\n\n\n\n";
+  const state = EditorState.create({ doc });
+  const starts = [0, state.doc.line(4).from, state.doc.line(7).from]
+    .map((from) => ({ from, layout: "portrait" as const }));
+  const next = state.update(setPageLayouts(state, "landscape", [3], starts)).state;
+  assert.equal(next.doc.toString(), "::meta{pages=a4}\none\n::pagebreak\n\n\n\n::pagebreak{layout=landscape}\n\n");
+});
+
+test("the final empty page can turn without changing the page above it", () => {
+  const doc = "::meta{pages=a4}\none\n::pagebreak";
+  const state = EditorState.create({ doc });
+  const next = state.update(setPageLayouts(state, "landscape", [2], [
+    { from: 0, layout: "portrait" }, { from: doc.length, layout: "portrait" },
+  ])).state;
+  assert.equal(next.doc.toString(), `${doc}{layout=landscape}`);
+  assert.throws(() => setPageLayouts(state, "landscape", [3], [{ from: 0, layout: "portrait" }]), RangeError);
+});
+
+test("page reconfiguration survives a caret on the hidden metadata line", () => {
+  const config = new Compartment();
+  const state = EditorState.create({
+    doc: "::meta{direction=rtl pages=a4}\nשלום",
+    extensions: [config.of(EditorState.tabSize.of(4)), EditorState.transactionFilter.of(settleSelection)],
+  });
+  const next = state.update({ effects: config.reconfigure(EditorState.tabSize.of(8)) }).state;
+  assert.equal(next.facet(EditorState.tabSize), 8);
+  assert.equal(next.selection.main.head, 0);
+});
+
+test("settling a selection preserves configuration effects in the same transaction", () => {
+  const config = new Compartment();
+  const doc = "::meta{direction=rtl pages=a4}\nשלום";
+  const start = doc.indexOf("שלום");
+  const state = EditorState.create({
+    doc,
+    selection: { anchor: start },
+    extensions: [config.of(EditorState.tabSize.of(4)), EditorState.transactionFilter.of(settleSelection)],
+  });
+  const next = state.update({
+    selection: { anchor: 0 },
+    effects: config.reconfigure(EditorState.tabSize.of(8)),
+  }).state;
+  assert.equal(next.facet(EditorState.tabSize), 8);
+  assert.equal(next.selection.main.head, start);
+});
 
 function marks(state: EditorState): Range[] {
   const { all } = decorationsFor(state, [{ from: 0, to: state.doc.length }]);

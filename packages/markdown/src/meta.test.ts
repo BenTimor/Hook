@@ -1,8 +1,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { declaredDirection, declaredPages, isMetaLine, metaDirection, metaLine, readDocumentMeta } from "./meta.ts";
-import { pageBreakLine, pageBreakMarks, pageMetrics, PAPERS } from "./pages.ts";
+import {
+  declaredDirection,
+  declaredLayout,
+  declaredPages,
+  isMetaLine,
+  metaDirection,
+  metaLayout,
+  metaLine,
+  readDocumentMeta,
+} from "./meta.ts";
+import {
+  documentLayouts,
+  pageBreakLayout,
+  pageBreakLine,
+  pageBreakMarks,
+  pageMetrics,
+  PAPERS,
+} from "./pages.ts";
 
 /**
  * The document's metadata line: the one line at the very top that says what the
@@ -12,24 +28,24 @@ import { pageBreakLine, pageBreakMarks, pageMetrics, PAPERS } from "./pages.ts";
  */
 
 test("the top line names the direction", () => {
-  assert.deepEqual(readDocumentMeta("::meta{direction=rtl}\n# שלום"), { direction: "rtl", pages: null });
-  assert.deepEqual(readDocumentMeta("::meta{direction=ltr}\n# Hello"), { direction: "ltr", pages: null });
+  assert.deepEqual(readDocumentMeta("::meta{direction=rtl}\n# שלום"), { direction: "rtl", pages: null, layout: "portrait" });
+  assert.deepEqual(readDocumentMeta("::meta{direction=ltr}\n# Hello"), { direction: "ltr", pages: null, layout: "portrait" });
 });
 
 test("no line, or no direction in it, is left to right", () => {
-  assert.deepEqual(readDocumentMeta("# Hello"), { direction: "ltr", pages: null });
-  assert.deepEqual(readDocumentMeta(""), { direction: "ltr", pages: null });
-  assert.deepEqual(readDocumentMeta("::meta{}\n# Hello"), { direction: "ltr", pages: null });
-  assert.deepEqual(readDocumentMeta("::meta{direction=sideways}\n# Hello"), { direction: "ltr", pages: null });
+  assert.deepEqual(readDocumentMeta("# Hello"), { direction: "ltr", pages: null, layout: "portrait" });
+  assert.deepEqual(readDocumentMeta(""), { direction: "ltr", pages: null, layout: "portrait" });
+  assert.deepEqual(readDocumentMeta("::meta{}\n# Hello"), { direction: "ltr", pages: null, layout: "portrait" });
+  assert.deepEqual(readDocumentMeta("::meta{direction=sideways}\n# Hello"), { direction: "ltr", pages: null, layout: "portrait" });
 });
 
 test("only the top line is metadata", () => {
-  assert.deepEqual(readDocumentMeta("# Hello\n::meta{direction=rtl}"), { direction: "ltr", pages: null });
+  assert.deepEqual(readDocumentMeta("# Hello\n::meta{direction=rtl}"), { direction: "ltr", pages: null, layout: "portrait" });
 });
 
 test("the line survives CRLF, quotes and indentation", () => {
-  assert.deepEqual(readDocumentMeta("::meta{direction=rtl}\r\nbody"), { direction: "rtl", pages: null });
-  assert.deepEqual(readDocumentMeta('  ::meta{direction="rtl"}  \nbody'), { direction: "rtl", pages: null });
+  assert.deepEqual(readDocumentMeta("::meta{direction=rtl}\r\nbody"), { direction: "rtl", pages: null, layout: "portrait" });
+  assert.deepEqual(readDocumentMeta('  ::meta{direction="rtl"}  \nbody'), { direction: "rtl", pages: null, layout: "portrait" });
 });
 
 test("a line of ordinary prose is not metadata", () => {
@@ -44,6 +60,7 @@ test("the toolbar writes the line it reads", () => {
   assert.deepEqual(readDocumentMeta(`${metaLine({ direction: "rtl" })}\ntext`), {
     direction: "rtl",
     pages: null,
+    layout: "portrait",
   });
 });
 
@@ -88,6 +105,55 @@ test("a page break is a line of its own, and says what follows it", () => {
   ]);
   // A marker inside a sentence is the words it is, not a break.
   assert.deepEqual(pageBreakMarks("see ::pagebreak here"), []);
+});
+
+test("a sheet can be turned, for the document or for one page", () => {
+  assert.equal(metaLine({ pages: "a4", layout: "landscape" }), "::meta{pages=a4 layout=landscape}");
+  assert.equal(metaLine({ layout: "portrait" }), "::meta{}");
+  assert.equal(metaLayout("::meta{pages=a4 layout=landscape}"), "landscape");
+  assert.equal(metaLayout("::meta{pages=a4 layout=portrait}"), "portrait");
+  assert.equal(metaLayout("::meta{pages=a4}"), null);
+  assert.equal(declaredLayout("::meta{layout=landscape}\nbody"), "landscape");
+  assert.equal(declaredLayout("# body\n::meta{layout=landscape}"), null);
+  assert.equal(readDocumentMeta("::meta{pages=letter layout=landscape}\nbody").layout, "landscape");
+
+  // A4's two sides swap; the printable column swaps with them.
+  const portrait = pageMetrics("a4");
+  const landscape = pageMetrics("a4", "landscape");
+  assert.equal(landscape.widthPx, portrait.heightPx);
+  assert.equal(landscape.heightPx, portrait.widthPx);
+  assert.ok(landscape.contentWidthPx > landscape.contentHeightPx);
+});
+
+test("a break carries its sheet into every line under it", () => {
+  const markdown = [
+    "::meta{pages=a4}",
+    "one",
+    "::pagebreak{layout=landscape}",
+    "two",
+    "::pagebreak",
+    "three",
+    "::pagebreak{layout=portrait}",
+    "four",
+  ].join("\n");
+  assert.equal(pageBreakLine("landscape"), "::pagebreak{layout=landscape}");
+  assert.equal(pageBreakLayout("::pagebreak{layout=portrait}"), "portrait");
+  assert.equal(pageBreakLayout("::pagebreak"), null);
+  assert.deepEqual(documentLayouts(markdown), [
+    "portrait",
+    "portrait",
+    "portrait",
+    "landscape",
+    "landscape",
+    "landscape",
+    "landscape",
+    "portrait",
+  ]);
+  assert.deepEqual(pageBreakMarks(markdown)[0], {
+    line: 3,
+    startsWith: "two",
+    layout: "landscape",
+  });
 });
 
 test("a message that names no direction is left to its own text", () => {

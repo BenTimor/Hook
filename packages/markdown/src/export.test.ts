@@ -65,6 +65,14 @@ test("splitting keeps empty pages and removes only the break lines", () => {
   assert.equal(splitMarkdownPages("one\ntwo").length, 1);
 });
 
+test("every page carries the sheet it is turned to", () => {
+  const pages = splitMarkdownPages(
+    "::meta{pages=a4}\none\n::pagebreak{layout=landscape}\ntwo\n::pagebreak\nthree",
+  );
+  assert.deepEqual(pages.map((page) => page.layout), ["portrait", "landscape", "landscape"]);
+  assert.deepEqual(pages.map((page) => page.number), [1, 2, 3]);
+});
+
 test("automatic pagination writes the starts the read view can print", () => {
   const long = Array.from({ length: 120 }, (_, index) => `line ${index + 1}`).join("\n");
   const paged = paginateMarkdown(`::meta{pages=a4}\n${long}`, "a4");

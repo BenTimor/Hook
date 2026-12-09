@@ -9,7 +9,7 @@ import {
   X,
 } from "lucide-react";
 
-import { api, exportPdf, openExternal } from "../lib/bridge";
+import { api, exportPdf, exportPdfBytes, openExternal, savePdfBytes } from "../lib/bridge";
 import type { PreviewView } from "../lib/types";
 import { useChatStore } from "../store/useChatStore";
 import {
@@ -36,6 +36,8 @@ import {
 import {
   laidOut,
   layOutForPrint,
+  layoutRuns,
+  mergePdfParts,
   paperSheet,
   picturesReady,
   printDialog,
@@ -90,7 +92,9 @@ export function PreviewPanel({
   const [exportOpen, setExportOpen] = useState(false);
   const [exportChanged, setExportChanged] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [printPages, setPrintPages] = useState<{ number: number; markdown: string }[] | null>(null);
+  const [printPages, setPrintPages] = useState<
+    { number: number; markdown: string; layout: "portrait" | "landscape"; group: number }[] | null
+  >(null);
   const sheet = useRef<HTMLDivElement>(null);
   const drag = useRef<{ startX: number; startWidth: number; width: number } | null>(
     null,
@@ -198,7 +202,6 @@ export function PreviewPanel({
     const markdown = previewDocument.markdown;
     const size = readDocumentMeta(markdown).pages ?? "a4";
     setExporting(true);
-    const paper = withPaper(size);
     try {
       const full = paginateMarkdown(markdown, size);
       const all = splitMarkdownPages(full);
@@ -208,18 +211,68 @@ export function PreviewPanel({
         .map((page) => ({
           number: page.number,
           markdown: withDocumentMeta(markdown, page.markdown),
+          layout: page.layout,
+          group: 0,
         }));
+      const runs = layoutRuns(chosen);
+      runs.forEach((run, index) => {
+        for (const page of run.pages) page.group = index;
+      });
       setPrintPages(chosen);
       const printMarkdown = chosen.map((page) => page.markdown).join("\n");
 
       await laidOut();
       await ensurePictures(pictureIdsIn(printMarkdown));
       await picturesReady();
-      if (sheet.current) {
-        await layOutForPrint(sheet.current, () => embedsReady(), paperSheet(size).widthIn);
+
+      if (runs.length === 1) {
+        const orientation = runs[0]?.layout ?? "portrait";
+        const paper = withPaper(size, orientation);
+        try {
+          if (sheet.current) {
+            await layOutForPrint(sheet.current, () => embedsReady(), paperSheet(size, orientation).widthIn);
+          }
+          const result = await exportPdf(request.fileName, paperSheet(size, orientation));
+          if (!result.direct) await printDialog();
+        } finally {
+          paper();
+        }
+        return { ok: true };
       }
-      const result = await exportPdf(request.fileName, paperSheet(size));
-      if (!result.direct) await printDialog();
+
+      const elements = Array.from(
+        sheet.current?.querySelectorAll<HTMLElement>(".ws-print-page") ?? [],
+      );
+      const parts: string[] = [];
+      try {
+        for (const run of runs) {
+          elements.forEach((element) => {
+            element.style.display = Number(element.dataset.group) === run.pages[0].group ? "" : "none";
+          });
+          const paper = withPaper(size, run.layout);
+          try {
+            if (sheet.current) {
+              await layOutForPrint(sheet.current, () => embedsReady(), paperSheet(size, run.layout).widthIn);
+            }
+            await laidOut();
+            parts.push(await exportPdfBytes(paperSheet(size, run.layout)));
+          } finally {
+            paper();
+          }
+        }
+        await savePdfBytes(request.fileName, await mergePdfParts(parts));
+      } catch (error) {
+        if (parts.length > 0) throw error;
+        elements.forEach((element) => {
+          element.style.display = "";
+        });
+        const paper = withPaper(size);
+        try {
+          await printDialog();
+        } finally {
+          paper();
+        }
+      }
       return { ok: true };
     } catch (error) {
       return {
@@ -227,7 +280,6 @@ export function PreviewPanel({
         error: error instanceof Error ? error.message : "Could not export this PDF.",
       };
     } finally {
-      paper();
       setExporting(false);
       setPrintPages(null);
     }
@@ -487,7 +539,13 @@ export function PreviewPanel({
         createPortal(
           <div className="ws-print" ref={sheet} data-pages={pageSize}>
             {printPages.map((page) => (
-              <section className="ws-print-page" data-page={page.number} key={page.number}>
+              <section
+                className="ws-print-page"
+                data-page={page.number}
+                data-layout={page.layout}
+                data-group={page.group}
+                key={page.number}
+              >
                 <DocumentMarkdown markdown={page.markdown} imageLoading="eager" />
                 <footer className="ws-print-page-footer">Page {page.number}</footer>
               </section>

@@ -300,6 +300,8 @@ pub fn builder(
             commands::save_image_as,
             commands::save_image,
             commands::export_pdf,
+            commands::export_pdf_bytes,
+            commands::save_pdf_bytes,
             commands::open_path,
             commands::app_info,
             commands::auth_status,

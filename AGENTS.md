@@ -484,7 +484,26 @@ bash.
   draws them — a `StateField` of page starts plus a block widget each, made of
   the two margins in paper with `PAGE_SEAM_PX` of canvas between them, so every
   page looks as tall as it prints — and fills the last sheet with the content's
-  own bottom padding (`--page-tail`). A block decoration has to come from a state
+  bottom padding (`--page-tail`). The first and last margins are real content
+  padding, painted with absolutely positioned pseudo-elements at their own
+  sheet widths: in-flow pseudo-elements shift text without shifting
+  CodeMirror's pointer geometry, so a click would land several lines too low.
+  A page can be turned on its own:
+  `::pagebreak{layout=landscape}` starts a landscape sheet, and the next break
+  restores the one above it, so a band's bottom and top margins can belong to
+  two different page widths. The widest sheet is fitted to the editor pane by
+  scaling width, margins and type together (`--page-scale`); the PDF is not
+  scaled. Lists keep their indents inside the paper margins, including in RTL.
+  A scale change requests a fresh CodeMirror measurement before pagination;
+  forcing a DOM reflow alone leaves its line-height cache stale. Page-shape
+  attributes belong to CodeMirror's facet, so updates cannot reset a mixed
+  document's canvas to portrait. `live.ts::setPageLayouts` turns a selection of
+  measured page numbers in one edit, preserving the unselected neighbours;
+  `DocumentEditor` reuses `parsePageSelection` for the setup popover. A blank
+  range means all pages, invalid ranges disable Apply, and orientation choices
+  remain drafts until Apply. In Scroll the fixed right-hand orientation button
+  toggles directly; colour/image tools stay in the left formatting group.
+  A block decoration has to come from a state
   field, never a plugin. The mode is per document and visible in the bar; a
   narrow read surface (the dock, the phone) draws the same seam and stays one
   column. A picture

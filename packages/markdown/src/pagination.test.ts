@@ -118,6 +118,21 @@ test("every page reports how much of its own paper is used", () => {
   assert.equal(fill.used, 10);
 });
 
+test("a page can be taller than the one before it", () => {
+  // Twenty short lines fit the first (100px) sheet; the forced line starts a
+  // 200px landscape sheet, which holds twenty more before the next page.
+  const text = ["one", "::pagebreak", ...Array.from({ length: 20 }, (_, index) => `line ${index}`)].join("\n");
+  const fill = pageStarts({
+    doc: source(text),
+    height: () => 10,
+    pageHeight: (start) => (start === 3 ? 200 : 100),
+    forced: [3],
+  });
+  assert.deepEqual(fill.starts, [3]);
+  assert.deepEqual(fill.limits, [100, 200]);
+  assert.deepEqual(fill.pages, [20, 200]);
+});
+
 test("a final page break opens a full empty page", () => {
   // With a newline after the marker there is a line for the next page to
   // start on, even though it is blank.

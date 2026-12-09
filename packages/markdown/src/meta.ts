@@ -18,7 +18,7 @@
  * line.
  */
 
-import { PAPERS, type PageSize } from "./pages.ts";
+import { PAPERS, type PageOrientation, type PageSize } from "./pages.ts";
 
 export type TextDirection = "ltr" | "rtl";
 
@@ -26,6 +26,8 @@ export interface DocumentMeta {
   direction: TextDirection;
   /** The paper it is laid out as, or null for one endless column. */
   pages: PageSize | null;
+  /** How the paper is turned everywhere a page does not say otherwise. */
+  layout: PageOrientation;
 }
 
 /** The directive word the line uses, so the parser and the editor share it. */
@@ -35,6 +37,7 @@ export const META_NAME = "meta";
 const LINE = /^ {0,3}::meta\{[^}\n]*\}[ \t]*$/;
 const DIRECTION = /\bdirection\s*=\s*"?([A-Za-z]+)"?/;
 const PAGES = /\bpages\s*=\s*"?([A-Za-z0-9]+)"?/;
+const LAYOUT = /\blayout\s*=\s*"?([A-Za-z]+)"?/;
 
 /** Whether a single line is the metadata line. */
 export function isMetaLine(text: string): boolean {
@@ -46,10 +49,15 @@ export function isMetaLine(text: string): boolean {
  * left out is not written at all, so a document that only turns pages on has
  * `::meta{pages=a4}` and nothing about a direction it never chose.
  */
-export function metaLine(meta: { direction?: TextDirection | null; pages?: PageSize | null }): string {
+export function metaLine(meta: {
+  direction?: TextDirection | null;
+  pages?: PageSize | null;
+  layout?: PageOrientation | null;
+}): string {
   const parts: string[] = [];
   if (meta.direction) parts.push(`direction=${meta.direction}`);
   if (meta.pages) parts.push(`pages=${meta.pages}`);
+  if (meta.layout === "landscape") parts.push("layout=landscape");
   return `::meta{${parts.join(" ")}}`;
 }
 
@@ -65,7 +73,11 @@ export function metaDirection(text: string): TextDirection | null {
  * below the top is body text someone wrote, not the document's setting.
  */
 export function readDocumentMeta(markdown: string): DocumentMeta {
-  return { direction: declaredDirection(markdown) ?? "ltr", pages: declaredPages(markdown) };
+  return {
+    direction: declaredDirection(markdown) ?? "ltr",
+    pages: declaredPages(markdown),
+    layout: declaredLayout(markdown) ?? "portrait",
+  };
 }
 
 /**
@@ -77,6 +89,13 @@ export function metaPages(text: string): PageSize | null {
   if (!isMetaLine(text)) return null;
   const value = PAGES.exec(text)?.[1]?.toLowerCase();
   return value && value in PAPERS ? (value as PageSize) : null;
+}
+
+/** The orientation a metadata line names, or null when it names none. */
+export function metaLayout(text: string): PageOrientation | null {
+  if (!isMetaLine(text)) return null;
+  const value = LAYOUT.exec(text)?.[1]?.toLowerCase();
+  return value === "landscape" ? "landscape" : value === "portrait" ? "portrait" : null;
 }
 
 /**
@@ -93,6 +112,11 @@ export function declaredDirection(markdown: string): TextDirection | null {
 /** The paper a piece of Markdown names for itself, or null. Top line only. */
 export function declaredPages(markdown: string): PageSize | null {
   return metaPages(firstLine(markdown));
+}
+
+/** The orientation a piece of Markdown names for itself, or null. Top line only. */
+export function declaredLayout(markdown: string): PageOrientation | null {
+  return metaLayout(firstLine(markdown));
 }
 
 function firstLine(markdown: string): string {

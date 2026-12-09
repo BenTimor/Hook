@@ -25,11 +25,18 @@ import { parseInline, type Construct } from "./parse.ts";
 import {
   isMetaLine,
   metaDirection,
+  metaLayout,
   metaLine,
   metaPages,
   type TextDirection,
 } from "./meta.ts";
-import { pageBreakLine, type PageSize } from "./pages.ts";
+import {
+  isPageBreakLine,
+  pageBreakLayout,
+  pageBreakLine,
+  type PageOrientation,
+  type PageSize,
+} from "./pages.ts";
 import { readAttributes, type DataBlock } from "./blocks.ts";
 import { readAlign, type Align, type WritableAlign } from "./align.ts";
 
@@ -96,8 +103,8 @@ const DIVIDER = /^ {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/;
  */
 const LIST = /^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+)(\[[ xX]\](?:[ \t]+|$))?/;
 const FENCE = /^ {0,3}:{3,}/;
-/** A marker rule written on one line of its own: `::pagebreak`. */
-const MARKER = /^ {0,3}::([A-Za-z][\w-]*)[ \t]*$/;
+/** A marker rule written on one line of its own: `::pagebreak{layout=...}`. */
+const MARKER = /^ {0,3}::([A-Za-z][\w-]*)(?:\{[^}\n]*\})?[ \t]*$/;
 const BLOCK_OPEN = /^( {0,3})(:{3,})([A-Za-z][\w-]*)(?:\[([^\]\n]*)\])?\s*(?:\{([^}\n]*)\})?\s*$/;
 const BLOCK_CLOSE = /^( {0,3})(:{3,})\s*$/;
 
@@ -1329,8 +1336,8 @@ export function settle(state: EditorState, previous: number, next: number): numb
  * a toolbar action still selects the text it wrapped, and typing at the end of a
  * run keeps the caret in the run instead of stepping out of it.
  */
-export function settleSelection(transaction: Transaction): Transaction | TransactionSpec {
-  if (transaction.docChanged) return transaction;
+export function settleSelection(transaction: Transaction): Transaction | readonly TransactionSpec[] {
+  if (transaction.docChanged || !transaction.selection) return transaction;
   // The toolbar's own move — stepping out of a run so the next word is plain —
   // is a deliberate stop; the caret settles markers for arrows and clicks, not
   // for a toggle that just said "stop here".
@@ -1342,7 +1349,10 @@ export function settleSelection(transaction: Transaction): Transaction | Transac
   const before = transaction.startState.selection.main;
   const head = settle(transaction.startState, before.empty ? before.head : -1, range.head);
   if (head === range.head) return transaction;
-  return { selection: EditorSelection.single(head) };
+  // Keep configuration and measurement effects on the original transaction.
+  // Replacing it with a selection alone used to discard page reconfiguration
+  // when the caret was on the hidden metadata line after a load or paste.
+  return [transaction, { selection: EditorSelection.single(head), sequential: true }];
 }
 
 export interface CaretBoundary {
@@ -1537,6 +1547,11 @@ export function documentPages(state: EditorState): PageSize | null {
   return metaPages(state.doc.line(1).text);
 }
 
+/** The sheet every page follows unless a `::pagebreak` turns it. */
+export function documentLayout(state: EditorState): PageOrientation {
+  return metaLayout(state.doc.line(1).text) ?? "portrait";
+}
+
 /**
  * Write the metadata line — the top line is the document's whole setting.
  *
@@ -1548,12 +1563,13 @@ export function documentPages(state: EditorState): PageSize | null {
  */
 function writeDocumentMeta(
   state: EditorState,
-  next: { direction: TextDirection | null; pages: PageSize | null },
+  next: { direction: TextDirection | null; pages: PageSize | null; layout: PageOrientation | null },
 ): TransactionSpec {
   const doc = state.doc;
   const first = doc.line(1);
   const present = isMetaLine(first.text);
-  const text = next.direction || next.pages ? metaLine(next) : null;
+  const text =
+    next.direction || next.pages || next.layout === "landscape" ? metaLine(next) : null;
 
   if (text === null) {
     if (!present) return { changes: [] };
@@ -1593,6 +1609,7 @@ export function setDocumentDirection(state: EditorState, direction: TextDirectio
   return writeDocumentMeta(state, {
     direction: direction === "rtl" ? "rtl" : null,
     pages: documentPages(state),
+    layout: metaLayout(state.doc.line(1).text),
   });
 }
 
@@ -1609,7 +1626,109 @@ export function setDocumentPages(state: EditorState, size: PageSize | null): Tra
   return writeDocumentMeta(state, {
     direction: metaDirection(state.doc.line(1).text),
     pages: size,
+    layout: metaLayout(state.doc.line(1).text),
   });
+}
+
+/**
+ * Turn every sheet the same way, and drop the per-page turns that would
+ * override it. The document's own layout applies to a scrolling column too:
+ * it is the direction the PDF opens in and how wide the writing column is.
+ */
+export function setDocumentLayout(
+  state: EditorState,
+  layout: PageOrientation,
+  clearBreaks = true,
+): TransactionSpec {
+  const doc = state.doc;
+  const first = doc.line(1);
+  const present = isMetaLine(first.text);
+  const next = {
+    direction: metaDirection(first.text),
+    pages: metaPages(first.text),
+    layout: layout === "landscape" ? ("landscape" as const) : null,
+  };
+  const text = next.direction || next.pages || next.layout ? metaLine(next) : null;
+  const changes: { from: number; to: number; insert: string }[] = [];
+
+  if (text === null) {
+    if (present) {
+      const to = doc.length > first.to ? first.to + 1 : first.to;
+      changes.push({ from: first.from, to, insert: "" });
+    }
+  } else if (present) {
+    changes.push({ from: first.from, to: first.to, insert: text });
+  } else {
+    changes.push({ from: 0, to: 0, insert: `${text}\n` });
+  }
+
+  if (clearBreaks) {
+    for (let number = 1; number <= doc.lines; number += 1) {
+      const line = doc.line(number);
+      if (number === 1 && present) continue;
+      if (isPageBreakLine(line.text) && pageBreakLayout(line.text)) {
+        changes.push({ from: line.from, to: line.to, insert: pageBreakLine() });
+      }
+    }
+  }
+
+  if (changes.length === 0) return { changes: [] };
+  changes.sort((left, right) => left.from - right.from || left.to - right.to);
+  const changeSet = state.changes(changes);
+  return {
+    changes: changeSet,
+    selection: state.selection.map(changeSet),
+    userEvent: "hook.page-mode",
+  };
+}
+
+/** A measured page start, before any orientation changes reflow the text. */
+export interface PageLayoutStart {
+  from: number;
+  layout: PageOrientation;
+}
+
+/** Turn selected, currently numbered pages in one edit, restoring their neighbours. */
+export function setPageLayouts(
+  state: EditorState,
+  layout: PageOrientation,
+  pages: readonly number[],
+  starts: readonly PageLayoutStart[],
+): TransactionSpec {
+  if (!pages.length || !starts.length) return { changes: [] };
+  if (pages.some((page) => !Number.isInteger(page) || page < 1 || page > starts.length)) {
+    throw new RangeError("The selected page does not exist.");
+  }
+  const selected = new Set(pages);
+  const layouts = starts.map((start, index) => selected.has(index + 1) ? layout : start.layout);
+  const metadata = state.update(setDocumentLayout(state, layouts[0], false));
+  const edits: { from: number; to: number; insert: string }[] = [];
+  for (let index = 1; index < starts.length; index += 1) {
+    const line = state.doc.lineAt(starts[index].from);
+    let number = line.number;
+    if (!isPageBreakLine(line.text)) {
+      number -= 1;
+      while (number > 0 && !state.doc.line(number).text.trim()) number -= 1;
+    }
+    const marker = number > 0 ? state.doc.line(number) : null;
+    const explicit = marker && marker.from >= starts[index - 1].from && isPageBreakLine(marker.text) ? marker : null;
+    const changesLayout = layouts[index] !== layouts[index - 1];
+    if (explicit) {
+      const existing = pageBreakLayout(explicit.text);
+      if (existing !== layouts[index] && (existing || changesLayout)) {
+        edits.push({ from: explicit.from, to: explicit.to, insert: pageBreakLine(layouts[index]) });
+      }
+    } else if (changesLayout) {
+      edits.push({ from: line.from, to: line.from, insert: `${pageBreakLine(layouts[index])}\n` });
+    }
+  }
+  const mapped = edits.map((edit) => ({
+    ...edit,
+    from: metadata.changes.mapPos(edit.from, 1),
+    to: metadata.changes.mapPos(edit.to, 1),
+  }));
+  const changes = metadata.changes.compose(metadata.state.changes(mapped));
+  return { changes, selection: state.selection.map(changes), userEvent: "hook.page-mode" };
 }
 
 /**

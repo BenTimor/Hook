@@ -17,6 +17,9 @@
 
 export type PageSize = "a4" | "letter";
 
+/** Which way a sheet is turned. Paper is always named in portrait. */
+export type PageOrientation = "portrait" | "landscape";
+
 /** A sheet of paper, in the units paper comes in. */
 export interface Paper {
   key: PageSize;
@@ -54,6 +57,7 @@ export const PX_PER_MM = 96 / 25.4;
 /** A page as the editor, the stylesheet and the writer all need it. */
 export interface PageMetrics {
   size: PageSize;
+  orientation: PageOrientation;
   /** The sheet, paper and all. */
   widthPx: number;
   heightPx: number;
@@ -74,16 +78,22 @@ export interface PageMetrics {
 }
 
 /** The pixel numbers for one paper. Whole pixels: a half pixel of gap repeats. */
-export function pageMetrics(size: PageSize): PageMetrics {
+export function pageMetrics(
+  size: PageSize,
+  orientation: PageOrientation = "portrait",
+): PageMetrics {
   const paper = PAPERS[size];
+  const widthMm = orientation === "landscape" ? paper.heightMm : paper.widthMm;
+  const heightMm = orientation === "landscape" ? paper.widthMm : paper.heightMm;
   const marginBlockPx = Math.round(PAGE_MARGIN_BLOCK_MM * PX_PER_MM);
   const marginInlinePx = Math.round(PAGE_MARGIN_INLINE_MM * PX_PER_MM);
   return {
     size,
-    widthPx: Math.round(paper.widthMm * PX_PER_MM),
-    heightPx: Math.round(paper.heightMm * PX_PER_MM),
-    contentWidthPx: Math.round(paper.widthMm * PX_PER_MM - 2 * PAGE_MARGIN_INLINE_MM * PX_PER_MM),
-    contentHeightPx: Math.round(paper.heightMm * PX_PER_MM - 2 * PAGE_MARGIN_BLOCK_MM * PX_PER_MM),
+    orientation,
+    widthPx: Math.round(widthMm * PX_PER_MM),
+    heightPx: Math.round(heightMm * PX_PER_MM),
+    contentWidthPx: Math.round(widthMm * PX_PER_MM - 2 * PAGE_MARGIN_INLINE_MM * PX_PER_MM),
+    contentHeightPx: Math.round(heightMm * PX_PER_MM - 2 * PAGE_MARGIN_BLOCK_MM * PX_PER_MM),
     bandPx: 2 * marginBlockPx + PAGE_SEAM_PX,
     seamPx: PAGE_SEAM_PX,
     marginBlockPx,
@@ -95,16 +105,52 @@ export function pageMetrics(size: PageSize): PageMetrics {
 export const PAGE_BREAK_NAME = "pagebreak";
 
 /** A line that is nothing but a page break, as the dialect writes it. */
-const BREAK_LINE = /^ {0,3}::pagebreak[ \t]*$/;
+const BREAK_LINE = /^ {0,3}::pagebreak(?:\{[^}\n]*\})?[ \t]*$/;
+const BREAK_LAYOUT = /\blayout\s*=\s*"?([A-Za-z]+)"?/;
+const META_LAYOUT = /\blayout\s*=\s*"?([A-Za-z]+)"?/;
 
 /** Whether a line on its own is the page break marker. */
 export function isPageBreakLine(text: string): boolean {
   return BREAK_LINE.test(text);
 }
 
-/** The marker itself, for the editor to write and the docs to show. */
-export function pageBreakLine(): string {
-  return `::${PAGE_BREAK_NAME}`;
+/**
+ * The marker itself, for the editor to write and the docs to show. A marker
+ * with no layout carries the sheet in force above it; one with a layout turns
+ * the page it starts.
+ */
+export function pageBreakLine(orientation?: PageOrientation | null): string {
+  return orientation ? `::${PAGE_BREAK_NAME}{layout=${orientation}}` : `::${PAGE_BREAK_NAME}`;
+}
+
+/** The orientation a break names, or null when it carries the one above it. */
+export function pageBreakLayout(text: string): PageOrientation | null {
+  if (!isPageBreakLine(text)) return null;
+  const value = BREAK_LAYOUT.exec(text)?.[1]?.toLowerCase();
+  return value === "landscape" ? "landscape" : value === "portrait" ? "portrait" : null;
+}
+
+/** The orientation the document's top line names, or null for the default. */
+export function metaLayout(text: string): PageOrientation | null {
+  if (!text.trimStart().startsWith("::meta{")) return null;
+  const value = META_LAYOUT.exec(text)?.[1]?.toLowerCase();
+  return value === "landscape" ? "landscape" : value === "portrait" ? "portrait" : null;
+}
+
+/**
+ * The sheet in force on each line of a document: the top line's layout, turned
+ * by every `::pagebreak{layout=…}` after it. A marker belongs to the page it
+ * ends, so its own line still reports the old sheet.
+ */
+export function documentLayouts(markdown: string): PageOrientation[] {
+  const lines = markdown.split(/\r?\n/);
+  const layouts: PageOrientation[] = [];
+  let current: PageOrientation = metaLayout(lines[0] ?? "") ?? "portrait";
+  for (const line of lines) {
+    layouts.push(current);
+    if (isPageBreakLine(line)) current = pageBreakLayout(line) ?? current;
+  }
+  return layouts;
 }
 
 /**
@@ -149,14 +195,21 @@ export function insertPageBreaks(markdown: string, starts: readonly number[]): s
  * a page fills up with by itself are the editor's business, and never written
  * into the document.
  */
-export function pageBreakMarks(markdown: string): { line: number; startsWith: string }[] {
+export function pageBreakMarks(
+  markdown: string,
+): { line: number; startsWith: string; layout?: PageOrientation }[] {
   const lines = markdown.split(/\r?\n/);
-  const marks: { line: number; startsWith: string }[] = [];
+  const marks: { line: number; startsWith: string; layout?: PageOrientation }[] = [];
   for (let index = 0; index < lines.length; index += 1) {
     if (!isPageBreakLine(lines[index])) continue;
     let next = index + 1;
     while (next < lines.length && !lines[next].trim()) next += 1;
-    marks.push({ line: index + 1, startsWith: (lines[next] ?? "").trim().slice(0, 80) });
+    const layout = pageBreakLayout(lines[index]);
+    marks.push({
+      line: index + 1,
+      startsWith: (lines[next] ?? "").trim().slice(0, 80),
+      ...(layout ? { layout } : {}),
+    });
   }
   return marks;
 }

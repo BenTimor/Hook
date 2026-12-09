@@ -21,14 +21,32 @@ import {
   readDocumentMeta,
   splitMarkdownPages,
   withDocumentMeta,
+  type PageOrientation,
   type PageSize,
 } from "@hook/markdown";
 
-import { api, exportPdf, onAuthEvent, openExternal, type AuthView } from "./lib/bridge";
+import {
+  api,
+  exportPdf,
+  exportPdfBytes,
+  onAuthEvent,
+  openExternal,
+  savePdfBytes,
+  type AuthView,
+} from "./lib/bridge";
 import { chatTransport, setChatContext } from "./lib/chatTransport";
 import { ensurePictures, embedsReady, pictureIdsIn } from "@hook/markdown";
 
-import { laidOut, layOutForPrint, paperSheet, picturesReady, printDialog, withPaper } from "./lib/pdf";
+import {
+  laidOut,
+  layOutForPrint,
+  layoutRuns,
+  mergePdfParts,
+  paperSheet,
+  picturesReady,
+  printDialog,
+  withPaper,
+} from "./lib/pdf";
 import { rememberOpened } from "./lib/projectShortcuts";
 import type { DocumentMeta } from "./lib/types";
 import { useWorkspaceStore } from "./store/useWorkspaceStore";
@@ -456,6 +474,18 @@ export function Workspace({
 
 type Project = ReturnType<typeof useWorkspaceStore.getState>["projects"][number];
 
+/** One sheet on its way to a PDF, with the run its orientation prints in. */
+interface PrintPage {
+  number: number;
+  markdown: string;
+  layout: PageOrientation;
+  group: number;
+}
+
+function recordGroup(pages: PrintPage[], group: number) {
+  for (const page of pages) page.group = group;
+}
+
 
 /** A document: title, raw toggle, save state, and the conflict choice. */
 function DocumentPage({
@@ -482,12 +512,13 @@ function DocumentPage({
   // The paper the document is laid out on, from its own `::meta{pages=…}` line:
   // null is one endless column, which is what every document starts as.
   const [pages, setPages] = useState<PageSize | null>(null);
+  const [layout, setLayout] = useState<PageOrientation>("portrait");
   // The paper the switch was asked for, waiting for the person to accept what
   // pages do to the document's structure.
   const [pagesAsk, setPagesAsk] = useState<PageSize | null>(null);
   // The copy on its way to a PDF. Null except while the export runs: the page
   // that prints is this one, drawn on its own (`pdf.ts`).
-  const [printPages, setPrintPages] = useState<{ number: number; markdown: string }[] | null>(null);
+  const [printPages, setPrintPages] = useState<PrintPage[] | null>(null);
   const [exportRange, setExportRange] = useState("");
   const [exportError, setExportError] = useState("");
   const [exporting, setExporting] = useState(false);
@@ -540,7 +571,9 @@ function DocumentPage({
       baseRev.current = document.rev;
       setLoaded(document);
       setTitle(document.title);
-      setPages(readDocumentMeta(document.markdown ?? "").pages);
+      const paper = readDocumentMeta(document.markdown ?? "");
+      setPages(paper.pages);
+      setLayout(paper.layout);
     });
     return () => {
       alive = false;
@@ -581,9 +614,8 @@ function DocumentPage({
   const runExport = async (request: DocumentExportRequest): Promise<DocumentExportResult> => {
     if (exporting) return { ok: false, error: "Another export is already running." };
     const current = editor.current?.markdown() ?? loaded.markdown ?? "";
-    const sheetPaper = pages ?? "a4";
+    const sheetSize = pages ?? "a4";
     setExporting(true);
-    const paper = withPaper(sheetPaper);
     try {
       // The screen's automatic page starts are not in the text. They become
       // `::pagebreak` lines in this copy only, so the PDF cuts where the editor
@@ -592,15 +624,19 @@ function DocumentPage({
       // asking for pages, and the document itself is not changed.
       const fullPrint = pages
         ? (editor.current?.printMarkdown() ?? current)
-        : paginateMarkdown(current, sheetPaper);
+        : paginateMarkdown(current, sheetSize);
       const all = splitMarkdownPages(fullPrint);
       const wanted = request.pages ?? all.map((page) => page.number);
-      const chosen = all
+      const chosen: PrintPage[] = all
         .filter((page) => wanted.includes(page.number))
         .map((page) => ({
           number: page.number,
           markdown: withDocumentMeta(fullPrint, page.markdown),
+          layout: page.layout,
+          group: 0,
         }));
+      const runs = layoutRuns(chosen);
+      runs.forEach((run, index) => recordGroup(run.pages, index));
       setPrintPages(chosen);
       const markdown = chosen.map((page) => page.markdown).join("\n");
 
@@ -610,21 +646,59 @@ function DocumentPage({
       // captions and comes out shorter than the document.
       await ensurePictures(pictureIdsIn(markdown));
       await picturesReady();
-      // A diagram laid out as pages is never measured (its paper is fixed), so
-      // the copy is still `display: none` when it would print. Give it one real
-      // layout first, or a chart's canvas and a diagram's SVG have no box to
-      // draw into and the sheets come out with empty rectangles on them.
-      if (sheet.current) {
-        await layOutForPrint(sheet.current, () => embedsReady(), paperSheet(sheetPaper).widthIn);
+
+      if (runs.length === 1) {
+        const orientation = runs[0]?.layout ?? layout;
+        const paper = withPaper(sheetSize, orientation);
+        try {
+          if (sheet.current) {
+            await layOutForPrint(sheet.current, () => embedsReady(), paperSheet(sheetSize, orientation).widthIn);
+          }
+          const result = await exportPdf(request.fileName, paperSheet(sheetSize, orientation));
+          if (!result.direct) await printDialog();
+        } finally {
+          paper();
+        }
+        return { ok: true };
       }
-      // The paper, both ways: the writer is told the same width and height the
-      // stylesheet's `@page` names, so WebView2 cannot fall back to its own
-      // Letter sheet. The page wrappers do the cutting.
-      const result = await exportPdf(request.fileName, paperSheet(sheetPaper));
-      // A platform with a silent writer has written the file, or the person
-      // cancelled the dialog. Without one, the system's print dialog is where
-      // "Save as PDF" lives.
-      if (!result.direct) await printDialog();
+
+      // WebView2 takes one page size per print, so each run of sheets is its
+      // own PDF. The parts are merged back into the document's page order.
+      const elements = Array.from(
+        sheet.current?.querySelectorAll<HTMLElement>(".ws-print-page") ?? [],
+      );
+      const parts: string[] = [];
+      try {
+        for (const run of runs) {
+          elements.forEach((element) => {
+            element.style.display = Number(element.dataset.group) === run.pages[0].group ? "" : "none";
+          });
+          const paper = withPaper(sheetSize, run.layout);
+          try {
+            if (sheet.current) {
+              await layOutForPrint(sheet.current, () => embedsReady(), paperSheet(sheetSize, run.layout).widthIn);
+            }
+            await laidOut();
+            parts.push(await exportPdfBytes(paperSheet(sheetSize, run.layout)));
+          } finally {
+            paper();
+          }
+        }
+        await savePdfBytes(request.fileName, await mergePdfParts(parts));
+      } catch (error) {
+        if (parts.length > 0) throw error;
+        // No silent writer on this platform: the system dialog is still the
+        // place "Save as PDF" lives, and named @page rules describe both sheets.
+        elements.forEach((element) => {
+          element.style.display = "";
+        });
+        const paper = withPaper(sheetSize);
+        try {
+          await printDialog();
+        } finally {
+          paper();
+        }
+      }
       return { ok: true };
     } catch (error) {
       return {
@@ -632,7 +706,6 @@ function DocumentPage({
         error: error instanceof Error ? error.message : "Could not export this document.",
       };
     } finally {
-      paper?.();
       setExporting(false);
       setPrintPages(null);
     }
@@ -703,7 +776,13 @@ function DocumentPage({
           }}
         >
           <FileText aria-hidden="true" />
-          <span>{pages ? PAPERS[pages].label : "Scroll"}</span>
+          <span>
+            {pages
+              ? `${PAPERS[pages].label} · ${layout === "landscape" ? "Landscape" : "Portrait"}`
+              : layout === "landscape"
+                ? "Scroll · Landscape"
+                : "Scroll"}
+          </span>
         </button>
         {raw && (
           <button type="button" className="ws-source-indicator" onClick={() => setRaw(false)} title="Return to the formatted document">
@@ -814,7 +893,10 @@ function DocumentPage({
           }
           return false;
         }}
-        onPages={setPages}
+        onPages={(size, nextLayout) => {
+          setPages(size);
+          setLayout(nextLayout);
+        }}
       />
 
       {/* Turning a document into pages: the layout is recomputed from the text
@@ -885,7 +967,13 @@ function DocumentPage({
         createPortal(
           <div className="ws-print" ref={sheet} data-pages={pages ?? "a4"}>
             {printPages.map((page) => (
-              <section className="ws-print-page" data-page={page.number} key={page.number}>
+              <section
+                className="ws-print-page"
+                data-page={page.number}
+                data-layout={page.layout}
+                data-group={page.group}
+                key={page.number}
+              >
                 <DocumentMarkdown markdown={page.markdown} imageLoading="eager" />
                 <footer className="ws-print-page-footer">Page {page.number}</footer>
               </section>

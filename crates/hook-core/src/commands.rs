@@ -2057,6 +2057,70 @@ pub async fn export_pdf(
     })
 }
 
+/// Write one run of sheets into a temporary PDF and answer its bytes.
+///
+/// A document whose pages alternate orientation cannot be one WebView2 print:
+/// the writer takes one page size. The window asks for a run at a time, merges
+/// the parts in the renderer, and saves the result with [`save_pdf_bytes`].
+#[tauri::command]
+pub async fn export_pdf_bytes(
+    webview: tauri::Webview,
+    page_width: Option<f64>,
+    page_height: Option<f64>,
+) -> Result<String, String> {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+
+    if !crate::pdf::DIRECT {
+        return Err("This platform cannot write a PDF without the print dialog.".into());
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    let target = std::env::temp_dir().join(format!("hook-pdf-{}-{stamp}.pdf", std::process::id()));
+    crate::pdf::write(webview, target.clone(), page_width, page_height).await?;
+    let bytes = std::fs::read(&target).map_err(|error| format!("Couldn't read the PDF: {error}"))?;
+    let _ = std::fs::remove_file(&target);
+    Ok(STANDARD.encode(bytes))
+}
+
+/// Save a PDF the renderer assembled from several orientation runs.
+#[tauri::command]
+pub async fn save_pdf_bytes(
+    app: AppHandle,
+    suggested_name: String,
+    data: String,
+) -> Result<crate::pdf::PdfExport, String> {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+    use tauri_plugin_dialog::DialogExt;
+
+    let bytes = STANDARD
+        .decode(data)
+        .map_err(|error| format!("Couldn't read the assembled PDF: {error}"))?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_file_name(&crate::pdf::file_name(&suggested_name))
+        .add_filter("PDF", &["pdf"])
+        .save_file(move |chosen| {
+            let _ = tx.send(chosen);
+        });
+    let Some(chosen) = rx.await.map_err(|error| error.to_string())? else {
+        return Ok(crate::pdf::PdfExport {
+            path: None,
+            direct: true,
+        });
+    };
+    let target = chosen.into_path().map_err(|error| error.to_string())?;
+    std::fs::write(&target, bytes).map_err(|error| format!("Couldn't write the PDF: {error}"))?;
+    Ok(crate::pdf::PdfExport {
+        path: Some(target.to_string_lossy().to_string()),
+        direct: true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{copy_image, drop_last_reply};

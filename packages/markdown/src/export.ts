@@ -1,4 +1,13 @@
-import { pageMetrics, isPageBreakLine, insertPageBreaks, type PageSize } from "./pages.ts";
+import {
+  documentLayouts,
+  insertPageBreaks,
+  isPageBreakLine,
+  pageBreakLayout,
+  pageMetrics,
+  type PageOrientation,
+  type PageSize,
+} from "./pages.ts";
+import { metaLayout } from "./meta.ts";
 import { pageStarts } from "./pagination.ts";
 
 /**
@@ -104,6 +113,8 @@ export interface MarkdownPage {
   /** The page's number in the document, from 1. */
   number: number;
   markdown: string;
+  /** The sheet this page is turned to. */
+  layout: PageOrientation;
 }
 
 /**
@@ -121,20 +132,22 @@ export function splitMarkdownPages(markdown: string): MarkdownPage[] {
   const lines = markdown.split(/\r?\n/);
   const pages: MarkdownPage[] = [];
   let body: string[] = [];
+  let layout: PageOrientation = metaLayout(lines[0] ?? "") ?? "portrait";
   const open: { line: string; close: string; fence: number; kind: "directive" | "code" }[] = [];
   let code: { line: string; close: string; char: string; size: number } | null = null;
 
-  const push = (next: boolean) => {
+  const push = (next: boolean, nextLayout = layout) => {
     if (next) {
       for (let index = open.length - 1; index >= 0; index -= 1) body.push(open[index].close);
     }
-    pages.push({ number: pages.length + 1, markdown: body.join("\n") });
+    pages.push({ number: pages.length + 1, markdown: body.join("\n"), layout });
+    layout = nextLayout;
     body = next ? open.map((container) => container.line) : [];
   };
 
   for (const line of lines) {
     if (isPageBreakLine(line) && !code) {
-      push(true);
+      push(true, pageBreakLayout(line) ?? layout);
       continue;
     }
 
@@ -200,6 +213,7 @@ const DIRECTIVE_CLOSE = new RegExp(`^(${CONTAINER_PREFIX})(:{3,})\\s*$`);
 /** `pagebreak` lines before every start the editor measured. Never a reformat. */
 export function paginateMarkdown(markdown: string, size: PageSize): string {
   const lines = markdown.split(/\r?\n/);
+  const layouts = documentLayouts(markdown);
   const doc = {
     lines: lines.length,
     line: (number: number) => ({
@@ -215,7 +229,7 @@ export function paginateMarkdown(markdown: string, size: PageSize): string {
   const fill = pageStarts({
     doc,
     height: (number) => readLineHeight(lines[number - 1] ?? ""),
-    pageHeight: pageMetrics(size).contentHeightPx,
+    pageHeight: (start) => pageMetrics(size, layouts[start - 1] ?? "portrait").contentHeightPx,
     forced,
   });
   return insertPageBreaks(markdown, fill.starts);

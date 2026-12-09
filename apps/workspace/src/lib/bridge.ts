@@ -1198,3 +1198,20 @@ export async function exportPdf(
     pageHeight: page.heightIn,
   });
 }
+
+/** One orientation run, as a base64 PDF, for a document that mixes sheets. */
+export async function exportPdfBytes(
+  page: { widthIn: number; heightIn: number },
+): Promise<string> {
+  if (!isTauri()) throw new Error("This platform cannot write a PDF without the print dialog.");
+  return invoke<string>("export_pdf_bytes", {
+    pageWidth: page.widthIn,
+    pageHeight: page.heightIn,
+  });
+}
+
+/** Save the PDF the renderer merged from several orientation runs. */
+export async function savePdfBytes(suggestedName: string, data: string): Promise<PdfExport> {
+  if (!isTauri()) throw new Error("This platform cannot write a PDF without the print dialog.");
+  return invoke<PdfExport>("save_pdf_bytes", { suggestedName, data });
+}

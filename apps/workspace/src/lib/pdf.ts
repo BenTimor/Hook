@@ -28,7 +28,7 @@
  * it named.
  */
 
-import { PAPERS, type PageSize } from "@hook/markdown";
+import { PAPERS, type PageOrientation, type PageSize } from "@hook/markdown";
 import { embedsReady } from "@hook/markdown";
 
 /** CSS pixels in an inch: paper is measured in inches, a window in pixels. */
@@ -53,12 +53,66 @@ export const SHEET = {
 } as const;
 
 /** The paper a paginated document is written on, in the units the writer takes. */
-export function paperSheet(size: PageSize): { widthIn: number; heightIn: number } {
+export function paperSheet(
+  size: PageSize,
+  orientation: PageOrientation = "portrait",
+): { widthIn: number; heightIn: number } {
   const paper = PAPERS[size];
+  const widthMm = orientation === "landscape" ? paper.heightMm : paper.widthMm;
+  const heightMm = orientation === "landscape" ? paper.widthMm : paper.heightMm;
   return {
-    widthIn: paper.widthMm / MM_PER_INCH,
-    heightIn: paper.heightMm / MM_PER_INCH,
+    widthIn: widthMm / MM_PER_INCH,
+    heightIn: heightMm / MM_PER_INCH,
   };
+}
+
+/** The consecutive pages that share a sheet, in document order. */
+export function layoutRuns<T extends { layout: PageOrientation }>(
+  pages: readonly T[],
+): { layout: PageOrientation; pages: T[] }[] {
+  const runs: { layout: PageOrientation; pages: T[] }[] = [];
+  for (const page of pages) {
+    const last = runs[runs.length - 1];
+    if (last?.layout === page.layout) last.pages.push(page);
+    else runs.push({ layout: page.layout, pages: [page] });
+  }
+  return runs;
+}
+
+function base64Bytes(value: string): Uint8Array {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+function bytesBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let index = 0; index < bytes.length; index += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + chunk));
+  }
+  return btoa(binary);
+}
+
+/**
+ * Put the parts of a mixed-orientation export back together.
+ *
+ * WebView2's writer takes one page size per print, so each run of sheets is
+ * written into its own PDF and the pages are copied, in order, into one
+ * document. Footer numbers were already the document's own, so the seam between
+ * two parts is invisible to a reader.
+ */
+export async function mergePdfParts(parts: readonly string[]): Promise<string> {
+  if (parts.length === 1) return parts[0];
+  const { PDFDocument } = await import("pdf-lib");
+  const output = await PDFDocument.create();
+  for (const part of parts) {
+    const source = await PDFDocument.load(base64Bytes(part));
+    const pages = await output.copyPages(source, source.getPageIndices());
+    for (const page of pages) output.addPage(page);
+  }
+  return bytesBase64(await output.save());
 }
 
 /**
@@ -69,12 +123,21 @@ export function paperSheet(size: PageSize): { widthIn: number; heightIn: number 
  * again after, and the window's ordinary printing is unchanged. The silent
  * writer is told the same numbers directly (`paperSheet`).
  */
-export function withPaper(size: PageSize): () => void {
+export function withPaper(
+  size: PageSize,
+  orientation: PageOrientation = "portrait",
+): () => void {
   const paper = PAPERS[size];
+  const portrait = `${paper.widthMm}mm ${paper.heightMm}mm`;
+  const landscape = `${paper.heightMm}mm ${paper.widthMm}mm`;
+  const margins = `margin: ${SHEET.marginBlockMm}mm ${SHEET.marginInlineMm}mm;`;
   const style = document.createElement("style");
   style.textContent =
-    `@page { size: ${paper.widthMm}mm ${paper.heightMm}mm;` +
-    ` margin: ${SHEET.marginBlockMm}mm ${SHEET.marginInlineMm}mm; }`;
+    `@page { size: ${orientation === "landscape" ? landscape : portrait}; ${margins} }\n` +
+    `@page hook-portrait { size: ${portrait}; ${margins} }\n` +
+    `@page hook-landscape { size: ${landscape}; ${margins} }\n` +
+    `.ws-print-page[data-layout="portrait"] { page: hook-portrait; }\n` +
+    `.ws-print-page[data-layout="landscape"] { page: hook-landscape; }`;
   document.head.append(style);
   return () => style.remove();
 }

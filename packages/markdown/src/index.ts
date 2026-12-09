@@ -4,7 +4,15 @@ export type { DataKind, Rule, RuleScope } from "./rules.ts";
 export { parseInline, blockConstructs, blockTitle, firstLine, readTree, nodeText } from "./parse.ts";
 export type { Construct, DocumentBlock, MdastNode } from "./parse.ts";
 
-export { declaredDirection, declaredPages, metaLine, metaPages, readDocumentMeta } from "./meta.ts";
+export {
+  declaredDirection,
+  declaredLayout,
+  declaredPages,
+  metaLayout,
+  metaLine,
+  metaPages,
+  readDocumentMeta,
+} from "./meta.ts";
 export type { DocumentMeta, TextDirection } from "./meta.ts";
 
 /**
@@ -18,13 +26,15 @@ export {
   PAGE_MARGIN_BLOCK_MM,
   PAGE_MARGIN_INLINE_MM,
   PAGE_SEAM_PX,
+  documentLayouts,
   insertPageBreaks,
   isPageBreakLine,
+  pageBreakLayout,
   pageBreakLine,
   pageBreakMarks,
   pageMetrics,
 } from "./pages.ts";
-export type { PageMetrics, PageSize, Paper } from "./pages.ts";
+export type { PageMetrics, PageOrientation, PageSize, Paper } from "./pages.ts";
 export { pageStarts } from "./pagination.ts";
 export type { PagePlan, PageSource } from "./pagination.ts";
 export {
@@ -130,6 +140,7 @@ export {
   constructsBetween,
   decorationsFor,
   documentDirection,
+  documentLayout,
   documentPages,
   enterHeading,
   enterInline,
@@ -145,10 +156,12 @@ export {
   setAlignment,
   setBlockDirection,
   setDocumentDirection,
+  setDocumentLayout,
   setDocumentPages,
+  setPageLayouts,
   toggleDirection,
   toggleInline,
   toggleLinePrefix,
   wrapBlock,
 } from "./live.ts";
-export type { InlineFormat, LinePrefix, LiveDecorations, LiveOptions } from "./live.ts";
+export type { InlineFormat, LinePrefix, LiveDecorations, LiveOptions, PageLayoutStart } from "./live.ts";

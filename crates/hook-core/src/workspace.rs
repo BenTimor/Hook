@@ -307,7 +307,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "workspace_documents",
-            "Markdown documents in a project. The Markdown is the document. To change part of one, use `edit`: it names a section or an exact run of text and rewrites only that, so a long document never has to be retyped. `outline` lists the headings, and `get` with a `section` returns just that part. `update` replaces the whole body and carries the revision you read; a stale one is refused with the current copy so you can re-apply the change. Hook's own formatting — colour, highlight, underline, keys and the callout boxes — is a directive syntax on top of Markdown and never inline HTML: read `document_markdown` before you style anything. A document can be laid out as pages of A4 or Letter (`::meta{pages=a4}` on its first line) with `::pagebreak` between them; `get` and `outline` report the paper and where every break falls. Turning pages on re-lays out the whole document, so read it back and check that nothing reads badly across a page.",
+            "Markdown documents in a project. The Markdown is the document. To change part of one, use `edit`: it names a section or an exact run of text and rewrites only that, so a long document never has to be retyped. `outline` lists the headings, and `get` with a `section` returns just that part. `update` replaces the whole body and carries the revision you read; a stale one is refused with the current copy so you can re-apply the change. Hook's own formatting — colour, highlight, underline, keys and the callout boxes — is a directive syntax on top of Markdown and never inline HTML: read `document_markdown` before you style anything. A document can be laid out as pages of A4 or Letter (`::meta{pages=a4}` on its first line) with `::pagebreak` between them; `get` and `outline` report the paper, every break and the sheet each page is turned to. `layout=landscape` on the metadata line turns every page, and `::pagebreak{layout=landscape}` turns the page it starts so one sheet can sit sideways in a portrait document. Turning pages on re-lays out the whole document, so read it back and check that nothing reads badly across a page.",
             json!({
                 "type": "object",
                 "properties": {
@@ -393,7 +393,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "document_markdown",
-            "The exact syntax of Hook's document Markdown, on demand: the colour, highlight, underline and key directives, the callout blocks and how they nest, where each is allowed, what stays literal, the traps, the document direction (`::meta{direction=rtl}` and the `:::rtl` block), pages (`::meta{pages=a4}` and the `::pagebreak` marker), and the one document option that is not Markdown (title). Call it before you style a document, a task description or a comment, or when you are not sure whether something is allowed. Plain Markdown and plain prose need no lookup.",
+            "The exact syntax of Hook's document Markdown, on demand: the colour, highlight, underline and key directives, the callout blocks and how they nest, where each is allowed, what stays literal, the traps, the document direction (`::meta{direction=rtl}` and the `:::rtl` block), pages (`::meta{pages=a4}` with `layout=landscape`, and `::pagebreak{layout=…}`), and the one document option that is not Markdown (title). Call it before you style a document, a task description or a comment, or when you are not sure whether something is allowed. Plain Markdown and plain prose need no lookup.",
             json!({ "type": "object", "properties": {} }),
         ),
         tool(
@@ -1037,10 +1037,34 @@ async fn documents(client: &WorkspaceClient, args: &Value) -> ToolResult {
 /// the count of what was left out is always reported.
 const OUTLINE_CAP: usize = 200;
 
-/// A line that is a page break and nothing else: `::pagebreak`, as the dialect
-/// writes it.
+/// A line that is a page break and nothing else: `::pagebreak` or
+/// `::pagebreak{layout=landscape}`, as the dialect writes it.
 fn is_page_break(line: &str) -> bool {
-    line.trim() == "::pagebreak"
+    let Some(rest) = line.trim().strip_prefix("::pagebreak") else {
+        return false;
+    };
+    rest.trim().is_empty()
+        || (rest.trim_start().starts_with('{') && rest.trim_end().ends_with('}'))
+}
+
+/// The sheet a value names, or None when it carries the one above it.
+fn named_layout(text: &str) -> Option<&'static str> {
+    let at = text.find("layout=")?;
+    let word: String = text[at + "layout=".len()..]
+        .trim_start_matches('"')
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect();
+    match word.as_str() {
+        "landscape" => Some("landscape"),
+        "portrait" => Some("portrait"),
+        _ => None,
+    }
+}
+
+/// The break's own layout, if it names one.
+fn break_layout(line: &str) -> Option<&'static str> {
+    is_page_break(line).then(|| named_layout(line)).flatten()
 }
 
 /// What a document says about being laid out as pages: the paper it names, and
@@ -1060,29 +1084,54 @@ fn page_layout(markdown: &str) -> Value {
                 .collect();
             matches!(word.as_str(), "a4" | "letter").then_some(word)
         });
-    let breaks: Vec<Value> = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| is_page_break(line))
-        .map(|(index, _)| {
-            let mut next = index + 1;
-            while next < lines.len() && lines[next].trim().is_empty() {
-                next += 1;
-            }
-            let starts_with: String = lines
-                .get(next)
-                .map(|line| line.trim().chars().take(80).collect())
-                .unwrap_or_default();
-            json!({ "page": index + 1, "line": index + 1, "startsWith": starts_with })
-        })
-        .collect();
+    let mut current = lines
+        .first()
+        .and_then(|line| named_layout(line))
+        .unwrap_or("portrait");
+    let mut orientations = vec![current];
+    let mut breaks: Vec<Value> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if !is_page_break(line) {
+            continue;
+        }
+        let explicit = break_layout(line);
+        if let Some(layout) = explicit {
+            current = layout;
+        }
+        let mut next = index + 1;
+        while next < lines.len() && lines[next].trim().is_empty() {
+            next += 1;
+        }
+        let starts_with: String = lines
+            .get(next)
+            .map(|line| line.trim().chars().take(80).collect())
+            .unwrap_or_default();
+        breaks.push(json!({
+            "page": breaks.len() + 2,
+            "line": index + 1,
+            "startsWith": starts_with,
+            "layout": explicit,
+            "pageLayout": current,
+        }));
+        orientations.push(current);
+    }
     // The count is what a reader aims at: one more than the breaks, because the
     // text before the first break is a page too.
     json!({
         "paper": paper,
+        "layout": current_default(&lines),
+        "orientations": orientations,
         "pageCount": breaks.len() + 1,
         "breaks": breaks,
     })
+}
+
+/// The document's default sheet, before any per-page break.
+fn current_default(lines: &[&str]) -> &'static str {
+    lines
+        .first()
+        .and_then(|line| named_layout(line))
+        .unwrap_or("portrait")
 }
 
 /// The document behind an id, and the id itself. `get` hands back the shape the
@@ -2076,8 +2125,20 @@ mod tests {
     fn a_document_says_where_its_pages_break() {
         let pages = page_layout("::meta{pages=a4}\n# One\n\n::pagebreak\n\n## Two\ntext");
         assert_eq!(pages["paper"], "a4");
+        assert_eq!(pages["layout"], "portrait");
         assert_eq!(pages["pageCount"], 2);
         assert_eq!(pages["breaks"][0]["startsWith"], "## Two");
+        assert_eq!(pages["orientations"], json!(["portrait", "portrait"]));
+
+        let mixed = page_layout(
+            "::meta{pages=a4 layout=portrait}\n# One\n::pagebreak{layout=landscape}\n# Two\n::pagebreak\n# Three",
+        );
+        assert_eq!(mixed["layout"], "portrait");
+        assert_eq!(mixed["pageCount"], 3);
+        assert_eq!(mixed["breaks"][0]["layout"], "landscape");
+        assert_eq!(mixed["breaks"][0]["pageLayout"], "landscape");
+        assert_eq!(mixed["breaks"][1]["layout"], Value::Null);
+        assert_eq!(mixed["orientations"], json!(["portrait", "landscape", "landscape"]));
         // One endless column: no paper, and a marker still says where a page
         // will start once pages are turned on.
         let column = page_layout("# One\n\n::pagebreak\n\ntext");

@@ -19,7 +19,9 @@
  * sheet tall.
  *
  * The exception, deliberately, is `::pagebreak`: it is a rule, not a
- * measurement, so the line under it always starts a page.
+ * measurement, so the line under it always starts a page. A marker with a
+ * `layout` also turns the sheet the next page is drawn on, which is how one
+ * landscape page sits inside a portrait document.
  */
 
 import { StateEffect, StateField } from "@codemirror/state";
@@ -28,15 +30,26 @@ import {
   EditorView,
   ViewPlugin,
   WidgetType,
+  type DecorationSet,
   type ViewUpdate,
 } from "@codemirror/view";
 
-import { isPageBreakLine, pageStarts, type PageSize } from "@hook/markdown";
+import {
+  documentLayouts,
+  isPageBreakLine,
+  pageBreakLayout,
+  pageMetrics,
+  pageStarts,
+  type PageOrientation,
+  type PageSize,
+} from "@hook/markdown";
 
 /** The paper one document is drawn on, as the editor needs to know it. */
 export interface PagedPaper {
   size: PageSize;
-  /** The column the words get on a page. */
+  /** The layout the document starts on, from its top line. */
+  orientation: PageOrientation;
+  /** The column the words get on a page, in the default orientation. */
   contentHeightPx: number;
   /** One page's margins, top and bottom, in pixels. */
   marginPx: number;
@@ -51,6 +64,10 @@ export interface PagedPaper {
  * of paper below. Paper above and below is the whole point — a page is as tall
  * as the sheet it prints on, not as tall as the words on it — so the band is
  * laid out as three pieces and only the middle one is canvas.
+ *
+ * The pieces carry their page's own width because the two sheets either side
+ * of a seam can be turned differently: the bottom margin belongs to the page
+ * above, the top margin to the page below.
  */
 class PageBand extends WidgetType {
   /**
@@ -60,7 +77,13 @@ class PageBand extends WidgetType {
    * measurement adds the same number back, which is why the band can grow
    * without moving the page boundary it sits on.
    */
-  constructor(readonly paper: PagedPaper, readonly tail: number) {
+  constructor(
+    readonly paper: PagedPaper,
+    readonly scale: number,
+    readonly above: PageOrientation,
+    readonly below: PageOrientation,
+    readonly tail: number,
+  ) {
     super();
   }
 
@@ -69,6 +92,9 @@ class PageBand extends WidgetType {
       other.paper.size === this.paper.size &&
       other.paper.marginPx === this.paper.marginPx &&
       other.paper.seamPx === this.paper.seamPx &&
+      other.scale === this.scale &&
+      other.above === this.above &&
+      other.below === this.below &&
       other.tail === this.tail
     );
   }
@@ -78,23 +104,29 @@ class PageBand extends WidgetType {
     band.className = "cm-page-band";
     // The page's own edges, inline and exact: these are the heights the
     // measurement takes back off, so the two cannot drift apart in a stylesheet.
-    const piece = (className: string, height: number) => {
+    const piece = (className: string, height: number, layout: PageOrientation) => {
       const element = document.createElement("div");
       element.className = className;
+      element.dataset.pageLayout = layout;
       element.style.height = `${height}px`;
       return element;
     };
+    const wider = this.above === "landscape" || this.below === "landscape" ? "landscape" : "portrait";
     band.append(
-      piece("cm-page-band-margin", this.paper.marginPx + this.tail),
-      piece("cm-page-band-seam", this.paper.seamPx),
-      piece("cm-page-band-margin", this.paper.marginPx),
+      piece(
+        "cm-page-band-margin",
+        this.paper.marginPx * this.scale + this.tail,
+        this.above,
+      ),
+      piece("cm-page-band-seam", this.paper.seamPx * this.scale, wider),
+      piece("cm-page-band-margin", this.paper.marginPx * this.scale, this.below),
     );
     band.setAttribute("aria-hidden", "true");
     return band;
   }
 
   get estimatedHeight() {
-    return this.paper.bandPx + this.tail;
+    return this.paper.bandPx * this.scale + this.tail;
   }
 }
 
@@ -103,7 +135,10 @@ export interface PageBreaks {
   lines: number[];
   /** The band before each start, in the same order as `lines`. */
   bands: number[];
+  /** The sheet of every page, oldest first (one more than `lines`). */
+  layouts: PageOrientation[];
   paper: PagedPaper;
+  scale: number;
 }
 
 const setPageBreaks = StateEffect.define<PageBreaks>();
@@ -111,6 +146,7 @@ const setPageBreaks = StateEffect.define<PageBreaks>();
 /** The paper the document is not laid out as. Never drawn. */
 export const noPaper: PagedPaper = {
   size: "a4",
+  orientation: "portrait",
   contentHeightPx: 0,
   marginPx: 0,
   seamPx: 0,
@@ -123,7 +159,7 @@ export const noPaper: PagedPaper = {
  * anything else (the page number under the caret) can read the same thing.
  */
 export const pageBreaks = StateField.define<PageBreaks>({
-  create: () => ({ lines: [], bands: [], paper: noPaper }),
+  create: () => ({ lines: [], bands: [], layouts: ["portrait"], paper: noPaper, scale: 1 }),
   update(value, transaction) {
     for (const effect of transaction.effects) {
       if (effect.is(setPageBreaks)) return effect.value;
@@ -154,11 +190,17 @@ export const pageBreaks = StateField.define<PageBreaks>({
           ? doc.length
           : doc.lineAt(Math.min(Math.max(raw, 0), doc.length)).from;
         if (from < last) continue;
+        const above = value.layouts[index] ?? value.paper.orientation;
+        const below = value.layouts[index + 1] ?? above;
+        const band = value.bands[index] ?? value.paper.bandPx * value.scale;
         ranges.push(
           Decoration.widget({
             widget: new PageBand(
               value.paper,
-              Math.max(0, (value.bands[index] ?? value.paper.bandPx) - value.paper.bandPx),
+              value.scale,
+              above,
+              below,
+              Math.max(0, band - value.paper.bandPx * value.scale),
             ),
             block: true,
             side: -1,
@@ -170,14 +212,49 @@ export const pageBreaks = StateField.define<PageBreaks>({
     }),
 });
 
+/** Each line is paper: its own width and margins, even next to a turned page. */
+function lineDecorations(view: EditorView): DecorationSet {
+  const text = view.state.doc.toString();
+  const layouts = documentLayouts(text);
+  const ranges: ReturnType<Decoration["range"]>[] = [];
+  for (let number = 1; number <= view.state.doc.lines; number += 1) {
+    const line = view.state.doc.line(number);
+    ranges.push(
+      Decoration.line({
+        class: "cm-page-line",
+        attributes: { "data-page-layout": layouts[number - 1] ?? "portrait" },
+      }).range(line.from),
+    );
+  }
+  return Decoration.set(ranges, true);
+}
+
+const pageLines = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+
+    constructor(view: EditorView) {
+      this.decorations = lineDecorations(view);
+    }
+
+    update(update: ViewUpdate) {
+      if (update.docChanged) this.decorations = lineDecorations(update.view);
+    }
+  },
+  { decorations: (plugin) => plugin.decorations },
+);
+
 /** The pages extension for one paper. */
 export function pagedEditor(paper: PagedPaper) {
   const plugin = ViewPlugin.fromClass(
     class {
       private frame: number | null = null;
       private attempts = 0;
+      private resize: ResizeObserver | null = null;
 
       constructor(private view: EditorView) {
+        this.resize = new ResizeObserver(() => this.schedule(1));
+        this.resize.observe(view.scrollDOM);
         this.schedule(3);
       }
 
@@ -201,7 +278,9 @@ export function pagedEditor(paper: PagedPaper) {
 
       destroy() {
         if (this.frame !== null) window.cancelAnimationFrame(this.frame);
+        this.resize?.disconnect();
         this.view.dom.style.removeProperty("--page-tail");
+        this.view.dom.style.removeProperty("--page-scale");
       }
 
       /** A frame later is after the editor has laid the document out. */
@@ -223,17 +302,41 @@ export function pagedEditor(paper: PagedPaper) {
       private measure() {
         const view = this.view;
         if (!view.dom.isConnected) return;
-        const applied = view.state.field(pageBreaks, false) ?? { lines: [], bands: [], paper };
-        const next = measure(view, applied, paper);
+        const applied =
+          view.state.field(pageBreaks, false) ??
+          { lines: [], bands: [], layouts: [paper.orientation], paper, scale: 1 };
+        const fit = fitScale(view, paper);
+        const scaleChanged = view.dom.style.getPropertyValue("--page-scale") !== `${fit.scale}`;
+        view.dom.style.setProperty("--page-scale", `${fit.scale}`);
+        if (scaleChanged) {
+          // A DOM reflow does not refresh CodeMirror's cached line heights.
+          // Let its measurement pass see the new width and type size before
+          // using lineBlockAt to decide where the sheets end.
+          this.attempts = 0;
+          view.requestMeasure();
+          this.schedule(2);
+          return;
+        }
+        const next = measure(view, applied, paper, fit.scale);
         // The paper the last page is short of is the content's own bottom
         // padding: a document that stops three lines into a sheet still shows a
         // whole sheet, the way its PDF does.
         view.dom.style.setProperty("--page-tail", `${next.tail}px`);
+        const scroller = view.scrollDOM;
+        const overflow = scroller.scrollWidth - scroller.clientWidth;
+        if (overflow > 0) {
+          scroller.scrollLeft =
+            getComputedStyle(view.contentDOM).direction === "rtl" ? overflow : 0;
+        }
         const same =
           next.lines.length === applied.lines.length &&
           next.lines.every((from, index) => from === applied.lines[index]) &&
           next.bands.length === applied.bands.length &&
-          next.bands.every((height, index) => height === applied.bands[index]);
+          next.bands.every((height, index) => height === applied.bands[index]) &&
+          next.layouts.length === applied.layouts.length &&
+          next.layouts.every((layout, index) => layout === applied.layouts[index]) &&
+          next.scale === applied.scale &&
+          applied.paper === paper;
         if (same) {
           this.attempts = 0;
           return;
@@ -243,11 +346,55 @@ export function pagedEditor(paper: PagedPaper) {
         // one that sees the bands it is about to replace, so it wins.
         if (this.attempts >= 6) return;
         this.attempts += 1;
-        view.dispatch({ effects: setPageBreaks.of({ lines: next.lines, bands: next.bands, paper }) });
+        view.dispatch(
+          view.state.update({
+            effects: setPageBreaks.of({
+              lines: next.lines,
+              bands: next.bands,
+              layouts: next.layouts,
+              paper,
+              scale: next.scale,
+            }),
+          }),
+        );
       }
     },
   );
-  return [pageBreaks, plugin];
+  return [
+    pageBreaks,
+    pageLines,
+    // Let CodeMirror own these attributes. Imperative writes would be put
+    // back to the document's default on its next update, shrinking a mixed
+    // document's canvas underneath its landscape pages.
+    EditorView.editorAttributes.of((view) => {
+      const layouts = documentLayouts(view.state.doc.toString());
+      const lastLine = view.state.doc.line(view.state.doc.lines).text;
+      const last = (isPageBreakLine(lastLine) ? pageBreakLayout(lastLine) : null) ??
+        layouts[layouts.length - 1] ?? paper.orientation;
+      return {
+        "data-page-max": `${paper.size}-${layouts.includes("landscape") || last === "landscape" ? "landscape" : "portrait"}`,
+        "data-page-first": layouts[0] ?? paper.orientation,
+        "data-page-last": last,
+      };
+    }),
+    plugin,
+  ];
+}
+
+/** The widest sheet and the scale that keeps it whole inside the pane. */
+function fitScale(view: EditorView, paper: PagedPaper): {
+  scale: number;
+  widest: PageOrientation;
+} {
+  const layouts = documentLayouts(view.state.doc.toString());
+  const lastLine = view.state.doc.line(view.state.doc.lines).text;
+  const widest = layouts.includes("landscape") || pageBreakLayout(lastLine) === "landscape"
+    ? "landscape"
+    : "portrait";
+  const width = pageMetrics(paper.size, widest).widthPx;
+  const available = Math.max(0, view.scrollDOM.clientWidth - 48);
+  const scale = available > 0 ? Math.min(1, available / width) : 1;
+  return { scale, widest };
 }
 
 /**
@@ -263,6 +410,10 @@ export interface PageMeasure {
   lines: number[];
   /** The band before each start, in the same order as `lines`. */
   bands: number[];
+  /** The sheet of every page, oldest first. */
+  layouts: PageOrientation[];
+  /** The scale the measurement was taken at. */
+  scale: number;
   /** The paper the last page is short of, in pixels. */
   tail: number;
 }
@@ -271,8 +422,22 @@ export function measure(
   view: EditorView,
   applied: PageBreaks,
   paper: PagedPaper,
+  scale = applied.scale,
 ): PageMeasure {
   const doc = view.state.doc;
+  const layouts = documentLayouts(doc.toString());
+  const bandPx = paper.bandPx * scale;
+  const finalLayout =
+    layouts[doc.lines - 1] ??
+    paper.orientation;
+  const layoutOfLast = isPageBreakLine(doc.line(doc.lines).text)
+    ? pageBreakLayout(doc.line(doc.lines).text) ?? finalLayout
+    : finalLayout;
+  const layoutAt = (lineNumber: number) =>
+    lineNumber > doc.lines
+      ? layoutOfLast
+      : layouts[lineNumber - 1] ?? paper.orientation;
+
   // A band is drawn at the start of the line that begins a page, and the block
   // CodeMirror reports there is the band *and* the line under it — so that one
   // height is taken back off. Only that line: a page boundary is the sum of the
@@ -283,11 +448,18 @@ export function measure(
     const start = raw >= doc.length
       ? doc.length
       : doc.lineAt(Math.min(Math.max(raw, 0), doc.length)).from;
-    bandByLine.set(start, applied.bands[index] ?? paper.bandPx);
+    bandByLine.set(start, applied.bands[index] ?? bandPx);
   }
+  // A replaced block - a table drawn as one widget - reports the same height
+  // from every line it covers. Count it once, or a three-line table is three
+  // tables tall and the page breaks early.
+  const counted = new Set<string>();
   const height = (lineNumber: number) => {
     const line = doc.line(lineNumber);
     const block = view.lineBlockAt(line.from);
+    const key = `${block.from}:${block.to}`;
+    if (counted.has(key)) return 0;
+    counted.add(key);
     return block.bottom - block.top - (bandByLine.get(line.from) ?? 0);
   };
 
@@ -300,15 +472,29 @@ export function measure(
     if (isPageBreakLine(doc.line(number).text)) forced.push(number + 1);
   }
 
-  const fill = pageStarts({ doc, height, pageHeight: paper.contentHeightPx, forced });
-  const paperShort = (used: number) =>
-    Math.max(0, Math.min(paper.contentHeightPx, Math.round(paper.contentHeightPx - used)));
+  const fill = pageStarts({
+    doc,
+    height,
+    pageHeight: (start) =>
+      pageMetrics(paper.size, layoutAt(start)).contentHeightPx * scale,
+    forced,
+  });
+  const pageLayouts = [layoutAt(1), ...fill.starts.map((line) => layoutAt(line))];
+  const paperShort = (used: number, limit: number) =>
+    Math.max(0, Math.min(limit, Math.round(limit - used)));
   return {
     lines: fill.starts.map((line) => line > doc.lines ? doc.length : doc.line(line).from),
-    bands: fill.starts.map((_line, index) =>
-      paper.bandPx + paperShort(fill.pages[index] ?? paper.contentHeightPx),
-    ),
-    tail: paperShort(fill.pages[fill.pages.length - 1] ?? fill.used),
+    bands: fill.starts.map((_line, index) => {
+      const limit = fill.limits[index] ?? 0;
+      return bandPx + paperShort(fill.pages[index] ?? limit, limit);
+    }),
+    layouts: pageLayouts,
+    scale,
+    tail: (() => {
+      const index = fill.pages.length - 1;
+      const limit = fill.limits[index] ?? 0;
+      return paperShort(fill.pages[index] ?? limit, limit);
+    })(),
   };
 }
 
@@ -319,4 +505,17 @@ export function pageOf(breaks: PageBreaks | undefined, position: number): { page
     page: lines.filter((from) => from <= position).length + 1,
     total: lines.length + 1,
   };
+}
+
+/** The sheet the page under a position is turned to. */
+export function pageLayoutOf(
+  breaks: PageBreaks | undefined,
+  position: number,
+): PageOrientation {
+  if (!breaks) return "portrait";
+  let page = 0;
+  for (let index = 0; index < breaks.lines.length; index += 1) {
+    if (breaks.lines[index] <= position) page = index + 1;
+  }
+  return breaks.layouts[page] ?? breaks.paper.orientation;
 }

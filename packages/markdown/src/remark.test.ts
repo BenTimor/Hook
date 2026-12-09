@@ -263,6 +263,12 @@ test("a page break starts a page even against the line above it", async () => {
     await render("one\n::pagebreak\ntwo"),
     '<p>one</p>\n<div class="hook-pagebreak"></div>\n<p>two</p>',
   );
+  // A break that turns the next sheet is the same rule, and its layout is not
+  // the words of the page.
+  assert.equal(
+    await render("one\n::pagebreak{layout=landscape}\ntwo"),
+    '<p>one</p>\n<div class="hook-pagebreak"></div>\n<p>two</p>',
+  );
 });
 
 // ── The three data blocks ────────────────────────────────────────────────────

@@ -183,23 +183,54 @@ rows written before this rule are adopted when the service starts.
   a page opens the next one. An empty page is full height too, whether a
   `::pagebreak` is typed by hand, written by the chat agent, or left at the very
   end of the document.
+  **Orientation is the same kind of setting.** `layout=landscape` on the first
+  line turns the whole document (and sets a scrolling document's writing width
+  and PDF direction). The toolbar keeps text formatting, colour and images
+  together on the left and the orientation button fixed on the right; the
+  formatting group scrolls independently in a narrow pane. In **Scroll**, that
+  button toggles portrait/landscape directly. In **A4 or Letter**, it opens a
+  page-setup popover: choose Portrait or Landscape, then optionally enter page
+  numbers in **Pages** (`1`, `1-3`, `1, 3-5`). Empty means all pages. Choosing a
+  direction only changes the draft; **Apply to all pages**, **Apply to page 2**
+  or **Apply to 3 pages** confirms the scope. Invalid ranges disable Apply and
+  show the reason. Escape or clicking outside discards the draft. A range uses
+  the pages as numbered before the change and is one undo step, even when
+  its new widths reflow the text. Turning one page writes
+  `::pagebreak{layout=landscape}` on the break that starts it and writes the old
+  sheet back on the next break, so one page can sit sideways between portrait
+  ones. The editor fits its widest sheet to the pane, scaling width, margins and
+  type together, so no page is ever cut off at the side; the PDF still uses the
+  paper's real millimetres.
+  Turning a scrolling document widens its writing area as well as its paper.
+  In pages mode the sheet uses the available editor pane, keeping its paper
+  proportions and margins as it fits. List markers and nesting stay inside
+  those margins in both left-to-right and right-to-left documents. Switching
+  paper, orientation or back to scrolling recomputes the layout without
+  retaining the previous sheet's text width or scale; changing one page is a
+  single undo step.
+  The first and last margins are part of the editor's content padding, so a
+  click uses the same page geometry as the text, including at a reduced scale
+  and in right-to-left lists.
   `::pagebreak` on a line of its own starts a page exactly there, in the editor,
-  in a preview and in the PDF; the toolbar's page-break button writes it at the
-  caret's line, and **Create new page** at the foot of the editor adds one after
-  the last sheet and puts the caret on it; it appears only when the scroll is at
-  or near the end. Enter in bold, italic or another inline run keeps the run
-  together by opening the line above or below it, or closing and reopening it
-  when the line splits. Changing the paper (A4 or Letter)
+  in a preview and in the PDF. The editor draws a dashed guide in Scroll and
+  only the actual gap between sheets in A4/Letter mode. The toolbar writes it
+  at the caret's line, and **Portrait page** / **Landscape page** at the foot of the
+  editor add one after the last sheet and put the caret on it; they appear only
+  when the scroll is at or near the end. Enter in bold, italic or another inline
+  run keeps the run together by opening the line above or below it, or closing
+  and reopening it when the line splits. Changing the paper (A4 or Letter)
   re-lays the document out at once, without a restart: the caret stays where it
   was. The switch warns before it turns pages on: the document is laid out
   again, and turning pages off does not bring the page boundaries back. The
   choice is per document (there is no project-wide default), and the bar shows
-  which mode is on without opening anything. A
+  which mode and orientation are on without opening anything. A
   half-width surface — the chat's side panel, the Hook Browser dock, the phone
   sheet — deliberately reads the document as one column, with each break as the
   same seam instead of a page frame; it never draws half a sheet. A PDF of a
   paginated document has the screen's page count and cuts at the screen's
-  breaks.
+  breaks. A document that mixes orientations is
+  written one run of sheets at a time and the parts are merged, so a landscape
+  page stays landscape in the file.
   In the formatted editor, Backspace and Delete remove an adjacent image as a unit.
   Hover over a web link for its address and open action, or Ctrl-click it to open.
   Document options also offers Markdown source editing, **Export PDF** and

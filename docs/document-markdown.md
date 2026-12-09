@@ -251,13 +251,21 @@ A document is one endless column unless it says otherwise. The metadata line at
 its top can lay it out as pages of a standard paper:
 
 ```markdown
-::meta{pages=a4}
+::meta{pages=a4 layout=landscape}
 # Quarterly report
 ```
 
 - `pages=a4` (210 × 297 mm) or `pages=letter` (216 × 279 mm). A4 is the default
   in the editor and what most of the world prints on; any other word here means
   one scrolling column, not a broken document.
+- `layout=landscape` turns every sheet sideways. `layout=portrait` is the default
+  and is not written. The setting works without `pages=` too: a scrolling
+  document uses it as its writing width and as the orientation of its PDF.
+- A `::pagebreak` can turn the sheet it starts: `::pagebreak{layout=landscape}`
+  begins a landscape page, and `::pagebreak{layout=portrait}` begins a portrait
+  one. A bare `::pagebreak` carries the sheet in force above it. This is how one
+  landscape page sits inside a portrait document, the way a word processor's
+  section break does.
 - The measure is the paper's, not the window's, so what fits on a page on screen
   is what fits on the page that prints.
 - Turning pages on changes nothing in the text: the words, the paragraphs and
@@ -299,11 +307,15 @@ the Markdown, and it is worth a moment's thought before writing it:
 - Write `::meta{pages=a4}` (or `pages=letter`) as the first line, keeping any
   `direction=` it already has, and add `::pagebreak` lines where a page should
   start.
-- Then read the document back and check it: `get` reports each page break and
-  the words that follow it, and `outline` reports the same for the whole
-  document. Move a break if a section is split somewhere that reads badly.
+- To turn a sheet, add `layout=landscape` to that first line (the whole
+  document) or to the break that starts the page (`::pagebreak{layout=landscape}`).
+  A later break returns the rest to portrait with `{layout=portrait}`.
+- Then read the document back and check it: `get` reports each page break, the
+  sheet it starts and the words that follow it, and `outline` reports the same
+  for the whole document. Move a break if a section is split somewhere that
+  reads badly.
 - Never do it silently in the middle of another edit: say that the document is
-  now laid out as pages, and which paper.
+  now laid out as pages, and which paper and orientation.
 
 ## Charts, sketches and diagrams
 

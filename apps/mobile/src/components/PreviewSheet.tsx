@@ -57,7 +57,9 @@ export function PreviewSheet({
   const [exportOpen, setExportOpen] = useState(false);
   const [exportChanged, setExportChanged] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [printPages, setPrintPages] = useState<{ number: number; markdown: string }[] | null>(null);
+  const [printPages, setPrintPages] = useState<
+    { number: number; markdown: string; layout: "portrait" | "landscape" }[] | null
+  >(null);
   const sheet = useRef<HTMLDivElement>(null);
 
   // The gesture closes the sheet before it closes the chat, and the report
@@ -122,6 +124,7 @@ export function PreviewSheet({
         .map((page) => ({
           number: page.number,
           markdown: withDocumentMeta(markdown, page.markdown),
+          layout: page.layout,
         }));
       setPrintPages(chosen);
       const printMarkdown = chosen.map((page) => page.markdown).join("\n");
@@ -245,7 +248,12 @@ export function PreviewSheet({
           createPortal(
             <div className="ws-print" ref={sheet} data-pages={pageSize}>
               {printPages.map((page) => (
-                <section className="ws-print-page" data-page={page.number} key={page.number}>
+                <section
+                  className="ws-print-page"
+                  data-page={page.number}
+                  data-layout={page.layout}
+                  key={page.number}
+                >
                   <DocumentMarkdown markdown={page.markdown} imageLoading="eager" />
                   <footer className="ws-print-page-footer">Page {page.number}</footer>
                 </section>

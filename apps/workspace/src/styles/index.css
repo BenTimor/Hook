@@ -2870,18 +2870,20 @@
   min-width: 0;
   min-height: 0;
   flex-direction: column;
+  container: ws-editor / inline-size;
 }
 
 .ws-editor-toolbar {
   display: flex;
   align-items: center;
   flex: 0 0 auto;
-  gap: 3px;
-  overflow-x: auto;
+  gap: 16px;
   padding: 8px 20px;
   border-bottom: 1px solid var(--line);
   background: var(--panel);
 }
+.ws-editor-format-tools { display: flex; align-items: center; flex: 0 1 auto; min-width: 0; gap: 3px; overflow-x: auto; scrollbar-width: thin; }
+.ws-editor-page-tools { display: flex; align-items: center; flex: 0 0 auto; gap: 8px; margin-left: auto; }
 
 .ws-editor-tool {
   display: grid;
@@ -2897,12 +2899,14 @@
 .ws-editor-tool.is-active { background: var(--accent-soft); color: var(--accent); }
 .ws-editor-tool.is-active:hover:not(:disabled) { filter: brightness(0.97); }
 .ws-editor-tool:disabled { opacity: 0.4; cursor: default; }
+.ws-editor-tool:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .ws-editor-direction { display: inline-flex; width: auto; flex: 0 0 auto; justify-content: center; gap: 5px; padding: 0 9px; font-size: 9.5px; font-weight: 700; letter-spacing: 0.05em; }
 .ws-editor-direction svg { width: 14px; height: 14px; }
 .ws-editor-minimal .ws-editor-toolbar { padding-inline: 10px; }
 .ws-editor-minimal .ws-editor-direction { min-width: 44px; padding-inline: 8px; }
 /* The page the caret is on, while the document is pages. */
-.ws-editor-pages { margin-inline-start: auto; padding-inline-start: 8px; color: var(--ink-3); font-size: 11px; white-space: nowrap; }
+.ws-editor-pages { color: var(--ink-3); font-size: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+@container ws-editor (max-width: 760px) { .ws-editor-pages { display: none; } }
 .ws-image-form { display: grid; gap: 12px; }
 .ws-image-form input[type="file"] { width: 100%; }
 .ws-image-error { margin: 0; padding: 8px 16px; color: var(--ink-2); }
@@ -2959,24 +2963,27 @@
 /* The page action is a desk for the last sheet, not a toolbar: it floats at
    the foot of the editing surface in pages mode only, and stays reachable
    after the final page. It writes the same `::pagebreak` the toolbar writes. */
-.ws-new-page {
+.ws-new-page-group {
   position: absolute;
   z-index: 5;
   inset-inline: 0;
   bottom: 16px;
-  display: inline-flex;
+  display: flex;
   width: max-content;
   max-width: calc(100% - 32px);
+  gap: 6px;
+  margin-inline: auto;
+}
+.ws-new-page {
+  display: inline-flex;
   align-items: center;
   gap: 7px;
-  margin-inline: auto;
   padding: 8px 13px;
   border: 1px solid var(--line-strong);
   border-radius: 999px;
   background: var(--ivory);
-  box-shadow: var(--shadow-md, 0 12px 30px rgba(30, 39, 29, 0.14));
   color: var(--ink-2);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 580;
 }
 .ws-new-page svg { width: 15px; height: 15px; color: var(--accent); }
@@ -2994,6 +3001,15 @@
   border-radius: 12px;
   background: var(--ivory);
   box-shadow: var(--shadow-sm);
+}
+.ws-editor[data-layout="landscape"] .cm-editor:not([data-pages]) { max-width: 1040px; }
+/* Continuous paper grows with its writing area. Keep the same margins when
+   turning it, instead of leaving a portrait column in a landscape sheet. */
+.ws-editor:not([data-source="true"]) .cm-editor:not([data-pages]) .cm-content {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: none;
+  padding-inline: clamp(24px, 6vw, 76px);
 }
 .cm-placeholder { color: var(--ink-4); }
 /* The editor has no `drawSelection` layer, so the caret the browser draws is
@@ -3111,6 +3127,24 @@
 .ws-align-option:hover, .ws-align-option:focus-visible { background: var(--accent-soft); color: var(--accent); outline: none; }
 .ws-align-option.is-active { background: var(--accent-soft); color: var(--accent); }
 .ws-align-clear { margin-top: 3px; border-top: 1px solid var(--line); border-radius: 0 0 7px 7px; color: var(--ink-3); }
+
+/* Page setup is a draft until Apply; a blank page range means every sheet. */
+.ws-orientation-trigger { width: auto; min-width: 32px; padding-inline: 7px; }
+.ws-layout-popover { position: fixed; z-index: 100; width: 264px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow-y: auto; padding: 14px; border: 1px solid var(--line-strong); border-radius: 13px; background: var(--ivory); box-shadow: var(--shadow-md); animation: ws-select-in 130ms cubic-bezier(.2,.8,.2,1) both; }
+.ws-layout-title { margin-bottom: 12px; color: var(--ink-2); font-size: 12px; font-weight: 600; }
+.ws-layout-options { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.ws-layout-option { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 10px 6px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink-2); font-size: 11.5px; font-weight: 560; }
+.ws-layout-option svg { width: 15px; height: 15px; flex: 0 0 15px; }
+.ws-layout-option:hover, .ws-layout-option:focus-visible { background: var(--accent-soft); color: var(--accent); outline: none; }
+.ws-layout-option.is-active { border-color: rgba(var(--accent-rgb), 0.28); background: var(--accent-soft); color: var(--accent); }
+.ws-layout-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ws-layout-pages-label { display: block; margin: 14px 0 6px; color: var(--ink-2); font-size: 11px; font-weight: 600; }
+.ws-layout-pages-input { width: 100%; height: 34px; font-size: 12px; }
+.ws-layout-hint { min-height: 32px; margin: 6px 0 12px; color: var(--ink-3); font-size: 11px; line-height: 1.45; }
+.ws-layout-hint.is-error { color: var(--danger); }
+.ws-layout-pages-input[aria-invalid="true"] { border-color: var(--danger); }
+.ws-layout-apply { width: 100%; min-height: 34px; font-size: 12px; }
+.ws-layout-apply:disabled { opacity: 0.45; cursor: default; }
 .cm-quote { border-left: 2px solid var(--sage); color: var(--ink-3); padding-left: 12px !important; }
 /* A list item is a real list line: the Markdown marker is hidden, and the line
    draws a bullet (or number, or checkbox) of its own. Each nesting level gets
@@ -3175,36 +3209,119 @@
 .cm-editor[data-pages] {
   --page-margin-inline: 16mm;
   --page-margin-block: 18mm;
+  --page-scale: 1;
+  max-width: none;
 }
 .cm-editor[data-pages] .cm-scroller {
   padding: 24px 0 40px;
   background: var(--canvas);
+  font-size: calc(15px * var(--page-scale));
 }
 .cm-editor[data-pages] .cm-content {
   max-width: none;
+  min-height: 0;
+  position: relative;
   box-sizing: border-box;
   /* CodeMirror's scroller is a flex row and its content grows: without this a
      page would be as wide as the window, which is the one thing a page is not. */
   flex: 0 0 auto;
   margin: 0 auto;
-  padding-inline: var(--page-margin-inline);
-  padding-block: var(--page-margin-block);
-  /* The last page is a whole sheet: the paper it is short of is this bottom
-     padding, set by `paged.ts` as `--page-tail`. */
-  padding-block-end: calc(var(--page-margin-block) + var(--page-tail, 0px));
-  background: var(--ivory);
-  box-shadow: 0 0 0 1px var(--line), 0 10px 26px rgba(30, 39, 29, 0.09);
+  /* CodeMirror includes real padding in documentTop and pointer geometry.
+     In-flow pseudo-elements would shift the text without shifting its hit
+     testing, sending a click several lines below the pointer. */
+  padding-inline: 0;
+  padding-block-start: calc(var(--page-margin-block) * var(--page-scale));
+  padding-block-end: calc(var(--page-margin-block) * var(--page-scale) + var(--page-tail, 0px));
+  background: transparent;
 }
-.cm-editor[data-pages="a4"] .cm-content { width: 210mm; }
-.cm-editor[data-pages="letter"] .cm-content { width: 215.9mm; }
+.cm-editor[data-pages][data-page-max="a4-portrait"] .cm-content { width: calc(210mm * var(--page-scale)); }
+.cm-editor[data-pages][data-page-max="a4-landscape"] .cm-content { width: calc(297mm * var(--page-scale)); }
+.cm-editor[data-pages][data-page-max="letter-portrait"] .cm-content { width: calc(215.9mm * var(--page-scale)); }
+.cm-editor[data-pages][data-page-max="letter-landscape"] .cm-content { width: calc(279.4mm * var(--page-scale)); }
+
+/* Each line is its own sheet, so a landscape page can sit between portrait
+   ones. Width, margins and type scale together: a sheet that does not fit the
+   pane is fitted, never cut. */
+.cm-editor[data-pages] .cm-line {
+  box-sizing: border-box;
+  margin-inline: auto;
+  padding-inline: calc(var(--page-margin-inline) * var(--page-scale));
+  background: var(--ivory);
+}
+/* Formatting indents live INSIDE the paper margins. A list's !important
+   padding must never replace the page's leading margin (especially in RTL). */
+.cm-editor[data-pages] .cm-list {
+  --list-indent: 1.6em;
+  --list-marker-inset: 0.5em;
+  padding-inline-start: calc(var(--page-margin-inline) * var(--page-scale) + var(--list-indent)) !important;
+}
+.cm-editor[data-pages] .cm-list-level-1 { --list-indent: 3.1em; --list-marker-inset: 2em; }
+.cm-editor[data-pages] .cm-list-level-2 { --list-indent: 4.6em; --list-marker-inset: 3.5em; }
+.cm-editor[data-pages] .cm-list::before {
+  inset-inline-start: calc(var(--page-margin-inline) * var(--page-scale) + var(--list-marker-inset));
+}
+.cm-editor[data-pages] .cm-dir-body {
+  padding-inline: calc(var(--page-margin-inline) * var(--page-scale) + 10px) !important;
+}
+.cm-editor[data-pages] :is(.cm-callout-head, .cm-callout-body, .cm-data-head, .cm-data-body) {
+  padding-left: calc(var(--page-margin-inline) * var(--page-scale) + 14px) !important;
+}
+.cm-editor[data-pages] .cm-quote {
+  padding-left: calc(var(--page-margin-inline) * var(--page-scale) + 12px) !important;
+}
+.cm-editor[data-pages="a4"] .cm-line[data-page-layout="portrait"] { width: calc(210mm * var(--page-scale)); }
+.cm-editor[data-pages="a4"] .cm-line[data-page-layout="landscape"] { width: calc(297mm * var(--page-scale)); }
+.cm-editor[data-pages="letter"] .cm-line[data-page-layout="portrait"] { width: calc(215.9mm * var(--page-scale)); }
+.cm-editor[data-pages="letter"] .cm-line[data-page-layout="landscape"] { width: calc(279.4mm * var(--page-scale)); }
+
+/* The page above and below the first and last line: paper, centered at the
+   sheet's own width. The tail is the rest of the last sheet. */
+.cm-editor[data-pages] .cm-content::before,
+.cm-editor[data-pages] .cm-content::after {
+  content: "";
+  display: block;
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: calc(210mm * var(--page-scale));
+  background: var(--ivory);
+  pointer-events: none;
+}
+.cm-editor[data-pages][data-page-first="landscape"] .cm-content::before { width: calc(297mm * var(--page-scale)); }
+.cm-editor[data-pages][data-page-first="portrait"] .cm-content::before { width: calc(210mm * var(--page-scale)); }
+.cm-editor[data-pages][data-page-last="landscape"] .cm-content::after { width: calc(297mm * var(--page-scale)); }
+.cm-editor[data-pages][data-page-last="portrait"] .cm-content::after { width: calc(210mm * var(--page-scale)); }
+.cm-editor[data-pages="letter"] .cm-content::before,
+.cm-editor[data-pages="letter"][data-page-first="portrait"] .cm-content::before { width: calc(215.9mm * var(--page-scale)); }
+.cm-editor[data-pages="letter"][data-page-first="landscape"] .cm-content::before { width: calc(279.4mm * var(--page-scale)); }
+.cm-editor[data-pages="letter"] .cm-content::after,
+.cm-editor[data-pages="letter"][data-page-last="portrait"] .cm-content::after { width: calc(215.9mm * var(--page-scale)); }
+.cm-editor[data-pages="letter"][data-page-last="landscape"] .cm-content::after { width: calc(279.4mm * var(--page-scale)); }
+.cm-editor[data-pages] .cm-content::before {
+  top: 0;
+  height: calc(var(--page-margin-block) * var(--page-scale));
+}
+.cm-editor[data-pages] .cm-content::after {
+  bottom: 0;
+  height: calc((var(--page-margin-block) * var(--page-scale)) + var(--page-tail, 0px));
+}
 
 /* The band between two sheets, in three pieces: the page's bottom margin, the
    seam, and the next page's top margin. Only the seam is canvas — the margins
    are paper, which is what makes a page look like the sheet it prints on. */
 .cm-page-band {
-  margin-inline: calc(-1 * var(--page-margin-inline));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-inline: auto;
   pointer-events: none;
   user-select: none;
+}
+.cm-page-band-margin,
+.cm-page-band-seam {
+  box-sizing: border-box;
+  flex: 0 0 auto;
 }
 .cm-page-band-margin { background: var(--ivory); }
 .cm-page-band-seam {
@@ -3212,6 +3329,10 @@
   background: var(--canvas);
   border-block: 1px solid var(--line-strong);
 }
+.cm-page-band [data-page-layout="portrait"] { width: calc(210mm * var(--page-scale)); }
+.cm-page-band [data-page-layout="landscape"] { width: calc(297mm * var(--page-scale)); }
+.cm-editor[data-pages="letter"] .cm-page-band [data-page-layout="portrait"] { width: calc(215.9mm * var(--page-scale)); }
+.cm-editor[data-pages="letter"] .cm-page-band [data-page-layout="landscape"] { width: calc(279.4mm * var(--page-scale)); }
 
 /* A `::pagebreak`, drawn as the edge it is: hidden in the text like the
    metadata line, with a seam where the page ends. Where the pages are laid out
@@ -3219,6 +3340,9 @@
    here at all. */
 .cm-pagebreak { font-size: 0; line-height: 9px; }
 .cm-pagebreak::after { content: ""; display: block; margin-block: 4px; border-top: 1px dashed var(--line-strong); }
+/* Paged paper already draws the real gap between sheets. Keep the marker's
+   guide for Scroll only, without removing the break or its editable line. */
+.cm-editor[data-pages] .cm-pagebreak::after { display: none; }
 
 /* ── The document as a PDF ──────────────────────────────────────────────────
    "Export as PDF" prints the window, and a page of prose must not arrive with
@@ -3234,6 +3358,7 @@
 .ws-print {
   display: none;
 }
+
 
 /* One selected page of a paginated document. The page's own words came from
    the editor's measured breaks, so this wrapper only makes that page the sheet
@@ -3328,8 +3453,14 @@
     overflow: hidden;
     break-after: page;
   }
+  .ws-print[data-pages] .ws-print-page[data-layout="landscape"] {
+    height: calc(210mm - 36mm);
+  }
   .ws-print[data-pages="letter"] .ws-print-page {
     height: calc(279.4mm - 36mm);
+  }
+  .ws-print[data-pages="letter"] .ws-print-page[data-layout="landscape"] {
+    height: calc(215.9mm - 36mm);
   }
   .ws-print[data-pages] .ws-print-page:last-child {
     break-after: auto;
@@ -4040,7 +4171,7 @@
   [data-theme="dark"] :is(.ws-brainstorm-node, .ws-brainstorm-list-row, .ws-roadmap-list-row) { box-shadow: var(--shadow-sm); }
   [data-theme="dark"] :is(.ws-brainstorm-node, .ws-brainstorm-list-row, .ws-roadmap-list-row):hover { box-shadow: var(--shadow-sm); background: var(--panel-hover); }
 
-  [data-theme="dark"] :is(.ws-select-menu, .ws-filter-menu, .ws-view-menu, .ws-columns-menu, .ws-people-menu, .ws-week-start-popover, .ws-color-popover, .ws-align-popover, .ws-document-options-menu, .ws-link-preview, .ws-milestone-drawer) {
+  [data-theme="dark"] :is(.ws-select-menu, .ws-filter-menu, .ws-view-menu, .ws-columns-menu, .ws-people-menu, .ws-week-start-popover, .ws-color-popover, .ws-align-popover, .ws-layout-popover, .ws-document-options-menu, .ws-link-preview, .ws-milestone-drawer) {
     background: var(--surface-overlay);
     border-color: var(--line-strong);
     box-shadow: var(--shadow-md);

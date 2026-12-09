@@ -7,6 +7,7 @@ import {
   activeFormats,
   applyRule,
   documentDirection,
+  documentLayout,
   documentPages,
   enterHeading,
   enterInline,
@@ -15,22 +16,28 @@ import {
   insertPageBreaks,
   isPageBreakLine,
   linkAt,
+  pageBreakLayout,
   pageBreakLine,
   livePreview,
   pageMetrics,
+  parsePageSelection,
   readDocumentMeta,
   renderMath,
   ruleFor,
   ruleFormat,
   setAlignment,
   setBlockDirection,
+  setDocumentLayout,
   setDocumentPages,
+  setPageLayouts,
   toggleDirection,
   toggleInline,
   toggleLinePrefix,
   wrapBlock,
   type InlineFormat,
   type LinePrefix,
+  type PageOrientation,
+  type PageLayoutStart,
   type PageSize,
   type Rule,
   type TextDirection,
@@ -56,11 +63,11 @@ import {
 import { history, historyKeymap, indentWithTab, defaultKeymap, undo, redo } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
-import { ArrowLeftRight, AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Italic, Underline, Highlighter, Heading1, Heading2, Heading3, Info, Link, List, ListOrdered, ListTodo, Quote, Code, CodeXml, Strikethrough, Minus, Table2, Undo2, Redo2, ALargeSmall, ImagePlus, SeparatorHorizontal, FilePlus2, RemoveFormatting } from "lucide-react";
+import { ArrowLeftRight, AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Italic, Underline, Highlighter, Heading1, Heading2, Heading3, Info, Link, List, ListOrdered, ListTodo, Quote, Code, CodeXml, Strikethrough, Minus, Table2, Undo2, Redo2, ALargeSmall, ImagePlus, SeparatorHorizontal, RectangleHorizontal, RectangleVertical, RemoveFormatting } from "lucide-react";
 
 import { openExternal } from "../lib/bridge";
 import { documentImageSource, embedDocumentImage, prepareDocumentImage } from "../lib/documentImages";
-import { pageBreaks, pageOf, pagedEditor } from "../lib/paged";
+import { measure, pageBreaks, pageLayoutOf, pageOf, pagedEditor } from "../lib/paged";
 import { DataBlockView, cachedPicture, ensurePictures, pictureRef, pictureRefFor, rememberPicture, type DataBlock } from "@hook/markdown";
 import { isTauri } from "@hook/ui";
 import { pictureUpload } from "../lib/bridge";
@@ -101,6 +108,8 @@ export interface DocumentEditorHandle {
    * an edit like any other — the metadata line — so it saves itself.
    */
   setPages: (size: PageSize | null) => void;
+  /** Turn every sheet the same way; per-page breaks are made to follow it. */
+  setLayout: (layout: PageOrientation) => void;
 }
 
 const MAX_MARKDOWN_BYTES = 512 * 1024;
@@ -148,7 +157,7 @@ export function DocumentEditor({
   onChange: (dirty: boolean) => void;
   onSave: (markdown: string) => Promise<boolean>;
   /** The paper the document was just laid out as, or null for one column. */
-  onPages?: (size: PageSize | null) => void;
+  onPages?: (size: PageSize | null, layout: PageOrientation) => void;
   compact?: boolean;
   /** Bold, italic, underline and direction only: a description, not a page. */
   minimal?: boolean;
@@ -159,7 +168,16 @@ export function DocumentEditor({
   const [direction, setDirection] = useState<TextDirection>("ltr");
   // The paper it is laid out on, from the same line — `null` is one column.
   const [pages, setPages] = useState<PageSize | null>(null);
+  // How the paper is turned everywhere a `::pagebreak` does not say otherwise.
+  const [layout, setLayout] = useState<PageOrientation>("portrait");
+  const [pageLayout, setPageLayout] = useState<PageOrientation>("portrait");
   const [pageLabel, setPageLabel] = useState("");
+  const [layoutMenu, setLayoutMenu] = useState<{ top: number; left: number } | null>(null);
+  const [draftLayout, setDraftLayout] = useState<PageOrientation>("portrait");
+  const [layoutRange, setLayoutRange] = useState("");
+  const [layoutPageCount, setLayoutPageCount] = useState(1);
+  const layoutButton = useRef<HTMLButtonElement>(null);
+  const layoutPopover = useRef<HTMLFormElement>(null);
   /** The page button belongs to the foot of the document, not the viewport. */
   const [nearEnd, setNearEnd] = useState(false);
   // What the toolbar should draw as pressed, from the caret and any armed
@@ -185,19 +203,20 @@ export function DocumentEditor({
   const view = useRef<EditorView | null>(null);
   const pendingImages = useRef<{ editor: EditorView; position: number } | null>(null);
   const rawCompartment = useRef(new Compartment());
-  const directionCompartment = useRef(new Compartment());
   const pageCompartment = useRef(new Compartment());
   const saveRef = useRef(onSave);
   const changeRef = useRef(onChange);
   const pagesCallback = useRef(onPages);
   const directionRef = useRef(direction);
   const pagesRef = useRef(pages);
+  const layoutRef = useRef(layout);
   const rawRef = useRef(raw);
   saveRef.current = onSave;
   changeRef.current = onChange;
   pagesCallback.current = onPages;
   directionRef.current = direction;
   pagesRef.current = pages;
+  layoutRef.current = layout;
   rawRef.current = raw;
 
   // A document swap replaces the whole state; the same document re-rendering
@@ -231,6 +250,12 @@ export function DocumentEditor({
       editor.dispatch(setDocumentPages(editor.state, size));
       editor.focus();
     },
+    setLayout: (next: PageOrientation) => {
+      const editor = view.current;
+      if (!editor || editor.state.readOnly) return;
+      editor.dispatch(setDocumentLayout(editor.state, next));
+      editor.focus();
+    },
   }), []);
 
   useEffect(() => {
@@ -260,6 +285,25 @@ export function DocumentEditor({
     window.addEventListener("keydown", escape);
     return () => { window.removeEventListener("pointerdown", close); window.removeEventListener("keydown", escape); };
   }, [alignMenu]);
+  useEffect(() => {
+    if (!layoutMenu) return;
+    const close = (event: PointerEvent) => {
+      if (!layoutButton.current?.contains(event.target as Node) && !layoutPopover.current?.contains(event.target as Node)) setLayoutMenu(null);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { setLayoutMenu(null); layoutButton.current?.focus(); }
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", escape);
+    const resize = () => setLayoutMenu(null);
+    window.addEventListener("resize", resize);
+    layoutPopover.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", escape);
+      window.removeEventListener("resize", resize);
+    };
+  }, [layoutMenu]);
 
   /** Save after a pause; the parent owns the revision the write is based on. */
   const scheduleTimer = useRef<number | null>(null);
@@ -324,10 +368,12 @@ export function DocumentEditor({
           indentWithTab,
         ]),
         EditorView.lineWrapping,
-        directionCompartment.current.of(
-          EditorView.contentAttributes.of({ dir: direction }),
+        // Read direction from the buffer in the same transaction as a paste,
+        // undo or metadata edit, before measuring the new page layout.
+        EditorView.contentAttributes.of((editor) => ({ dir: documentDirection(editor.state) })),
+        pageCompartment.current.of(
+          pagedExtensions(raw || !setup.pages ? null : setup.pages, setup.layout),
         ),
-        pageCompartment.current.of(pagedExtensions(raw || !setup.pages ? null : setup.pages)),
         EditorView.editable.of(!readOnly),
         EditorState.readOnly.of(readOnly),
         placeholder(readOnly ? "This document is empty." : compact ? "Add a description…" : "Start writing your document…"),
@@ -365,17 +411,30 @@ export function DocumentEditor({
           // document's direction under the editor; follow it.
           const next = documentDirection(update.state);
           if (next !== directionRef.current) setDirection(next);
-          // The same line says whether it is pages, and on what paper.
+          // The same line says whether it is pages, and on what paper. The
+          // layout travels with it, and is independent of pages: a scrolling
+          // document can be landscape for its PDF and writing width.
           const nextPages = documentPages(update.state);
-          if (nextPages !== pagesRef.current) {
+          const nextLayout = documentLayout(update.state);
+          const layoutChanged = nextLayout !== layoutRef.current;
+          if (layoutChanged) {
+            layoutRef.current = nextLayout;
+            setLayout(nextLayout);
+          }
+          if (nextPages !== pagesRef.current || layoutChanged) {
             pagesRef.current = nextPages;
             setPages(nextPages);
             setPageLabel("");
-            pagesCallback.current?.(nextPages);
+            pagesCallback.current?.(nextPages, nextLayout);
           }
           if (pagesRef.current && !rawRef.current) {
-            const at = pageOf(update.state.field(pageBreaks, false), update.state.selection.main.head);
-            setPageLabel(`Page ${at.page} of ${at.total}`);
+            const breaks = update.state.field(pageBreaks, false);
+            const at = pageOf(breaks, update.state.selection.main.head);
+            const sheet = pageLayoutOf(breaks, update.state.selection.main.head);
+            setPageLayout(sheet);
+            setPageLabel(`Page ${at.page} of ${at.total} · ${sheet === "landscape" ? "Landscape" : "Portrait"}`);
+          } else {
+            setPageLayout(nextLayout);
           }
         }),
         EditorView.theme({
@@ -415,6 +474,9 @@ export function DocumentEditor({
     setDirection(directionRef.current);
     pagesRef.current = setup.pages;
     setPages(setup.pages);
+    layoutRef.current = setup.layout;
+    setLayout(setup.layout);
+    setPageLayout(setup.layout);
     const onScroll = () => refreshNearEnd();
     instance.scrollDOM.addEventListener("scroll", onScroll, { passive: true });
     window.addEventListener("resize", onScroll);
@@ -463,16 +525,6 @@ export function DocumentEditor({
     });
   }, [raw]);
 
-  useEffect(() => {
-    const instance = view.current;
-    if (!instance) return;
-    instance.dispatch({
-      effects: directionCompartment.current.reconfigure(
-        EditorView.contentAttributes.of({ dir: direction }),
-      ),
-    });
-  }, [direction]);
-
   // Turning pages on or off replaces the paper under the document: the bands
   // between pages, the page's own measure, and the measurement that puts one
   // where the last page filled up. The text is not touched — and the source
@@ -480,14 +532,18 @@ export function DocumentEditor({
   useEffect(() => {
     const instance = view.current;
     if (!instance) return;
-    instance.dispatch({
-      effects: pageCompartment.current.reconfigure(pagedExtensions(raw ? null : pages)),
-    });
-    if (raw) setPageLabel("");
-    const frame = window.requestAnimationFrame(refreshNearEnd);
-    return () => window.cancelAnimationFrame(frame);
+    // Metadata edits update React from the view's update listener. Apply the
+    // resulting configuration after that transaction has finished.
+    const timer = window.setTimeout(() => {
+      instance.dispatch({
+        effects: pageCompartment.current.reconfigure(pagedExtensions(raw ? null : pages, layout)),
+      });
+      if (raw) setPageLabel("");
+      refreshNearEnd();
+    }, 0);
+    return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pages, raw]);
+  }, [pages, layout, raw]);
 
   // Page bands change the scroll height without a scroll event. The label is
   // refreshed by every measurement, so it is also the cue to ask again whether
@@ -630,7 +686,7 @@ export function DocumentEditor({
    * button brings the caret to that page instead of writing a second marker the
    * layout would not make into a third sheet.
    */
-  const createPage = () => {
+  const createPage = (orientation: PageOrientation = layoutRef.current) => {
     const editor = view.current;
     if (!editor || editor.state.readOnly) return;
     const { state } = editor;
@@ -638,13 +694,73 @@ export function DocumentEditor({
     let last = doc.lines;
     while (last > 1 && !doc.line(last).text.trim()) last -= 1;
     const emptyPage = isPageBreakLine(doc.line(last).text);
-    const insert = emptyPage ? "" : doc.length ? `\n\n${pageBreakLine()}\n\n` : `${pageBreakLine()}\n\n`;
+    const marker = pageBreakLine(orientation);
+    const insert = emptyPage ? "" : doc.length ? `\n\n${marker}\n\n` : `${marker}\n\n`;
+    const changes: { from: number; to?: number; insert: string }[] = [];
+    if (emptyPage) {
+      const line = doc.line(last);
+      if ((pageBreakLayout(line.text) ?? layoutRef.current) !== orientation) {
+        changes.push({ from: line.from, to: line.to, insert: marker });
+      }
+    } else if (insert) {
+      changes.push({ from: doc.length, insert });
+    }
+    const changeSet = state.changes(changes);
     editor.dispatch({
-      changes: insert ? { from: doc.length, insert } : [],
-      selection: { anchor: doc.length + insert.length },
+      changes: changeSet,
+      selection: { anchor: changeSet.mapPos(doc.length, 1) },
       scrollIntoView: true,
-      userEvent: "input",
     });
+    editor.focus();
+  };
+
+  /** Read page numbers before changing widths, so a range is one atomic edit. */
+  const measuredPages = (): PageLayoutStart[] => {
+    const editor = view.current;
+    if (!editor) return [{ from: 0, layout: layoutRef.current }];
+    const { state } = editor;
+    const breaks = state.field(pageBreaks, false);
+    if (!breaks) return [{ from: 0, layout: documentLayout(state) }];
+    const size = pagesRef.current ?? "a4";
+    const current = pageMetrics(size, layoutRef.current);
+    const paper = {
+      size,
+      orientation: layoutRef.current,
+      contentHeightPx: current.contentHeightPx,
+      marginPx: current.marginBlockPx,
+      seamPx: current.seamPx,
+      bandPx: current.bandPx,
+    };
+    const scale =
+      Number.parseFloat(getComputedStyle(editor.dom).getPropertyValue("--page-scale")) || 1;
+    const fresh = measure(editor, breaks, paper, scale);
+    return [0, ...fresh.lines].map((from, index) => ({
+      from,
+      layout: fresh.layouts[index] ?? layoutRef.current,
+    }));
+  };
+
+  const enteredLayoutRange = Boolean(layoutRange.trim());
+  const layoutSelection = enteredLayoutRange ? parsePageSelection(layoutRange, layoutPageCount) : null;
+  const layoutError = layoutSelection?.error ?? null;
+  const applyLayoutLabel = !enteredLayoutRange
+    ? "Apply to all pages"
+    : layoutSelection?.pages.length === 1
+      ? `Apply to page ${layoutSelection.pages[0]}`
+      : layoutSelection?.pages.length
+        ? `Apply to ${layoutSelection.pages.length} pages`
+        : "Apply";
+
+  const applyPageLayout = () => {
+    const editor = view.current;
+    if (!editor || editor.state.readOnly) return;
+    const starts = measuredPages();
+    const selection = enteredLayoutRange ? parsePageSelection(layoutRange, starts.length) : null;
+    if (selection?.error) { setLayoutPageCount(starts.length); return; }
+    editor.dispatch(selection
+      ? setPageLayouts(editor.state, draftLayout, selection.pages, starts)
+      : setDocumentLayout(editor.state, draftLayout));
+    setLayoutMenu(null);
     editor.focus();
   };
 
@@ -681,6 +797,7 @@ export function DocumentEditor({
   return (
     <div className={`ws-editor-shell${compact ? " ws-editor-compact" : ""}${minimal ? " ws-editor-minimal" : ""}`}>
       <div className="ws-editor-toolbar" role="toolbar" aria-label="Document formatting">
+        <div className="ws-editor-format-tools">
         {shown.map(({ label, Icon, format, run }) => (
           <button key={label} className={`ws-editor-tool${format && pressed.has(format) ? " is-active" : ""}`} type="button" title={label} aria-label={label} aria-pressed={format ? pressed.has(format) : undefined} disabled={readOnly}
             onMouseDown={(event) => event.preventDefault()}
@@ -756,11 +873,6 @@ export function DocumentEditor({
             <AlignCenter aria-hidden="true" />
           </button>
         ) : null}
-        {!minimal && pages && pageLabel ? (
-          <span className="ws-editor-pages" aria-live="polite" title="The page the caret is on">
-            {pageLabel}
-          </span>
-        ) : null}
         {!minimal ? (
           <button ref={colorButton} type="button" className={`ws-editor-tool ws-color-trigger${pressed.has("color") ? " is-active" : ""}`} aria-label="Text color" title="Text color" aria-expanded={Boolean(colorMenu)} aria-pressed={pressed.has("color")} disabled={readOnly}
             onMouseDown={(event) => event.preventDefault()}
@@ -780,6 +892,46 @@ export function DocumentEditor({
               setImageError("");
               setImageOpen(true);
             }}><ImagePlus aria-hidden="true" /></button>
+        ) : null}
+        </div>
+        {!minimal ? (
+          <div className="ws-editor-page-tools">
+            {pages && pageLabel ? (
+              <span className="ws-editor-pages" aria-live="polite" title="The page the caret is on">
+                {pageLabel}
+              </span>
+            ) : null}
+            <button
+              ref={layoutButton}
+              type="button"
+              className={`ws-editor-tool ws-orientation-trigger${layoutMenu ? " is-active" : ""}`}
+              aria-label="Page orientation"
+              title={pages ? "Page orientation" : layout === "portrait" ? "Switch to landscape" : "Switch to portrait"}
+              aria-expanded={pages ? Boolean(layoutMenu) : undefined}
+              aria-haspopup={pages ? "dialog" : undefined}
+              disabled={readOnly}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                const editor = view.current;
+                if (!editor) return;
+                if (!pages) {
+                  editor.dispatch(setDocumentLayout(editor.state, layout === "portrait" ? "landscape" : "portrait"));
+                  editor.focus();
+                  return;
+                }
+                if (layoutMenu) { setLayoutMenu(null); return; }
+                const starts = measuredPages();
+                const pageIndex = starts.slice(1).filter((start) => start.from <= editor.state.selection.main.head).length;
+                setDraftLayout(starts[pageIndex]?.layout ?? layout);
+                setLayoutRange("");
+                setLayoutPageCount(starts.length);
+                const rect = layoutButton.current?.getBoundingClientRect();
+                if (rect) setLayoutMenu({ top: Math.max(8, Math.min(rect.bottom + 7, window.innerHeight - 270)), left: Math.max(8, Math.min(rect.right - 264, window.innerWidth - 272)) });
+              }}
+            >
+              {pageLayout === "landscape" ? <RectangleHorizontal aria-hidden="true" /> : <RectangleVertical aria-hidden="true" />}
+            </button>
+          </div>
         ) : null}
         {readOnly && <span className="ws-editor-readonly">View only</span>}
       </div>
@@ -830,22 +982,60 @@ export function DocumentEditor({
           </div>
         </div>, window.document.body
       )}
+      {layoutMenu && createPortal(
+        <form ref={layoutPopover} className="ws-layout-popover" role="dialog" aria-label="Page orientation" style={{ top: layoutMenu.top, left: layoutMenu.left }}
+          onSubmit={(event) => { event.preventDefault(); applyPageLayout(); }}>
+          <div className="ws-layout-title">Page orientation</div>
+          <div className="ws-layout-options">
+            {(["portrait", "landscape"] as PageOrientation[]).map((value) => (
+              <button key={value} type="button" className={`ws-layout-option${draftLayout === value ? " is-active" : ""}`}
+                aria-pressed={draftLayout === value}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setDraftLayout(value)}>
+                {value === "landscape" ? <RectangleHorizontal aria-hidden="true" /> : <RectangleVertical aria-hidden="true" />}
+                <span>{value === "landscape" ? "Landscape" : "Portrait"}</span>
+              </button>
+            ))}
+          </div>
+          <label className="ws-layout-pages-label" htmlFor={`ws-layout-pages-${documentId}`}>Pages</label>
+          <input id={`ws-layout-pages-${documentId}`} className="text-input ws-layout-pages-input" value={layoutRange}
+            placeholder="All pages" autoComplete="off" dir="ltr" aria-invalid={Boolean(layoutError)}
+            aria-describedby={`ws-layout-pages-hint-${documentId}`}
+            onChange={(event) => setLayoutRange(event.target.value)} />
+          <div id={`ws-layout-pages-hint-${documentId}`} className={`ws-layout-hint${layoutError ? " is-error" : ""}`} aria-live="polite">
+            {layoutError ?? "Leave empty for all pages. Example: 1, 3-5."}
+          </div>
+          <button type="submit" className="btn btn-primary ws-layout-apply" disabled={Boolean(layoutError)}>{applyLayoutLabel}</button>
+        </form>, window.document.body
+      )}
       {!imageOpen && imageError && <p className="ws-image-error" role="alert">{imageError}</p>}
       <div className="ws-editor-frame">
       {pages && nearEnd && !raw && !readOnly && !compact ? (
-        <button
-          type="button"
-          className="ws-new-page"
-          title="Create a new page at the end of the document"
-          onClick={createPage}
-        >
-          <FilePlus2 aria-hidden="true" />
-          <span>Create new page</span>
-        </button>
+        <div className="ws-new-page-group">
+          <button
+            type="button"
+            className="ws-new-page"
+            title="Add a portrait page at the end of the document"
+            onClick={() => createPage("portrait")}
+          >
+            <RectangleVertical aria-hidden="true" />
+            <span>Portrait page</span>
+          </button>
+          <button
+            type="button"
+            className="ws-new-page"
+            title="Add a landscape page at the end of the document"
+            onClick={() => createPage("landscape")}
+          >
+            <RectangleHorizontal aria-hidden="true" />
+            <span>Landscape page</span>
+          </button>
+        </div>
       ) : null}
       <div
         className="ws-editor"
         data-source={raw}
+        data-layout={layout}
         ref={host}
         onPasteCapture={(event) => {
           const editor = view.current;
@@ -1271,18 +1461,21 @@ const formattedExtensions = [
  * attribute and the measuring extension are the whole of it here; the text is
  * untouched either way.
  */
-function pagedExtensions(size: PageSize | null) {
+function pagedExtensions(size: PageSize | null, orientation: PageOrientation) {
   if (!size) return [];
-  const paper = pageMetrics(size);
+  const paper = pageMetrics(size, orientation);
   return [
     pagedEditor({
       size,
+      orientation,
       contentHeightPx: paper.contentHeightPx,
       marginPx: paper.marginBlockPx,
       seamPx: paper.seamPx,
       bandPx: paper.bandPx,
     }),
-    EditorView.editorAttributes.of({ "data-pages": size }),
+    EditorView.editorAttributes.of({
+      "data-pages": size,
+    }),
   ];
 }
 

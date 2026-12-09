@@ -31,8 +31,11 @@ export interface PagePlan {
   doc: PageSource;
   /** How tall one line's block is on the page, in pixels. */
   height: (line: number) => number;
-  /** How tall the words on one page may be. */
-  pageHeight: number;
+  /**
+   * How tall the words on one page may be, or a function of the line the page
+   * starts at. A mixed-orientation document gives each start its own sheet.
+   */
+  pageHeight: number | ((start: number) => number);
   /** Line numbers that must start a page: the line under a `::pagebreak`. */
   forced?: readonly number[];
 }
@@ -49,12 +52,18 @@ export interface PageFill {
    * are starts: the last page has no start of its own.
    */
   pages: number[];
+  /** How tall each page was, oldest first: the sheet the page used. */
+  limits: number[];
 }
 
 export function pageStarts({ doc, height, pageHeight, forced = [] }: PagePlan): PageFill {
   const forcedSet = new Set(forced);
+  const limitFor = (start: number) =>
+    typeof pageHeight === "function" ? pageHeight(start) : pageHeight;
   const starts: number[] = [];
   const pages: number[] = [];
+  const limits: number[] = [];
+  let limit = limitFor(1);
   let used = 0;
   let started = false;
 
@@ -80,22 +89,26 @@ export function pageStarts({ doc, height, pageHeight, forced = [] }: PagePlan): 
 
     // A break the page already starts at would be a page holding nothing.
     const asked = forcedSet.has(number);
-    if (asked || used + tall > pageHeight) {
+    if (asked || used + tall > limit) {
       pages.push(used);
+      limits.push(limit);
       starts.push(number);
       used = tall;
+      limit = limitFor(number);
       continue;
     }
     used += tall;
   }
 
   pages.push(used);
+  limits.push(limit);
   if (started && isPageBreakLine(doc.line(doc.lines).text)) {
     // A final marker has no line after it to carry the break, so its empty
     // sheet is a start past the last line. It is still one whole page.
     starts.push(doc.lines + 1);
     pages.push(0);
+    limits.push(limitFor(doc.lines + 1));
   }
 
-  return { starts, used, pages };
+  return { starts, used, pages, limits };
 }
