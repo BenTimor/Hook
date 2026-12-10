@@ -18,13 +18,15 @@ To enable signup locally:
 
 To preview onboarding without Google or saving any details, set
 `WAITLIST_DEV_MODE=true` in `.env.waitlist.local` and restart `pnpm waitlist:dev`.
-“Hook Me In” then opens interests directly. Choices stay in memory only; refreshing
+The header's Google sign-in button then opens interests directly. Choices stay in memory only; refreshing
 resets the preview. This mode does not read existing signup cookies, open the
 database, send progress requests, or save choices to browser storage. It works on
 localhost/loopback in the Vite dev server only and is disabled in production
 builds, even if the flag is set. Set it to `false` and restart to test real signup.
 
-“Hook Me In” opens Google sign-in and saves the verified email. Visitors can
+“Sign in / Sign up” in the upper-right header opens Google sign-in and saves
+the verified email. On narrow screens it reads “Sign in” beside the Google mark;
+the same flow handles new and returning accounts. Visitors can
 choose interests or skip straight to confirmation. New signups complete without
 a plan or price. Returning visitors who stopped at the former pricing screen
 resume at their saved interests. The API still accepts older clients' queued
@@ -33,8 +35,11 @@ kept locally and retried for the same signed-in account, with an unload delivery
 attempt when the visitor leaves. Returning visitors resume their saved step;
 older receipts require sign-in to associate new preferences with an identity.
 
-The public page in `waitlist/LandingPage.tsx` links directly to the source
-and desktop build instructions. It introduces Hook as free and open source and
+The public page in `waitlist/LandingPage.tsx` has a Download link directly to
+the Microsoft Store web listing, with no sign-in or API request required. The
+listing id is shared with `release.config.json` through `publicContent.ts`.
+The adjacent Open Source link leads to the source and desktop build instructions.
+It introduces Hook as free and open source and
 explains local use and account sync.
 The landing is composed for one screen on desktop and typical phone viewports.
 The hero's scene (`waitlist/SyncScene.tsx`) is a monitor and a phone standing

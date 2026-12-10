@@ -728,7 +728,10 @@ bash.
   pages are General, Account & Plan, Models, Memory, Data & Sync, Devices &
   Projects and About; Workspace has the subset it owns, and the phone presents
   the same page names as an index.
-- `waitlist/LandingPage.tsx` — the one-screen landing hero and signup.
+- `waitlist/LandingPage.tsx` — the one-screen landing hero, with a public
+  Download link to Microsoft Store (the listing id comes from
+  `release.config.json`). `waitlist/Waitlist.tsx` puts Google sign-in/sign-up
+  in the header beside Info, separate from downloading.
   `waitlist/SyncScene.tsx` draws the desktop-and-phone scene: a monitor and a
   phone standing square to the reader, both showing a real screenshot of the
   app (`waitlist/scene/*.jpg`, cut from `docs/assets/`). A message leaves the

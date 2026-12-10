@@ -20,6 +20,34 @@
 #site-links-panel a:hover, #site-links-panel a:focus-visible { background: rgba(40, 59, 49, .07); }
 #site-links-panel a { color: var(--landing-ink, var(--forest)); text-decoration: none; }
 
+.landing-header-actions { display: flex; align-items: center; gap: 16px; }
+.google-signin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 100px;
+  background: var(--ivory);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 560;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background .2s, border-color .2s, transform .2s;
+}
+.google-signin svg { flex: none; }
+.google-signin:hover:not(:disabled) { background: #fff; border-color: var(--sage); }
+.google-signin:active:not(:disabled) { transform: translateY(1px); }
+.google-signin:disabled { opacity: .65; cursor: progress; }
+.google-signin-compact { display: none; }
+.google-signin:focus-visible, .account-start:focus-visible {
+  outline: 2px solid var(--sage);
+  outline-offset: 4px;
+}
+
 /* ---------- Canvas ---------- */
 
 .site[data-screen="landing"] {
@@ -158,6 +186,7 @@
   white-space: nowrap;
 }
 .account-start {
+  text-decoration: none;
   gap: 11px;
   padding: 0 20px 0 25px;
   border: 1px solid #13231a;
@@ -602,6 +631,10 @@
 }
 
 @media (max-width: 560px) {
+  .landing-header-actions { gap: 6px; }
+  .google-signin { padding-inline: 12px; }
+  .google-signin-label { display: none; }
+  .google-signin-compact { display: inline; }
   .landing-intro h1 { font-size: clamp(34px, 11.4vw, 52px); line-height: .97; }
   .landing-intro h1 em { margin-top: .1em; }
   .landing-actions { margin-top: 18px; gap: 8px; }
@@ -671,7 +704,7 @@
   .model-rail-track { animation: none; }
   .model-rail-group[aria-hidden="true"] { display: none; }
   .scene-bubble { display: none; }
-  .account-start, .account-start svg, .local-start { transition: none; }
+  .account-start, .account-start svg, .local-start, .google-signin { transition: none; }
   .account-start:hover:not(:disabled) { transform: none; }
   .account-start:hover:not(:disabled) svg { transform: none; }
 }

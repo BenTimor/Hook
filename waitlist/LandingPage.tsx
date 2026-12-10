@@ -2,15 +2,11 @@ import { ArrowUpRight } from "lucide-react";
 import githubMark from "./github-mark.svg?no-inline";
 import { ModelRail } from "./ModelRail";
 import { SyncScene } from "./SyncScene";
-import { developmentPreview } from "./devMode";
-import { product, repository } from "./publicContent";
+import { microsoftStore, product, repository } from "./publicContent";
 
-export function LandingPage({ visible, busy, checking, error, onSignup }: {
+export function LandingPage({ visible, error }: {
   visible: boolean;
-  busy: boolean;
-  checking: boolean;
   error: string;
-  onSignup: () => void;
 }) {
   return (
     <>
@@ -22,15 +18,14 @@ export function LandingPage({ visible, busy, checking, error, onSignup }: {
           </h1>
           <p className="landing-description">{product.intro}</p>
           <div className="landing-actions">
-            <button
+            <a
               className="account-start"
-              onClick={onSignup}
-              disabled={checking || busy}
-              aria-busy={checking || busy}
+              href={microsoftStore}
+              aria-label="Download Hook from Microsoft Store"
             >
-              <span>{busy ? "Opening Google…" : "Hook Me In"}</span>
+              <span>Download</span>
               <ArrowUpRight size={17} aria-hidden="true" />
-            </button>
+            </a>
             <a
               className="local-start"
               href={`${repository}#quick-start`}
@@ -52,9 +47,7 @@ export function LandingPage({ visible, busy, checking, error, onSignup }: {
             <p className="signup-error" role="alert">{error}</p>
           ) : (
             <p className="landing-note">
-              {developmentPreview
-                ? "Local preview · Google sign-in skipped"
-                : product.desktopAccess}
+              {product.desktopAccess}
             </p>
           )}
         </div>

@@ -1,5 +1,8 @@
+import releaseConfig from "../release.config.json";
+
 export const origin = "https://hookcode.io";
 export const repository = "https://github.com/BenTimor/Hook";
+export const microsoftStore = `https://apps.microsoft.com/detail/${encodeURIComponent(releaseConfig.store.productId)}`;
 
 export const product = {
   name: "Hook",
