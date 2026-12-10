@@ -1280,6 +1280,7 @@ impl AgentManager {
             .env("HOOK_PROVIDER_TOKEN", &target.token)
             .env("HOOK_API_TOKEN", &account_token)
             .env("HOOK_CHAT_ID", chat_id)
+            .env("HOOK_OPENCODE_SESSION", crate::provider::opencode_session(chat_id))
             .env("HOOK_AGENT_ID", &id)
             // The app's own WebView2 flags are none of the agent's business:
             // a debug port in its environment is an invitation to drive the

@@ -15,11 +15,15 @@ export function ModelFallbackDialog({
   provider,
   onClose,
   onConfirm,
+  confirmLabel = "Use this model",
+  multiple = false,
 }: {
   open: boolean;
   provider?: string | null;
   onClose: () => void;
-  onConfirm: (model: string) => void;
+  onConfirm: (model: string, models: string[]) => void;
+  confirmLabel?: string;
+  multiple?: boolean;
 }) {
   const [draft, setDraft] = useState("");
 
@@ -27,19 +31,24 @@ export function ModelFallbackDialog({
     if (open) setDraft("");
   }, [open]);
 
+  const models = [...new Set((multiple ? draft.split(",") : [draft])
+    .map((name) => name.trim()).filter(Boolean))];
+  const invalid = models.some((name) => name.length > 200 || /\s|\p{Cc}/u.test(name));
+  const error = invalid
+    ? "Use exact model IDs without spaces. Separate models with commas."
+    : models.length > 500 ? "Enter up to 500 models." : null;
   const confirm = () => {
-    const model = draft.trim();
-    if (model) onConfirm(model);
+    if (models.length && !error) onConfirm(models[0], models);
   };
 
   return (
     <Dialog
       open={open}
-      title="No models came back"
+      title={multiple ? "Enter model names" : "Enter a model name"}
       description={
         provider
-          ? `${provider} did not return a model list. Enter the model name you want to use.`
-          : "The provider did not return a model list. Enter the model name you want to use."
+          ? `We couldn't find models from ${provider}. You can still connect it by entering ${multiple ? "model names" : "a model name"}.`
+          : `We couldn't find models from this provider. You can still connect it by entering ${multiple ? "model names" : "a model name"}.`
       }
       onClose={onClose}
       width={440}
@@ -50,31 +59,36 @@ export function ModelFallbackDialog({
           </button>
           <button
             className="btn btn-primary"
-            disabled={!draft.trim()}
+            disabled={!models.length || Boolean(error)}
             onClick={confirm}
           >
-            Use this model
+            {confirmLabel}
           </button>
         </>
       }
     >
       <label className="dlg-field">
-        <span>Model name</span>
+        <span>{multiple ? "Model names (comma-separated)" : "Model name"}</span>
         <input
           className="text-input"
           spellCheck={false}
           autoComplete="off"
-          placeholder="gpt-4o-mini"
+          placeholder={multiple ? "gpt-4o-mini, llama-3.3-70b, mistral-small" : "gpt-4o-mini"}
           value={draft}
+          aria-invalid={Boolean(error)}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter") confirm();
           }}
         />
       </label>
+      {error ? <p className="dlg-hint bad" role="alert">{error}</p> : null}
       <p className="dlg-hint">
-        You can also fix the endpoint or key and try <strong>Find models</strong>{" "}
-        again.
+        {multiple
+          ? "Separate model IDs with commas. All models will appear in the picker; the first is the default."
+          : "Use the exact model ID from your provider."}
+        {" "}If the connection details are incorrect, cancel to check the endpoint
+        and API key, then try again.
       </p>
     </Dialog>
   );

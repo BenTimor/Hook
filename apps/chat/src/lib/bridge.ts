@@ -492,11 +492,12 @@ export const api = {
   providerModels: (id: string): Promise<string[]> =>
     isTauri() ? invoke<string[]>("provider_models", { id }) : mock.providerModels(id),
 
-  customModels: (baseUrl: string, apiKey: string): Promise<string[]> =>
+  customModels: (baseUrl: string, apiKey: string, providerId?: string | null): Promise<string[]> =>
     isTauri()
       ? invoke<string[]>("custom_models", {
           baseUrl: baseUrl || null,
           apiKey: apiKey || null,
+          providerId: providerId ?? null,
         })
       : mock.customModels(baseUrl, apiKey),
 

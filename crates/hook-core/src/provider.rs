@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
+use sha2::{Digest, Sha256};
 
 use crate::config::HarnessConfig;
 use crate::state::AppState;
@@ -85,6 +86,36 @@ impl RequestContext {
     }
 }
 
+/// A stable, opaque routing id, shared by chat turns, compaction and agents in
+/// the same conversation. No account identifiers or project paths travel here.
+pub(crate) fn opencode_session(chat_id: &str) -> String {
+    format!(
+        "hook-{:x}",
+        Sha256::digest(format!("hook/opencode/session/{chat_id}")),
+    )
+}
+
+/// OpenCode requires a conversation session and an identifiable client. Match
+/// the parsed host, never a provider's editable name or a substring of the URL.
+pub(crate) fn opencode_headers(
+    endpoint: &str,
+    session: &str,
+) -> std::collections::BTreeMap<String, String> {
+    let mut headers = std::collections::BTreeMap::new();
+    let is_opencode = reqwest::Url::parse(endpoint)
+        .ok()
+        .and_then(|url| url.host_str().map(|host| {
+            let host = host.trim_end_matches('.');
+            host == "opencode.ai" || host.ends_with(".opencode.ai")
+        }))
+        .unwrap_or(false);
+    if is_opencode {
+        headers.insert("x-opencode-session".into(), session.into());
+        headers.insert("User-Agent".into(), format!("Hook/{}", crate::version::current()));
+    }
+    headers
+}
+
 /// One finished assistant response, tool calls included.
 pub struct Completion {
     pub text: String,
@@ -150,6 +181,49 @@ impl ToolCallAccumulator {
     }
 }
 
+fn chat_request(
+    client: &reqwest::Client,
+    cfg: &HarnessConfig,
+    token: &str,
+    context: &RequestContext,
+    messages: &[serde_json::Value],
+    tools: Option<&serde_json::Value>,
+) -> reqwest::RequestBuilder {
+    let mut request = client
+        .post(cfg.provider.endpoint())
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header(reqwest::header::ACCEPT, "text/event-stream")
+        .bearer_auth(token)
+        .json(&build_body(cfg, messages, tools));
+    // Hook's own attribution headers belong to Hook's proxy. A personal
+    // endpoint learns the model and the messages, nothing about the account.
+    if !context.byok {
+        request = request
+            .header("X-Hook-Client", "hook-desktop")
+            .header("X-Hook-Surface", context.surface)
+            .header("X-Hook-Chat-Id", &context.chat_id)
+            .header("X-Hook-App-Version", crate::version::current());
+        if let Some(message_id) = &context.message_id {
+            request = request.header("X-Hook-Message-Id", message_id);
+        }
+        if let Some(agent_id) = &context.agent_id {
+            request = request.header("X-Hook-Agent-Id", agent_id);
+        }
+    }
+
+    let automatic = opencode_headers(&cfg.provider.endpoint(), &opencode_session(&context.chat_id));
+    for (name, value) in &cfg.provider.headers {
+        if !automatic.keys().any(|key| key.eq_ignore_ascii_case(name)) {
+            request = request.header(name, value);
+        }
+    }
+
+    for (name, value) in automatic {
+        request = request.header(name, value);
+    }
+    request
+}
+
 /// One request, one stream. There is deliberately no overall or idle deadline:
 /// a model that reasons for minutes before its first token, or an agent that
 /// works through a long job, must not be cut off. Stop is the way out.
@@ -174,31 +248,7 @@ where
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
-    let mut request = client
-        .post(cfg.provider.endpoint())
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .header(reqwest::header::ACCEPT, "text/event-stream")
-        .bearer_auth(token)
-        .json(&build_body(cfg, messages, tools));
-    // Hook's own attribution headers belong to Hook's proxy. A personal
-    // endpoint learns the model and the messages, nothing about the account.
-    if !context.byok {
-        request = request
-            .header("X-Hook-Client", "hook-desktop")
-            .header("X-Hook-Surface", context.surface)
-            .header("X-Hook-Chat-Id", &context.chat_id)
-            .header("X-Hook-App-Version", crate::version::current());
-        if let Some(message_id) = &context.message_id {
-            request = request.header("X-Hook-Message-Id", message_id);
-        }
-        if let Some(agent_id) = &context.agent_id {
-            request = request.header("X-Hook-Agent-Id", agent_id);
-        }
-    }
-
-    for (name, value) in &cfg.provider.headers {
-        request = request.header(name, value);
-    }
+    let request = chat_request(&client, cfg, token, context, messages, tools);
 
     let response = request.send().await.map_err(|e| {
         if e.is_connect() {
@@ -940,6 +990,54 @@ mod tests {
             custom_models_endpoint("https://api.example.test/v1/models"),
             "https://api.example.test/v1/models"
         );
+    }
+
+    #[test]
+    fn opencode_requests_keep_one_session_per_conversation() {
+        let client = reqwest::Client::new();
+        let mut cfg = mock_config();
+        cfg.provider.base_url = "https://opencode.ai/inference/go/openai/v1".into();
+        cfg.provider.headers.insert("X-OpenCode-Session".into(), "old-static-session".into());
+        let request = |cfg: &HarnessConfig, chat: &str, message: &str| {
+            chat_request(&client, cfg, "provider-key",
+                &RequestContext::chat(chat).for_message(Some(message.into())).byok(true),
+                &messages(), None).build().unwrap()
+        };
+        let first = request(&cfg, "conversation-a", "message-1");
+        cfg.model.name = "another-model".into();
+        let next = request(&cfg, "conversation-a", "message-2");
+        let different = request(&cfg, "conversation-b", "message-1");
+        let session = &first.headers()["x-opencode-session"];
+        assert_eq!(session, opencode_session("conversation-a").as_str());
+        assert_eq!(session, &next.headers()["x-opencode-session"]);
+        assert_ne!(session, &different.headers()["x-opencode-session"]);
+        assert_eq!(first.headers().get_all("x-opencode-session").iter().count(), 1);
+        assert!(first.headers()["user-agent"].to_str().unwrap().starts_with("Hook/"));
+        assert_eq!(first.headers()["authorization"], "Bearer provider-key");
+        assert!(!first.headers().keys().any(|name| name.as_str().starts_with("x-hook-")));
+    }
+
+    #[test]
+    fn opencode_headers_match_only_the_actual_provider_host() {
+        for endpoint in [
+            "https://opencode.ai/zen/v1",
+            "https://opencode.ai/zen/go/v1/chat/completions",
+            "https://OPENCODE.AI/inference/go/openai/v1",
+            "https://api.opencode.ai/v1",
+        ] {
+            assert_eq!(opencode_headers(endpoint, "session-a")["x-opencode-session"], "session-a");
+        }
+        for endpoint in [
+            "https://api.deepseek.com/v1",
+            "https://hookcode.io/api/v1",
+            "https://opencode.ai.example.test/v1",
+            "https://notopencode.ai/v1",
+            "https://opencode.ai@other.example.test/v1",
+            "https://example.test/opencode.ai?provider=opencode.ai",
+            "not a URL",
+        ] {
+            assert!(opencode_headers(endpoint, "session-a").is_empty(), "{endpoint}");
+        }
     }
 
     #[test]

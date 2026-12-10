@@ -54,6 +54,16 @@ token's RGB rather than maintaining another native palette.
 Keep the existing short press, reveal and disclosure transitions and shared
 reduced-motion fallback. Keyboard focus uses a visible green outline. The
 composer's border owns its textarea focus indicator, avoiding a second box.
+The desktop provider form has one primary Add provider action: discover models,
+then save them for the chat picker. Discovery shows a compact inline status
+panel with a CPU mark and a moving ring; reduced motion keeps a static ring.
+Only empty/failed discovery opens the shared manual-model dialog. On desktop it
+accepts comma-separated IDs, with all models saved and the first as default. Provider rows
+show explicit Edit and Remove actions; edits retain the stored API key when its
+field is blank. Name/default-model changes save directly, while connection
+changes rediscover using the draft values before saving.
+Below 640px the desktop Settings categories become a horizontal strip, keeping
+the provider form readable at the same density as the other settings pages.
 On phones, text always sits above a separate row of attachment, model and
 send/stop controls. Keep a real layout gap between them; scrollable textarea
 padding cannot reserve space for overlaid buttons at every scroll position.

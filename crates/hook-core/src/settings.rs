@@ -1101,6 +1101,39 @@ mod tests {
     }
 
     #[test]
+    fn editing_a_provider_preserves_its_identity_and_its_own_key() {
+        let tmp = std::env::temp_dir().join(format!("hook-settings-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let store = SettingsStore::new(&tmp);
+        let first = store.set_provider(
+            None, "First", "https://first.example.test/v1", "first-key",
+            "model-a", vec!["model-a".into()], None,
+        ).unwrap();
+        let second = store.set_provider(
+            None, "Second", "https://second.example.test/v1", "second-key",
+            "model-b", vec!["model-b".into()], None,
+        ).unwrap();
+        // The edited row is not the primary provider. A blank key must retain
+        // that row's secret, and a rename must not break existing chat refs.
+        let edited = store.set_provider(
+            Some(&first.slug()), "Renamed", "https://new.example.test/v1", "",
+            "model-c", vec!["model-c".into(), "model-d".into()], None,
+        ).unwrap();
+        assert_eq!(edited.slug(), first.slug());
+        assert_eq!(edited.api_key, "first-key");
+        assert_eq!(store.provider(&second.slug()).unwrap(), second);
+        assert_eq!(store.providers().len(), 2);
+        let replaced = store.set_provider(
+            Some(&first.slug()), "Renamed", &edited.base_url, "replacement-key",
+            &edited.model, edited.models.clone(), None,
+        ).unwrap();
+        let reopened = SettingsStore::new(&tmp);
+        assert_eq!(reopened.provider(&first.slug()).unwrap(), replaced);
+        assert_eq!(replaced.api_key, "replacement-key");
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
     fn the_provider_carries_a_stamp_so_a_clear_can_travel() {
         let tmp = std::env::temp_dir().join(format!("hook-settings-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&tmp).unwrap();

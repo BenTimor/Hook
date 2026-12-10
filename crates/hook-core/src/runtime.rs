@@ -194,19 +194,16 @@ pub fn write_agent_home(
     // carries `$HOOK_PROVIDER_TOKEN`, and the per-run env is set when the agent
     // is spawned, so the key is not duplicated into every agent directory.
     if let Some(obj) = entry.as_object_mut() {
+        let mut headers = std::collections::BTreeMap::new();
         if !byok {
             // Hook's attribution headers belong to Hook's proxy. A personal
             // endpoint gets the model and the conversation, nothing else.
-            let mut headers = cfg.provider.headers.clone();
+            headers = cfg.provider.headers.clone();
             headers.insert("X-Hook-Client".into(), "hook-desktop".into());
             headers.insert("X-Hook-Surface".into(), "coding".into());
             headers.insert("X-Hook-Chat-Id".into(), "$HOOK_CHAT_ID".into());
             headers.insert("X-Hook-Agent-Id".into(), "$HOOK_AGENT_ID".into());
             headers.insert("X-Hook-App-Version".into(), crate::version::current());
-            obj.insert(
-                "headers".into(),
-                serde_json::to_value(headers).unwrap_or_default(),
-            );
             // Hook's proxy lives on hookcode.io, which pi cannot recognise as a
             // DeepSeek endpoint from the URL alone. Pin the wire format so coding
             // agents send the same reasoning_effort field as the chat agent.
@@ -218,6 +215,16 @@ pub fn write_agent_home(
                     "supportsUsageInStreaming": true,
                 }),
             );
+        }
+        // The shared file references a per-process routing id, so concurrent
+        // agents cannot overwrite another conversation's OpenCode session.
+        let automatic = crate::provider::opencode_headers(
+            &cfg.provider.endpoint(), "$HOOK_OPENCODE_SESSION",
+        );
+        headers.retain(|name, _| !automatic.keys().any(|key| key.eq_ignore_ascii_case(name)));
+        headers.extend(automatic);
+        if !headers.is_empty() {
+            obj.insert("headers".into(), serde_json::to_value(headers).unwrap_or_default());
         }
     }
 
@@ -389,6 +396,27 @@ mod tests {
         assert!(model.get("compat").is_none(), "no Hook wire-format pins either");
         assert_eq!(model["reasoning"], false);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn opencode_agents_use_the_process_session_without_hook_attribution() {
+        let dir = std::env::temp_dir().join(format!("hook-runtime-{}", uuid::Uuid::new_v4()));
+        let rt = PiRuntime {
+            program: PathBuf::from("node"),
+            cli: None,
+            agent_home: dir.clone(),
+        };
+        let mut cfg = config();
+        cfg.provider.base_url = "https://opencode.ai/zen/go/v1".into();
+        write_agent_home(&rt, &cfg, false, true).unwrap();
+        let raw = std::fs::read_to_string(dir.join("models.json")).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let headers = &parsed["providers"]["hook"]["models"][0]["headers"];
+        assert_eq!(headers["x-opencode-session"], "$HOOK_OPENCODE_SESSION");
+        assert!(headers["User-Agent"].as_str().unwrap().starts_with("Hook/"));
+        assert_eq!(headers.as_object().unwrap().len(), 2);
+        assert!(!raw.contains("X-Hook-Chat-Id"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

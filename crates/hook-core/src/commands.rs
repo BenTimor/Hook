@@ -1621,8 +1621,16 @@ pub async fn custom_models(
     state: State<'_, Arc<AppState>>,
     base_url: Option<String>,
     api_key: Option<String>,
+    provider_id: Option<String>,
 ) -> Result<Vec<String>, String> {
-    let saved = state.settings.custom_provider();
+    // Preview an edit with its draft endpoint/key, keeping the saved key on
+    // the backend when the window leaves it blank. Do not persist the draft.
+    let saved = match provider_id.as_deref() {
+        Some(id) => Some(
+            state.settings.provider(id).ok_or("That model provider is no longer here.")?,
+        ),
+        None => state.settings.custom_provider(),
+    };
     let endpoint = match base_url
         .as_deref()
         .map(str::trim)

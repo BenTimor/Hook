@@ -1119,7 +1119,18 @@ Changing one side of a boundary is the most common way to break this repo.
   → `sync.rs` pushes each endpoint on its own stamp, so the phone gets all of
   them. `custom_provider` is a mirror of `providers[0]` for the readers that
   predate the list; do not write it directly — `mirror_primary` keeps the two in
-  step.
+  step. Desktop Settings discovers models when Add provider is submitted and
+  saves the returned list for the chat picker; only failed/empty discovery asks
+  for comma-separated model names (trimmed and deduplicated, first is the
+  default, all appear in the picker). Each row has an explicit Edit action. Connection edits query
+  `custom_models` with the draft endpoint/key and optional `provider_id` (a blank
+  key reuses only that provider's saved key); the lookup never persists a draft.
+  OpenCode endpoints are recognized by their parsed `opencode.ai` host (including
+  subdomains), independently of the provider's display name. `provider.rs` adds
+  `x-opencode-session` with an opaque hash stable per chat and a Hook User-Agent;
+  compaction uses that same chat id. Coding agents use the same hash through
+  `$HOOK_OPENCODE_SESSION` in `models.json`, set per process rather than written
+  into the shared file. Other providers receive neither OpenCode header.
 - **Using Hook without an account:** `settings.rs` (`local_only`) → `auth.rs`
   (`local`, `AuthView.local`, `account_available`) → `boot.rs` seeds it →
   `commands::auth_use_locally` (and `leave_local_only` on sign-in/out) +
