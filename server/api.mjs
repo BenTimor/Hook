@@ -570,6 +570,10 @@ function openWaitlist(dbPath = "waitlist-data/signups.sqlite") {
     PRAGMA busy_timeout = 5000;
     PRAGMA foreign_keys = ON;
     PRAGMA journal_mode = WAL;
+    -- WAL plus NORMAL is the pair SQLite recommends: a commit no longer waits on
+    -- an fsync, and only an OS crash or power loss can lose the last few. The
+    -- default (FULL) costs a flush per write on a cheap VPS disk for no gain.
+    PRAGMA synchronous = NORMAL;
     CREATE TABLE IF NOT EXISTS waitlist_signups (
       google_subject TEXT PRIMARY KEY NOT NULL,
       email TEXT NOT NULL,

@@ -27,6 +27,14 @@ services:
       - ./data:/data
     networks:
       - scout
+    # Bounded logs. Docker's default is unbounded, and on a small disk an error
+    # loop in the proxy or the relay would fill the volume SQLite writes to long
+    # before anyone noticed the site was down.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 networks:
   scout:
