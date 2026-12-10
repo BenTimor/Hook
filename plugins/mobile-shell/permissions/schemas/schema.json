@@ -295,10 +295,22 @@
       "type": "string",
       "oneOf": [
         {
-          "description": "The Android window around HookCode's phone shell. It handles the keyboard by\ntrimming the window to the IME inset, so the title bar stays put and only the\nconversation gives way. A phone is the only product that registers it.\n",
+          "description": "Enables the pick_images command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-pick-images",
+          "markdownDescription": "Enables the pick_images command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the pick_images command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-pick-images",
+          "markdownDescription": "Denies the pick_images command without any pre-configured scope."
+        },
+        {
+          "description": "Open the phone's photo picker or camera to stage up to six photos in a chat.\nAlso keeps the Android title in place while the keyboard is open.\n\n#### This default permission set includes:\n\n- `allow-pick-images`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "The Android window around HookCode's phone shell. It handles the keyboard by\ntrimming the window to the IME inset, so the title bar stays put and only the\nconversation gives way. A phone is the only product that registers it.\n"
+          "markdownDescription": "Open the phone's photo picker or camera to stage up to six photos in a chat.\nAlso keeps the Android title in place while the keyboard is open.\n\n#### This default permission set includes:\n\n- `allow-pick-images`"
         }
       ]
     }

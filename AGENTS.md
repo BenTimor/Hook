@@ -557,7 +557,7 @@ bash.
   under them.
 - `apps/mobile/` — Hook on a phone. One shell (`AppHeader` + `ChatDrawer`),
   three views (a new chat, a thread, the Workspace task list) and the sheets
-  (preview, settings, attach, chat actions), with `mobile.css` as the phone's
+  (preview, settings) and anchored attachment/chat-action menus, with `mobile.css` as the phone's
   chrome. `useMobileAppearance` synchronizes the web palette metadata and the
   shared canvas RGB with `set_status_bar_style`: iOS window/controller traits,
   WebView/scroll-view backing colors and edge effects must follow the theme,
@@ -1458,7 +1458,15 @@ Changing one side of a boundary is the most common way to break this repo.
   branch to a component that already lives in `packages/chat`. Store builds
   come from Xcode and Gradle, never from `pnpm release`; `scripts/products.mjs`
   marks the product `kind: "mobile"` for that reason.
-  The Android window has one native fix of its own: `plugins/mobile-shell`
+  `plugins/mobile-shell` also owns `pick_images`, the phone's native Camera
+  and Photos commands. Its Swift PHPicker/camera and Kotlin photo-picker
+  contract/camera intent return oriented 1600px images, preserving PNG, with
+  cancellation as an empty list. The composer opens an anchored popover;
+  never route Photos back through a WebView file input on a native phone, which
+  opens a second source chooser on iOS. File inputs are the browser fallback.
+  The capability grants `mobile-shell:default`; Android capture uses a private
+  temporary FileProvider URI with no whole-library/storage permission.
+  The Android window also has a native fix in `plugins/mobile-shell`, which
   pads the shell by the IME inset (targetSdk 35+ no longer resizes an
   edge-to-edge app for the keyboard, and the system pans the whole screen
   otherwise). The back gesture is `src/lib/back.ts` plus

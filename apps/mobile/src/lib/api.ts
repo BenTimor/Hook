@@ -34,6 +34,12 @@ import type {
  */
 
 export const mobile = {
+  /** The native photo picker/camera, without the WebView's source chooser. */
+  pickImages: (source: "camera" | "photos", limit: number) =>
+    invoke<{ images: { dataUrl: string; width: number; height: number }[] }>(
+      "plugin:mobile-shell|pick_images", { source, limit },
+    ),
+
   appInfo: (): Promise<AppInfo> =>
     isTauri() ? invoke<AppInfo>("app_info") : demo.appInfo(),
 

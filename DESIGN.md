@@ -57,6 +57,11 @@ composer's border owns its textarea focus indicator, avoiding a second box.
 On phones, text always sits above a separate row of attachment, model and
 send/stop controls. Keep a real layout gap between them; scrollable textarea
 padding cannot reserve space for overlaid buttons at every scroll position.
+The phone's Plus opens a small rounded popover anchored above the button,
+not a full-width sheet. Camera and Photos have circular icon wells, 56px rows,
+and direct native actions; Files carries a quiet Soon label and stays disabled.
+Keep the conversation visible, use opaque palette surfaces in both themes,
+and support outside-tap, Escape, Android back and keyboard menu navigation.
 Disabled controls stay neutral and keep their existing interaction semantics.
 
 Code uses a neutral `--surface-code` with Shiki's dark syntax colours. Canvas

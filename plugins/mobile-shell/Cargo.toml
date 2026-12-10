@@ -1,7 +1,7 @@
 [package]
 name = "tauri-plugin-mobile-shell"
 version = "0.1.0"
-description = "The Android window around the phone shell"
+description = "Native photo sources and keyboard behavior for the phone shell"
 edition = "2021"
 rust-version = "1.77"
 publish = false

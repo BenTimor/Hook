@@ -8,6 +8,7 @@
     "opener:default",
     "dialog:default",
     "google-signin:default",
+    "mobile-shell:default",
     "core:app:allow-exit"
   ]
 }

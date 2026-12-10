@@ -1,1 +1,2 @@
-# Nothing to keep: the plugin has no commands and no reflection surface.
+# Tauri's consumer rules retain @TauriPlugin, @Command, @ActivityCallback and
+# @InvokeArg types. Android's manifest retains HookPhotoProvider.

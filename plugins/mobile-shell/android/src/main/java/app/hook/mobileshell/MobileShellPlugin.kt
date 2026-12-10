@@ -6,6 +6,11 @@ import android.webkit.WebView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import app.tauri.annotation.TauriPlugin
+import app.tauri.annotation.Command
+import app.tauri.annotation.ActivityCallback
+import app.tauri.plugin.Invoke
+import androidx.activity.result.ActivityResult
+import androidx.appcompat.app.AppCompatActivity
 import app.tauri.plugin.Plugin
 
 /**
@@ -18,13 +23,24 @@ import app.tauri.plugin.Plugin
  * is and gives the keyboard the bottom of the thread, which is the only part
  * that should move.
  *
- * Only the keyboard is handled. `viewport-fit=cover` and
+ * The inset listener only handles the keyboard. `viewport-fit=cover` and
  * `env(safe-area-inset-*)` in `mobile.css` already own the notch and the home
  * indicator, so the listener leaves the top and the system bars alone.
  */
 @TauriPlugin
 class MobileShellPlugin(private val activity: Activity) : Plugin(activity) {
   private var installed = false
+  private val photos = PhotoPicker(activity) { invoke, intent ->
+    startActivityForResult(invoke, intent, "photoResult")
+  }
+
+  @Command
+  fun pickImages(invoke: Invoke) { photos.pick(invoke) }
+
+  @ActivityCallback
+  fun photoResult(invoke: Invoke, result: ActivityResult) { photos.result(invoke, result) }
+
+  override fun onDestroy(activity: AppCompatActivity) { photos.close() }
 
   init {
     // Ask the system not to pan when an input is focused; the inset listener

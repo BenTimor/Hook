@@ -1,11 +1,11 @@
-//! The Android window around the phone shell.
-//!
-//! The WebView is the app; the only native concern left is the keyboard. Tauri
-//! registers this plugin's Kotlin class when the phone product starts, and the
-//! class trims the window by the IME inset. Nothing here has a command or a
-//! permission: it is a window fix, not an API.
+//! The phone's native shell: Android keyboard insets and direct photo sources.
+//! Only the phone registers it. `pick_images` returns bounded, oriented images
+//! for a draft, never uploads them or requests access to the whole library.
 
 use tauri::{plugin::TauriPlugin, Runtime};
+
+#[cfg(target_os = "ios")]
+tauri::ios_plugin_binding!(init_plugin_mobile_shell);
 
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     tauri::plugin::Builder::new("mobile-shell")
@@ -17,6 +17,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
                 .map_err(|error| -> Box<dyn std::error::Error> {
                     format!("Could not register the mobile shell: {error:?}").into()
                 })?;
+            #[cfg(target_os = "ios")]
+            _api.register_ios_plugin(init_plugin_mobile_shell)?;
             Ok(())
         })
         .build()

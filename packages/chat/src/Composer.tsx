@@ -52,7 +52,8 @@ export interface ComposerProps {
   onAddImages?: (images: DraftImage[]) => void;
   onRemoveImage?: (id: string) => void;
   /** A host-owned attachment menu; replaces the built-in image picker button. */
-  onAttach?: () => void;
+  onAttach?: (anchor: HTMLButtonElement) => void;
+  attachMenuOpen?: boolean;
   /**
    * Enter sends and Shift + Enter breaks the line — the desktop gesture. A
    * phone turns it off: it has no Shift key, so Enter has to insert a line and
@@ -115,6 +116,7 @@ export function Composer({
   onAddImages,
   onRemoveImage,
   onAttach,
+  attachMenuOpen,
   placeholder = "Ask anything…",
   hint,
   focusKey,
@@ -351,8 +353,10 @@ export function Composer({
                 className="attach-btn"
                 title={onAttach ? "Add to chat" : "Attach a picture"}
                 aria-label={onAttach ? "Add to chat" : "Attach a picture"}
+                aria-haspopup={onAttach ? "menu" : undefined}
+                aria-expanded={attachMenuOpen}
                 disabled={!ready}
-                onClick={() => (onAttach ? onAttach() : fileInput.current?.click())}
+                onClick={(event) => (onAttach ? onAttach(event.currentTarget) : fileInput.current?.click())}
               >
                 {onAttach ? <Plus strokeWidth={2} /> : <ImagePlus strokeWidth={1.9} />}
               </button>

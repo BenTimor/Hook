@@ -1,5 +1,4 @@
-import { useRef, useState, type RefObject } from "react";
-import { Camera, FileText, Image as ImageIcon, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   Composer,
@@ -10,7 +9,8 @@ import {
   type DraftImage,
 } from "@hook/chat";
 
-import { BACK_LAYER, useBackHandler } from "../lib/back";
+import { isTauri, mobile } from "../lib/api";
+import { AttachmentMenu, type PhotoSource } from "./AttachmentMenu";
 import { useMobileChat } from "../store/useMobileChat";
 
 /**
@@ -18,9 +18,9 @@ import { useMobileChat } from "../store/useMobileChat";
  *
  * The home screen and a conversation draw the same input — a new chat is just
  * a conversation with no id yet — so this adapter lives in one place rather
- * than being copied into both screens. The image picker is the WebView's own
- * file input, which is the native photo sheet; the small menu in front of it
- * only chooses between the library, the camera and the file picker.
+ * than being copied into both screens. The attachment menu opens a native
+ * source directly. File inputs are only the plain-browser fallback: on a
+ * phone they would show a second source menu.
  */
 export function ChatComposer({
   className,
@@ -65,11 +65,14 @@ export function ChatComposer({
     price: modelPrice,
   });
 
-  const [attachOpen, setAttachOpen] = useState(false);
+  const [attachAnchor, setAttachAnchor] = useState<HTMLButtonElement | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
+  const pickerPending = useRef(false);
   const photoInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
 
-  useBackHandler(BACK_LAYER.sheet, attachOpen, () => setAttachOpen(false));
+  useEffect(() => { setAttachAnchor(null); setNotice(null); }, [activeId]);
 
   const busy = Boolean(activeId && (streams[activeId] || activity[activeId]));
 
@@ -80,9 +83,32 @@ export function ChatComposer({
     if (usable.length) addDraftImages(usable);
   };
 
-  const choose = (input: RefObject<HTMLInputElement | null>) => {
-    setAttachOpen(false);
-    input.current?.click();
+  const choose = async (source: PhotoSource) => {
+    if (pickerPending.current) return;
+    setAttachAnchor(null);
+    setNotice(null);
+    const limit = 6 - draftImages.length;
+    if (limit <= 0) { setNotice("You can attach up to 6 photos. Remove one to add another."); return; }
+    if (!isTauri()) {
+      (source === "camera" ? cameraInput : photoInput).current?.click();
+      return;
+    }
+    pickerPending.current = true;
+    setPicking(true);
+    try {
+      const result = await mobile.pickImages(source, limit);
+      // A picker can outlive its screen. Never attach to a different chat.
+      if (useMobileChat.getState().activeId !== activeId) return;
+      addDraftImages(result.images.map((image) => ({ ...image, id: crypto.randomUUID() })));
+    } catch (error) {
+      if (useMobileChat.getState().activeId !== activeId) return;
+      const message = typeof error === "object" && error !== null && "message" in error
+        ? String(error.message) : String(error);
+      setNotice(message || "Could not add the photo. Please try again.");
+    } finally {
+      pickerPending.current = false;
+      setPicking(false);
+    }
   };
 
   return (
@@ -97,11 +123,10 @@ export function ChatComposer({
         // run instead of waiting.
         steer={coding}
         images={draftImages}
-        // The WebView's own file input opens the native photo sheet; the camera
-        // input uses the same picker with `capture`.
         onAddImages={pictures ? addDraftImages : undefined}
         onRemoveImage={removeDraftImage}
-        onAttach={pictures ? () => setAttachOpen(true) : undefined}
+        onAttach={pictures ? (anchor) => { if (!pickerPending.current) setAttachAnchor(anchor); } : undefined}
+        attachMenuOpen={Boolean(attachAnchor)}
         placeholder={coding ? "Message the coding agent…" : "Ask Hook anything..."}
         hint={null}
         // A phone has no Shift key, so Enter is a new line and only the send
@@ -151,55 +176,8 @@ export function ChatComposer({
         }}
       />
 
-      {attachOpen ? (
-        <div
-          className="sheet-backdrop"
-          onMouseDown={() => setAttachOpen(false)}
-        >
-          <div
-            className="sheet sheet-actions"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Add to chat"
-            onMouseDown={(event) => event.stopPropagation()}
-          >
-            <div className="sheet-grip" aria-hidden="true" />
-            <header className="sheet-head">
-              <div className="sheet-heading">
-                <div className="sheet-title">Add to chat</div>
-                <div className="sheet-note">Photos are sent with your message.</div>
-              </div>
-              <button
-                className="icon-btn"
-                title="Close"
-                aria-label="Close"
-                onClick={() => setAttachOpen(false)}
-              >
-                <X strokeWidth={2} />
-              </button>
-            </header>
-            <div className="sheet-body actions">
-              <button className="action" onClick={() => choose(photoInput)}>
-                <ImageIcon strokeWidth={1.8} />
-                Photo Library
-              </button>
-              <button className="action" onClick={() => choose(cameraInput)}>
-                <Camera strokeWidth={1.8} />
-                Camera
-              </button>
-              <button
-                className="action"
-                disabled
-                title="File attachments are not available yet."
-              >
-                <FileText strokeWidth={1.8} />
-                Choose File
-                <span className="action-badge">Soon</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      {picking || notice ? <div className="attachment-notice" role="status">{picking ? "Preparing photos…" : notice}</div> : null}
+      {attachAnchor ? <AttachmentMenu anchor={attachAnchor} onClose={() => setAttachAnchor(null)} onPick={(source) => void choose(source)} /> : null}
     </>
   );
 }

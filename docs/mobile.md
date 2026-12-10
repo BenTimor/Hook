@@ -27,10 +27,17 @@ It is the same code, not a second implementation:
   completing in the background.
 - **The chat surface is `packages/chat`.** `mobile.css` is the phone's re-skin of
   the same thread and composer, the way `dock.css` is the 380px re-skin. The
-  composer's **+** opens the phone's own attachment menu (photo library, camera,
-  a file picker that is not wired yet), and the shared `Composer` only needed an
-  `onAttach` hook for it: the pickers themselves are the WebView's own
-  `<input type="file">`, so no plugin and no new dependency. Focusing the field
+  composer's **+** opens a compact popover anchored above it: Camera, Photos,
+  and disabled Files · Soon. It uses the shared `Composer`'s `onAttach` anchor
+  and `attachMenuOpen` accessibility state. `plugins/mobile-shell` opens the
+  native source directly: PHPicker/UIImagePickerController on iOS and Android's
+  photo-picker contract/camera intent. There is no second WebView source menu.
+  File inputs are only the plain-browser fallback. Native decoders orient and
+  resize to 1600px before crossing IPC, retain PNG screenshots, and return up
+  to six draft images; cancelling returns an empty list. Camera captures on
+  Android use a temporary private FileProvider URI, cleaned up on completion.
+  Photos uses selected-item access instead of whole-library permissions.
+  Focusing the field
   opens the composer into a few lines. The text always takes the full width
   above a separate grid row for attachment, model and send/stop controls; past
   a cap only the text scrolls, so its last line cannot sit under a button —

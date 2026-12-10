@@ -28,5 +28,7 @@ kotlin {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.9.0")
+    implementation("androidx.activity:activity-ktx:1.9.3")
+    implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation(project(":tauri-android"))
 }
