@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Deploy the Hook landing page + waitlist API to the MoonRock VPS.
+# Deploy the Hook landing page + waitlist API.
 #
 #   ./scripts/deploy-waitlist.sh
 #
@@ -35,10 +35,10 @@
 #
 set -euo pipefail
 
-HOST="${DEPLOY_HOST:-root@167.233.58.139}"
+HOST="${DEPLOY_HOST:-root@162.55.185.23}"
 DIR="${DEPLOY_DIR:-/opt/hook-web}"
 DOMAIN="${DEPLOY_DOMAIN:-hookcode.io}"
-CADDY_CONTAINER="${CADDY_CONTAINER:-scout-caddy-1}"
+CADDY_CONTAINER="${CADDY_CONTAINER:-hook-web-caddy-1}"
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)
 
 # Use a local key when one exists; the agent still works as a second identity
@@ -110,14 +110,19 @@ else
 fi
 
 CADDY_CHANGED=0
-for CADDY_FILE in hookcode.caddy preview.caddy; do
-  step "Syncing $DIR/$CADDY_FILE"
-  ssh_do "cat > '$DIR/$CADDY_FILE.new'" < "infra/$CADDY_FILE"
-  if ssh_do "cmp -s '$DIR/$CADDY_FILE' '$DIR/$CADDY_FILE.new'"; then
-    ssh_do "rm -f '$DIR/$CADDY_FILE.new'"
+# The site blocks live in their own directory so the Caddy container can mount
+# it as a whole: the swap below replaces each file's inode, which a single-file
+# bind mount would not see.
+step "Preparing $DIR/caddy"
+ssh_do "mkdir -p '$DIR/caddy'"
+for CADDY_FILE in Caddyfile hookcode.caddy preview.caddy; do
+  step "Syncing $DIR/caddy/$CADDY_FILE"
+  ssh_do "cat > '$DIR/caddy/$CADDY_FILE.new'" < "infra/$CADDY_FILE"
+  if ssh_do "cmp -s '$DIR/caddy/$CADDY_FILE' '$DIR/caddy/$CADDY_FILE.new'"; then
+    ssh_do "rm -f '$DIR/caddy/$CADDY_FILE.new'"
     echo "  unchanged"
   else
-    ssh_do "mv '$DIR/$CADDY_FILE.new' '$DIR/$CADDY_FILE'"
+    ssh_do "mv '$DIR/caddy/$CADDY_FILE.new' '$DIR/caddy/$CADDY_FILE'"
     echo "  updated"
     CADDY_CHANGED=1
   fi
@@ -227,9 +232,11 @@ else
   split_keys
   echo "  kept existing .env"
 fi
-if ! grep -q 'import /srv/hook-web' /opt/scout/Caddyfile 2>/dev/null; then
-  echo "  !! /opt/scout/Caddyfile lost its 'import /srv/hook-web/*.caddy' line"
-  echo "     (a scout redeploy resets it — re-add the import + the caddy volume)"
+if docker ps --format '{{.Names}}' | grep -qx scout-caddy-1; then
+  if ! grep -q 'import /srv/hook-web' /opt/scout/Caddyfile 2>/dev/null; then
+    echo "  !! /opt/scout/Caddyfile lost its 'import /srv/hook-web/*.caddy' line"
+    echo "     (a scout redeploy resets it — re-add the import + the caddy volume)"
+  fi
 fi
 REMOTE
 
@@ -281,12 +288,13 @@ fi
 
 if [ "$IMAGE_CHANGED" = 1 ] || [ "$COMPOSE_CHANGED" = 1 ] || [ "$ENV_CHANGED" = 1 ]; then
   if ssh_do "grep -q '^GOOGLE_CLIENT_ID=.' '$DIR/.env'"; then
-    ssh_do "cd '$DIR' && docker compose up -d --no-deps waitlist" 2>&1 | tail -4
+    ssh_do "cd '$DIR' && docker compose up -d --no-deps waitlist caddy" 2>&1 | tail -4
   else
     # Without OAuth credentials the API deliberately refuses to boot (that is what
     # stops a half-configured production deploy from going live). Create/replace the
     # container but leave it stopped instead of letting it crash-loop.
     ssh_do "cd '$DIR' && docker compose up -d --no-deps --no-start waitlist >/dev/null 2>&1 || true
+            cd '$DIR' && docker compose up -d --no-deps caddy >/dev/null 2>&1 || true
             cd '$DIR' && docker compose stop waitlist >/dev/null 2>&1 || true"
     echo "  API left stopped: GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET are empty in $DIR/.env"
     echo "  Landing page serves fine; the signup button reports sign-in unavailable."
@@ -303,7 +311,7 @@ fi
 
 if [ "$CADDY_CHANGED" = 1 ]; then
   step "Reloading Caddy"
-  ssh_do "docker exec $CADDY_CONTAINER caddy reload --config /etc/caddy/Caddyfile" 2>&1 | tail -3
+  ssh_do "docker exec $CADDY_CONTAINER caddy reload --config /srv/hook-web/caddy/Caddyfile" 2>&1 | tail -3
 fi
 
 step "Verifying"

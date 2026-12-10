@@ -9,9 +9,10 @@ deploy.
 
 | File | Lives on the server at | Purpose |
 |------|------------------------|---------|
-| `docker-compose.yml` | `/opt/hook-web/docker-compose.yml` | `hook-waitlist` container (built from `/opt/hook-web/app`), joins `scout_default`, SQLite bind-mounted from `/opt/hook-web/data` |
-| `hookcode.caddy` | `/opt/hook-web/hookcode.caddy` | Caddy site block: serves `/opt/hook-web/site`, proxies `/api/*` (waitlist, device login, model proxy, private git, conversation sync, devices, relay, workspace, download, release index) to the container, `www` → apex redirect |
-| `preview.caddy` | `/opt/hook-web/preview.caddy` | `*.preview.hookcode.io` → the same container, using the wildcard certificate below. Uploaded and reloaded by the deploy. |
+| `docker-compose.yml` | `/opt/hook-web/docker-compose.yml` | `hook-waitlist` (built from `/opt/hook-web/app`, SQLite bind-mounted from `/opt/hook-web/data`) and `hook-web-caddy-1`, both on a private `hook` network |
+| `Caddyfile` | `/opt/hook-web/caddy/Caddyfile` | the root config: `import /srv/hook-web/caddy/*.caddy`. The caddy service runs with it, so this file is the whole registry of sites |
+| `hookcode.caddy` | `/opt/hook-web/caddy/hookcode.caddy` | Caddy site block: serves `/opt/hook-web/site`, proxies `/api/*` (waitlist, device login, model proxy, conversation sync, devices, relay, workspace, release index) to the container, `www` → apex redirect |
+| `preview.caddy` | `/opt/hook-web/caddy/preview.caddy` | `*.preview.hookcode.io` → the same container, using the wildcard certificate below. Uploaded and reloaded by the deploy. |
 | `hook-preview-cert.cron` | `/etc/cron.d/hook-preview-cert` | Renews that wildcard with certbot's Cloudflare DNS-01 plugin and reloads Caddy. |
 
 `release.config.json` (repo root) is copied into the image by the Dockerfile. It
@@ -187,40 +188,36 @@ openssl s_client -connect test.preview.hookcode.io:443   -servername test.previe
   openssl x509 -noout -subject -issuer        # CN=*.preview.hookcode.io
 ```
 
-## Two hand edits to `/opt/scout` (outside this repo)
+## The Caddy container
 
-Hook is served by the shared `scout-caddy-1` container, which only sees what
-`/opt/scout/docker-compose.yml` mounts. One-time setup:
+Hook serves itself. The stack in `/opt/hook-web/docker-compose.yml` runs two
+services: `hook-waitlist` (the API, on `hook` with no published ports) and
+`hook-web-caddy-1` (publishes 80/443, mounts the site build, the site blocks and
+the preview certificates read-only). Nothing outside this directory has to be
+edited.
 
-```yaml
-# /opt/scout/docker-compose.yml → services.caddy.volumes
-      - /opt/hook-web:/srv/hook-web:ro
-```
+This replaced a shared `scout-caddy-1` on the previous VPS, which imported the
+site blocks through `/opt/scout/Caddyfile`. The import lives in
+`/opt/hook-web/caddy/Caddyfile` now, so a neighbour's redeploy cannot take this
+site down. `deploy-waitlist.sh` still warns if it finds a `scout-caddy-1`
+container whose import line has gone missing — that is the old box, kept for
+rollback.
 
-```
-# /opt/scout/Caddyfile
-import /srv/hook-web/*.caddy
-```
-
-then
+The site blocks are uploaded into `/opt/hook-web/caddy/` as a **directory**
+mount, deliberately: the deploy swaps each file in with `mv`, which replaces the
+inode, and a single-file bind mount would keep reading the old one until the
+container was recreated. Caddy is reloaded after the swap:
 
 ```bash
-cd /opt/scout && docker compose up -d --force-recreate caddy
+docker exec hook-web-caddy-1 caddy reload --config /srv/hook-web/caddy/Caddyfile
 ```
-
-The mount has to be re-added if `/opt/scout` is ever redeployed from its own
-git repo (`docker-compose.yml` gets reset there) — the same caveat that already
-applies to the `/opt/bentimor-com` mount. `deploy-waitlist.sh` warns when the
-import line has gone missing.
 
 ## Why a container instead of static files
 
-bentimor.com is pure static output, so Caddy serves it straight from disk. Hook's
-landing page also needs `/api/*` (Google OAuth, desktop device login, SQLite,
-the model proxy and the installer download), and the VPS has no Node runtime, so
-the API runs as a container. Caddy still
-serves the static build itself, which means a rebuild of the API or a missing
-`/opt/hook-web/.env` never takes the marketing page down.
+Hook's landing page needs `/api/*` (Google OAuth, desktop device login, SQLite,
+the model proxy, conversation sync), and the box has no Node runtime, so the API
+runs as a container. Caddy serves the static build itself, which means a rebuild
+of the API or a missing `/opt/hook-web/.env` never takes the marketing page down.
 
 ## AI content reports
 
@@ -238,6 +235,7 @@ AI output (Microsoft Store policy 11.16). Review them from the dev machine:
 ```bash
 cd /opt/hook-web
 docker compose logs -f waitlist          # OAuth errors, "Google sign-in failed"
+docker compose logs -f caddy             # certificate + proxy errors
 docker compose up -d                     # after editing .env
 docker compose up -d --build waitlist    # rebuild from ./app
 ```

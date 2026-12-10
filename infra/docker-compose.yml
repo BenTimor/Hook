@@ -6,10 +6,15 @@
 #
 #   docker compose up -d --build waitlist     # rebuild + restart
 #   docker compose logs -f waitlist           # OAuth / SQLite errors
+#   docker compose logs -f caddy              # certificate and proxy errors
 #   docker compose ps                         # health
 #
-# No ports: published — the container is reachable only from Caddy over the
-# shared scout_default network (see /opt/scout/docker-compose.yml).
+# The stack is self-contained: Caddy is a service here, so the box needs nothing
+# but Docker. It replaced a shared `scout-caddy-1` that imported this site from
+# another project's container; a dedicated box should not depend on that.
+#
+# Ports 80/443 are published by Caddy only. The API container publishes none: it
+# is reachable only from Caddy over the `hook` network.
 
 name: hook-web
 
@@ -26,7 +31,7 @@ services:
       # SQLite lives on the host so it survives rebuilds and is easy to back up.
       - ./data:/data
     networks:
-      - scout
+      - hook
     # Bounded logs. Docker's default is unbounded, and on a small disk an error
     # loop in the proxy or the relay would fill the volume SQLite writes to long
     # before anyone noticed the site was down.
@@ -36,7 +41,43 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  caddy:
+    image: caddy:2
+    container_name: hook-web-caddy-1
+    restart: unless-stopped
+    # The root Caddyfile imports every site block beside it, so a deploy can
+    # replace one file without restarting anything.
+    command: caddy run --config /srv/hook-web/caddy/Caddyfile --adapter caddyfile
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      # Each mount sits at its own path: a mount cannot be created inside a mount
+      # that is already read-only, so nothing is nested under a sibling.
+      #
+      # A directory mount, not individual files: scripts/deploy-waitlist.sh swaps
+      # each site block in with `mv`, which replaces the inode. A single-file bind
+      # mount would keep reading the old one until the container was recreated.
+      - ./caddy:/srv/hook-web/caddy:ro
+      - ./site:/srv/hook-web/site:ro
+      # The wildcard certificate and the ACME state that renews it.
+      - ./preview:/srv/hook-web/preview:ro
+      # Caddy's own certificates, keys and account state live in named volumes so
+      # `docker compose down -v` on a redeploy does not throw away a valid cert.
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - hook
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
 networks:
-  scout:
-    name: scout_default
-    external: true
+  hook:
+
+volumes:
+  caddy_data:
+  caddy_config:

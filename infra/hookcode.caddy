@@ -1,12 +1,13 @@
 # ============================================================
 # hookcode.io — Hook landing page + Google waitlist
 #
-# Lives at /opt/hook-web/hookcode.caddy on the MoonRock VPS and is
-# imported by /opt/scout/Caddyfile via:  import /srv/hook-web/*.caddy
-# (/opt/hook-web is mounted into the caddy container at /srv/hook-web:ro.)
+# Lives at /opt/hook-web/caddy/hookcode.caddy and is imported by
+# /opt/hook-web/caddy/Caddyfile via:  import /srv/hook-web/caddy/*.caddy
+# (that directory is mounted into the hook-web-caddy-1 container at
+# /srv/hook-web/caddy:ro by docker-compose.yml.)
 #
 # Static build  → /srv/hook-web/site      (uploaded by scripts/deploy-waitlist.sh)
-# API + proxy   → hook-waitlist:5173      (container on the scout_default network)
+# API + proxy   → hook-waitlist:5173      (container on the hook network)
 #
 # Deploy from the dev machine:  ./scripts/deploy-waitlist.sh
 # ============================================================
@@ -20,10 +21,9 @@ hookcode.io {
 	# (try_files takes no matcher, so it cannot be scoped away). Inside `route`
 	# the handlers run exactly in the order written here.
 	route {
-		# Waitlist, desktop device login, the model proxy, private git, chat sync
-		# and the auth-gated download all live under /api. flush_interval -1 keeps
-		# the model's SSE stream flowing token by token instead of buffering, and
-		# lets git push/fetch stream their packfiles.
+		# Waitlist, desktop device login, the model proxy, chat sync and the model
+		# catalogue all live under /api. flush_interval -1 keeps the model's SSE
+		# stream flowing token by token instead of buffering.
 		@api path /api/*
 		reverse_proxy @api hook-waitlist:5173 {
 			flush_interval -1

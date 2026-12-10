@@ -4,17 +4,23 @@ One container on the VPS: the deploy, the environment, the database, the admin s
 
 ## Production
 
-The page is live at **[hookcode.io](https://hookcode.io)** on the MoonRock VPS
-(`root@167.233.58.139`), next to the other sites on that box:
+The page is live at **[hookcode.io](https://hookcode.io)** on a dedicated Hetzner
+box (`root@162.55.185.23`). It was moved there from a shared MoonRock VPS on
+2026-12-10; that box still holds the old copy, stopped, as a rollback for a few
+days.
 
 ```
-                    ┌── Caddy (scout-caddy-1, :80/:443, auto TLS)
+                    ┌── Caddy (hook-web-caddy-1, :80/:443, auto TLS)
                     │      hookcode.io
    browser ─────────┤        /                → /opt/hook-web/site  (static)
                     │        /api/*           → hook-waitlist:5173  (container)
-                    │           waitlist, device login, model proxy, download
+                    │           waitlist, device login, model proxy, sync
                     │                                └── /opt/hook-web/data/signups.sqlite
 ```
+
+The stack is self-contained: Caddy is a service in
+`/opt/hook-web/docker-compose.yml`, so the box needs nothing but Docker. It used
+to borrow a neighbour's Caddy (`scout-caddy-1`) on the shared VPS.
 
 ```bash
 ./scripts/deploy-waitlist.sh     # build → upload site (and source, if the image changed) → probe
@@ -54,8 +60,8 @@ Two repository secrets are required:
 
 | Secret | Value |
 |---|---|
-| `DEPLOY_SSH_KEY` | Private key of a dedicated deploy keypair; its public half is in `root@167.233.58.139:~/.ssh/authorized_keys` with the comment `github-actions hookcode.io deploy` |
-| `DEPLOY_KNOWN_HOSTS` | Pinned `ssh-keyscan 167.233.58.139` output, so the runner refuses an unexpected host key |
+| `DEPLOY_SSH_KEY` | Private key of a dedicated deploy keypair; its public half is in `root@162.55.185.23:~/.ssh/authorized_keys` with the comment `github-actions hookcode.io deploy` |
+| `DEPLOY_KNOWN_HOSTS` | Pinned host keys for `162.55.185.23`, so the runner refuses an unexpected host key. `ssh-keyscan` from the Windows OpenSSH build fails against this host (it offers a KEX that build does not know) — take the keys from `/etc/ssh/ssh_host_*_key.pub` instead. |
 
 To rotate the key: generate a new ed25519 keypair, replace the
 `github-actions hookcode.io deploy` line in `authorized_keys` on the server, update
@@ -63,13 +69,12 @@ both secrets, then delete the old private key. The key is unrestricted (the depl
 script needs docker, tar and mv on the host), so treat `main` as root-on-the-VPS:
 review workflow changes in PRs.
 
-Server-side layout, the two `/opt/scout` edits that mount the site into the shared
-Caddy container, and the ops commands are in [`infra/README.md`](../infra/README.md).
+Server-side layout (including the Caddy directory the site blocks live in) and
+the ops commands are in [`infra/README.md`](../infra/README.md).
 
-The account API, model proxy and download endpoint are one container because the
-VPS has no Node runtime; Caddy serves the static build itself, so an API failure
-never takes the marketing page down. The proxy streams SSE and therefore gets
-`flush_interval -1`.
+The account API and model proxy are one container because the box has no Node
+runtime; Caddy serves the static build itself, so an API failure never takes the
+marketing page down. The proxy streams SSE and therefore gets `flush_interval -1`.
 Run it standalone anywhere with `docker build -t hook-waitlist . && docker run -p
 5173:5173 --env-file .env.waitlist.local hook-waitlist`.
 

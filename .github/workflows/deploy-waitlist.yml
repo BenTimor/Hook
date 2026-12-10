@@ -26,9 +26,9 @@ name: Deploy waitlist
 #
 # Required repository secrets:
 #   DEPLOY_SSH_KEY      private key whose public half is in
-#                       root@167.233.58.139:~/.ssh/authorized_keys
-#                       (comment: "github-actions hookcode.io deploy")
-#   DEPLOY_KNOWN_HOSTS  pinned `ssh-keyscan 167.233.58.139` output
+#                       root@162.55.185.23:~/.ssh/authorized_keys
+#                       (comment: "github-actions")
+#   DEPLOY_KNOWN_HOSTS  pinned `ssh-keyscan 162.55.185.23` output
 #
 # Rotation: generate a new keypair, replace that line in authorized_keys, then
 # update both secrets. Nothing else needs to change.
@@ -139,7 +139,7 @@ jobs:
 
       - name: Deploy
         env:
-          DEPLOY_HOST: root@167.233.58.139
+          DEPLOY_HOST: root@162.55.185.23
           DEPLOY_KEY: /home/runner/.ssh/deploy_key
           SKIP_BUILD: "1"
         run: ./scripts/deploy-waitlist.sh

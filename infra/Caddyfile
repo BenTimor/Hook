@@ -1,0 +1,24 @@
+# The root Caddyfile for the hook-web stack.
+#
+# Every site block lives beside this file, and a deploy replaces them one at a
+# time:
+#
+#   /opt/hook-web/caddy/Caddyfile         this file (infra/Caddyfile)
+#   /opt/hook-web/caddy/hookcode.caddy    hookcode.io + www  (infra/hookcode.caddy)
+#   /opt/hook-web/caddy/preview.caddy     *.preview.hookcode.io (infra/preview.caddy)
+#
+# The container mounts that directory at /srv/hook-web/caddy and runs
+# `caddy run --config /srv/hook-web/caddy/Caddyfile` (see docker-compose.yml),
+# so the import below is the whole registry. Reloading picks up a replaced block:
+#
+#   docker exec hook-web-caddy-1 caddy reload --config /srv/hook-web/caddy/Caddyfile
+#
+# The site build and the preview certificates are separate mounts beside it
+# (`/srv/hook-web/site`, `/srv/hook-web/preview`), which is why the blocks in
+# here name those paths.
+#
+# This box used to borrow another project's Caddy (`scout-caddy-1`), which
+# imported this directory through /opt/scout/Caddyfile. A dedicated server should
+# not depend on a neighbour's container, so the import lives here now.
+
+import /srv/hook-web/caddy/*.caddy
