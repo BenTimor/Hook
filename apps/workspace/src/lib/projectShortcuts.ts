@@ -1,4 +1,6 @@
-export type Shortcut = { kind: "board" | "document"; id: string };
+import type { TreeKind } from "./workspaceTree";
+
+export type Shortcut = { kind: TreeKind; id: string };
 type Shortcuts = { favorites: Shortcut[]; recent: Shortcut[] };
 
 const key = (email: string, projectId: string) =>
@@ -19,7 +21,9 @@ export function readShortcuts(
         ? items.filter(
             (item) =>
               item &&
-              (item.kind === "board" || item.kind === "document") &&
+              ["board", "document", "roadmap", "brainstorm", "folder"].includes(
+                item.kind,
+              ) &&
               typeof item.id === "string",
           )
         : [];

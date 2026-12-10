@@ -50,7 +50,7 @@
     "test:cla": "node --test scripts/cla.test.mjs",
     "test:markdown": "node --test packages/markdown/src/parse.test.ts packages/markdown/src/meta.test.ts packages/markdown/src/copy.test.ts packages/markdown/src/math.test.ts packages/markdown/src/live.test.ts packages/markdown/src/remark.test.ts packages/markdown/src/reference.test.ts packages/markdown/src/pictures.test.ts packages/markdown/src/pages.test.ts packages/markdown/src/pagination.test.ts packages/markdown/src/export.test.ts packages/markdown/src/chart.test.ts packages/markdown/src/sketch.test.ts packages/markdown/src/diagram.test.ts",
     "test:greetings": "node --test packages/chat/src/greeting.test.ts",
-    "test:workspace": "node --test apps/workspace/src/lib/documentUpdates.test.ts apps/workspace/src/lib/workspaceTree.test.ts apps/workspace/src/lib/boardTasks.test.ts apps/workspace/src/lib/boardPreferenceWriter.test.ts apps/workspace/src/lib/boardFilters.test.ts",
+    "test:workspace": "node --test apps/workspace/src/lib/documentUpdates.test.ts apps/workspace/src/lib/workspaceTree.test.ts apps/workspace/src/lib/projectOverview.test.ts apps/workspace/src/lib/boardTasks.test.ts apps/workspace/src/lib/boardPreferenceWriter.test.ts apps/workspace/src/lib/boardFilters.test.ts",
     "waitlist:start": "node --env-file-if-exists=.env.waitlist.local server/waitlist.mjs",
     "mock": "node dev/mock-provider.mjs"
   },

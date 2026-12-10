@@ -49,13 +49,27 @@ dragging. Editors, managers and owners can move items within their project;
 viewers cannot. A folder cannot contain itself or its descendants. Order and
 folder changes are saved together by `PATCH /projects/:id/tree` and shared
 with the project; expansion is still saved only on this device.
-The project overview highlights boards and documents, with a plus beside each
-heading for editors and managers. The People button opens members and invitations.
-Below Boards and Documents, Quick access shows favorites first, then recently
-opened and edited work without duplicates. Favorites and recently opened items
-are saved on this device for the signed-in email and project; recently edited
-uses the items' server-provided edit times. Quick access tiles load board tasks
-or formatted document content for a preview when the tile comes into view.
+The project overview is a complete library: All, Boards, Documents, Roadmaps,
+Brainstorms and Folders tabs share a name/folder search and Project order,
+Name A–Z or Last updated sorting. Project order follows the sidebar depth-first
+without moving items when they are opened or edited. Nothing is truncated to
+the four most recent items. Opening a folder scopes the library to its contents;
+breadcrumbs navigate back. A single **New** menu creates all five item types in
+the current folder; **People** opens members and invitations.
+Favorites appear first as compact shortcuts for every item type. Drag their
+handles, use Alt+ArrowUp/ArrowDown, or use the context menu to order them.
+Favorite cards include a read-only content preview: documents and board tasks
+load when visible, while roadmaps, brainstorms and folders use the project's
+loaded milestones, ideas and children. Preview content is inert; clicking the
+card opens the item, and the separate drag handle and star keep their actions.
+Recently opened work appears in a separate compact strip without repeating
+favorites. Favorites, recent history and the selected sort are device-local,
+scoped to the account and project. Existing board/document shortcuts are kept.
+Each row has an accessible actions button as well as a right-click/Shift+F10
+menu for opening, favoriting, renaming and moving to a folder. Viewer accounts
+can browse and manage personal favorites, while shared edits still require an
+editor role. Folder moves use the same server-validated tree operation as the
+sidebar, with cycles excluded from the destination picker.
 Creating a board opens a **template picker** grouped for personal use, study,
 product/engineering and business, plus a blank board. Templates are data, not
 features: each one is just a name suggestion, a set of properties, a default

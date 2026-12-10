@@ -1,38 +1,76 @@
 import {
+  ArrowDownAZ,
+  ArrowUp,
+  ArrowDown,
+  ArrowUpRight,
+  ChevronRight,
+  Clock3,
   FileText,
-  FolderPlus,
+  Folder,
+  FolderInput,
+  GripVertical,
   KanbanSquare,
   Lightbulb,
+  MoreHorizontal,
+  Pencil,
   Plus,
   Route,
+  Search,
   Star,
   Users,
+  X,
 } from "lucide-react";
-import { useState } from "react";
-import { Dialog } from "@hook/ui";
-
+import { useRef, useState, type MouseEvent, type KeyboardEvent } from "react";
+import { Dialog, TextFieldDialog } from "@hook/ui";
 import type { Project } from "../lib/types";
-import { useWorkspaceStore } from "../store/useWorkspaceStore";
-import { CreateItemDialog, type CreateRequest } from "./CreateItem";
-import { MembersPanel } from "./MembersPanel";
-import { when } from "./when";
-import { QuickPreview } from "./QuickPreview";
+import { projectOverviewItems, type ProjectItem } from "../lib/projectOverview";
 import {
   readShortcuts,
+  rememberOpened,
   writeShortcuts,
   type Shortcut,
 } from "../lib/projectShortcuts";
+import { canMoveInto, type TreeKind } from "../lib/workspaceTree";
+import { useWorkspaceStore } from "../store/useWorkspaceStore";
+import { CreateItemDialog, type CreateRequest } from "./CreateItem";
+import { MembersPanel } from "./MembersPanel";
+import { ProjectFavoritePreview } from "./ProjectFavoritePreview";
+import { PopupMenu, type MenuEntry } from "./PopupMenu";
+import { SelectMenu } from "./SelectMenu";
+import { when } from "./when";
 
 const EMPTY: never[] = [];
-const WRITE_ROLES = ["owner", "manager", "editor"];
+const ICONS = {
+  board: KanbanSquare,
+  document: FileText,
+  roadmap: Route,
+  brainstorm: Lightbulb,
+  folder: Folder,
+};
+const NAMES = {
+  board: "Board",
+  document: "Document",
+  roadmap: "Roadmap",
+  brainstorm: "Brainstorm",
+  folder: "Folder",
+};
+const TABS: { id: "all" | TreeKind; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "board", label: "Boards" },
+  { id: "document", label: "Documents" },
+  { id: "roadmap", label: "Roadmaps" },
+  { id: "brainstorm", label: "Brainstorms" },
+  { id: "folder", label: "Folders" },
+];
+type Sort = "project" | "name" | "updated";
+type Menu = {
+  x: number;
+  y: number;
+  itemId?: string;
+  mode: "new" | "item" | "move";
+};
 
-/**
- * A project, before you pick something inside it.
- *
- * The tree on the left is the navigation now, so this page is the overview:
- * what the project is, who is in it, and what was touched last. Boards,
- * documents and roadmaps are opened from the tree or from these cards.
- */
+/** The complete project library, with personal shortcuts kept above the list. */
 export function ProjectHome({
   project,
   accountEmail,
@@ -48,9 +86,7 @@ export function ProjectHome({
   onOpenRoadmap: (id: string) => void;
   onOpenBrainstorm: (id: string) => void;
 }) {
-  const boards = useWorkspaceStore(
-    (state) => state.boards[project.id] ?? EMPTY,
-  );
+  const boards = useWorkspaceStore((state) => state.boards[project.id]);
   const documents = useWorkspaceStore(
     (state) => state.documents[project.id] ?? EMPTY,
   );
@@ -60,463 +96,794 @@ export function ProjectHome({
   const brainstorms = useWorkspaceStore(
     (state) => state.brainstorms[project.id] ?? EMPTY,
   );
-  const milestones = useWorkspaceStore(
-    (state) => state.milestones[project.id] ?? EMPTY,
+  const folders = useWorkspaceStore(
+    (state) => state.folders[project.id] ?? EMPTY,
   );
   const members = useWorkspaceStore(
     (state) => state.members[project.id] ?? EMPTY,
   );
-
+  const treeMoving = useWorkspaceStore((state) => state.treeMoving);
+  const items = projectOverviewItems(
+    { boards: boards ?? EMPTY, documents, roadmaps, brainstorms, folders },
+    project.id,
+  );
+  const canWrite = ["owner", "manager", "editor"].includes(project.role);
   const [creating, setCreating] = useState<CreateRequest | null>(null);
   const [peopleOpen, setPeopleOpen] = useState(false);
   const [shortcuts, setShortcuts] = useState(() =>
     readShortcuts(accountEmail, project.id),
   );
-  const canWrite = WRITE_ROLES.includes(project.role);
-
-  const recentBoards = [...boards]
-    .sort((left, right) => right.updatedAt - left.updatedAt)
-    .slice(0, 4);
-  const recentDocuments = [...documents]
-    .sort((left, right) => right.updatedAt - left.updatedAt)
-    .slice(0, 4);
-  const recentRoadmaps = [...roadmaps]
-    .sort((left, right) => right.updatedAt - left.updatedAt)
-    .slice(0, 4);
-  const recentBrainstorms = [...brainstorms]
-    .sort((left, right) => right.updatedAt - left.updatedAt)
-    .slice(0, 4);
-
-  const items = [
-    ...boards.map((board) => ({
-      kind: "board" as const,
-      id: board.id,
-      name: board.name,
-      updatedAt: board.updatedAt,
-    })),
-    ...documents.map((document) => ({
-      kind: "document" as const,
-      id: document.id,
-      name: document.title || "Untitled",
-      updatedAt: document.updatedAt,
-    })),
-  ];
-  const resolveItems = (refs: Shortcut[]) =>
-    refs.flatMap((ref) => {
-      const item = items.find(
-        (candidate) => candidate.kind === ref.kind && candidate.id === ref.id,
-      );
-      return item ? [item] : [];
-    });
-  const isFavorite = (item: Shortcut) =>
-    shortcuts.favorites.some(
-      (entry) => entry.kind === item.kind && entry.id === item.id,
+  const [query, setQuery] = useState("");
+  const [kind, setKind] = useState<"all" | TreeKind>("all");
+  const [folderId, setFolderId] = useState<string | null>(null);
+  const sortKey = `hook.workspace.project-sort:${accountEmail ?? "local"}:${project.id}`;
+  const [sort, setSort] = useState<Sort>(() => {
+    try {
+      const value = localStorage.getItem(sortKey);
+      return value === "name" || value === "updated" ? value : "project";
+    } catch {
+      return "project";
+    }
+  });
+  const [menu, setMenu] = useState<Menu | null>(null);
+  const [renaming, setRenaming] = useState<{
+    item: ProjectItem;
+    value: string;
+  } | null>(null);
+  const [dragging, setDragging] = useState<string | null>(null);
+  const [dropHint, setDropHint] = useState<{
+    id: string;
+    after: boolean;
+  } | null>(null);
+  const [announcement, setAnnouncement] = useState("");
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const currentFolder = items.find(
+    (item) => item.id === folderId && item.kind === "folder",
+  );
+  const folderPath = currentFolder
+    ? [...currentFolder.ancestors, currentFolder.id].flatMap((id) =>
+        items.filter((item) => item.id === id),
+      )
+    : [];
+  const scoped = currentFolder
+    ? items.filter((item) => item.ancestors.includes(currentFolder.id))
+    : items;
+  const search = query.trim().toLocaleLowerCase();
+  const visible = scoped.filter(
+    (item) =>
+      (kind === "all" || item.kind === kind) &&
+      (!search ||
+        `${item.label} ${item.location}`.toLocaleLowerCase().includes(search)),
+  );
+  if (sort === "name")
+    visible.sort(
+      (a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id),
     );
-  const favorites = resolveItems(shortcuts.favorites);
-  const opened = resolveItems(shortcuts.recent)
-    .filter((item) => !isFavorite(item))
-    .slice(0, 4);
-  const edited = [...items]
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .filter(
-      (item) =>
-        !isFavorite(item) &&
-        !opened.some(
-          (entry) => entry.kind === item.kind && entry.id === item.id,
-        ),
+  if (sort === "updated")
+    visible.sort(
+      (a, b) =>
+        b.updatedAt - a.updatedAt || items.indexOf(a) - items.indexOf(b),
+    );
+  const favorites = shortcuts.favorites.flatMap((ref) =>
+    items.filter((item) => item.id === ref.id && item.kind === ref.kind),
+  );
+  const recent = shortcuts.recent
+    .flatMap((ref) =>
+      items.filter((item) => item.id === ref.id && item.kind === ref.kind),
     )
+    .filter((item) => !favorites.some((favorite) => favorite.id === item.id))
     .slice(0, 4);
-  const toggleFavorite = (item: Shortcut) => {
-    const favorites = isFavorite(item)
-      ? shortcuts.favorites.filter(
-          (entry) => entry.kind !== item.kind || entry.id !== item.id,
-        )
-      : [...shortcuts.favorites, { kind: item.kind, id: item.id }];
-    const next = { ...shortcuts, favorites };
+  const favorite = (item: Shortcut) =>
+    shortcuts.favorites.some(
+      (ref) => ref.id === item.id && ref.kind === item.kind,
+    );
+  const saveShortcuts = (next: typeof shortcuts) => {
     setShortcuts(next);
     writeShortcuts(accountEmail, project.id, next);
   };
-  const shortcutList = (list: typeof items, empty: string) =>
-    list.length ? (
-      <div className="ws-quick-tiles">
-        {list.map((item) => (
-          <div className="ws-quick-tile" key={`${item.kind}:${item.id}`}>
-            <button
-              className="ws-quick-tile-open"
-              onClick={() =>
-                item.kind === "board"
-                  ? onOpenBoard(item.id)
-                  : onOpenDocument(item.id)
-              }
-            >
-              <QuickPreview
-                kind={item.kind}
-                id={item.id}
-                updatedAt={item.updatedAt}
-              />
-              <span className="ws-quick-tile-label">
-                {item.kind === "board" ? <KanbanSquare /> : <FileText />}
-                <span className="ws-item-card-main">
-                  <span className="ws-item-card-title">{item.name}</span>
-                  <span className="ws-item-card-note">
-                    {item.kind === "board" ? "Board" : "Document"} ֲ· edited{" "}
-                    {when(item.updatedAt)}
-                  </span>
-                </span>
-              </span>
-            </button>
-            <button
-              className="ws-favorite ws-quick-favorite"
-              aria-label={`${isFavorite(item) ? "Remove" : "Add"} ${item.name} ${isFavorite(item) ? "from" : "to"} favorites`}
-              aria-pressed={isFavorite(item)}
-              disabled={!accountEmail}
-              title={
-                accountEmail ? "Toggle favorite" : "Sign in to save favorites"
-              }
-              onClick={() => toggleFavorite(item)}
-            >
-              <Star />
-            </button>
-          </div>
-        ))}
-      </div>
-    ) : (
-      <p className="ws-overview-empty">{empty}</p>
+  const toggleFavorite = (item: ProjectItem) => {
+    saveShortcuts({
+      ...shortcuts,
+      favorites: favorite(item)
+        ? shortcuts.favorites.filter((ref) => ref.id !== item.id)
+        : [...shortcuts.favorites, { kind: item.kind, id: item.id }],
+    });
+    setAnnouncement(
+      `${item.label} ${favorite(item) ? "removed from" : "added to"} favorites.`,
     );
+  };
+  const reorderFavorite = (id: string, beforeId: string | null) => {
+    if (id === beforeId) return;
+    const next = [...favorites],
+      item = next.find((entry) => entry.id === id);
+    if (!item) return;
+    next.splice(next.indexOf(item), 1);
+    const at = beforeId
+      ? next.findIndex((entry) => entry.id === beforeId)
+      : next.length;
+    if (at < 0) return;
+    next.splice(at, 0, item);
+    saveShortcuts({
+      ...shortcuts,
+      favorites: next.map(({ kind, id }) => ({ kind, id })),
+    });
+    setAnnouncement(`${item.label} moved to position ${at + 1} in favorites.`);
+  };
+  const open = (item: ProjectItem) => {
+    if (item.kind === "folder") {
+      setFolderId(item.id);
+      setQuery("");
+      setKind("all");
+      rememberOpened(accountEmail, project.id, item);
+      setShortcuts(readShortcuts(accountEmail, project.id));
+      return;
+    }
+    ({
+      board: onOpenBoard,
+      document: onOpenDocument,
+      roadmap: onOpenRoadmap,
+      brainstorm: onOpenBrainstorm,
+    })[item.kind](item.id);
+  };
+  const showMenu = (
+    event: MouseEvent<HTMLElement>,
+    mode: Menu["mode"],
+    itemId?: string,
+    context = false,
+  ) => {
+    event.preventDefault();
+    returnFocus.current =
+      event.currentTarget instanceof HTMLButtonElement
+        ? event.currentTarget
+        : event.currentTarget.querySelector("button");
+    const rect = event.currentTarget.getBoundingClientRect();
+    setMenu({
+      x: context ? event.clientX : rect.left,
+      y: context ? event.clientY : rect.bottom + 5,
+      mode,
+      itemId,
+    });
+  };
+  const closeMenu = () => {
+    setMenu(null);
+    returnFocus.current?.focus();
+  };
+  const keyboardMenu = (event: KeyboardEvent<HTMLElement>, itemId: string) => {
+    if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10"))
+      return;
+    event.preventDefault();
+    returnFocus.current = event.currentTarget;
+    const rect = event.currentTarget.getBoundingClientRect();
+    setMenu({ x: rect.left + 20, y: rect.bottom, mode: "item", itemId });
+  };
+  const create = (kind: TreeKind, destination = currentFolder?.id ?? null) =>
+    setCreating({ kind, projectId: project.id, folderId: destination });
+  const selected = items.find((item) => item.id === menu?.itemId);
+  const entries = (): MenuEntry[] => {
+    if (!menu) return [];
+    if (menu.mode === "new")
+      return (Object.keys(NAMES) as TreeKind[]).map((kind) => {
+        const Icon = ICONS[kind];
+        return {
+          kind: "action",
+          label: `New ${NAMES[kind].toLowerCase()}`,
+          icon: <Icon />,
+          onSelect: () => create(kind),
+        };
+      });
+    if (!selected) return [];
+    if (menu.mode === "move") {
+      const destination = (parentId: string | null) => {
+        const first = items.find(
+          (item) => item.parentId === parentId && item.id !== selected.id,
+        );
+        void useWorkspaceStore
+          .getState()
+          .moveTreeItem(project.id, selected, parentId, first?.id ?? null);
+      };
+      return [
+        { kind: "heading", label: "Move to" },
+        {
+          kind: "action",
+          label: project.name,
+          icon: <Folder />,
+          checked: selected.parentId === null,
+          disabled: selected.parentId === null,
+          onSelect: () => destination(null),
+        },
+        ...items
+          .filter(
+            (item) =>
+              item.kind === "folder" && canMoveInto(items, selected, item.id),
+          )
+          .map(
+            (item): MenuEntry => ({
+              kind: "action",
+              label: item.location
+                ? `${item.location} / ${item.label}`
+                : item.label,
+              icon: <Folder />,
+              checked: selected.parentId === item.id,
+              disabled: selected.parentId === item.id,
+              onSelect: () => destination(item.id),
+            }),
+          ),
+      ];
+    }
+    const at = favorites.findIndex((item) => item.id === selected.id);
+    return [
+      {
+        kind: "action",
+        label: "Open",
+        icon: <ArrowUpRight />,
+        onSelect: () => open(selected),
+      },
+      {
+        kind: "action",
+        label: favorite(selected)
+          ? "Remove from favorites"
+          : "Add to favorites",
+        icon: <Star />,
+        disabled: !accountEmail,
+        onSelect: () => toggleFavorite(selected),
+      },
+      ...(at < 0
+        ? []
+        : [
+            {
+              kind: "action" as const,
+              label: "Move favorite earlier",
+              icon: <ArrowUp />,
+              disabled: at === 0,
+              onSelect: () =>
+                reorderFavorite(selected.id, favorites[at - 1]?.id ?? null),
+            },
+            {
+              kind: "action" as const,
+              label: "Move favorite later",
+              icon: <ArrowDown />,
+              disabled: at === favorites.length - 1,
+              onSelect: () =>
+                reorderFavorite(selected.id, favorites[at + 2]?.id ?? null),
+            },
+          ]),
+      ...(canWrite
+        ? [
+            { kind: "separator" as const },
+            {
+              kind: "action" as const,
+              label: "Rename…",
+              icon: <Pencil />,
+              onSelect: () =>
+                setRenaming({ item: selected, value: selected.label }),
+            },
+            {
+              kind: "action" as const,
+              label: "Move to…",
+              icon: <FolderInput />,
+              disabled: treeMoving,
+              onSelect: () => setMenu({ ...menu, mode: "move" }),
+            },
+            ...(selected.kind === "folder"
+              ? [
+                  {
+                    kind: "action" as const,
+                    label: "New document inside…",
+                    icon: <FileText />,
+                    onSelect: () => create("document", selected.id),
+                  },
+                ]
+              : []),
+          ]
+        : []),
+    ];
+  };
+  const saveName = () => {
+    if (!renaming?.value.trim()) return;
+    const { item, value } = renaming,
+      state = useWorkspaceStore.getState();
+    setRenaming(null);
+    if (item.kind === "folder")
+      void state.renameFolder(project.id, item.id, value.trim());
+    else
+      void {
+        board: state.renameBoard,
+        document: state.renameDocument,
+        roadmap: state.renameRoadmap,
+        brainstorm: state.renameBrainstorm,
+      }[item.kind](item.id, value.trim());
+  };
 
   return (
-    <div className="ws-overview">
-      <header className="ws-overview-head">
+    <div className="ws-overview ws-project-library">
+      <header className="ws-library-header">
         <span
           className="ws-project-badge ws-project-badge-lg"
           aria-hidden="true"
         >
           {project.name.trim().charAt(0).toUpperCase() || "H"}
         </span>
-        <div className="ws-overview-who">
-          <h1>{project.name}</h1>
-          <p>{project.description || "No description yet."}</p>
-          <div className="ws-overview-meta">
-            <span className="ws-pill" data-role={project.role}>
-              {project.role}
-            </span>
-            <span>
-              {boards.length} {boards.length === 1 ? "board" : "boards"}
-            </span>
-            <span>
-              {documents.length}{" "}
-              {documents.length === 1 ? "document" : "documents"}
-            </span>
-            <span>
-              {members.length} {members.length === 1 ? "person" : "people"}
-            </span>
+        <div className="ws-library-heading">
+          <h1 dir="auto">{project.name}</h1>
+          {project.description ? <p dir="auto">{project.description}</p> : null}
+          <div className="ws-library-meta">
+            <span className="ws-pill">{project.role}</span>
+            <span>{items.length} items</span>
           </div>
         </div>
-        <button
-          className="ws-action ws-people-button"
-          onClick={() => setPeopleOpen(true)}
-        >
-          <Users /> People <span>{members.length}</span>
-        </button>
+        <div className="ws-library-actions">
+          <button
+            type="button"
+            className="ws-action"
+            onClick={() => setPeopleOpen(true)}
+          >
+            <Users />
+            People <span>{members.length}</span>
+          </button>
+          {canWrite ? (
+            <button
+              type="button"
+              className="btn btn-primary"
+              aria-haspopup="menu"
+              aria-expanded={menu?.mode === "new"}
+              onClick={(event) => showMenu(event, "new")}
+            >
+              <Plus />
+              New
+            </button>
+          ) : null}
+        </div>
       </header>
-
-      {canWrite ? (
-        <div className="ws-overview-actions">
-          <button
-            className="ws-action"
-            onClick={() =>
-              setCreating({
-                kind: "board",
-                projectId: project.id,
-                folderId: null,
-              })
-            }
-          >
-            <KanbanSquare strokeWidth={1.8} />
-            New board
-          </button>
-          <button
-            className="ws-action"
-            onClick={() =>
-              setCreating({
-                kind: "document",
-                projectId: project.id,
-                folderId: null,
-              })
-            }
-          >
-            <FileText strokeWidth={1.8} />
-            New document
-          </button>
-          <button
-            className="ws-action"
-            onClick={() =>
-              setCreating({
-                kind: "brainstorm",
-                projectId: project.id,
-                folderId: null,
-              })
-            }
-          >
-            <Lightbulb strokeWidth={1.8} />
-            New brainstorm
-          </button>
-          <button
-            className="ws-action"
-            onClick={() =>
-              setCreating({
-                kind: "folder",
-                projectId: project.id,
-                folderId: null,
-              })
-            }
-          >
-            <FolderPlus strokeWidth={1.8} />
-            New folder
-          </button>
-        </div>
+      {favorites.length ? (
+        <section
+          className="ws-library-favorites"
+          aria-labelledby="project-favorites"
+        >
+          <div className="ws-library-section-title">
+            <h2 id="project-favorites">
+              <Star />
+              Favorites
+            </h2>
+            <span>Your shortcuts · drag to reorder</span>
+          </div>
+          <div className="ws-library-pins">
+            {favorites.map((item, index) => {
+              const Icon = ICONS[item.kind];
+              return (
+                <div
+                  key={item.id}
+                  className="ws-library-pin"
+                  data-dragging={dragging === item.id || undefined}
+                  data-drop={
+                    dropHint?.id === item.id
+                      ? dropHint.after
+                        ? "after"
+                        : "before"
+                      : undefined
+                  }
+                  onContextMenu={(event) =>
+                    showMenu(event, "item", item.id, true)
+                  }
+                  onDragOver={(event) => {
+                    if (dragging && dragging !== item.id) {
+                      event.preventDefault();
+                      event.dataTransfer.dropEffect = "move";
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      setDropHint({
+                        id: item.id,
+                        after: event.clientX > rect.left + rect.width / 2,
+                      });
+                    }
+                  }}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    if (dragging)
+                      reorderFavorite(
+                        dragging,
+                        dropHint?.after
+                          ? (favorites[index + 1]?.id ?? null)
+                          : item.id,
+                      );
+                    setDragging(null);
+                    setDropHint(null);
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="ws-library-grip"
+                    draggable
+                    aria-label={`Reorder ${item.label}`}
+                    title="Drag to reorder · Alt + ↑ / ↓"
+                    onDragStart={(event) => {
+                      event.dataTransfer.setData("text/plain", item.id);
+                      event.dataTransfer.effectAllowed = "move";
+                      setDragging(item.id);
+                    }}
+                    onDragEnd={() => {
+                      setDragging(null);
+                      setDropHint(null);
+                    }}
+                    onKeyDown={(event) => {
+                      if (
+                        !event.altKey ||
+                        !["ArrowUp", "ArrowDown"].includes(event.key)
+                      )
+                        return;
+                      event.preventDefault();
+                      if (event.key === "ArrowUp" && index > 0)
+                        reorderFavorite(item.id, favorites[index - 1].id);
+                      if (
+                        event.key === "ArrowDown" &&
+                        index < favorites.length - 1
+                      )
+                        reorderFavorite(
+                          item.id,
+                          favorites[index + 2]?.id ?? null,
+                        );
+                    }}
+                  >
+                    <GripVertical />
+                  </button>
+                  <button
+                    type="button"
+                    className="ws-library-pin-open"
+                    onClick={() => open(item)}
+                    onKeyDown={(event) => keyboardMenu(event, item.id)}
+                  >
+                    <span
+                      className="ws-library-pin-preview"
+                      inert
+                      aria-hidden="true"
+                    >
+                      <ProjectFavoritePreview item={item} items={items} />
+                    </span>
+                    <span className="ws-library-pin-label">
+                      <span className="ws-library-item-icon">
+                        <Icon />
+                      </span>
+                      <span>
+                        <strong dir="auto">{item.label}</strong>
+                        <small>
+                          {NAMES[item.kind]}
+                          {item.location ? ` · ${item.location}` : ""}
+                        </small>
+                      </span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ws-favorite"
+                    aria-label={`Remove ${item.label} from favorites`}
+                    aria-pressed="true"
+                    onClick={() => toggleFavorite(item)}
+                  >
+                    <Star />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       ) : null}
-
-      <div className="ws-overview-grid">
-        <section className="ws-overview-section ws-overview-work">
-          <header>
-            <h2>Boards</h2>
-            <span>{boards.length}</span>
-            {canWrite && (
-              <button
-                className="ws-section-add"
-                aria-label="Create board"
-                title="Create board"
-                onClick={() =>
-                  setCreating({
-                    kind: "board",
-                    projectId: project.id,
-                    folderId: null,
-                  })
-                }
-              >
-                <Plus />
-              </button>
-            )}
-          </header>
-          {recentBoards.length === 0 ? (
-            <p className="ws-overview-empty">No boards yet.</p>
-          ) : (
-            <div className="ws-cards">
-              {recentBoards.map((board) => (
-                <div className="ws-shortcut-row" key={board.id}>
-                  <button
-                    className="ws-item-card"
-                    onClick={() => onOpenBoard(board.id)}
-                  >
-                    <KanbanSquare strokeWidth={1.7} />
-                    <span className="ws-item-card-main">
-                      <span className="ws-item-card-title">{board.name}</span>
-                      <span className="ws-item-card-note">
-                        {board.columns.length} columns ֲ· edited{" "}
-                        {when(board.updatedAt)}
-                      </span>
-                    </span>
-                  </button>
-                  <button
-                    className="ws-favorite"
-                    aria-label={`${isFavorite({ kind: "board", id: board.id }) ? "Remove" : "Add"} ${board.name} ${isFavorite({ kind: "board", id: board.id }) ? "from" : "to"} favorites`}
-                    aria-pressed={isFavorite({ kind: "board", id: board.id })}
-                    disabled={!accountEmail}
-                    onClick={() =>
-                      toggleFavorite({ kind: "board", id: board.id })
-                    }
-                  >
-                    <Star />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section className="ws-overview-section ws-overview-work">
-          <header>
-            <h2>Documents</h2>
-            <span>{documents.length}</span>
-            {canWrite && (
-              <button
-                className="ws-section-add"
-                aria-label="Create document"
-                title="Create document"
-                onClick={() =>
-                  setCreating({
-                    kind: "document",
-                    projectId: project.id,
-                    folderId: null,
-                  })
-                }
-              >
-                <Plus />
-              </button>
-            )}
-          </header>
-          {recentDocuments.length === 0 ? (
-            <p className="ws-overview-empty">No documents yet.</p>
-          ) : (
-            <div className="ws-cards">
-              {recentDocuments.map((document) => (
-                <div className="ws-shortcut-row" key={document.id}>
-                  <button
-                    className="ws-item-card"
-                    onClick={() => onOpenDocument(document.id)}
-                  >
-                    <FileText strokeWidth={1.7} />
-                    <span className="ws-item-card-main">
-                      <span className="ws-item-card-title">
-                        {document.title || "Untitled"}
-                      </span>
-                      <span className="ws-item-card-note">
-                        edited {when(document.updatedAt)}
-                      </span>
-                    </span>
-                  </button>
-                  <button
-                    className="ws-favorite"
-                    aria-label={`${isFavorite({ kind: "document", id: document.id }) ? "Remove" : "Add"} ${document.title || "Untitled"} ${isFavorite({ kind: "document", id: document.id }) ? "from" : "to"} favorites`}
-                    aria-pressed={isFavorite({
-                      kind: "document",
-                      id: document.id,
-                    })}
-                    disabled={!accountEmail}
-                    onClick={() =>
-                      toggleFavorite({ kind: "document", id: document.id })
-                    }
-                  >
-                    <Star />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      </div>
-
-      <section className="ws-overview-section ws-milestone-overview">
-        <header>
-          <h2>Roadmaps</h2>
-          <span>{roadmaps.length}</span>
-          {canWrite && (
-            <button
-              className="ws-section-add"
-              aria-label="Create roadmap"
-              title="Create roadmap"
-              onClick={() =>
-                setCreating({
-                  kind: "roadmap",
-                  projectId: project.id,
-                  folderId: null,
-                })
-              }
-            >
-              <Plus />
-            </button>
-          )}
-        </header>
-        {recentRoadmaps.length === 0 ? (
-          <p className="ws-overview-empty">No roadmaps yet.</p>
-        ) : (
-          <div className="ws-milestone-cards">
-            {recentRoadmaps.map((roadmap) => (
-              <button
-                className="ws-milestone-card-link"
-                key={roadmap.id}
-                onClick={() => onOpenRoadmap(roadmap.id)}
-              >
-                <span className="ws-milestone-card-icon"><Route /></span>
-                <span className="ws-milestone-card-main">
-                  <strong>{roadmap.name || "Untitled"}</strong>
-                  <small>
-                    {milestones.filter((milestone) => milestone.roadmapId === roadmap.id).length} milestones
-                  </small>
-                </span>
-              </button>
-            ))}
+      {recent.length ? (
+        <section className="ws-library-recent" aria-label="Recently opened">
+          <span>
+            <Clock3 />
+            Recently opened
+          </span>
+          <div>
+            {recent.map((item) => {
+              const Icon = ICONS[item.kind];
+              return (
+                <button
+                  type="button"
+                  key={item.id}
+                  onClick={() => open(item)}
+                  title={item.label}
+                >
+                  <Icon />
+                  <span dir="auto">{item.label}</span>
+                </button>
+              );
+            })}
           </div>
-        )}
-      </section>
-
-      <section className="ws-overview-section ws-milestone-overview">
-        <header>
-          <h2>Brainstorms</h2>
-          <span>{brainstorms.length}</span>
-          {canWrite && (
-            <button
-              className="ws-section-add"
-              aria-label="Create brainstorm"
-              title="Create brainstorm"
-              onClick={() =>
-                setCreating({
-                  kind: "brainstorm",
-                  projectId: project.id,
-                  folderId: null,
-                })
-              }
-            >
-              <Plus />
-            </button>
-          )}
-        </header>
-        {recentBrainstorms.length === 0 ? (
-          <p className="ws-overview-empty">No brainstorms yet.</p>
-        ) : (
-          <div className="ws-milestone-cards">
-            {recentBrainstorms.map((brainstorm) => (
-              <button
-                className="ws-milestone-card-link"
-                key={brainstorm.id}
-                onClick={() => onOpenBrainstorm(brainstorm.id)}
-              >
-                <span className="ws-milestone-card-icon">
-                  <Lightbulb />
-                </span>
-                <span className="ws-milestone-card-main">
-                  <strong>{brainstorm.name || "Untitled"}</strong>
-                  <small>edited {when(brainstorm.updatedAt)}</small>
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
-      </section>
-
+        </section>
+      ) : null}
       <section
-        className="ws-overview-section ws-overview-work ws-quick-access"
-        aria-labelledby="quick-access-title"
+        className="ws-library-content"
+        aria-label="Project content"
+        aria-busy={!boards}
       >
-        <header>
-          <h2 id="quick-access-title">Quick access</h2>
-        </header>
-        {favorites.length > 0 && (
-          <div className="ws-quick-group">
-            <h3>Favorites</h3>
-            {shortcutList(favorites, "")}
+        <nav
+          className="ws-library-tabs"
+          aria-label="Content types"
+          role="tablist"
+        >
+          {TABS.map((tab, index) => (
+            <button
+              type="button"
+              role="tab"
+              id={`project-tab-${tab.id}`}
+              aria-controls="project-content-list"
+              aria-selected={kind === tab.id}
+              tabIndex={kind === tab.id ? 0 : -1}
+              key={tab.id}
+              ref={(el) => {
+                tabRefs.current[index] = el;
+              }}
+              onClick={() => setKind(tab.id)}
+              onKeyDown={(event) => {
+                if (
+                  !["ArrowLeft", "ArrowRight", "Home", "End"].includes(
+                    event.key,
+                  )
+                )
+                  return;
+                event.preventDefault();
+                const at =
+                  event.key === "Home"
+                    ? 0
+                    : event.key === "End"
+                      ? TABS.length - 1
+                      : (index +
+                          (event.key === "ArrowRight" ? 1 : -1) +
+                          TABS.length) %
+                        TABS.length;
+                setKind(TABS[at].id);
+                tabRefs.current[at]?.focus();
+              }}
+            >
+              {tab.label}
+              <span>
+                {tab.id === "all"
+                  ? scoped.length
+                  : scoped.filter((item) => item.kind === tab.id).length}
+              </span>
+            </button>
+          ))}
+        </nav>
+        <div className="ws-library-toolbar">
+          <div className="ws-library-search">
+            <Search />
+            <input
+              ref={searchRef}
+              aria-label="Search project content"
+              placeholder="Search by name or folder…"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") setQuery("");
+              }}
+            />
+            {query ? (
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Clear search"
+                onClick={() => {
+                  setQuery("");
+                  searchRef.current?.focus();
+                }}
+              >
+                <X />
+              </button>
+            ) : null}
           </div>
-        )}
-        {opened.length > 0 && (
-          <div className="ws-quick-group">
-            <h3>Recently opened</h3>
-            {shortcutList(opened, "")}
+          <span className="ws-library-result" role="status">
+            {visible.length} {visible.length === 1 ? "item" : "items"}
+            {search ? " found" : ""}
+          </span>
+          <div className="ws-library-sort">
+            <ArrowDownAZ />
+            <SelectMenu
+              label="Sort project content"
+              value={sort}
+              options={[
+                { id: "project", label: "Project order" },
+                { id: "name", label: "Name A–Z" },
+                { id: "updated", label: "Last updated" },
+              ]}
+              onChange={(value) => {
+                setSort(value as Sort);
+                try {
+                  localStorage.setItem(sortKey, value);
+                } catch {
+                  /* Device storage may be unavailable. */
+                }
+              }}
+            />
           </div>
-        )}
-        {edited.length > 0 && (
-          <div className="ws-quick-group">
-            <h3>Recently edited</h3>
-            {shortcutList(edited, "")}
+        </div>
+        {currentFolder ? (
+          <nav className="ws-library-breadcrumbs" aria-label="Folder location">
+            <button type="button" onClick={() => setFolderId(null)}>
+              {project.name}
+            </button>
+            {folderPath.map((item) => (
+              <span key={item.id}>
+                <ChevronRight />
+                <button
+                  type="button"
+                  aria-current={
+                    item.id === currentFolder.id ? "location" : undefined
+                  }
+                  onClick={() => setFolderId(item.id)}
+                >
+                  {item.label}
+                </button>
+              </span>
+            ))}
+          </nav>
+        ) : null}
+        <div
+          id="project-content-list"
+          role="tabpanel"
+          aria-labelledby={`project-tab-${kind}`}
+          className="ws-library-list"
+        >
+          <div className="ws-library-columns" aria-hidden="true">
+            <span>Name</span>
+            <span>Type</span>
+            <span>Location</span>
+            <span>Last updated</span>
+            <span />
           </div>
-        )}
-        {!favorites.length && !opened.length && !edited.length && (
-          <p className="ws-overview-empty">
-            Your favorite and recently opened work will appear here.
-          </p>
-        )}
+          {!boards ? (
+            <div className="ws-library-empty" role="status">
+              <p>Opening project…</p>
+            </div>
+          ) : visible.length ? (
+            visible.map((item) => {
+              const Icon = ICONS[item.kind];
+              return (
+                <div
+                  className="ws-library-row"
+                  key={item.id}
+                  data-item-id={item.id}
+                  onContextMenu={(event) =>
+                    showMenu(event, "item", item.id, true)
+                  }
+                >
+                  <button
+                    type="button"
+                    className="ws-library-row-open"
+                    onClick={() => open(item)}
+                    onKeyDown={(event) => keyboardMenu(event, item.id)}
+                  >
+                    <span
+                      className="ws-library-item-icon"
+                      data-kind={item.kind}
+                    >
+                      <Icon />
+                    </span>
+                    <span className="ws-library-row-name">
+                      <strong dir="auto">{item.label}</strong>
+                      <small>
+                        {NAMES[item.kind]}
+                        {item.location ? ` · ${item.location}` : ""}
+                      </small>
+                    </span>
+                  </button>
+                  <span className="ws-library-row-type">
+                    {NAMES[item.kind]}
+                  </span>
+                  <span
+                    className="ws-library-location"
+                    title={item.location || project.name}
+                  >
+                    {item.parentId ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFolderId(item.parentId);
+                          setQuery("");
+                          setKind("all");
+                        }}
+                      >
+                        {item.location}
+                      </button>
+                    ) : (
+                      <span>—</span>
+                    )}
+                  </span>
+                  <time
+                    className="ws-library-updated"
+                    dateTime={
+                      item.updatedAt
+                        ? new Date(item.updatedAt).toISOString()
+                        : undefined
+                    }
+                    title={
+                      item.updatedAt
+                        ? new Date(item.updatedAt).toLocaleString()
+                        : undefined
+                    }
+                  >
+                    {when(item.updatedAt)}
+                  </time>
+                  <div className="ws-library-row-actions">
+                    <button
+                      type="button"
+                      className="ws-favorite"
+                      aria-label={`${favorite(item) ? "Remove" : "Add"} ${item.label} ${favorite(item) ? "from" : "to"} favorites`}
+                      aria-pressed={favorite(item)}
+                      disabled={!accountEmail}
+                      title={
+                        accountEmail ? "Favorite" : "Sign in to save favorites"
+                      }
+                      onClick={() => toggleFavorite(item)}
+                    >
+                      <Star />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label={`Actions for ${item.label}`}
+                      aria-haspopup="menu"
+                      onClick={(event) => showMenu(event, "item", item.id)}
+                    >
+                      <MoreHorizontal />
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          ) : (
+            <div className="ws-library-empty">
+              <span className="ws-library-empty-icon">
+                {search ? <Search /> : <Folder />}
+              </span>
+              <h3>
+                {search
+                  ? "No matching items"
+                  : currentFolder
+                    ? "Nothing here yet"
+                    : kind === "all"
+                      ? "A place for your next idea"
+                      : `No ${TABS.find((tab) => tab.id === kind)?.label.toLowerCase()} yet`}
+              </h3>
+              <p>
+                {search
+                  ? "Try another name, or clear your search."
+                  : "Create something new, or move existing work here from its menu."}
+              </p>
+              {search ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => setQuery("")}
+                >
+                  Clear search
+                </button>
+              ) : canWrite ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => create(kind === "all" ? "document" : kind)}
+                >
+                  <Plus />
+                  New {kind === "all" ? "document" : NAMES[kind].toLowerCase()}
+                </button>
+              ) : null}
+            </div>
+          )}
+        </div>
       </section>
-
+      <span className="ws-tree-announcement" role="status" aria-live="polite">
+        {announcement}
+      </span>
+      {menu ? (
+        <PopupMenu
+          key={`${menu.mode}:${menu.itemId ?? "new"}`}
+          x={menu.x}
+          y={menu.y}
+          entries={entries()}
+          onClose={closeMenu}
+          autoFocus
+        />
+      ) : null}
       <Dialog
         open={peopleOpen}
         title="People"
@@ -526,28 +893,18 @@ export function ProjectHome({
       >
         <MembersPanel project={project} />
       </Dialog>
-
-      {canWrite && boards.length === 0 && documents.length === 0 ? (
-        <div className="ws-overview-start">
-          <p>
-            An empty project. Start with a board for the work, or a document for
-            the thinking.
-          </p>
-          <button
-            className="btn btn-primary"
-            onClick={() =>
-              setCreating({
-                kind: "board",
-                projectId: project.id,
-                folderId: null,
-              })
-            }
-          >
-            <Plus /> Create the first board
-          </button>
-        </div>
-      ) : null}
-
+      <TextFieldDialog
+        open={renaming !== null}
+        title={`Rename ${renaming ? NAMES[renaming.item.kind].toLowerCase() : "item"}`}
+        label="Name"
+        value={renaming?.value ?? ""}
+        onChange={(value) =>
+          setRenaming((current) => (current ? { ...current, value } : null))
+        }
+        confirm="Rename"
+        onClose={() => setRenaming(null)}
+        onConfirm={saveName}
+      />
       <CreateItemDialog request={creating} onClose={() => setCreating(null)} />
     </div>
   );

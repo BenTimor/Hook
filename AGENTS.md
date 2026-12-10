@@ -777,6 +777,13 @@ bash.
 
 ## Touch every layer
 
+- **Project overview:** `apps/workspace/src/components/ProjectHome.tsx` is the
+  complete searchable library for all five item types. `lib/projectOverview.ts`
+  follows the sidebar tree order and builds folder paths; `lib/projectShortcuts.ts`
+  keeps personal favorites/recent history on this device, including legacy
+  board/document shortcuts. Favorite order is personal; folder moves use the
+  shared `moveTreeItem` operation. See `docs/workspace.md` for the flow.
+
 Changing one side of a boundary is the most common way to break this repo.
 
 - **New IPC command:** `crates/hook-core/src/commands.rs` → `generate_handler!` in

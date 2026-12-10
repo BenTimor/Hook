@@ -200,7 +200,9 @@ export function Workspace({
     if (!activeProjectId) return;
     if (board && board.id === activeBoardId) rememberOpened(auth.email ?? null, activeProjectId, { kind: "board", id: board.id });
     else if (documentMeta && documentMeta.id === activeDocumentId) rememberOpened(auth.email ?? null, activeProjectId, { kind: "document", id: documentMeta.id });
-  }, [auth.email, activeProjectId, activeBoardId, activeDocumentId, board, documentMeta]);
+    else if (roadmapMeta && roadmapMeta.id === activeRoadmapId) rememberOpened(auth.email ?? null, activeProjectId, { kind: "roadmap", id: roadmapMeta.id });
+    else if (brainstormMeta && brainstormMeta.id === activeBrainstormId) rememberOpened(auth.email ?? null, activeProjectId, { kind: "brainstorm", id: brainstormMeta.id });
+  }, [auth.email, activeProjectId, activeBoardId, activeDocumentId, activeRoadmapId, activeBrainstormId, board, documentMeta, roadmapMeta, brainstormMeta]);
 
   // Picking something in the tree leaves the invites list behind.
   useEffect(() => {

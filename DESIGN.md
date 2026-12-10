@@ -56,6 +56,34 @@ shared print reset and white-paper export contract intact.
 
 ## Evidence and future checks
 
+The project overview is a compact library. The user's project screenshot is
+the before reference: preserve its warm paper palette, Inter typography and
+quiet icons while replacing uneven type-specific columns with a complete list.
+The Board toolbar supplies the local reference for tabs, search and restrained
+counts; Sidebar and PopupMenu supply stable tree order and keyboard actions.
+Design variance and motion stay low; information density is medium. Use a
+23px project title, 12–13px item names, muted secondary metadata and tabular
+counts. All text, icon and surface colors come from shared tokens in both themes.
+Favorites form a compact personal shelf above a single list surface; recently
+opened items form a quiet text strip. A shared New menu replaces repeated
+creation buttons. Every item type has a consistent name, type, folder path,
+modified time and actions. Narrow screens move metadata under the name and
+keep type tabs scrollable. Menu reveals and drag insertion cues communicate
+state; rows never animate incidental sorting changes. Reduced motion removes
+the library reveal. Shared Dialog, TextFieldDialog, SelectMenu and PopupMenu
+remain the controls; Lucide remains the icon source. No new UI dependency.
+Favorites keep a uniform 122px content preview above their name: real Markdown,
+board rows, milestone nodes, idea branches or folder children. They reuse the
+existing QuickPreview renderer and lazy loading for documents and boards.
+Thumbnail content is inert and clipped; opening the card, reordering by its
+handle and removing the star remain separate. On narrow screens, preview cards
+stay in the horizontal favorites strip rather than stacking above the library.
+Verified with a populated project (nine documents and mixed item types) at
+1440px, 1200px and 390px in light/dark themes: search, tabs, sorting, folder
+navigation, rename/move, creation, People, drag/keyboard favorite ordering,
+reload persistence, empty states and viewer permissions. The live announcement
+is positioned inside the library so it cannot scroll the outer window shell.
+
 Workspace boards keep three stable levels: the title and New task action,
 saved-view tabs with personal/shared scope icons, then a compact toolbar with
 temporary title search, Filter, Display and a result count. Display owns layout,

@@ -60,7 +60,10 @@ filtered reordering, optional legacy metadata for the visible board, cold
 starts with removed task parents and failed metadata lookups, and serialized board-preference
 saves: delayed acknowledgements, debounced drafts on leave, failures and retry.
 View equality also covers normalized JSON, filter ids, option order and real
-assignee/sort/layout changes. Server tests exercise same-id visibility moves,
+assignee/sort/layout changes. The project-library tests verify complete listings,
+depth-first tree order, nested folder paths, stable order after edits and safe
+handling of missing or cyclic legacy folder parents.
+Server tests exercise same-id visibility moves,
 immutable ownership (including project-owner denial), stale revisions, private
 isolation and atomic explicit updates to shared view settings.
 `server/relay.test.mjs` drives two real WebSocket clients against the hub:
