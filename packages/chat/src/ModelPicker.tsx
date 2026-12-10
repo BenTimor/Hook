@@ -19,7 +19,7 @@ export interface ModelChoice {
   providerName: string;
   /** The model's own name (`DeepSeek V4.1 Flash`). */
   name: string;
-  /** A short fact under the name: the price, or "your key". */
+  /** An optional fact under the model name, such as its price. */
   hint?: string;
   /** The model takes pictures. */
   vision?: boolean;
@@ -289,7 +289,7 @@ export function modelGroupsFrom(input: {
   providers?: { id: string; name: string; model: string; models: string[] }[];
   /** Draws a price. The app supplies its own money formatting. */
   price?: (model: { input: number; output: number }) => string;
-  /** What to say for one of the user's own models. */
+  /** What to say beside the user's provider group heading. */
   ownHint?: string;
 }): ModelGroup[] {
   const groups: ModelGroup[] = [];
@@ -308,7 +308,6 @@ export function modelGroupsFrom(input: {
         provider: provider.id,
         providerName: provider.name || provider.id,
         name: model,
-        hint: input.ownHint ?? "your key",
       })),
     });
   }
