@@ -17,6 +17,7 @@ export function ModelFallbackDialog({
   onConfirm,
   confirmLabel = "Use this model",
   multiple = false,
+  className,
 }: {
   open: boolean;
   provider?: string | null;
@@ -24,6 +25,7 @@ export function ModelFallbackDialog({
   onConfirm: (model: string, models: string[]) => void;
   confirmLabel?: string;
   multiple?: boolean;
+  className?: string;
 }) {
   const [draft, setDraft] = useState("");
 
@@ -44,6 +46,7 @@ export function ModelFallbackDialog({
   return (
     <Dialog
       open={open}
+      className={className}
       title={multiple ? "Enter model names" : "Enter a model name"}
       description={
         provider

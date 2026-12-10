@@ -1346,6 +1346,14 @@ body {
 
 /* ── Plan, sync and a personal model endpoint ───────────────────────────── */
 
+.phone-model-dialog {
+  max-width: calc(100vw - 32px);
+  max-height: calc(100dvh - 32px);
+}
+.phone-model-dialog .text-input { min-height: 46px; font-size: 16px; }
+.phone-model-dialog .btn, .phone-model-dialog .icon-btn { min-height: 44px; }
+.phone-model-dialog .icon-btn { min-width: 44px; }
+
 .settings-block {
   padding: 14px 8px;
   border-bottom: 1px solid var(--line-soft);

@@ -1,0 +1,170 @@
+.provider-settings { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
+.provider-label { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; color: var(--ink); }
+.provider-count { margin-inline-start: auto; font-size: 11px; font-weight: 500; color: var(--ink-3); }
+.provider-count[data-on="true"] { color: var(--ok); }
+.provider-help { margin: 0; max-width: 56ch; font-size: 12.5px; line-height: 1.5; color: var(--ink-3); }
+.provider-help.bad { color: var(--danger); }
+.provider-help code { font-family: var(--font-mono); font-size: 11.5px; padding: 1px 4px; border-radius: 4px; }
+.provider-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+
+.provider-form {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 10px;
+}
+
+.provider-form-heading {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  margin-bottom: 3px;
+}
+
+.provider-fields {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.provider-discovery {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px;
+  margin: 4px 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  animation: provider-reveal 180ms var(--ease) both;
+}
+
+.provider-discovery strong { font-size: 13px; font-weight: 550; }
+.provider-discovery p { margin: 4px 0 0; color: var(--ink-3); font-size: 12px; line-height: 1.5; }
+.provider-discovery-mark {
+  position: relative;
+  flex: 0 0 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+}
+.provider-discovery-mark span {
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: provider-orbit 1.2s linear infinite;
+}
+@keyframes provider-orbit { to { transform: rotate(360deg); } }
+@keyframes provider-reveal { from { opacity: 0; transform: translateY(4px); } }
+@media (prefers-reduced-motion: reduce) {
+  .provider-discovery, .provider-discovery-mark span { animation: none; }
+}
+
+.provider-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.provider-field > span {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--ink-3);
+}
+
+.provider-field .text-input {
+  /* `.text-input` carries `flex: 1` so it can share a row with a button. In a
+     column form that turns into `flex-basis: 0%` and collapses the field to its
+     text height, which is why these were 17px tall. */
+  flex: 0 0 auto;
+  width: 100%;
+  height: 34px;
+}
+
+.provider-select {
+  padding-inline-end: 8px;
+}
+
+.provider-field .inline-link {
+  align-self: flex-start;
+  text-align: start;
+}
+
+.provider-optional {
+  font-style: normal;
+  font-weight: 500;
+  color: var(--ink-4);
+}
+
+/* ── the model providers list (Settings) ────────────────────────── */
+.provider-list {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.provider-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 2px 4px 2px 10px;
+}
+.provider-row > .btn { flex-shrink: 0; }
+
+.provider-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.provider-row-name {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--ink);
+}
+.provider-row-meta {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+
+/* Touch-sized fields also prevent iOS from zooming when a field is focused. */
+.provider-settings[data-layout="phone"] { padding: 14px 8px; gap: 12px; }
+.provider-settings[data-layout="phone"] .provider-field .text-input { height: 46px; font-size: 16px; }
+.provider-settings[data-layout="phone"] .provider-fields { gap: 16px; }
+.provider-settings[data-layout="phone"] .provider-form-heading { font-size: 14px; }
+.provider-settings[data-layout="phone"] .provider-form[data-discovering="true"] .provider-fields { display: none; }
+.provider-settings[data-layout="phone"] .provider-row { flex-wrap: wrap; padding: 10px 12px; gap: 4px; }
+.provider-settings[data-layout="phone"] .provider-row-main { flex-basis: 100%; padding: 4px 0 8px; }
+.provider-settings[data-layout="phone"] .provider-row-meta { display: block; max-width: 100%; }
+.provider-settings[data-layout="phone"] .btn { min-height: 44px; }
+.provider-settings[data-layout="phone"] .provider-actions { margin-top: 6px; }
+.provider-settings[data-layout="phone"] .provider-actions .btn-primary { flex: 1; }
+.provider-settings[data-layout="phone"] .provider-field .inline-link { min-height: 44px; }
+@media (max-width: 640px) {
+  .provider-row { flex-wrap: wrap; padding: 4px 10px; }
+  .provider-settings .provider-row-main { flex-basis: 100%; }
+}

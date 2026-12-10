@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { isTauri } from "@hook/ui";
 
 import { demo } from "./demo";
-import type { ChatQuestionAnswers } from "@hook/chat";
+import type { ChatQuestionAnswers, ModelProviderInput } from "@hook/chat";
 import type {
   AppInfo,
   AuthView,
@@ -284,27 +284,29 @@ export const mobile = {
   creditsBalance: () =>
     isTauri() ? invoke<CreditBalance>("credits_balance") : demo.creditsBalance(),
 
-  setCustomProvider: (
-    baseUrl: string,
-    apiKey: string,
-    model: string,
-  ): Promise<SettingsView> =>
+  saveProvider: (input: ModelProviderInput): Promise<SettingsView> =>
     isTauri()
-      ? invoke<SettingsView>("set_custom_provider", { baseUrl, apiKey, model })
-      : demo.setCustomProvider(baseUrl, apiKey, model),
+      ? invoke<SettingsView>("save_provider", {
+          id: input.id ?? null,
+          name: input.name,
+          baseUrl: input.baseUrl,
+          apiKey: input.apiKey ?? null,
+          model: input.model,
+          models: input.models ?? null,
+        })
+      : demo.saveProvider(input),
 
-  clearCustomProvider: (): Promise<SettingsView> =>
-    isTauri()
-      ? invoke<SettingsView>("clear_custom_provider")
-      : demo.clearCustomProvider(),
+  deleteProvider: (id: string): Promise<SettingsView> =>
+    isTauri() ? invoke<SettingsView>("delete_provider", { id }) : demo.deleteProvider(id),
 
-  customModels: (baseUrl: string, apiKey: string): Promise<string[]> =>
+  customModels: (baseUrl: string, apiKey: string, providerId?: string | null): Promise<string[]> =>
     isTauri()
       ? invoke<string[]>("custom_models", {
           baseUrl: baseUrl || null,
           apiKey: apiKey || null,
+          providerId: providerId ?? null,
         })
-      : demo.customModels(baseUrl, apiKey),
+      : demo.customModels(baseUrl, apiKey, providerId),
 
   syncStatus: (): Promise<SyncView> =>
     isTauri() ? invoke<SyncView>("sync_status") : demo.syncStatus(),

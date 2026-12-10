@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowUpCircle,
   Brain,
@@ -7,11 +7,9 @@ import {
   Cpu,
   FolderOpen,
   Info,
-  KeyRound,
   Laptop,
   LogIn,
   LogOut,
-  Pencil,
   RefreshCw,
   SlidersHorizontal,
   Trash2,
@@ -27,14 +25,13 @@ import { MemorySection } from "./MemorySection";
 import { AboutSection } from "./AboutSection";
 import {
   Dialog,
-  ModelFallbackDialog,
   SettingsLayout,
   Switch,
   ThemeChoice,
   type SettingsPage,
   type Theme,
 } from "@hook/ui";
-import { MachinesSection } from "@hook/chat";
+import { MachinesSection, ModelProviders } from "@hook/chat";
 
 function textOf(error: unknown): string {
   if (typeof error === "string") return error;
@@ -247,359 +244,27 @@ function CreditsSection() {
   );
 }
 
-/**
- * The user's own model endpoints — as many as they like.
- *
- * Each key is written to this product's settings file on this computer. The
- * first endpoint is also kept (encrypted) on the account, which is what lets a
- * phone chat without a key being typed there; the rest are this computer's.
- * Hook never sees a request that goes to one of these, so it costs nothing.
- */
+/** The shared provider form, connected to the desktop's settings store. */
 function ModelSection() {
   const settings = useChatStore((s) => s.settings);
   const saveProvider = useChatStore((s) => s.saveProvider);
   const deleteProvider = useChatStore((s) => s.deleteProvider);
-  const providers = settings?.providers ?? [];
-  const shared =
-    Boolean(settings?.plan) && settings?.plan !== "free" && settings?.cloudSync;
-
-  const [editing, setEditing] = useState<string | null>(null);
-  const [formOpen, setFormOpen] = useState(false);
-  const [manualModel, setManualModel] = useState(false);
-  const [fallbackOpen, setFallbackOpen] = useState(false);
-  const [name, setName] = useState("");
-  const [baseUrl, setBaseUrl] = useState("");
-  const [apiKey, setApiKey] = useState("");
-  const [model, setModel] = useState("");
-  const [models, setModels] = useState<string[]>([]);
-  const [busy, setBusy] = useState<"load" | "save" | "remove" | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const request = useRef(0);
-
-  const current = providers.find((provider) => provider.id === editing) ?? null;
-
-  // A cancelled lookup must not save a provider later, or repaint another form.
-  useEffect(() => () => { request.current += 1; }, []);
-
-  const reset = () => {
-    request.current += 1;
-    setBusy(null);
-    setEditing(null);
-    setFormOpen(false);
-    setManualModel(false);
-    setFallbackOpen(false);
-    setName("");
-    setBaseUrl("");
-    setApiKey("");
-    setModel("");
-    setModels([]);
-    setError(null);
-  };
-
-  const startNew = () => {
-    reset();
-    setFormOpen(true);
-    setNotice(null);
-  };
-
-  const startEdit = (provider: (typeof providers)[number]) => {
-    reset();
-    setEditing(provider.id);
-    setName(provider.name);
-    setBaseUrl(provider.baseUrl);
-    setModel(provider.model);
-    setModels(provider.models ?? []);
-    setManualModel(!provider.models?.length);
-    // Saved keys stay on the backend. Blank means keep the existing key.
-    setFormOpen(true);
-    setNotice(null);
-  };
-
-  const persist = async (nextModel: string, nextModels: string[], ticket: number) => {
-    if (request.current !== ticket) return;
-    setBusy("save");
-    try {
-      await saveProvider({
-        id: editing,
-        name,
-        baseUrl,
-        apiKey,
-        model: nextModel,
-        models: nextModels,
-      });
-      if (request.current !== ticket) return;
-      reset();
-      setNotice(editing
-        ? "Provider updated. Your changes are ready to use."
-        : `Provider added. ${nextModels.length || 1} model${nextModels.length === 1 || !nextModels.length ? "" : "s"} available in the chat's model picker.`);
-    } catch (caught) {
-      if (request.current === ticket) setError(textOf(caught));
-    } finally {
-      if (request.current === ticket) setBusy(null);
-    }
-  };
-
-  const save = async () => {
-    if (busy !== null) return;
-    const ticket = ++request.current;
-    setError(null);
-    setNotice(null);
-    // A name/default-model edit needs no network round trip. Connection edits
-    // are checked against the draft values, never the old saved endpoint.
-    if ((current && baseUrl.trim() === current.baseUrl && !apiKey.trim()) ||
-        (!current && manualModel && model.trim())) {
-      await persist(model, models, ticket);
-      return;
-    }
-    setBusy("load");
-    let list: string[];
-    try {
-      list = await api.customModels(baseUrl.trim(), apiKey.trim(), editing);
-    } catch {
-      list = [];
-    }
-    if (request.current !== ticket) return;
-    if (!list.length) {
-      setBusy(null);
-      setManualModel(true);
-      setModels([]);
-      setFallbackOpen(true);
-      return;
-    }
-    const nextModel = list.includes(model) ? model : list[0];
-    setModel(nextModel);
-    setModels(list);
-    await persist(nextModel, list, ticket);
-  };
-
-  const remove = async (id: string) => {
-    setBusy("remove");
-    setError(null);
-    setNotice(null);
-    try {
-      await deleteProvider(id);
-      if (editing === id) reset();
-      setNotice("Removed.");
-    } catch (caught) {
-      setError(textOf(caught));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const modelOptions =
-    model && !models.includes(model) ? [model, ...models] : models;
-
+  const shared = Boolean(settings?.plan) && settings?.plan !== "free" && settings?.cloudSync;
   return (
-    <section className="sheet-section">
-      <div className="sheet-label">
-        <span>Your model providers</span>
-        <span className="status" data-on={providers.length > 0}>
-          {providers.length === 0
-            ? "None"
-            : `${providers.length} endpoint${providers.length === 1 ? "" : "s"}`}
-        </span>
-      </div>
-
-      <p className="sheet-help">
+    <ModelProviders
+      providers={settings?.providers ?? []}
+      saveProvider={saveProvider}
+      deleteProvider={deleteProvider}
+      discoverModels={api.customModels}
+      description={<>
         Any OpenAI-compatible endpoint, with tool calling. The key is saved in{" "}
         <code>settings.json</code> on this computer and sent only to the endpoint
         it belongs to; the model list comes from the endpoint itself.
         {shared
           ? " The first one is also kept encrypted on your account, so your phone can use it without the key being typed again."
           : " Cloud sync is off, so keys stay on this computer."}
-      </p>
-
-      {providers.length > 0 ? (
-        <ul className="provider-list">
-          {providers.map((provider) => (
-            <li key={provider.id} className="provider-row">
-              <button
-                type="button"
-                className="provider-row-main"
-                onClick={() => startEdit(provider)}
-                disabled={busy !== null}
-                title="Edit this endpoint"
-              >
-                <span className="provider-row-name">{provider.name}</span>
-                <span className="provider-row-meta">
-                  {provider.model} · {provider.baseUrl}
-                </span>
-              </button>
-              <button
-                className="btn btn-ghost"
-                onClick={() => startEdit(provider)}
-                disabled={busy !== null}
-                aria-label={`Edit ${provider.name}`}
-              >
-                <Pencil size={14} strokeWidth={1.9} />
-                Edit
-              </button>
-              <button
-                className="btn btn-ghost"
-                onClick={() => void remove(provider.id)}
-                disabled={busy !== null}
-              >
-                Remove
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-
-      {formOpen ? (
-        <form className="provider-form" onSubmit={(event) => {
-          event.preventDefault();
-          void save();
-        }} aria-busy={busy === "load" || busy === "save"}>
-          <div className="provider-form-heading">{editing ? "Edit provider" : "Connect a provider"}</div>
-          <fieldset disabled={busy !== null} className="provider-fields">
-            <label className="provider-field">
-              <span>Name</span>
-              <input
-                className="text-input"
-                spellCheck={false}
-                autoComplete="off"
-                placeholder="Groq"
-                value={name}
-                required
-                onChange={(event) => setName(event.target.value)}
-              />
-            </label>
-            <label className="provider-field">
-              <span>Endpoint</span>
-              <input
-                className="text-input"
-                spellCheck={false}
-                autoComplete="off"
-                placeholder="https://api.openai.com/v1"
-                value={baseUrl}
-                type="url"
-                required
-                onChange={(event) => {
-                  setBaseUrl(event.target.value);
-                  if (!editing) { setManualModel(false); setModel(""); }
-                }}
-              />
-            </label>
-            <label className="provider-field">
-              <span>API key</span>
-              <input
-                className="text-input"
-                type="password"
-                spellCheck={false}
-                autoComplete="off"
-                placeholder={current?.hasKey ? "Saved — leave blank to keep it" : "sk-…"}
-                value={apiKey}
-                required={!current?.hasKey}
-                onChange={(event) => {
-                  setApiKey(event.target.value);
-                  if (!editing) { setManualModel(false); setModel(""); }
-                }}
-              />
-            </label>
-            {editing && modelOptions.length > 0 && !manualModel ? (
-              <label className="provider-field">
-                <span>Model</span>
-                <select
-                  className="text-input provider-select"
-                  value={model}
-                  onChange={(event) => setModel(event.target.value)}
-                >
-                  <option value="">Choose a model</option>
-                  {modelOptions.map((id) => (
-                    <option key={id} value={id}>
-                      {id}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className="inline-link"
-                  onClick={() => setManualModel(true)}
-                >
-                  Enter a model name instead
-                </button>
-              </label>
-            ) : manualModel || (editing && model) ? (
-              <label className="provider-field">
-                <span>Model name</span>
-                <input
-                  className="text-input"
-                  spellCheck={false}
-                  autoComplete="off"
-                  placeholder="gpt-4o-mini"
-                  value={model}
-                  required
-                  onChange={(event) => setModel(event.target.value)}
-                />
-                {models.length > 0 ? (
-                  <button
-                    type="button"
-                    className="inline-link"
-                    onClick={() => setManualModel(false)}
-                  >
-                    Use the model list
-                  </button>
-                ) : null}
-              </label>
-            ) : (
-              <p className="sheet-help">
-                We&apos;ll find the available models when you add this provider.
-              </p>
-            )}
-          </fieldset>
-          {busy === "load" ? (
-            <div className="provider-discovery" role="status" aria-live="polite">
-              <div className="provider-discovery-mark" aria-hidden="true">
-                <span /><Cpu size={22} strokeWidth={1.5} />
-              </div>
-              <div><strong>Finding your models</strong><p>Connecting to your provider. This may take a few seconds.</p></div>
-            </div>
-          ) : null}
-          <div className="path-row">
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={busy !== null || !name.trim() || !baseUrl.trim() || (!apiKey.trim() && !current?.hasKey) || (Boolean(editing) && !model.trim())}
-            >
-              <KeyRound strokeWidth={1.9} />
-              {busy === "load" ? "Finding models…" : busy === "save" ? "Saving…" : editing ? "Save changes" : "Add provider"}
-            </button>
-            <button type="button" className="btn btn-ghost" onClick={reset} disabled={busy === "save"}>
-              Cancel
-            </button>
-          </div>
-        </form>
-      ) : (
-        <div className="path-row">
-          <button className="btn" onClick={startNew}>
-            <KeyRound strokeWidth={1.9} />
-            Add provider
-          </button>
-        </div>
-      )}
-
-      <ModelFallbackDialog
-        open={fallbackOpen}
-        multiple
-        provider={name.trim() || baseUrl.trim()}
-        onClose={() => setFallbackOpen(false)}
-        confirmLabel={editing ? "Save changes" : "Add provider"}
-        onConfirm={(nextModel, nextModels) => {
-          setError(null);
-          setModel(nextModel);
-          setModels(nextModels);
-          setManualModel(true);
-          setFallbackOpen(false);
-          void persist(nextModel, nextModels, ++request.current);
-        }}
-      />
-
-      {error && <p className="sheet-help bad" role="alert">{error}</p>}
-      {notice && <p className="sheet-help" role="status">{notice}</p>}
-    </section>
+      </>}
+    />
   );
 }
 /**

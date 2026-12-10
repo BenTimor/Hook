@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { applyTheme, type Theme } from "@hook/ui";
-import type { ChatQuestionAnswers, DraftImage } from "@hook/chat";
+import type { ChatQuestionAnswers, DraftImage, ModelProviderInput } from "@hook/chat";
 
 import { mobile } from "../lib/api";
 import type {
@@ -99,8 +99,8 @@ interface MobileState {
   /** The account-wide switch; the desktop flips the same one. */
   setCloudSync: (enabled: boolean) => Promise<void>;
   /** This phone's own endpoint and key. Throws with a readable reason. */
-  saveCustomProvider: (baseUrl: string, apiKey: string, model: string) => Promise<void>;
-  clearCustomProvider: () => Promise<void>;
+  saveProvider: (input: ModelProviderInput) => Promise<void>;
+  deleteProvider: (id: string) => Promise<void>;
   refreshSync: () => Promise<void>;
   /** Re-read the machines list (the relay pushes it too). */
   refreshDevices: () => Promise<void>;
@@ -496,13 +496,13 @@ export const useMobileChat = create<MobileState>((set, get) => ({
     }
   },
 
-  async saveCustomProvider(baseUrl, apiKey, model) {
-    // The sheet shows the reason next to the field, so this one throws.
-    set({ settings: await mobile.setCustomProvider(baseUrl, apiKey, model) });
+  async saveProvider(input) {
+    set({ settings: await mobile.saveProvider(input) });
+    await get().loadModels();
   },
 
-  async clearCustomProvider() {
-    set({ settings: await mobile.clearCustomProvider() });
+  async deleteProvider(id) {
+    set({ settings: await mobile.deleteProvider(id) });
   },
 
   async refreshSync() {

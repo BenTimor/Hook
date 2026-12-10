@@ -54,14 +54,20 @@ token's RGB rather than maintaining another native palette.
 Keep the existing short press, reveal and disclosure transitions and shared
 reduced-motion fallback. Keyboard focus uses a visible green outline. The
 composer's border owns its textarea focus indicator, avoiding a second box.
-The desktop provider form has one primary Add provider action: discover models,
+The shared `ModelProviders` form has one primary Add provider action: discover models,
 then save them for the chat picker. Discovery shows a compact inline status
 panel with a CPU mark and a moving ring; reduced motion keeps a static ring.
-Only empty/failed discovery opens the shared manual-model dialog. On desktop it
+Only empty/failed discovery opens the shared manual-model dialog. On both products it
 accepts comma-separated IDs, with all models saved and the first as default. Provider rows
 show explicit Edit and Remove actions; edits retain the stored API key when its
 field is blank. Name/default-model changes save directly, while connection
 changes rediscover using the draft values before saving.
+On phones, provider names and endpoint details sit above explicit Edit / Remove
+actions, with 44px touch targets and 16px input text to avoid iOS focus zoom.
+Android Back dismisses the model-entry dialog before the Settings page. The
+same shared component owns discovery cancellation and comma-separated lists.
+During phone discovery the form fields give way to the status panel and Cancel
+action, keeping progress visible in the Settings sheet after the keyboard closes.
 Below 640px the desktop Settings categories become a horizontal strip, keeping
 the provider form readable at the same density as the other settings pages.
 On phones, text always sits above a separate row of attachment, model and

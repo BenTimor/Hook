@@ -1122,12 +1122,17 @@ Changing one side of a boundary is the most common way to break this repo.
   → `sync.rs` pushes each endpoint on its own stamp, so the phone gets all of
   them. `custom_provider` is a mirror of `providers[0]` for the readers that
   predate the list; do not write it directly — `mirror_primary` keeps the two in
-  step. Desktop Settings discovers models when Add provider is submitted and
-  saves the returned list for the chat picker; only failed/empty discovery asks
+  step. `packages/chat/src/ModelProviders.tsx` is the prop-driven provider form
+  shared by desktop and phone; each product supplies its store and bridge.
+  Both discover models when Add provider is submitted and
+  save the returned list for the chat picker; only failed/empty discovery asks
   for comma-separated model names (trimmed and deduplicated, first is the
   default, all appear in the picker). Each row has an explicit Edit action. Connection edits query
   `custom_models` with the draft endpoint/key and optional `provider_id` (a blank
   key reuses only that provider's saved key); the lookup never persists a draft.
+  Mobile uses `save_provider` / `delete_provider` too, not the legacy
+  single-provider commands. Its fallback dialog claims the Android dialog Back
+  layer, and touch-sized fields/actions use `providers.css`'s phone layout.
   OpenCode endpoints are recognized by their parsed `opencode.ai` host (including
   subdomains), independently of the provider's display name. `provider.rs` adds
   `x-opencode-session` with an opaque hash stable per chat and a Hook User-Agent;

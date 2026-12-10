@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -6,19 +6,17 @@ import {
   CloudOff,
   Cpu,
   Info,
-  KeyRound,
   Laptop,
   LogOut,
   SlidersHorizontal,
   UserRound,
   X,
 } from "lucide-react";
-import { MachinesSection } from "@hook/chat";
+import { MachinesSection, ModelProviders } from "@hook/chat";
 import { ModelFallbackDialog, ThemeChoice, type Theme } from "@hook/ui";
 
 import { mobile } from "../lib/api";
 import { BACK_LAYER, useBackHandler } from "../lib/back";
-import type { CustomProvider } from "../lib/types";
 import { useMobileChat } from "../store/useMobileChat";
 
 function textOf(error: unknown): string {
@@ -34,243 +32,27 @@ function planName(plan: string | null | undefined): string {
   return "Preview";
 }
 
-/**
- * The phone's own model endpoint.
- *
- * The key lives in this app's container unless the account may sync: a paid
- * plan with cloud sync on also keeps one encrypted copy on the account, so the
- * computer and Workspace use the same endpoint. A free account that saves one
- * gets coding agents (on the desktop) and is no longer metered by Hook, which
- * is why the form sits right under the plan row.
- */
-function ProviderForm({ saved }: { saved: CustomProvider | null }) {
-  const saveProvider = useMobileChat((s) => s.saveCustomProvider);
-  const clearProvider = useMobileChat((s) => s.clearCustomProvider);
-  const plan = useMobileChat((s) => s.settings?.plan);
-  const cloudSync = useMobileChat((s) => s.settings?.cloudSync);
-  const shared = Boolean(plan) && plan !== "free" && Boolean(cloudSync);
-  const [baseUrl, setBaseUrl] = useState(saved?.baseUrl ?? "");
-  const [apiKey, setApiKey] = useState("");
-  const [model, setModel] = useState(saved?.model ?? "");
-  const [models, setModels] = useState<string[]>([]);
-  const [manualModel, setManualModel] = useState(Boolean(saved?.model));
-  const [fallbackOpen, setFallbackOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+/** Android Back dismisses the model dialog before the Settings page. */
+function PhoneModelFallbackDialog(props: ComponentProps<typeof ModelFallbackDialog>) {
+  useBackHandler(BACK_LAYER.dialog, props.open, props.onClose);
+  return <ModelFallbackDialog {...props} className="phone-model-dialog" />;
+}
 
-  useEffect(() => {
-    setBaseUrl(saved?.baseUrl ?? "");
-    setModel(saved?.model ?? "");
-    setManualModel(Boolean(saved?.model));
-    setFallbackOpen(false);
-    // Never read the stored key back: an empty field keeps what is saved.
-    setApiKey("");
-    setModels([]);
-  }, [saved?.baseUrl, saved?.model]);
-
-  const run = async (work: () => Promise<void>) => {
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      await work();
-    } catch (caught) {
-      setError(textOf(caught));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const loadModels = async () => {
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const list = await mobile.customModels(baseUrl, apiKey);
-      setModels(list);
-      if (list.length) {
-        setManualModel(false);
-        setNotice(
-          `${list.length} model${list.length === 1 ? "" : "s"} found. Choose one.`,
-        );
-      } else {
-        setManualModel(true);
-        setFallbackOpen(true);
-      }
-    } catch (caught) {
-      setManualModel(true);
-      setFallbackOpen(true);
-      setError(textOf(caught));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const modelOptions =
-    model && !models.includes(model) ? [model, ...models] : models;
-
+/** The same provider workflow as desktop, connected to this phone's store. */
+function ProviderForm() {
+  const settings = useMobileChat((s) => s.settings);
+  const saveProvider = useMobileChat((s) => s.saveProvider);
+  const deleteProvider = useMobileChat((s) => s.deleteProvider);
   return (
-    <div className="settings-block">
-      <div className="settings-label">
-        <span>Model access</span>
-        <span className="settings-tag">{saved ? "Your provider" : "Hook’s models"}</span>
-      </div>
-      <p className="settings-help">
-        Use your own OpenAI-compatible endpoint instead of Hook’s models; it must
-        speak the chat-completions API including tool calling. The key is stored
-        in this app on this phone and sent only to the endpoint you enter.{" "}
-        {shared
-          ? "Cloud sync is on, so Hook also keeps one encrypted copy on your account: your computer and Hook Workspace use the same endpoint without it being typed again. Turning cloud sync off keeps it on this phone."
-          : "Cloud sync is off, so each device keeps its own key: set it on the desktop too if you want it there."}
-      </p>
-      {plan === "free" && (
-        <p className="settings-help">
-          On the free plan, using your own endpoint lifts Hook's 100-message
-          limit. Requests to your provider are not metered by Hook.
-        </p>
-      )}
-      <label className="phone-field">
-        <span>Endpoint</span>
-        <input
-          className="phone-input"
-          spellCheck={false}
-          autoComplete="off"
-          placeholder="https://api.openai.com/v1"
-          value={baseUrl}
-          onChange={(event) => setBaseUrl(event.target.value)}
-        />
-      </label>
-      <label className="phone-field">
-        <span>API key</span>
-        <input
-          className="phone-input"
-          type="password"
-          spellCheck={false}
-          autoComplete="off"
-          placeholder={saved?.hasKey ? "Saved — leave blank to keep it" : "sk-…"}
-          value={apiKey}
-          onChange={(event) => setApiKey(event.target.value)}
-        />
-      </label>
-      {modelOptions.length > 0 && !manualModel ? (
-        <label className="phone-field">
-          <span>Model</span>
-          <select
-            className="phone-input phone-select"
-            value={model}
-            onChange={(event) => setModel(event.target.value)}
-          >
-            <option value="">Choose a model</option>
-            {modelOptions.map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className="inline-link"
-            onClick={() => setManualModel(true)}
-          >
-            Enter a model name instead
-          </button>
-        </label>
-      ) : manualModel || model ? (
-        <label className="phone-field">
-          <span>
-            Model{" "}
-            {manualModel && modelOptions.length === 0 ? (
-              <em className="phone-provider-optional">(Optional)</em>
-            ) : null}
-          </span>
-          <input
-            className="phone-input"
-            spellCheck={false}
-            autoComplete="off"
-            placeholder="gpt-4o-mini"
-            value={model}
-            onChange={(event) => setModel(event.target.value)}
-          />
-          {modelOptions.length > 0 ? (
-            <button
-              type="button"
-              className="inline-link"
-              onClick={() => setManualModel(false)}
-            >
-              Use the model list
-            </button>
-          ) : null}
-        </label>
-      ) : (
-        <p className="settings-help">
-          Find the endpoint&apos;s models after filling in the connection, or{" "}
-          <button
-            type="button"
-            className="inline-link"
-            onClick={() => setManualModel(true)}
-          >
-            enter a model name manually
-          </button>
-          .
-        </p>
-      )}
-      <div className="phone-actions">
-        <button
-          className="btn"
-          disabled={busy || !baseUrl.trim()}
-          onClick={() => void loadModels()}
-        >
-          {busy
-            ? "Finding models..."
-            : modelOptions.length
-              ? "Refresh models"
-              : "Find models"}
-        </button>
-        <button
-          className="btn btn-primary"
-          disabled={busy || !baseUrl.trim() || !model.trim()}
-          onClick={() =>
-            void run(async () => {
-              await saveProvider(baseUrl, apiKey, model);
-              setApiKey("");
-              setNotice("Saved. New messages use this endpoint.");
-            })
-          }
-        >
-          <KeyRound strokeWidth={1.9} />
-          {saved ? "Save" : "Use it"}
-        </button>
-        {saved && (
-          <button
-            className="btn btn-ghost"
-            disabled={busy}
-            onClick={() =>
-              void run(async () => {
-                await clearProvider();
-                setNotice("Removed. Hook’s own models are used again.");
-              })
-            }
-          >
-            Remove
-          </button>
-        )}
-      </div>
-      {error && <p className="settings-help bad">{error}</p>}
-      {notice && <p className="settings-help">{notice}</p>}
-
-      <ModelFallbackDialog
-        open={fallbackOpen}
-        provider={baseUrl.trim()}
-        onClose={() => setFallbackOpen(false)}
-        onConfirm={(nextModel) => {
-          setError(null);
-          setModel(nextModel);
-          setManualModel(true);
-          setFallbackOpen(false);
-        }}
-      />
-    </div>
+    <ModelProviders
+      providers={settings?.providers ?? []}
+      saveProvider={saveProvider}
+      deleteProvider={deleteProvider}
+      discoverModels={mobile.customModels}
+      layout="phone"
+      FallbackDialog={PhoneModelFallbackDialog}
+      description="Connect an OpenAI-compatible provider with tool calling. Keys are stored in this app and sent only to their provider. Available models appear in the chat's model picker."
+    />
   );
 }
 
@@ -476,7 +258,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
     }
 
     if (page === "models") {
-      return <ProviderForm saved={settings?.customProvider ?? null} />;
+      return <ProviderForm />;
     }
 
     if (page === "sync") {

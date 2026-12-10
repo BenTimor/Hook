@@ -12,6 +12,8 @@ export { WorkGroup, ReasoningStepView, ToolStepView } from "./WorkSteps";
 export { buildBlocks, toolStepFromTranscript } from "./turns";
 export { Composer, fileToDraftImage } from "./Composer";
 export { ModelPicker, modelGroupsFrom, modelPrice } from "./ModelPicker";
+export { ModelProviders } from "./ModelProviders";
+export type { ModelProvider, ModelProviderInput } from "./ModelProviders";
 export type { ModelChoice, ModelGroup, ModelPickerProps } from "./ModelPicker";
 export { ReportDialog } from "./ReportDialog";
 export { REPORT_REASONS } from "./ReportDialog";

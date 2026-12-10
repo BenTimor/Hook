@@ -49,8 +49,8 @@ export function ChatComposer({
   // the button is not offered.
   const pictures = !coding && !activeChat?.remote;
   // The same picker the desktop draws: Hook's models (paid from credits) and
-  // the providers this account already has. A phone does not add a key — that
-  // is what signing in is for — but it chooses the model for every message.
+  // the providers added in Settings or synced from the account. The choice
+  // applies to this conversation and the next one, just as on desktop.
   const catalogue = useMobileChat((s) => s.catalogue);
   const credits = useMobileChat((s) => s.credits);
   const providers = useMobileChat((s) => s.settings?.providers);

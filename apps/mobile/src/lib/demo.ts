@@ -1,4 +1,5 @@
 import { cachedTheme, type Theme } from "@hook/ui";
+import type { ModelProviderInput } from "@hook/chat";
 import type {
   AppInfo,
   AuthView,
@@ -277,17 +278,17 @@ let theme: Theme = cachedTheme();
 const demoParams = new URLSearchParams(window.location.search);
 const demoPlan: string = demoParams.get("plan") === "free" ? "free" : "pro";
 let demoCloudSync = demoParams.get("sync") !== "off";
-let demoProvider: CustomProvider | null =
+let demoProviders: CustomProvider[] =
   demoParams.get("byok") === "1"
-    ? {
+    ? [{
         id: "example",
         name: "Example",
         baseUrl: "https://api.example.test/v1",
         model: "gpt-4o-mini",
         hasKey: true,
         models: ["gpt-4o-mini", "gpt-4o"],
-      }
-    : null;
+      }]
+    : [];
 let demoModel: string | null = demoParams.get("model") ?? null;
 
 const demoAccount = (): Pick<AuthView, "plan" | "cloudSync" | "quota"> => ({
@@ -594,8 +595,8 @@ export const demo = {
       theme,
       plan: demoPlan,
       cloudSync: demoCloudSync,
-      customProvider: demoProvider,
-      providers: demoProvider ? [demoProvider] : [],
+      customProvider: demoProviders[0] ?? null,
+      providers: demoProviders,
       model: demoModel,
     };
   },
@@ -683,38 +684,45 @@ export const demo = {
     return this.getSettings();
   },
 
-  async setCustomProvider(
-    baseUrl: string,
-    apiKey: string,
-    model: string,
-  ): Promise<SettingsView> {
-    if (!baseUrl.trim() || !model.trim()) {
+  async saveProvider(input: ModelProviderInput): Promise<SettingsView> {
+    const index = input.id ? demoProviders.findIndex((provider) => provider.id === input.id) : -1;
+    if (input.id && index < 0) throw new Error("That model provider is no longer here.");
+    const existing = demoProviders[index];
+    if (!input.baseUrl.trim() || !input.model.trim()) {
       throw new Error("Enter an endpoint and a model name.");
     }
-    if (!apiKey.trim() && !demoProvider?.hasKey) {
+    if (!input.apiKey?.trim() && !existing?.hasKey) {
       throw new Error("Enter the API key for this endpoint.");
     }
-    demoProvider = {
-      id: demoProvider?.id ?? "custom",
-      name: demoProvider?.name ?? "Custom",
-      baseUrl: baseUrl.trim(),
-      model: model.trim(),
-      hasKey: true,
-      models: demoProvider?.models ?? [],
-    };
-    return this.getSettings();
-  },
-
-  async clearCustomProvider(): Promise<SettingsView> {
-    demoProvider = null;
-    return this.getSettings();
-  },
-
-  async customModels(baseUrl: string, apiKey: string): Promise<string[]> {
-    if (!baseUrl.trim()) throw new Error("Enter the endpoint first.");
-    if (!apiKey.trim() && !demoProvider?.hasKey) {
-      throw new Error("Enter the API key first.");
+    const slug = input.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-") || "custom";
+    let id = existing?.id ?? slug;
+    for (let suffix = 2; !existing && demoProviders.some((provider) => provider.id === id); suffix++) {
+      id = `${slug}-${suffix}`;
     }
+    const provider: CustomProvider = {
+      id,
+      name: input.name.trim() || "Custom",
+      baseUrl: input.baseUrl.trim(),
+      model: input.model.trim(),
+      hasKey: true,
+      models: input.models ?? existing?.models ?? [],
+    };
+    demoProviders = existing
+      ? demoProviders.map((entry) => entry.id === id ? provider : entry)
+      : [provider, ...demoProviders];
+    return this.getSettings();
+  },
+
+  async deleteProvider(id: string): Promise<SettingsView> {
+    demoProviders = demoProviders.filter((provider) => provider.id !== id);
+    return this.getSettings();
+  },
+
+  async customModels(baseUrl: string, apiKey: string, providerId?: string | null): Promise<string[]> {
+    const saved = providerId ? demoProviders.find((provider) => provider.id === providerId) : demoProviders[0];
+    if (providerId && !saved) throw new Error("That model provider is no longer here.");
+    if (!baseUrl.trim()) throw new Error("Enter the endpoint first.");
+    if (!apiKey.trim() && !saved?.hasKey) throw new Error("Enter the API key first.");
     await sleep(300);
     return ["gpt-4o-mini", "gpt-4o", "llama-3.3-70b-instruct", "o3-mini"];
   },
