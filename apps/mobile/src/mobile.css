@@ -19,6 +19,7 @@ html,
 body,
 #root {
   height: 100%;
+  background: var(--canvas);
 }
 
 body {
@@ -178,55 +179,58 @@ body {
 
 .mobile-composer .composer-row {
   position: relative;
-  display: block;
-  padding: 4px;
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto auto;
+  grid-template-rows: auto 38px;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 6px 8px 8px;
 }
 
 .mobile-composer .composer-row textarea {
   display: block;
+  grid-column: 1 / -1;
+  grid-row: 1;
   width: 100%;
+  min-width: 0;
   min-height: 38px;
-  /* The compact bar keeps the text clear of the two buttons beside it. */
-  padding: 9px 44px;
+  padding: 10px 8px;
   font-size: 16px; /* below 16 iOS zooms the whole page on focus */
   line-height: 1.55;
   /* A real writing surface, not a line that grows until it owns the screen:
      past this the textarea scrolls instead. */
   max-height: min(38dvh, 220px);
-  transition: min-height 220ms var(--ease), padding 220ms var(--ease);
+  transition: min-height 220ms var(--ease);
 }
 
-/* Focused, the field is the full width of the box and the controls move to a
-   row beneath it: the text starts at the inner edge above the Plus (LTR) or the
-   Send (RTL), not after a button that is no longer beside it. */
+/* Text and controls occupy separate grid rows even while the textarea scrolls;
+   bottom padding inside a scrolling field cannot reserve space for buttons. */
 .mobile-composer[data-focused] .composer-row textarea {
-  min-height: 94px;
-  padding: 10px 14px 48px;
+  min-height: 76px;
   max-height: min(32dvh, 190px);
 }
 
+.mobile-composer .composer-row > .composer-model { grid-column: 2; grid-row: 2; min-width: 0; }
+
 .mobile-composer .composer-row .send-btn,
 .mobile-composer .attach-btn {
-  position: absolute;
-  bottom: 4px;
-  z-index: 1;
+  position: static;
+  grid-row: 2;
   width: 34px;
   height: 34px;
   margin: 0;
-  transition: bottom 220ms var(--ease);
 }
 
 .mobile-composer .attach-btn {
-  left: 10px;
+  grid-column: 1;
 }
 
 .mobile-composer .send-btn {
-  right: 10px;
+  grid-column: 4;
 }
 
-.mobile-composer[data-focused] .composer-row .send-btn,
-.mobile-composer[data-focused] .attach-btn {
-  bottom: 8px;
+.mobile-composer .send-btn[data-stop="true"]:not(:last-child) {
+  grid-column: 3;
 }
 
 .mobile-composer .send-btn svg {

@@ -65,6 +65,10 @@ depth-first tree order, nested folder paths, stable order after edits and safe
 handling of missing or cyclic legacy folder parents.
 The dock geometry tests cover saved wide preferences, minimum working space,
 the drawer breakpoint, narrow windows and invalid stored dimensions.
+`pnpm test:mobile` checks native appearance policy against light/dark canvases,
+sign-in transitions and validated RGB conversion. These host tests do not
+render UIKit; verify the status bar, keyboard accessory and backing surfaces
+on an iPhone after rebuilding native changes.
 Server tests exercise same-id visibility moves,
 immutable ownership (including project-owner denial), stale revisions, private
 isolation and atomic explicit updates to shared view settings.

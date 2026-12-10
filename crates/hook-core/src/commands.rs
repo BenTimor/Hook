@@ -269,16 +269,17 @@ pub fn app_info(state: State<'_, Arc<AppState>>) -> Result<AppInfo, String> {
     })
 }
 
-/// Pick the native status bar's appearance for the screen that is showing.
-///
-/// The phone's sign-in hero is forest-green to the top edge, so its status bar
-/// needs light content; every screen after sign-in is warm beige and keeps the
-/// system's dark content. The UI is a webview and iOS has no web API for this,
-/// so the call has to reach the window's root view controller. A no-op on every
-/// other product: only the phone has a status bar to change.
+/// Match the phone's native chrome, keyboard and backing views to its palette.
+/// Light content is used on the sign-in hero and on dark app screens. The RGB
+/// canvas comes from the UI's shared token, rather than a second native palette.
+/// A no-op on platforms without the iOS window; old callers may omit the color.
 #[allow(deprecated)]
 #[tauri::command]
-pub fn set_status_bar_style(app: AppHandle, style: String) -> Result<(), String> {
+pub fn set_status_bar_style(
+    app: AppHandle,
+    style: String,
+    background: Option<[u8; 3]>,
+) -> Result<(), String> {
     #[cfg(target_os = "ios")]
     {
         let light = style == "light";
@@ -302,17 +303,24 @@ pub fn set_status_bar_style(app: AppHandle, style: String) -> Result<(), String>
             // The window's trait, not only the controller's, is what the status
             // bar reads here.
             window.setOverrideUserInterfaceStyle(style);
+            let color = background.map(ios_background_color);
+            if let Some(color) = color.as_deref() {
+                window.setBackgroundColor(Some(color));
+            }
             if let Some(root) = window.rootViewController() {
                 root.setOverrideUserInterfaceStyle(style);
+                if let (Some(view), Some(color)) = (root.view(), color.as_deref()) {
+                    view.setBackgroundColor(Some(color));
+                }
                 root.setNeedsStatusBarAppearanceUpdate();
             }
         })
         .map_err(|error| format!("Could not update the status bar: {error}"))?;
-        set_webview_scroll_edge(&app, light);
+        set_webview_appearance(&app, light, background);
     }
     #[cfg(not(target_os = "ios"))]
     {
-        let _ = (app, style);
+        let _ = (app, style, background);
     }
     Ok(())
 }
@@ -345,12 +353,22 @@ pub fn haptic_feedback(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Switch the WKWebView's own top edge effect. The status bar's trait alone
-/// does not cover it; the webview has to be addressed directly.
 #[cfg(target_os = "ios")]
-fn set_webview_scroll_edge(app: &AppHandle, hidden: bool) {
+fn ios_background_color(rgb: [u8; 3]) -> objc2::rc::Retained<objc2_ui_kit::UIColor> {
+    objc2_ui_kit::UIColor::colorWithRed_green_blue_alpha(
+        f64::from(rgb[0]) / 255.0,
+        f64::from(rgb[1]) / 255.0,
+        f64::from(rgb[2]) / 255.0,
+        1.0,
+    )
+}
+
+/// WKWebView and its scroll view also paint outside HTML, especially while the
+/// keyboard moves. Their backgrounds and iOS 26 edge effects must agree too.
+#[cfg(target_os = "ios")]
+fn set_webview_appearance(app: &AppHandle, light_content: bool, background: Option<[u8; 3]>) {
     use objc2::runtime::{AnyObject, NSObjectProtocol};
-    use objc2_ui_kit::UIScrollView;
+    use objc2_ui_kit::{UIScrollView, UIUserInterfaceStyle, UIView};
     use tauri::Manager;
 
     let Some(window) = app.get_webview_window("main") else {
@@ -362,14 +380,35 @@ fn set_webview_scroll_edge(app: &AppHandle, hidden: bool) {
             return;
         }
         let webview = unsafe { &*webview };
+        let color = background.map(ios_background_color);
+        if let Some(view) = webview.downcast_ref::<UIView>() {
+            view.setOverrideUserInterfaceStyle(if light_content {
+                UIUserInterfaceStyle::Dark
+            } else {
+                UIUserInterfaceStyle::Light
+            });
+            if let Some(color) = color.as_deref() {
+                view.setOpaque(false);
+                view.setBackgroundColor(Some(color));
+                if view.respondsToSelector(objc2::sel!(setUnderPageBackgroundColor:)) {
+                    let _: () = unsafe { objc2::msg_send![webview, setUnderPageBackgroundColor: color] };
+                }
+            }
+        }
         let scroll: *mut AnyObject = unsafe { objc2::msg_send![webview, scrollView] };
         if scroll.is_null() {
             return;
         }
         let scroll = unsafe { &*scroll };
         if let Some(scroll) = scroll.downcast_ref::<UIScrollView>() {
+            if let Some(color) = color.as_deref() {
+                scroll.setBackgroundColor(Some(color));
+            }
             if scroll.respondsToSelector(objc2::sel!(topEdgeEffect)) {
-                scroll.topEdgeEffect().setHidden(hidden);
+                scroll.topEdgeEffect().setHidden(light_content);
+            }
+            if scroll.respondsToSelector(objc2::sel!(bottomEdgeEffect)) {
+                scroll.bottomEdgeEffect().setHidden(light_content);
             }
         }
     });

@@ -51,15 +51,6 @@ export function SignIn() {
       .catch(() => setGoogle(false));
   }, []);
 
-  useEffect(() => {
-    // The hero runs under the native status bar, so its icons have to be light
-    // here and dark again on the beige screens behind this one.
-    void mobile.setStatusBarStyle("light");
-    return () => {
-      void mobile.setStatusBarStyle("dark");
-    };
-  }, []);
-
   // `auth_login` opens the browser itself; it runs on this tap and not on
   // mount, so the app is never pushed into the background before the person
   // has asked for anything.

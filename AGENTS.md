@@ -558,6 +558,13 @@ bash.
 - `apps/mobile/` — Hook on a phone. One shell (`AppHeader` + `ChatDrawer`),
   three views (a new chat, a thread, the Workspace task list) and the sheets
   (preview, settings, attach, chat actions), with `mobile.css` as the phone's
+  chrome. `useMobileAppearance` synchronizes the web palette metadata and the
+  shared canvas RGB with `set_status_bar_style`: iOS window/controller traits,
+  WebView/scroll-view backing colors and edge effects must follow the theme,
+  including behind the keyboard. Sign-in is a light-status-icon override;
+  unmounting it must not force a dark app back to light system traits.
+  `mobileAppearance.ts` is the pure policy, covered by `pnpm test:mobile`.
+  The stylesheet is the phone's
   re-skin of the shared surface the way `dock.css` is the 380px one. The home
   screen is a new conversation, like the desktop's; history is the drawer,
   opened by the header button or a right-swipe from the edge and closed by a
@@ -567,6 +574,10 @@ bash.
   (`Composer`'s `onFocusChange`, a `min-height` in `mobile.css`) and the home's
   sync row hides while the keyboard is up; `fit()` measures with the
   `min-height` released, or it would record the lifted box as the text.
+  Text and attachment/model/send controls occupy separate grid rows, even
+  while blurred: scrolling a long draft must never put its last line under
+  a button. The shared width observer measures the border box and schedules
+  fitting on the next frame rather than writing inside an observer delivery.
   `WorkspaceTasks` reads the account's
   projects, boards and tasks through `ws_request` — the same command the
   Workspace window uses, so the server still owns permissions — and is

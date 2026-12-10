@@ -201,9 +201,8 @@ export function Composer({
     fit();
   }, [value, fit]);
 
-  // The phone changes the field's padding between the compact bar and the
-  // focused surface. Re-measure once the blur transition has settled, or a
-  // multi-line draft would keep the height its focused padding needed.
+  // The phone changes the field's minimum height on focus. Re-measure once
+  // the blur transition has settled so a draft returns to its content height.
   useEffect(() => {
     if (focused) {
       fit();
@@ -216,17 +215,25 @@ export function Composer({
   useEffect(() => {
     const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    let width = Math.round(el.clientWidth);
-    const observer = new ResizeObserver((entries) => {
+    let width = Math.round(el.getBoundingClientRect().width);
+    let resizeFrame: number | null = null;
+    const observer = new ResizeObserver(() => {
       // Width only: the height is what this writes, and watching it would be a
-      // loop rather than a measurement.
-      const next = Math.round(entries[0]?.contentRect.width ?? 0);
+      // loop rather than a measurement. Use the outer box: a scrollbar changing
+      // the content width must not trigger another fit that toggles it again.
+      const next = Math.round(el.getBoundingClientRect().width);
       if (next === width) return;
       width = next;
-      fit();
+      // Writing height inside a ResizeObserver delivery produces skipped
+      // notifications. Defer until the next frame instead of feeding that loop.
+      if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
+      resizeFrame = requestAnimationFrame(() => { resizeFrame = null; fit(); });
     });
-    observer.observe(el);
-    return () => observer.disconnect();
+    observer.observe(el, { box: "border-box" });
+    return () => {
+      observer.disconnect();
+      if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
+    };
   }, [fit]);
 
   // The key the field was born with. StrictMode runs a mount effect twice, so

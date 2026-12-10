@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { mobile } from "./lib/api";
 import { BACK_LAYER, useBackHandler } from "./lib/back";
 import { useDrawer } from "./lib/useDrawer";
+import { useMobileAppearance } from "./lib/useMobileAppearance";
 import { useMobileChat } from "./store/useMobileChat";
 import { AppHeader } from "./components/AppHeader";
 import { ChatDrawer } from "./components/ChatDrawer";
@@ -47,6 +48,7 @@ export function App() {
   // A phone with no account is still a phone running Hook: the screens below
   // read this, and only the parts that need an account are missing.
   const inApp = Boolean(auth?.signedIn || auth?.local);
+  useMobileAppearance(ready && !inApp);
 
   useEffect(() => {
     void init();

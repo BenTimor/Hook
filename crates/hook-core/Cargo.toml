@@ -50,8 +50,8 @@ base64 = "0.23.1"
 webview2-com = "0.39"
 windows-core = "0.62"
 
-# The phone's sign-in hero needs a light native status bar while it is green;
-# the rest of the app is beige and keeps the system's dark icons. These crates
+# The phone's native status bar, keyboard and WebView backing surfaces follow
+# the screen and its palette, including light icons in dark mode. These crates
 # are already in the Tauri tree on iOS; naming them here only gives this crate
 # the UIKit types it needs for that one call.
 [target.'cfg(target_os = "ios")'.dependencies]

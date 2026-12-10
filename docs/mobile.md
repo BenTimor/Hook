@@ -31,13 +31,16 @@ It is the same code, not a second implementation:
   a file picker that is not wired yet), and the shared `Composer` only needed an
   `onAttach` hook for it: the pickers themselves are the WebView's own
   `<input type="file">`, so no plugin and no new dependency. Focusing the field
-  opens the composer into a few lines — the text takes the full width, the
-  controls move to a row beneath it, and past a cap the text scrolls inside —
+  opens the composer into a few lines. The text always takes the full width
+  above a separate grid row for attachment, model and send/stop controls; past
+  a cap only the text scrolls, so its last line cannot sit under a button —
   and the Cloud Sync row steps aside while the keyboard is up. The
   home-indicator inset is dropped while the keyboard owns that space, so the
   box sits a few points above the keys. The shared `Composer` reports focus
   (`onFocusChange`) and measures the text, not the lifted box, so an empty
-  composer is compact again when the field is left.
+  composer is compact again when the field is left. Width changes use a
+  border-box observer and defer fitting to the next frame, avoiding scrollbar
+  feedback and ResizeObserver delivery loops.
 - **The home screen is a new conversation, under one header.** The header is the
   drawer button, a centred Hook mark and New chat, on the welcome screen, a
   thread and Workspace alike. History lives in `ChatDrawer` — a left drawer
@@ -98,10 +101,22 @@ It is the same code, not a second implementation:
   the OS keystore, not in a file the way `account.json` works on Windows.
 - **The sign-in screen is a two-tone hero.** Its forest-green band runs behind
   the native status bar, so the phone asks iOS for light status-bar content
-  while that screen is mounted (`set_status_bar_style`). The same call disables
-  the WKWebView's iOS 26 top-edge blur, keeping the green solid to the first
-  pixel; the beige app restores both when sign-in unmounts. The hero's Chat,
+  while that screen is mounted. `useMobileAppearance` owns the native style;
+  leaving sign-in selects light icons for a dark palette and dark icons for
+  a light one, rather than always restoring light-mode traits.
+  The hero's Chat,
   Workspace and Code cards are decorative previews, not extra navigation.
+- **The palette includes the native backing views.** `useMobileAppearance`
+  follows the cached palette, settings changes and app resume. It synchronizes
+  the color-scheme/theme-color metadata and sends the shared canvas token as
+  RGB to `set_status_bar_style`. On iOS the window, root view, WKWebView,
+  under-page background and scroll view use that color. The window/controller
+  traits follow the chosen style, including the keyboard and its accessory;
+  iOS 26 top/bottom edge fades are hidden on dark screens and the sign-in hero.
+  This prevents the static light launch color showing around the keyboard or
+  safe areas after selecting Dark. HTML/body/root also paint the canvas.
+  A change to the Rust part requires a new native iOS build; a frontend refresh
+  alone cannot change the installed native window behavior.
 - **No installer.** Xcode and Gradle build it; the App Store and the Play
   Console distribute it. `scripts/release.sh` does not touch it, and
   `scripts/products.mjs` marks it `kind: "mobile"` so nothing assumes an NSIS

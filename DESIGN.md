@@ -44,9 +44,19 @@ shadows. Shadow colours use `--shade-rgb`, never the light text's `--ink-rgb`.
 
 ## States and rendering
 
+The mobile palette also owns the system-facing canvas: HTML, body and root,
+color-scheme/theme-color metadata, and iOS window/WebView/scroll-view backing
+surfaces must agree. Native traits follow the selected palette; only the sign-in
+hero overrides status icons to light. Dark screens suppress iOS edge fades so
+gray/white system material cannot cover the dark safe areas. Use the canvas
+token's RGB rather than maintaining another native palette.
+
 Keep the existing short press, reveal and disclosure transitions and shared
 reduced-motion fallback. Keyboard focus uses a visible green outline. The
 composer's border owns its textarea focus indicator, avoiding a second box.
+On phones, text always sits above a separate row of attachment, model and
+send/stop controls. Keep a real layout gap between them; scrollable textarea
+padding cannot reserve space for overlaid buttons at every scroll position.
 Disabled controls stay neutral and keep their existing interaction semantics.
 
 Code uses a neutral `--surface-code` with Shiki's dark syntax colours. Canvas

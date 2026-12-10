@@ -38,12 +38,12 @@ export const mobile = {
     isTauri() ? invoke<AppInfo>("app_info") : demo.appInfo(),
 
   /**
-   * The native status bar follows the screen behind it: light content on the
-   * green sign-in hero, dark content on the beige app. A no-op elsewhere.
+   * The native status bar, keyboard traits and backing views follow the screen
+   * and palette. RGB comes from the shared canvas token. A no-op elsewhere.
    */
-  setStatusBarStyle: (style: "light" | "dark"): Promise<void> =>
+  setStatusBarStyle: (style: "light" | "dark", background?: [number, number, number]): Promise<void> =>
     isTauri()
-      ? invoke<void>("set_status_bar_style", { style })
+      ? invoke<void>("set_status_bar_style", { style, background })
       : Promise.resolve(),
 
   /**
