@@ -700,20 +700,22 @@ test("approved users can sign in a device, use the proxy, see usage, download an
     });
 
     await t.test("the app can report what the proxy cannot see, and only that", async () => {
-      const ok = await request("/events", {
-        method: "POST",
-        token: freeToken,
-        body: { kind: "byok_saved", product: "chat" },
-        headers: { "x-hook-app-version": "1.2.3" },
-      });
-      assert.equal(ok.status, 204);
-      const row = db
-        .prepare("SELECT * FROM client_events ORDER BY id DESC LIMIT 1")
-        .get();
-      assert.equal(row.kind, "byok_saved");
-      assert.equal(row.plan, "free");
-      assert.equal(row.product, "chat");
-      assert.equal(row.app_version, "1.2.3");
+      for (const kind of ["byok_saved", "model_chosen"]) {
+        const ok = await request("/events", {
+          method: "POST",
+          token: freeToken,
+          body: { kind, product: "chat" },
+          headers: { "x-hook-app-version": "1.2.3" },
+        });
+        assert.equal(ok.status, 204);
+        const row = db
+          .prepare("SELECT * FROM client_events ORDER BY id DESC LIMIT 1")
+          .get();
+        assert.equal(row.kind, kind);
+        assert.equal(row.plan, "free");
+        assert.equal(row.product, "chat");
+        assert.equal(row.app_version, "1.2.3");
+      }
 
       const bad = await request("/events", {
         method: "POST",

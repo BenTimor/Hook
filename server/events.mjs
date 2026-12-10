@@ -24,6 +24,8 @@ const KINDS = new Set([
   // The model list was fetched from a personal endpoint (whether or not it
   // returned anything; the app also records failures as this kind).
   "byok_models_loaded",
+  // The user chose a chat model. The model name itself is never sent.
+  "model_chosen",
   // A free account was stopped by the 24-hour message limit.
   "quota_blocked",
   // A free account tried a coding agent without a personal endpoint.

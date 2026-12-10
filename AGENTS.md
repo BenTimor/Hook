@@ -1135,7 +1135,9 @@ Changing one side of a boundary is the most common way to break this repo.
   *and* in `server/events.mjs` (the server rejects anything else), then
   `analytics::track(state, kind)` at the call site. Only the kind, plan, product
   and app version travel: no message, path, endpoint or key. `--events` in
-  `scripts/waitlist-admin.sh` reads them.
+  `scripts/waitlist-admin.sh` reads them. Unknown kinds are silently dropped,
+  including in debug builds: analytics must never panic inside an IPC command.
+  The analytics tests check both server compatibility and call-site registration.
 - **New slash command:** one entry in `COMMANDS` (`slash.rs`) and one arm in
   `slash::run`. Nothing else: `slash_commands` filters by advanced mode, the
   composer renders whatever it returns, and `send_message` accepts exactly what
