@@ -522,10 +522,12 @@ rows written before this rule are adopted when the service starts.
   the backend what it is showing ׳’ג‚¬ג€ project, board, open task, selected text ׳’ג‚¬ג€ and
   that rides on the next request as context, so "summarise this board" means the
   board on screen. The context is never stored in the chat.
-- **Its own download slot.** `/api/releases/workspace` and
-  `/api/download/windows?product=workspace` serve the Workspace installer; the
-  chat app keeps its historical URLs. Installers are uploaded under versioned
-  names and the index is swapped last, exactly like the chat app.
+- **Its own version slot.** `/api/releases/workspace` publishes the Workspace
+  version and floor; the chat app keeps its historical URL. Workspace ships
+  through the Microsoft Store like the chat app, so the server serves no
+  installer for either product — the index names the versions and never bytes.
+  Installers are still uploaded under versioned names and the index is swapped
+  last, exactly like the chat app.
 
 ---
 

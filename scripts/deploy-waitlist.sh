@@ -322,7 +322,6 @@ probe() {
 probe /
 probe /favicon.svg
 probe /api/waitlist/status
-probe /api/download/info
 probe /api/releases
 probe /api/v1/models
 if [ ! -s "$DIR/data/releases/Hook-setup.exe" ]; then

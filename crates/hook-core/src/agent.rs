@@ -1118,8 +1118,11 @@ impl AgentManager {
         }
         // A folder still works without this, but its account repository is cloud
         // data like a conversation: free accounts and an off switch mean no git
-        // remote, no sync tools and no credential.
-        let git_allowed = !self.auth.is_free() && self.auth.cloud_sync() != Some(false);
+        // remote, no sync tools and no credential. `git::ACCOUNT_SYNC` is the
+        // deployment-wide answer while the service hosts no repositories.
+        let git_allowed = crate::git::ACCOUNT_SYNC
+            && !self.auth.is_free()
+            && self.auth.cloud_sync() != Some(false);
         // Which folder this is, before the policy decides what the account may
         // use git for: a Hook project stays Hook's, and any other repository is
         // the user's own (see `git::uses_user_config`). Their own git is what

@@ -518,6 +518,9 @@ impl SyncEngine {
     }
 
     async fn configure_git(&self) {
+        if !crate::git::ACCOUNT_SYNC {
+            return;
+        }
         if self.git.is_none() {
             return;
         }
@@ -1663,6 +1666,11 @@ impl SyncEngine {
 
     // ── project repositories ────────────────────────────────────────────
     async fn prepare_projects(&self) {
+        // The account hosts no project repositories (see `git::ACCOUNT_SYNC`):
+        // there is nothing to clone, pull or keep in step.
+        if !crate::git::ACCOUNT_SYNC {
+            return;
+        }
         let Some(git) = &self.git else {
             return;
         };

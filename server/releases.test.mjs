@@ -4,15 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { publicReleaseInfo } from "./download.mjs";
-import {
-  compareVersions,
-  parseVersion,
-  releaseFile,
-  releaseIndex,
-  releaseInfo,
-  storeListing,
-} from "./releases.mjs";
+import { publicReleaseInfo } from "./releases.mjs";
+import { compareVersions, parseVersion, releaseIndex, storeListing } from "./releases.mjs";
 
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "hook-releases-test-"));
@@ -77,7 +70,8 @@ test("the versioned index is preferred and lists newest first", (t) => {
     index.releases.map((release) => release.version),
     ["0.2.0", "0.1.0"],
   );
-  assert.match(index.releases[0].url, /version=0\.2\.0/);
+  assert.equal(index.releases[0].version, "0.2.0");
+  assert.equal(index.releases[0].url, undefined);
   assert.equal(index.releases[0].notes, "Faster updates");
 });
 
@@ -96,7 +90,7 @@ test("a declared latest wins over the highest version (rollback)", (t) => {
   );
 
   assert.equal(releaseIndex(f.env).latest, "0.1.0");
-  assert.equal(releaseInfo(f.env).version, "0.1.0");
+  assert.equal(publicReleaseInfo(f.env).latest, "0.1.0");
 });
 
 test("entries whose installer is missing are not offered", (t) => {
@@ -192,11 +186,12 @@ test("the legacy single-slot layout still works", (t) => {
 
   const index = releaseIndex(f.env);
   assert.equal(index.latest, "0.1.0");
-  assert.equal(index.releases[0].url, "/api/download/windows");
-  assert.equal(releaseFile(f.env), join(f.releases, "Hook-setup.exe"));
+  // The service publishes versions and never bytes: Windows builds install and
+  // update through the Microsoft Store, so no entry carries an installer route.
+  assert.equal(index.releases[0].url, undefined);
 });
 
-test("a download resolves only versions that the index knows", (t) => {
+test("the published history carries no installer route", (t) => {
   const f = fixture();
   t.after(() => rmSync(f.directory, { recursive: true, force: true }));
 
@@ -207,15 +202,20 @@ test("a download resolves only versions that the index knows", (t) => {
     "0.2.0": { file: "Hook-0.2.0-setup.exe" },
   });
 
-  assert.equal(releaseFile(f.env), join(f.releases, "Hook-0.2.0-setup.exe"));
-  assert.equal(
-    releaseFile(f.env, "0.1.0"),
-    join(f.releases, "Hook-0.1.0-setup.exe"),
+  const info = publicReleaseInfo(f.env);
+  assert.equal(info.latest, "0.2.0");
+  assert.deepEqual(
+    info.releases.map((release) => release.version),
+    ["0.2.0", "0.1.0"],
   );
-  assert.equal(releaseFile(f.env, "9.9.9"), null);
+  for (const release of info.releases) {
+    assert.equal(release.url, undefined);
+    // The file name stays: the merge tool needs it to keep old builds.
+    assert.match(release.file, /^Hook-0\.\d+\.\d+-setup\.exe$/);
+  }
 });
 
-test("an index cannot point outside the download directory", (t) => {
+test("an index cannot point outside the release directory", (t) => {
   const f = fixture();
   t.after(() => rmSync(f.directory, { recursive: true, force: true }));
 
@@ -225,7 +225,6 @@ test("an index cannot point outside the download directory", (t) => {
   });
 
   assert.equal(releaseIndex(f.env).releases.length, 0);
-  assert.equal(releaseFile(f.env, "0.1.0"), null);
 });
 
 test("each product publishes its own index, and an unpublished one is absent", (t) => {
@@ -250,12 +249,7 @@ test("each product publishes its own index, and an unpublished one is absent", (
   const workspace = publicReleaseInfo(f.env, "workspace");
   assert.equal(workspace.latest, "0.1.0");
   assert.equal(workspace.releases[0].version, "0.1.0");
-  assert.equal(workspace.releases[0].url, "/api/download/windows?version=0.1.0");
-  // The installer lookup follows the product, not the chat app's index.
-  assert.equal(
-    releaseFile(f.env, null, "workspace"),
-    join(f.releases, "Hook-Workspace-0.1.0-setup.exe"),
-  );
+  assert.equal(workspace.releases[0].url, undefined);
   // The chat app's index is untouched by the second product.
   assert.equal(releaseIndex(f.env).latest, null);
 });

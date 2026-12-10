@@ -18,6 +18,24 @@ use std::time::Duration;
 
 use tokio::process::Command;
 
+/// Whether Hook's own project repositories are in use.
+///
+/// A Hook project is normally backed by one bare repository on the account
+/// (`/api/git/<projectId>.git`), which is how the same folder can be worked on
+/// from several computers. That path is **off**: the account service hosts no
+/// project repositories, so nothing clones one, nothing mints a git credential
+/// and a coding agent is not offered `sync_pull`/`sync_push` (the guard keys off
+/// `HOOK_SYNC`, which `agent.rs` sets from this).
+///
+/// Flipping this to `true` restores the whole path, and the server has to agree:
+/// set `HOOK_GIT_SYNC=1` on the account service in the same change, or the client
+/// will ask for repositories that answer 503.
+///
+/// The agent's own local git is untouched by this: the bundled copy, its
+/// isolated global config and `GIT_TERMINAL_PROMPT=0` all still apply, so a
+/// coding agent can commit to the user's repository as before.
+pub const ACCOUNT_SYNC: bool = false;
+
 const RESOURCE_DIR: &str = "git";
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(120);
 

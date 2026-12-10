@@ -136,7 +136,7 @@ pub fn definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "delete_project",
-                "description": "Delete a project: take it out of the projects list and off the account, and move its folder to that computer's trash. Use it when the user asks to clean up duplicates ('site (2)') or a project they no longer want. Nothing is destroyed: the folder can be restored for seven days with restore_project, and the code saved to the account stays in the project's git history after that. Name the machine, even on a desktop; call list_machines first.",
+                "description": "Delete a project: take it out of the projects list and off the account, and move its folder to that computer's trash. Use it when the user asks to clean up duplicates ('site (2)') or a project they no longer want. Nothing is destroyed: the folder can be restored for seven days with restore_project. Name the machine, even on a desktop; call list_machines first.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -152,7 +152,7 @@ pub fn definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "restore_project",
-                "description": "Bring back a project that was deleted in the last seven days, or answer with what is in the trash. A deleted project's folder moves to a trash for seven days; after that its copy is gone and only the code in its git history on the account is left. Call it with no `project` to see what can still come back, and with one to restore it.",
+                "description": "Bring back a project that was deleted in the last seven days, or answer with what is in the trash. A deleted project's folder moves to a trash for seven days; after that its copy is gone. Call it with no `project` to see what can still come back, and with one to restore it.",
                 "parameters": {
                     "type": "object",
                     "properties": {

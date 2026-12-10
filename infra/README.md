@@ -27,18 +27,22 @@ like any other tracked file.
 
 ## Release slots (one per product)
 
-`DOWNLOAD_DIR` holds both products' installers side by side:
+`DOWNLOAD_DIR` holds both products' indexes and the installers they name:
 
 | File | Product | Public route |
 |------|---------|--------------|
 | `releases.json` | Hook (chat) | `GET /api/releases` |
-| `Hook-<version>-setup.exe` | Hook (chat) | `GET /api/download/windows?version=…` |
+| `Hook-<version>-setup.exe` | Hook (chat) | none — the Store installs it |
 | `releases.workspace.json` | Hook Workspace | `GET /api/releases/workspace` |
-| `Hook-Workspace-<version>-setup.exe` | Hook Workspace | `GET /api/download/windows?product=workspace&version=…` |
+| `Hook-Workspace-<version>-setup.exe` | Hook Workspace | none — the Store installs it |
 
-Each workflow only deletes installers its own index mentions (`Hook-[0-9]*.exe`
-versus `Hook-Workspace-*.exe`), so publishing one product cannot remove the
-other's download. The indexes are swapped last, after the installer is in place.
+The installers are still uploaded, because an entry only counts while the file it
+names is present — that is what stops an index from advertising a version that
+was never published. Nothing serves them: Windows installs and updates through
+the Microsoft Store, so `/api/download/*` is gone. Each workflow only deletes
+installers its own index mentions (`Hook-[0-9]*.exe` versus
+`Hook-Workspace-*.exe`), so publishing one product cannot remove the other's.
+The indexes are swapped last, after the installer is in place.
 
 ## Release slot
 
@@ -53,23 +57,30 @@ workflow:
 | `latest.json` | the newest build's manifest (version, commit, size, SHA-256) |
 | `Hook-setup.exe` | legacy single-slot installer; read only while the index does not exist yet |
 
-`GET /api/releases` is public and returns `{ latest, minimum, updatedAt, releases }`
-for the desktop updater and anyone curious. `GET /api/download/windows?version=`
-is still gated to signed-in, approved accounts. A bad `releases.json` never takes
-downloads down: entries whose installer file is missing are ignored, and the old
-index keeps serving the previous version until the swap.
+`GET /api/releases` is public and returns `{ latest, minimum, store, updatedAt,
+releases }` for the desktop updater and anyone curious — versions, the channel
+floors and the Store listing, never an installer URL. A bad `releases.json`
+never takes the index down: entries whose installer file is missing are ignored,
+and the old index keeps answering the previous version until the swap.
 
-## Private git and conversation sync
+## Conversation sync
 
-The desktop app stores every project in one bare repository on the same volume,
-so a user can continue on another computer. Two more folders appear under
-`/opt/hook-web/data` the first time a signed-in account syncs:
+The desktop app keeps conversations, memory and project **metadata** on the
+same volume, so a user can continue on another computer. Three folders appear
+under `/opt/hook-web/data` the first time a signed-in account syncs:
 
 | Path | Container path | Purpose |
 |------|----------------|---------|
-| `data/git/<hashed account>/<project id>.git` | `/data/git` (`GIT_ROOT`) | one bare repository per project; served by `git http-backend` at `/api/git/<project id>.git` |
+| `data/git/<hashed account>/<project id>.git` | `/data/git` (`GIT_ROOT`) | where one bare repository per project used to live. **Not served**: `HOOK_GIT_SYNC` is off, so `/api/git` answers `git_sync_disabled` |
 | `data/sync/media/<hashed account>/<sha256>` | `/data/sync` (`SYNC_ROOT`) | chat pictures, content-addressed; the index and quota live in SQLite |
 | `data/workspace/pictures/<id>.<ext>` | `/data/workspace/pictures` (`WORKSPACE_PICTURES_ROOT`) | the pictures a Hook Workspace document shows, named by their own digest; who may read one is a `ws_pictures` row and the project's roles (`docs/pictures.md`) |
+
+A project's **files** are not uploaded. Hook used to back every project with a
+bare repository here and have coding agents `sync_pull` / `sync_push` against
+it; that is switched off in the client (`ACCOUNT_SYNC` in
+`crates/hook-core/src/git.rs`) and in the service (`HOOK_GIT_SYNC=1` turns it
+back on), so a project is only the folder on the computer that has it. Existing
+repositories under `data/git` are left alone and are not deleted by a deploy.
 
 Conversation bodies are gzipped JSON rows in `signups.sqlite` (`sync_chats`,
 `sync_projects`, `sync_media`, `sync_state`); the cursor lives in
@@ -105,7 +116,7 @@ Not in this directory because it must **never** be committed:
 
 | File | Lives on the server at | Contents |
 |------|------------------------|----------|
-| `.env` | `/opt/hook-web/.env` (chmod 600) | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `WAITLIST_SESSION_SECRET`, `HOOK_PROVIDER_SECRET`, `WAITLIST_ORIGIN`, `WAITLIST_DB_PATH`, `DEEPSEEK_BASE_URL`, `DEEPSEEK_MODEL`, `DEEPSEEK_API_KEY`, `DEEPSEEK_SESSION_HEADER`, `DEEPSEEK_SEARCH_BASE_URL`, `DEEPSEEK_SEARCH_API_KEY`, `OPENCODE_GO_API_KEY`, `HOOK_MODEL_ID`, `HOOK_CREDITS`, `OPENROUTER_BASE_URL`, `OPENROUTER_IMAGE_MODEL`, `OPENROUTER_API_KEY`, `DOWNLOAD_DIR`, `GIT_ROOT`, `SYNC_ROOT`, `WORKSPACE_PICTURES_ROOT`, `PORT` |
+| `.env` | `/opt/hook-web/.env` (chmod 600) | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `WAITLIST_SESSION_SECRET`, `HOOK_PROVIDER_SECRET`, `WAITLIST_ORIGIN`, `WAITLIST_DB_PATH`, `DEEPSEEK_BASE_URL`, `DEEPSEEK_MODEL`, `DEEPSEEK_API_KEY`, `DEEPSEEK_SESSION_HEADER`, `DEEPSEEK_SEARCH_BASE_URL`, `DEEPSEEK_SEARCH_API_KEY`, `OPENCODE_GO_API_KEY`, `HOOK_MODEL_ID`, `HOOK_CREDITS`, `HOOK_GIT_SYNC`, `OPENROUTER_BASE_URL`, `OPENROUTER_IMAGE_MODEL`, `OPENROUTER_API_KEY`, `DOWNLOAD_DIR`, `GIT_ROOT`, `SYNC_ROOT`, `WORKSPACE_PICTURES_ROOT`, `PORT` |
 
 `HOOK_CREDITS=enforce` is the one switch that changes what a deployment serves:
 the model proxy then refuses a request its account has not paid for, so Hook's

@@ -6,20 +6,23 @@ import { createCreditsRouter } from "./credits.mjs";
 import { createDevicesRouter, createPresence } from "./devices.mjs";
 import { createProxyRouter } from "./deepseek.mjs";
 import { createPreviewTunnel } from "./preview-tunnel.mjs";
-import { createDownloadRouter, publicReleaseInfo } from "./download.mjs";
 import { createEventsRouter } from "./events.mjs";
 import { createGitRouter } from "./git.mjs";
 import { createImageRouter } from "./images.mjs";
 import { createProviderRouter } from "./provider.mjs";
 import { createReportsRouter } from "./reports.mjs";
+import { publicReleaseInfo } from "./releases.mjs";
 import { createSyncRouter } from "./sync.mjs";
 import { createWorkspaceRouter } from "./workspace.mjs";
 
 /**
  * The whole hookcode.io API: waitlist routes, desktop device login, private git
- * for coding agents, conversation sync, the approval-gated Windows download and
- * the DeepSeek proxy. Everything is mounted under `/api` so Caddy has one
- * upstream rule.
+ * for coding agents, conversation sync, the release index and the model proxy.
+ * Everything is mounted under `/api` so Caddy has one upstream rule.
+ *
+ * No route serves an installer: Windows builds install and update through the
+ * Microsoft Store, so this service publishes versions and the Store listing
+ * (`/releases`) and never bytes.
  *
  * `options.verifyGoogle` replaces the real ID-token check. Only tests use it:
  * verifying a token means fetching Google's certificates, which a test suite
@@ -47,9 +50,9 @@ export function createPlatform(env, { verifyGoogle } = {}) {
   router.use("/remote/preview", previewTunnel.router);
 
   // Version history is public: the desktop app checks it before it has a
-  // session, and the installer it then asks for still needs an approved
-  // account. Keeping it outside the OAuth branch means a database-less local
-  // preview can still answer honestly (`releases: []`).
+  // session, and it is what tells a Store build whether a newer one is live.
+  // Keeping it outside the OAuth branch means a database-less local preview can
+  // still answer honestly (`releases: []`).
   router.get("/releases", (_req, res) => {
     res.json(publicReleaseInfo(env));
   });
@@ -69,7 +72,6 @@ export function createPlatform(env, { verifyGoogle } = {}) {
     // browsable; the model/login surface is simply unavailable.
     const unavailable = (_req, res) => res.status(503).json({ error: "unavailable" });
     router.use("/auth", unavailable);
-    router.use("/download", unavailable);
     router.use("/git", unavailable);
     router.use("/devices", unavailable);
     router.use("/sync", unavailable);
@@ -80,7 +82,7 @@ export function createPlatform(env, { verifyGoogle } = {}) {
   } else {
     router.use(
       "/auth",
-      createAuthRouter({ db: waitlist.db, auth: waitlist.auth, presence }),
+      createAuthRouter({ db: waitlist.db, auth: waitlist.auth, presence, env }),
     );
     // Git is mounted before any JSON body parser: pushes are binary streams.
     router.use("/git", createGitRouter({ env, db: waitlist.db }));
@@ -115,10 +117,6 @@ export function createPlatform(env, { verifyGoogle } = {}) {
     router.use(
       "/ws",
       createWorkspaceRouter({ env, db: waitlist.db }).router,
-    );
-    router.use(
-      "/download",
-      createDownloadRouter({ env, db: waitlist.db, auth: waitlist.auth }),
     );
     // Pictures before the model proxy: same `/v1` prefix, its own upstream and
     // its own key, so nothing that ships carries an image credential.

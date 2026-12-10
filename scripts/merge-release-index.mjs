@@ -25,8 +25,9 @@ import { productFromArgs } from "./products.mjs";
  */
 function installerName(release) {
   if (typeof release.file === "string") return release.file;
-  // Older deployments omitted `file` from the public index. The legacy slot
-  // has no version in its URL; everything else is named after its version.
+  // An index published before Hook became Store-only omitted `file` and carried
+  // the installer route in `url` instead. The legacy slot has no version in its
+  // URL; everything else is named after its version.
   if (typeof release.url !== "string" || !release.url.includes("version=")) {
     return "Hook-setup.exe";
   }
@@ -36,9 +37,18 @@ function installerName(release) {
 export function mergeReleaseIndex(published, manifest, keep = 5) {
   const releases = {};
   for (const release of published) {
-    if (release?.version) {
-      releases[release.version] = { ...release, file: installerName(release) };
-    }
+    if (!release?.version) continue;
+    // Built field by field so an entry carried over from an older index cannot
+    // keep the `url` that named the removed download route.
+    releases[release.version] = {
+      file: installerName(release),
+      size: release.size,
+      sha256: release.sha256,
+      builtAt: release.builtAt,
+      commit: release.commit ?? null,
+      notes: release.notes ?? null,
+      sourceHash: release.sourceHash ?? null,
+    };
   }
   releases[manifest.version] = {
     file: manifest.file,

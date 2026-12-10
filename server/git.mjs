@@ -40,6 +40,21 @@ export function gitRoot(env = {}) {
   return resolve(env.GIT_ROOT || "waitlist-data/git");
 }
 
+/**
+ * Whether this deployment hosts Hook's project repositories.
+ *
+ * Off unless `HOOK_GIT_SYNC=1`. Hook no longer keeps a bare repository per
+ * project: a folder is only what is on the computer that has it. Keeping the
+ * route answering 503 is what stops an installed build from syncing against it
+ * — a client that never learned about the switch reads one refusal and stops,
+ * rather than failing a push at a time forever. `crates/hook-core/src/git.rs`
+ * carries the matching client flag (`ACCOUNT_SYNC`); turn both back on together
+ * or the app asks for repositories this route will never serve.
+ */
+export function gitSyncEnabled(env = {}) {
+  return env.HOOK_GIT_SYNC === "1";
+}
+
 function gitBinary(env = {}) {
   return env.GIT_BIN || process.env.HOOK_GIT_BIN || "git";
 }
@@ -309,6 +324,24 @@ function reply(req, res, env, subject, repo, pathInfo, allow) {
 
 export function createGitRouter({ env, db }) {
   const router = Router();
+
+  // Project repositories are switched off (see `gitSyncEnabled`). Answer every
+  // path with the reason so an installed build learns once and stops, instead
+  // of discovering it one failed push at a time.
+  if (!gitSyncEnabled(env)) {
+    router.use((_req, res) =>
+      res.status(503).json({
+        error: {
+          message:
+            "Saving projects to the account is switched off on this server.",
+          type: "invalid_request_error",
+          code: "git_sync_disabled",
+        },
+      }),
+    );
+    return router;
+  }
+
   const allow = rateLimit();
 
   // Everything under /git, parsed here so the route syntax stays independent

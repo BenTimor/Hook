@@ -26,14 +26,21 @@ Several independent mechanisms are at work:
   screenshot is stored once. The desktop polls every 15 seconds and immediately
   after sign-in, window focus, a finished turn or a coding-agent note. Settings
   has the account switch, a small status line and a manual nudge for support.
-- **Code.** Every project is a real git repository whose remote is Hook's
-  service (`/api/git/<project id>.git`). Coding agents pull before they start
-  and push when they finish, so a project started on one computer arrives on
-  the next one. The same policy gates it: a free account, or a paid one with
-  sync off, keeps its projects local — no remote, no git token, and no
-  `sync_pull` / `sync_push` tools in the agent. The account stores one bare repository per project; a pre-receive
-  hook rejects pushes that would take a project over 200 MB or an account over
-  1 GB, and a single push is capped at 100 MB.
+- **Code — switched off.** Hook used to keep one bare repository per project on
+  the account (`/api/git/<project id>.git`), so a coding agent pulled before it
+  started and pushed when it finished and a project begun on one computer
+  arrived on the next. **It does not any more**: the account hosts no project
+  repositories, so a project is only the folder on the computer that has it.
+  Two flags bring it back together — `ACCOUNT_SYNC` in
+  `crates/hook-core/src/git.rs` (the client: the credential, the clone in
+  `agent-home`, the `sync_pull` / `sync_push` tools) and `HOOK_GIT_SYNC=1` on the
+  account service (the server: until then `/api/git` and `/auth/git-token`
+  answer `git_sync_disabled`). The policy is kept for that return: a free
+  account, or a paid one with sync off, kept its projects local — no remote, no
+  git token, and no sync tools in the agent. The account stored one bare
+  repository per project; a pre-receive hook rejected pushes that would take a
+  project over 200 MB or an account over 1 GB, and a single push was capped at
+  100 MB.
 
 - **Memory.** One row per entry over `/api/sync/memory`, folded into the same
   `/api/sync/changes` cursor as chats and projects. Last write wins on the
@@ -73,18 +80,17 @@ folder again — the two together are what make a deletion stick. The folder is
 not destroyed: it moves into that product's trash and stays there for seven
 days, where **Restore** in Settings and the agent's `restore_project` bring it
 back with its files. After the week the copy and its entry are deleted on the
-next listing (the sweep runs at most hourly): the code is still in the
-project's git repository on the account, but Hook no longer offers the project
-back. While the entry is listed, a restore whose copy is already gone (emptied
-by hand, or never made) brings the project back as an empty folder and pulls
-the commits into it. The trash belongs to the product that did the
-deleting — the folder is on this machine either way, so another product sees the
-project as deleted and asks no further questions. A deletion on one computer
-never deletes another computer's copy: that folder is still there, and its next
-push puts the project back on the account.
+next listing (the sweep runs at most hourly). Its files were never uploaded, so
+after that the project is gone: the folder was the only copy. A restore whose
+copy was already emptied by hand brings the project back as an empty folder.
+The trash belongs to the product that did the deleting — the folder is on this
+machine either way, so another product sees the project as deleted and asks no
+further questions. A deletion on one computer removes the account's row;
+another computer keeps its own folder, because nothing about its files was ever
+uploaded.
 
-On Windows, Hook runs the Git commands for startup and background project sync
-without opening terminal windows.
+On Windows, Hook runs the git commands it launches — a project's own repository,
+an agent's `git` — without opening terminal windows.
 
 Quotas: 250 MB of conversation JSON, 250 MB of chat pictures, 5,000 chats,
 200 projects and 1,000 memories per account. Limits are server constants in `server/sync.mjs` and

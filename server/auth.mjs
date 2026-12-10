@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { json, Router } from "express";
+import { gitSyncEnabled } from "./git.mjs";
 import { planOf, quotaView } from "./plans.mjs";
 import { apiUser, bearerToken, deviceId, hashToken } from "./tokens.mjs";
 
@@ -63,7 +64,7 @@ function publicUser(row) {
  * The token is stored hashed and approval is checked again by every proxied
  * request, so unapproving an account takes effect on its next call.
  */
-export function createAuthRouter({ db, auth, presence }) {
+export function createAuthRouter({ db, auth, presence, env = {} }) {
   const router = Router();
   router.use(json({ limit: "16kb" }));
 
@@ -381,6 +382,18 @@ export function createAuthRouter({ db, auth, presence }) {
    * revokes the previous one for the same install.
    */
   router.post("/git-token", (req, res) => {
+    // A credential for a service that is not running is a liability, not a
+    // feature: while the account hosts no project repositories, minting one
+    // stops here. See `gitSyncEnabled`.
+    if (!gitSyncEnabled(env)) {
+      return res.status(503).json({
+        error: {
+          message: "Saving projects to the account is switched off on this server.",
+          type: "invalid_request_error",
+          code: "git_sync_disabled",
+        },
+      });
+    }
     if (!db) return res.status(503).json({ error: "unavailable" });
     const result = apiUser(db, req, "app");
     if (!result.row)

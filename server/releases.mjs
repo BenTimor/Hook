@@ -2,18 +2,23 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 
 /**
- * The versioned download slot served to the website and to Hook itself.
+ * The published version index: what the website and Hook itself read to learn
+ * which versions exist, the floor, and what the Microsoft Store offers.
  *
  *   DOWNLOAD_DIR/
  *     releases.json                 the index (written last, swapped atomically)
- *     Hook-0.2.0-setup.exe          one immutable installer per version
- *     Hook-0.1.0-setup.exe          the previous version, still downloadable
+ *     Hook-0.2.0-setup.exe          the installer the index names
  *     Hook-setup.exe, latest.json   legacy single-slot layout (read-only fallback)
  *
- * Publishing a release never removes or overwrites the version currently being
- * served: the new executable is uploaded under its own name first, and only
- * then does the index start pointing at it. A build that takes twenty minutes
- * therefore cannot take downloads down.
+ * The service reads this directory but never serves it: Windows builds install
+ * and update through the Microsoft Store, so an installer is not downloaded
+ * from here any more. The file is still consulted because an entry only counts
+ * while the build it names is present, which is what stops the index from
+ * advertising a version that was never published.
+ *
+ * Publishing a release never removes or overwrites the version the index
+ * currently names: the new executable is uploaded under its own name first,
+ * and only then does the index start pointing at it.
  */
 export const RELEASE_FILE = "Hook-setup.exe";
 export const RELEASE_MANIFEST = "latest.json";
@@ -105,7 +110,6 @@ function normalizeRelease(dir, version, entry) {
     builtAt: typeof entry.builtAt === "string" ? entry.builtAt : null,
     notes: typeof entry.notes === "string" ? entry.notes : null,
     sourceHash: typeof entry.sourceHash === "string" ? entry.sourceHash : null,
-    url: `/api/download/windows?version=${encodeURIComponent(version)}`,
   };
 }
 
@@ -130,7 +134,6 @@ function legacyRelease(env) {
     builtAt: typeof manifest.builtAt === "string" ? manifest.builtAt : null,
     notes: typeof manifest.notes === "string" ? manifest.notes : null,
     sourceHash: typeof manifest.sourceHash === "string" ? manifest.sourceHash : null,
-    url: "/api/download/windows",
   };
 }
 
@@ -202,9 +205,10 @@ export function storeListing(env, product = "chat") {
 /**
  * Everything the website and the desktop updater need, and nothing secret.
  *
- * `latest` and `releases` describe what can be downloaded; `minimum` is the
- * oldest version allowed to keep working, and comes from the committed
- * `release.config.json` so it can be raised without rebuilding the app.
+ * `latest` and `releases` describe which versions were published; `minimum` is
+ * the oldest version allowed to keep working, and comes from the committed
+ * `release.config.json` so it can be raised without rebuilding the app. Neither
+ * carries a URL: the bytes come from the Microsoft Store.
  */
 export function releaseIndex(env, product = "chat") {
   const dir = releaseDir(env);
@@ -247,31 +251,40 @@ export function releaseIndex(env, product = "chat") {
   };
 }
 
-/** The compact shape the signed-in website renders. */
-export function releaseInfo(env) {
-  const latest = releaseIndex(env).releases[0];
-  if (!latest) return { available: false };
-  return {
-    available: true,
-    version: latest.version,
-    commit: latest.commit,
-    builtAt: latest.builtAt,
-    sha256: latest.sha256,
-    size: latest.size,
-    file: latest.file,
-    url: latest.url,
-  };
-}
-
 /**
- * Resolve a downloadable installer. `version` is matched against the index
- * (never turned into a path), so an unknown or malformed value simply misses.
+ * The public version history: what the website and the desktop updater read.
+ *
+ * No installer URL travels in it. Windows builds install and update through the
+ * Microsoft Store, so the server publishes versions, the floor and the Store
+ * listing, and never bytes.
  */
-export function releaseFile(env, version = null, product = "chat") {
+export function publicReleaseInfo(env, product = "chat") {
+  const name = productIndexName(product);
+  if (!name) return null;
+  // A product that has never shipped has no index: answer 404 rather than an
+  // empty release list that would look like "no update available". The chat app
+  // is the exception: its historical single-slot layout has no releases.json and
+  // still has to answer.
+  if (product !== "chat" && !existsSync(join(releaseDir(env), name))) return null;
   const index = releaseIndex(env, product);
-  const entry = version
-    ? index.releases.find((release) => release.version === version)
-    : index.releases[0];
-  if (!entry) return null;
-  return installerPath(releaseDir(env), entry.file);
+  return {
+    latest: index.latest,
+    minimum: index.minimum,
+    // The Microsoft Store channel has its own latest/floor because Store
+    // certification lags behind direct builds.
+    store: index.store,
+    updatedAt: index.updatedAt,
+    releases: index.releases.map((release) => ({
+      version: release.version,
+      // The release tooling merges the published history back into a new
+      // index; without the file name it cannot keep old installers.
+      file: release.file,
+      size: release.size,
+      sha256: release.sha256,
+      commit: release.commit,
+      builtAt: release.builtAt,
+      notes: release.notes,
+      sourceHash: release.sourceHash,
+    })),
+  };
 }

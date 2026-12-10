@@ -733,15 +733,14 @@ test("approved users can sign in a device, use the proxy, see usage, download an
       assert.equal(index.minimum, "1.0.0");
       assert.deepEqual(index.store, { latest: "1.2.3", minimum: "1.0.0" });
       assert.equal(index.releases[0].version, "1.2.3");
-      // The merge tool needs the file name to preserve history; it is not a
-      // secret, only the download itself is gated.
+      // The merge tool needs the file name to preserve history.
       assert.equal(index.releases[0].file, "Hook-setup.exe");
-      // The installer URL stays behind the account gate even though the
-      // version list does not.
-      assert.equal(index.releases[0].url, "/api/download/windows");
+      // Versions only: Windows installs and updates through the Store, so the
+      // public index never advertises an installer route.
+      assert.equal(index.releases[0].url, undefined);
     });
 
-    await t.test("an approved session installs from the Store and can still fetch the installer", async () => {
+    await t.test("an approved session installs from the Store", async () => {
       const status = await request("/waitlist/status", {
         cookie: approvedCookie,
       });
@@ -758,36 +757,11 @@ test("approved users can sign in a device, use the proxy, see usage, download an
       assert.equal(waiting.status, 200);
       assert.equal((await waiting.json()).store, undefined);
 
-      const info = await request("/download/info", { cookie: approvedCookie });
-      assert.equal(info.status, 200);
-      const manifest = await info.json();
-      assert.equal(manifest.available, true);
-      assert.equal(manifest.version, "1.2.3");
-
-      const download = await request("/download/windows", { cookie: approvedCookie });
-      assert.equal(download.status, 200);
-      assert.match(
-        download.headers.get("content-disposition") || "",
-        /attachment; filename="?Hook-setup.exe"?/,
-      );
-      assert.deepEqual(
-        Buffer.from(await download.arrayBuffer()),
-        Buffer.from("fake-installer"),
-      );
-
-      const pinned = await request("/download/windows?version=1.2.3", {
-        cookie: approvedCookie,
-      });
-      assert.equal(pinned.status, 200);
-
-      const unknown = await request("/download/windows?version=9.9.9", {
-        cookie: approvedCookie,
-      });
-      assert.equal(unknown.status, 404);
-      assert.equal((await unknown.json()).error.code, "unknown_version");
-
-      const denied = await request("/download/info", { cookie: waitingCookie });
-      assert.equal(denied.status, 403);
+      // No route serves an installer any more: the Store owns the bytes.
+      for (const path of ["/download/windows", "/download/info"]) {
+        const gone = await request(path, { cookie: approvedCookie });
+        assert.equal(gone.status, 404, `${path} is still mounted`);
+      }
     });
 
     await t.test("an approved user can report AI output, with the conversation if opted in", async () => {
@@ -965,11 +939,6 @@ test("approved users can sign in a device, use the proxy, see usage, download an
         body: { query: "still there?" },
       });
       assert.equal(search.status, 403);
-
-      const download = await request("/download/windows", {
-        cookie: approvedCookie,
-      });
-      assert.equal(download.status, 403);
     });
 
     await t.test("a missing or unknown token is rejected without touching the upstream", async () => {

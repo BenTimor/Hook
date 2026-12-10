@@ -32,6 +32,7 @@ async function setup(t, overrides = {}) {
     GOOGLE_CLIENT_ID: "hook-git.apps.googleusercontent.com",
     GOOGLE_CLIENT_SECRET: "fixture",
     WAITLIST_SESSION_SECRET: "g".repeat(48),
+    HOOK_GIT_SYNC: "1",
     GIT_ROOT: join(directory, "git"),
     SYNC_ROOT: join(directory, "sync"),
     ...overrides,
@@ -206,4 +207,29 @@ test("a free account cannot push a project to the account", async (t) => {
   assert.equal(response.status, 403);
   const body = await response.json();
   assert.equal(body.error.code, "sync_not_included");
+});
+
+test("the service hosts no repositories unless HOOK_GIT_SYNC=1", async (t) => {
+  // The deployment default: Hook is Store-only and a project is the folder on
+  // the computer that has it. An installed build that still asks learns the
+  // answer as one refusal rather than a stream of failed pushes.
+  const { origin } = await setup(t, { HOOK_GIT_SYNC: undefined });
+  const pull = await fetch(
+    `${origin}/api/git/pj_off.git/info/refs?service=git-upload-pack`,
+    { headers: { authorization: `Bearer ${GIT_TOKEN}` } },
+  );
+  assert.equal(pull.status, 503);
+  assert.equal((await pull.json()).error.code, "git_sync_disabled");
+
+  const minted = await fetch(`${origin}/api/auth/git-token`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${APP_TOKEN}`,
+      "content-type": "application/json",
+      "x-hook-device": "device-one",
+    },
+    body: JSON.stringify({ label: "should not mint" }),
+  });
+  assert.equal(minted.status, 503);
+  assert.equal((await minted.json()).error.code, "git_sync_disabled");
 });

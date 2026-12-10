@@ -50,6 +50,7 @@ async function setup(t, overrides = {}) {
     GOOGLE_CLIENT_ID: "hook-sync.apps.googleusercontent.com",
     GOOGLE_CLIENT_SECRET: "fixture",
     WAITLIST_SESSION_SECRET: "s".repeat(48),
+    HOOK_GIT_SYNC: "1",
     GIT_ROOT: join(directory, "git"),
     SYNC_ROOT: join(directory, "sync"),
     ...overrides,

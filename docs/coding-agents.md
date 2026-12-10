@@ -21,23 +21,25 @@ engine is pointed at that endpoint and model instead of Hook's proxy.
   into the project's `AGENTS.md` (in a marked block, see [Memory](memory.md)),
   and `pi` reads that file every run. "Use pnpm, not npm" said once is then true for every
   coding agent in that repository, on every computer.
-- **Projects are shared across computers** (on a paid account with sync on).
-  Each project has an account id; the local folder name and path are per-machine. A project created here is a
-  git repository with Hook's service as its `hook` remote, and an existing
-  project gets one initial snapshot the first time it joins the account. On a
-  second computer the folder is created and pulled automatically. Coding agents
-  are told to call `sync_pull` before they start (the folder may be empty because
-  the work began elsewhere) and `sync_push` when they finish, are blocked or
-  stop early. The guard blocks force-pushes, branch deletion and mirroring, so a
-  shared project cannot lose another computer's history.
+- **Projects are local to the computer that holds them.** Each project has an
+  account id, but its files stay on disk: the account hosts no project
+  repositories. Hook used to back every project with a bare repository on
+  `/api/git` and have a coding agent `sync_pull` before it started and
+  `sync_push` when it finished; that path is off (`ACCOUNT_SYNC` in
+  `crates/hook-core/src/git.rs`, `HOOK_GIT_SYNC=1` on the server). What remains
+  is the local half: the project is a real git repository if the agent
+  initialised one, and the guard still blocks force-pushes, branch deletion and
+  mirroring inside it.
 - **Git ships with Hook on Windows.** `scripts/fetch-git.mjs` installs a pinned
   MinGit into `src-tauri/resources/git` (per app, next to the engine) like the
   coding engine (its GPL `LICENSE.txt` ships with it). On macOS and Linux the
   system `git` is used instead — Command Line Tools provides `/usr/bin/git`,
   which is also what the user's terminal has. Agents get the chosen git on
-  `PATH` and a managed `gitconfig` in `agent-home`; the account's git token is
-  scoped to `/api/git/*` and cannot read chats or spend model credits. The token
-  lives in that config, never in a project or a remote URL.
+  `PATH` and a managed `gitconfig` in `agent-home`. While project sync is on,
+  that config carries the account's git token, which is scoped to `/api/git/*`
+  and cannot read chats or spend model credits; the token lives in that config,
+  never in a project or a remote URL. With sync off it carries no credential at
+  all (see the first bullet).
 - **The chat agent never touches files.** Its tools are `set_title`,
   `list_projects`, `create_project`, `delete_project`, `restore_project`,
   `update_project_description`, `list_folders`, `start_coding_agent`,
@@ -284,9 +286,10 @@ that conversation — what the engine says is what you read.
   way until the agent writes its own checklist with `update_plan`; from then on
   it is the same board — steps, clock and the finished list for a few minutes.
 - **Any folder.** The picker accepts any folder on disk. One inside the projects
-  folder keeps its account repository and the `sync_pull` / `sync_push` tools;
-  any other folder is used as it is, and the guard is told not to advertise git
-  tools that have no repository. `ChatMeta.projectPath` holds the path, and
+  folder is a Hook project; any other folder is used as it is. Neither gets
+  `sync_pull` / `sync_push` while the account hosts no project repositories, and
+  the guard is told not to advertise git tools that have no repository.
+  `ChatMeta.projectPath` holds the path, and
   **Change folder…** in the chat's menu points it somewhere else (which starts a
   fresh engine session, since the old session belonged to the old folder).
 - **Your own repository keeps your git.** A folder that is inside a git

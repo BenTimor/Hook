@@ -6,7 +6,6 @@ import {
   CloudOff,
   Cpu,
   FolderOpen,
-  GitBranch,
   Info,
   KeyRound,
   Laptop,
@@ -58,8 +57,9 @@ function daysLeft(expiresAt: number): string {
  * Removing is how a project leaves the account: deleting the folder in Explorer
  * only reset this device, because the account's row stayed and the next pull
  * created the folder again. The folder moves into this product's trash and stays
- * there for seven days — the project's code is in its git history on the account
- * either way — so a mistake is a Restore rather than a lost afternoon.
+ * there for seven days, so a mistake is a Restore rather than a lost afternoon.
+ * Nothing uploads the files themselves, so the trash is the only copy while a
+ * project sits in it.
  */
 function ProjectList({
   projects,
@@ -103,15 +103,7 @@ function ProjectList({
             <li key={project.id}>
               <div className="project-head">
                 <div className="project-copy">
-                  <div className="project-name">
-                    {project.name}
-                    {project.isGit && (
-                      <span className="badge">
-                        <GitBranch strokeWidth={2} />
-                        git
-                      </span>
-                    )}
-                  </div>
+                  <div className="project-name">{project.name}</div>
                   <div className="project-desc">
                     {project.description || (
                       <span className="muted">No description yet</span>
@@ -174,9 +166,8 @@ function ProjectList({
           <p>
             Remove <strong>{removing.name}</strong> from Hook? It leaves this list
             and your account. Its folder moves to the trash for seven days, so
-            you can restore it here — or ask the agent to. After that its copy is
-            gone; the code you saved to your account stays in the project's git
-            history.
+            you can restore it here — or ask the agent to. After that it is gone;
+            nothing was uploaded, so the trash is the only copy.
           </p>
           {error && <p className="project-error">{error}</p>}
           <div className="project-confirm-actions">

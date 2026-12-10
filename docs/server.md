@@ -97,8 +97,9 @@ Required environment (local `.env.waitlist.local`, server `/opt/hook-web/.env`):
 | `HOOK_MODEL_ID` | Model id the app and its coding engine see, default `hook`; must match `[model] name` in `harness.config.toml`. |
 | `HOOK_CREDITS` | `enforce` makes Hook's own models paid: a request is refused unless the account's prepaid balance covers the prompt plus the model's whole output ceiling (`server/credits.mjs`). Empty (the default) refuses nothing, so an account with no credits is still served. Set it from a deploy: `HOOK_CREDITS=enforce ./scripts/deploy-waitlist.sh`, which also recreates the container because the proxy reads the value once at boot. An account using its own provider is unaffected — those requests never reach this server. |
 | `HOOK_CONTEXT_WINDOW` / `HOOK_MAX_OUTPUT_TOKENS` | Optional limits advertised to the app; default `1048576` / `393216`. Keep `[coding]` in `harness.config.ci.toml` in step. |
-| `DOWNLOAD_DIR` | Installer directory, `/data/releases` in the container. |
-| `GIT_ROOT` | Bare project repositories, `/data/git` in the container; persisted under `/opt/hook-web/data`. |
+| `DOWNLOAD_DIR` | The published version index and the installers it names, `/data/releases` in the container. Read, never served — Windows builds come from the Microsoft Store. |
+| `GIT_ROOT` | Where bare project repositories lived, `/data/git` in the container; persisted under `/opt/hook-web/data`. Read only while `HOOK_GIT_SYNC` is off (see the next row). |
+| `HOOK_GIT_SYNC` | `1` hosts the private project repositories again (`/api/git`, `/auth/git-token`). Unset is the default and answers both `git_sync_disabled`: Windows builds are Store-only and a project is the folder on the computer that has it. Turning it on needs `ACCOUNT_SYNC` in `crates/hook-core/src/git.rs` flipped in the same release, or the app will not ask. |
 | `SYNC_ROOT` | Chat pictures, `/data/sync` in the container; the index and quota are in SQLite. |
 | `WORKSPACE_PICTURES_ROOT` | Pictures a document shows, `/data/workspace/pictures` in the container (default `waitlist-data/workspace/pictures`). Rows and permissions are in SQLite (`ws_pictures`); a picture is read by the members of the project it was uploaded into — [Pictures](pictures.md). |
 | `PORT` | Listener port, default `5173`. |
@@ -180,11 +181,11 @@ An approved account sees a **Get Hook from Microsoft Store** button instead of
 the waiting-list flow. It opens the whitelisted Store listing
 (`ms-windows-store://pdp/?productid=…`, built from `store.productId` in
 `release.config.json`) in the Store app, and the Store installs and later
-updates Hook. The website never links an installer. The direct channel still has
-one: `/api/download/windows` re-checks the session and streams
-`DOWNLOAD_DIR/Hook-setup.exe` for the updater of a build installed outside the
-Store (see [Releasing](releasing.md)), so a shared link cannot bypass the
-approval check.
+updates Hook. The website never links an installer, and the server has no route
+that serves one: `/api/releases` publishes the version history, the supported
+floor and the Store listing, and the bytes come from the Store. A shared link
+therefore cannot bypass the approval check, because there is nothing to link to
+(see [Releasing](releasing.md)).
 
 ---
 

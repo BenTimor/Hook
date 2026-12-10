@@ -34,35 +34,35 @@ builds are never told an update exists. Its floor is `0.6.1`, so a Store
 install on 0.6.1 or 0.6.2 is offered 0.6.3 as a banner and anything below 0.6.1
 is required to update; the server never forces a version its channel does not
 have, so a floor above `store.latest` falls back to it. The direct floor is
-`0.6.1` as well, and that channel's newest build is the published 0.6.4, so a
-direct install on 0.6.1–0.6.3 is offered 0.6.4 as a banner and anything below
-`0.6.1` is required to update. The two channels lag each other on purpose:
-0.6.4 reached only the direct channel, and 0.6.5 is the next Store submission,
-so it is in `store.latest` only once Microsoft certifies it. The Store's own
-install has a constraint the direct channel does not: see
+`0.6.1` as well. That channel keeps an index — a self-hosted deployment can
+still serve its own installers — but hookcode.io serves none, so its `releases`
+list is a record of what was published rather than a set of downloads. The two
+channels lag each other on purpose: 0.6.4 reached only the direct channel, and
+0.6.5 is the next Store submission, so it is in `store.latest` only once
+Microsoft certifies it. The Store's own install has a constraint the direct
+channel does not: see
 [Updating a Store install](microsoft-store.md#updating-a-store-install).
 
-"Update now" downloads the installer with the signed-in token, checks it against
-the published SHA-256, and hands it to the NSIS installer in passive update mode
-(`/P /UPDATE /R`). The installer replaces Hook and starts it again; chats,
-projects and the coding engine stay on disk. There is no signing key to manage
-and no separate update channel: the same account gate that protects the download
-protects the update. The installer lands in `%TEMP%\hook-update\<version>\` and is
-replaced by the next update.
-
-A signed-out build still checks for updates (the index is public). Installing
-asks for sign-in first, because the installer download requires an approved
-account. Builds older than 0.1.1 predate the updater, so the first move to this
-release is still a manual download; everything after it is one click. `release.config.json` is the only file to edit to force updates:
+"Update now" on the direct channel downloads an installer, checks it against the
+published SHA-256, and hands it to the NSIS installer in passive update mode
+(`/P /UPDATE /R`); the installer replaces Hook and starts it again, with chats,
+projects and the coding engine staying on disk. **hookcode.io no longer serves
+that download.** Windows installs and updates through the Microsoft Store, so
+`/api/download/*` is gone and a direct build's update answers "This build
+updates through the Microsoft Store." The updater still honours an absolute
+`url` in the index, which is what a self-hosted deployment that keeps its own
+installers needs; a relative one is refused rather than fetched as a 404.
+`release.config.json` is the only file to edit to force updates:
 
 ```json
 { "minimumVersion": "0.1.0" }
 ```
 
 `0.0.0` never forces an update. The public history lives at
-`https://hookcode.io/api/releases`; the desktop updater uses the same data, and
-`/api/download/windows?version=` pins an exact build. The website links the
-Microsoft Store listing instead of an installer.
+`https://hookcode.io/api/releases`: versions, each channel's floor and the Store
+listing, never an installer URL. The website links the Microsoft Store listing,
+and a Store build reads `store.latest` / `store.minimumVersion` from it to decide
+when to send someone to the Store.
 
 ## macOS builds (local, unsigned)
 

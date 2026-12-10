@@ -496,14 +496,17 @@ async fn install_inner(
         return Err("The update service returned an invalid version.".into());
     }
 
-    let path = entry
-        .url
-        .clone()
-        .unwrap_or_else(|| format!("/api/download/windows?version={}", entry.version));
-    let url = if path.starts_with("http://") || path.starts_with("https://") {
-        path
-    } else {
-        format!("{}{}", base(cfg), path)
+    // The published index carries no installer route: Hook installs and updates
+    // through the Microsoft Store, so a direct build has no bytes here to fetch.
+    // An absolute URL is still honoured, which is what a self-hosted deployment
+    // that serves its own installers needs; a relative one would be a 404 on
+    // this service, so it is refused with the reason rather than downloaded as
+    // an error page.
+    let url = match entry.url.as_deref() {
+        Some(path) if path.starts_with("http://") || path.starts_with("https://") => {
+            path.to_string()
+        }
+        _ => return Err("This build updates through the Microsoft Store.".into()),
     };
 
     let dir = std::env::temp_dir()

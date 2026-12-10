@@ -56,17 +56,11 @@ const payload = {
   version,
   commit: commit || null,
   builtAt: new Date().toISOString(),
-  // The file name is what the download route serves and what the merge script
-  // keeps for old versions; every product has its own prefix.
+  // The file name is what the index entry is resolved against, and what the
+  // merge script keeps for old versions; every product has its own prefix.
   file: `${
     product.id === "chat" ? "Hook" : product.binary.replaceAll(" ", "-")
   }-${version}-setup.exe`,
-  // The chat app keeps the historical route it already knows; a new product
-  // names itself explicitly so one download endpoint serves both.
-  url:
-    product.id === "chat"
-      ? `/api/download/windows?version=${encodeURIComponent(version)}`
-      : `/api/download/windows?product=${product.id}&version=${encodeURIComponent(version)}`,
   size: info.size,
   sha256: createHash("sha256").update(bytes).digest("hex"),
   // The gate runs on Linux and the build on Windows; use its hash so checkout

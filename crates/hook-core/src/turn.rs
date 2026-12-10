@@ -1519,6 +1519,17 @@ fn system_prompt(
     if !caps.projects && !caps.remote_agents {
         text = without_section(text, "## Projects");
     }
+    // Hook's own project repositories are off (`git::ACCOUNT_SYNC`), so a
+    // project is only the folder on the computer that has it. Work does not
+    // follow the user between machines, and nothing is kept in an account git
+    // history, so the prompt must not promise either.
+    if !crate::git::ACCOUNT_SYNC {
+        text = without_line(text, "- Projects are saved to the user-s account");
+        text = text.replace(
+            ", and even after that the code stays in the project-s git history on the account.",
+            ".",
+        );
+    }
     // Workspace entities are account data, so a phone keeps the preview; it just
     // has no panel for the HTML page a coding agent writes.
     if !caps.preview_workspace {
@@ -4425,5 +4436,35 @@ mod activity_tests {
         assert!(label.ends_with("”…"), "{label}");
         // Whitespace never reaches the line.
         assert!(!label.contains('\n'));
+    }
+}
+
+#[cfg(test)]
+mod prompt_tests {
+    use super::*;
+
+    fn cfg() -> crate::config::HarnessConfig {
+        toml::from_str(
+            r#"
+[provider]
+base_url = "https://example.invalid"
+api_key = "test"
+[model]
+name = "test-model"
+"#,
+        )
+        .expect("test config")
+    }
+
+    /// Project files are not uploaded while `git::ACCOUNT_SYNC` is off, so the
+    /// instructions must not tell the model that work follows the user between
+    /// computers or that an account keeps a git history of it.
+    #[test]
+    fn the_prompt_promises_no_project_sync_while_it_is_off() {
+        let text = system_prompt(&cfg(), crate::Capabilities::chat(), false, true);
+        assert!(text.contains("## Projects"), "the section is still there");
+        assert!(!text.contains("Projects are saved to the user-s account"));
+        assert!(!text.contains("git history on the account"));
+        assert!(!text.contains("pulls the latest version first"));
     }
 }
