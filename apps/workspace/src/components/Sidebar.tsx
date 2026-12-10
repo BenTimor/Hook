@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "rea
 import {
   ChevronRight,
   FilePlus2,
-  LogOut,
   FileText,
   Folder as FolderIcon,
   MessageSquare,
@@ -22,7 +21,6 @@ import { Dialog, TextFieldDialog, WorkspaceMark } from "@hook/ui";
 
 import type { Board, Brainstorm, DocumentMeta, Folder, Project, Roadmap, Role } from "../lib/types";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
-import { PersonAvatar } from "./AssigneesPicker";
 import { CreateItemDialog, type CreateRequest } from "./CreateItem";
 import { PopupMenu, type MenuEntry } from "./PopupMenu";
 import { canMoveInto, projectTreeItems, type TreeItem } from "../lib/workspaceTree";
@@ -62,26 +60,20 @@ function readExpanded(): Record<string, boolean> {
  * can do; the plus on a project or folder creates something inside it.
  */
 export function Sidebar({
-  email,
-  name,
   homeActive,
   invitesActive,
   onHome,
   onNewProject,
   onOpenInvites,
   onSettings,
-  onLogout,
   onChat,
 }: {
-  email: string | null;
-  name: string | null;
   homeActive: boolean;
   invitesActive: boolean;
   onHome: () => void;
   onNewProject: () => void;
   onOpenInvites: () => void;
   onSettings: () => void;
-  onLogout: () => void;
   /** Present only when Workspace lives inside the chat window. */
   onChat?: () => void;
 }) {
@@ -98,7 +90,6 @@ export function Sidebar({
   const activeDocumentId = useWorkspaceStore((state) => state.activeDocumentId);
   const activeRoadmapId = useWorkspaceStore((state) => state.activeRoadmapId);
   const activeBrainstormId = useWorkspaceStore((state) => state.activeBrainstormId);
-  const displayName = name?.trim() || email?.split("@")[0] || "Account";
 
   const openProject = useWorkspaceStore((state) => state.openProject);
   const openBoard = useWorkspaceStore((state) => state.openBoard);
@@ -381,13 +372,13 @@ export function Sidebar({
               },
               {
                 kind: "action" as const,
-                label: "New roadmap�?�",
+                label: "New roadmap…",
                 icon: <Route />,
                 onSelect: () => startCreate("roadmap", project.id, null),
               },
               {
                 kind: "action" as const,
-                label: "New brainstorm�?�",
+                label: "New brainstorm…",
                 icon: <Lightbulb />,
                 onSelect: () => startCreate("brainstorm", project.id, null),
               },
@@ -444,13 +435,13 @@ export function Sidebar({
               },
               {
                 kind: "action" as const,
-                label: "New roadmap�?�",
+                label: "New roadmap…",
                 icon: <Route />,
                 onSelect: () => startCreate("roadmap", project.id, folder.folder.id),
               },
               {
                 kind: "action" as const,
-                label: "New brainstorm�?�",
+                label: "New brainstorm…",
                 icon: <Lightbulb />,
                 onSelect: () => startCreate("brainstorm", project.id, folder.folder.id),
               },
@@ -946,16 +937,6 @@ export function Sidebar({
           >
             <Settings2 />
             <span className="ws-nav-label">Settings</span>
-          </button>
-          <button
-            className="ws-nav-row ws-account-row"
-            onClick={onLogout}
-            title={`Sign out ${displayName}${email ? ` (${email})` : ""}`}
-            aria-label={`Sign out ${displayName}`}
-          >
-            <PersonAvatar small value={email ?? displayName} label={displayName} />
-            <span className="ws-account-name">{displayName}</span>
-            <LogOut aria-hidden="true" />
           </button>
         </div>
       </aside>

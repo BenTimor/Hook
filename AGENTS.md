@@ -777,6 +777,12 @@ bash.
 
 ## Touch every layer
 
+- **Workspace account settings:** the rail ends with Settings; sign-out and
+  the prepaid balance live in `WorkspaceSettings.tsx` under Account & Credits.
+  The product's bridge calls the shared `credits_balance` IPC command used by
+  Hook Chat, with a browser-preview balance. Sign-out is passed back to
+  `Workspace` so standalone and embedded products update their auth state.
+
 - **Project overview:** `apps/workspace/src/components/ProjectHome.tsx` is the
   complete searchable library for all five item types. `lib/projectOverview.ts`
   follows the sidebar tree order and builds folder paths; `lib/projectShortcuts.ts`

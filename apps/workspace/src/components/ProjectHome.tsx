@@ -726,7 +726,6 @@ export function ProjectHome({
           <div className="ws-library-columns" aria-hidden="true">
             <span>Name</span>
             <span>Type</span>
-            <span>Location</span>
             <span>Last updated</span>
             <span />
           </div>
@@ -762,31 +761,11 @@ export function ProjectHome({
                       <strong dir="auto">{item.label}</strong>
                       <small>
                         {NAMES[item.kind]}
-                        {item.location ? ` · ${item.location}` : ""}
                       </small>
                     </span>
                   </button>
                   <span className="ws-library-row-type">
                     {NAMES[item.kind]}
-                  </span>
-                  <span
-                    className="ws-library-location"
-                    title={item.location || project.name}
-                  >
-                    {item.parentId ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setFolderId(item.parentId);
-                          setQuery("");
-                          setKind("all");
-                        }}
-                      >
-                        {item.location}
-                      </button>
-                    ) : (
-                      <span>—</span>
-                    )}
                   </span>
                   <time
                     className="ws-library-updated"

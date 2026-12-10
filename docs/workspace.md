@@ -30,6 +30,14 @@ project name, inviter profile when available, and Accept/Decline buttons. Accept
 opens the joined project. Home also lists existing projects and offers Create a
 project and Plan with Hook. Home and Invites sit near the top of the rail;
 the invite count stays visible while working inside a project.
+The rail ends with **Settings**, matching Hook Chat. Account identity and
+**Sign out** live in **Settings → Account & Credits**. Signing out uses the shared
+account operation and returns to sign-in; a failure keeps Settings open with
+an error so the user can retry.
+The same page shows the prepaid USD balance from the shared `credits_balance`
+command, with Refresh balance and Add credits actions matching Hook Chat.
+Opening the page loads the balance; a refresh failure keeps the last known
+amount and shows an error with a retry action.
 
 One rail, one tree: projects read as special folders (they are the unit of
 sharing), and everything inside one ׳’ג‚¬ג€ nested folders, boards, documents ׳’ג‚¬ג€ is a
@@ -51,7 +59,8 @@ folder changes are saved together by `PATCH /projects/:id/tree` and shared
 with the project; expansion is still saved only on this device.
 The project overview is a complete library: All, Boards, Documents, Roadmaps,
 Brainstorms and Folders tabs share a name/folder search and Project order,
-Name A–Z or Last updated sorting. Project order follows the sidebar depth-first
+Name A–Z or Last updated sorting. The list shows name, type, last updated time
+and actions, without a Location column. Project order follows the sidebar depth-first
 without moving items when they are opened or edited. Nothing is truncated to
 the four most recent items. Opening a folder scopes the library to its contents;
 breadcrumbs navigate back. A single **New** menu creates all five item types in

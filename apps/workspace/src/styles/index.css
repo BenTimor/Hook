@@ -85,11 +85,6 @@
   border-top: 1px solid var(--line-soft);
 }
 
-.ws-account-row { gap: 8px; }
-.ws-account-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--ink-2); }
-.ws-account-row > svg { margin-left: auto; color: var(--ink-4); }
-.ws-account-row:hover > svg { color: var(--ink-2); }
-
 /* The working half and the chat are one split. The container is what decides
    whether both fit: at a narrow width the chat becomes a drawer over the page
    instead of squeezing a roadmap milestone into a strip. */
@@ -1035,7 +1030,7 @@
 .ws-library-breadcrumbs button:hover { background: var(--panel-hover); }
 .ws-library-breadcrumbs button[aria-current] { color: var(--ink); font-weight: 550; }
 .ws-library-list { overflow: hidden; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); animation: ws-library-reveal 140ms ease-out; }
-.ws-library-columns, .ws-library-row { display: grid; grid-template-columns: minmax(180px, 1fr) 105px minmax(100px, 0.42fr) 115px 74px; gap: 12px; align-items: center; padding: 0 14px; }
+.ws-library-columns, .ws-library-row { display: grid; grid-template-columns: minmax(180px, 1fr) 105px 115px 74px; gap: 12px; align-items: center; padding: 0 14px; }
 .ws-library-columns { min-height: 34px; color: var(--ink-4); font-size: 10.5px; border-bottom: 1px solid var(--line); background: rgba(var(--ink-rgb), 0.018); }
 .ws-library-columns > span:first-child { padding-left: 43px; }
 .ws-library-row { min-height: 61px; border-bottom: 1px solid var(--line-soft); transition: background 110ms; }
@@ -1045,10 +1040,8 @@
 .ws-library-row-name { min-width: 0; }
 .ws-library-row-name strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: 12.8px; font-weight: 500; }
 .ws-library-row-name small { display: none; }
-.ws-library-row-type, .ws-library-location, .ws-library-updated { min-width: 0; color: var(--ink-3); font-size: 11.5px; }
+.ws-library-row-type, .ws-library-updated { min-width: 0; color: var(--ink-3); font-size: 11.5px; }
 .ws-library-updated { color: var(--ink-4); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.ws-library-location > button, .ws-library-location > span { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
-.ws-library-location > button:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
 .ws-library-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 2px; }
 .ws-library-row-actions > button { width: 32px; height: 32px; }
 .ws-library-row-actions .icon-btn svg { width: 15px; height: 15px; }
@@ -1062,7 +1055,7 @@
 .ws-library-empty .btn { min-height: 32px; font-size: 12px; }
 @keyframes ws-library-reveal { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
 @media (max-width: 1100px) {
-  .ws-library-columns, .ws-library-row { grid-template-columns: minmax(140px, 1fr) minmax(90px, 0.4fr) 95px 70px; gap: 10px; }
+  .ws-library-columns, .ws-library-row { grid-template-columns: minmax(140px, 1fr) 95px 70px; gap: 10px; }
   .ws-library-row-type, .ws-library-columns > span:nth-child(2) { display: none; }
   .ws-library-row-name small { display: block; margin-top: 4px; color: var(--ink-4); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
@@ -1085,7 +1078,7 @@
   .ws-library-result { order: 3; width: 100%; }
   .ws-library-columns { display: none; }
   .ws-library-row { grid-template-columns: minmax(0, 1fr) 65px; padding: 0 10px; gap: 4px; }
-  .ws-library-location, .ws-library-updated { display: none; }
+  .ws-library-updated { display: none; }
   .ws-library-row-open { gap: 9px; }
   .ws-library-row-name strong { font-size: 12px; }
   .ws-library-row-actions .ws-favorite:not([aria-pressed="true"]) { opacity: 1; }
@@ -3833,9 +3826,28 @@
 
 .ws-account-identity {
   display: flex;
+  flex: 1;
   min-width: 0;
   flex-direction: column;
   gap: 1px;
+}
+
+.ws-account-row > .btn { flex-shrink: 0; }
+.ws-credits-card { align-items: flex-start; }
+.ws-credits-card .ws-settings-label { width: 100%; }
+.ws-credits-amount { color: var(--ink); font-size: 30px; font-weight: 620; letter-spacing: -0.03em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.ws-credits-caption { color: var(--ink-3); font-size: 11.5px; }
+@media (max-width: 700px) {
+  .ws-settings-dialog .settings-layout { flex-direction: column; min-width: 0; }
+  .ws-settings-dialog .settings-nav { width: 100%; flex-direction: row; gap: 6px; padding: 10px; overflow-x: auto; overflow-y: hidden; border-inline-end: 0; border-bottom: 1px solid var(--line-soft); }
+  .ws-settings-dialog .settings-nav-group { display: contents; }
+  .ws-settings-dialog .settings-nav-group-label { display: none; }
+  .ws-settings-dialog .settings-nav-button { width: auto; flex: none; white-space: nowrap; }
+  .ws-settings-dialog .settings-content { min-height: 0; padding: 20px; gap: 22px; }
+}
+@media (max-width: 480px) {
+  .ws-account-row { display: grid; grid-template-columns: 32px minmax(0, 1fr); }
+  .ws-account-row > .btn { grid-column: 2; justify-self: start; }
 }
 
 .ws-account-identity strong,

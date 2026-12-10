@@ -5,6 +5,8 @@ import {
   Cpu,
   Info,
   KeyRound,
+  LogOut,
+  RefreshCw,
   SlidersHorizontal,
   UserRound,
 } from "lucide-react";
@@ -20,7 +22,7 @@ import {
   type Theme,
 } from "@hook/ui";
 
-import { api, openExternal, type AuthView, type SettingsView, type SyncView } from "../lib/bridge";
+import { api, openExternal, type AuthView, type CreditBalance, type SettingsView, type SyncView } from "../lib/bridge";
 
 function textOf(error: unknown): string {
   if (typeof error === "string") return error;
@@ -28,20 +30,34 @@ function textOf(error: unknown): string {
   return "Something went wrong.";
 }
 
-function planName(plan: string | null | undefined): string {
-  if (plan === "free") return "Free";
-  if (plan === "plus") return "Hook Plus";
-  if (plan === "pro") return "Hook Pro";
-  return "Preview";
-}
+function WorkspaceCredits() {
+  const [credits, setCredits] = useState<CreditBalance | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-function untilReset(iso: string | null | undefined): string {
-  if (!iso) return "soon";
-  const ms = new Date(iso).getTime() - Date.now();
-  if (!Number.isFinite(ms) || ms <= 0) return "now";
-  const minutes = Math.ceil(ms / 60_000);
-  if (minutes < 60) return `in ${minutes}m`;
-  return `in ${Math.ceil(minutes / 60)}h`;
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    setError(null);
+    void api.creditsBalance()
+      .then((balance) => { if (alive) setCredits(balance); })
+      .catch((caught) => { if (alive) setError(textOf(caught)); })
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [refresh]);
+
+  return <section className="ws-settings-block ws-credits-card" aria-label="Credits" aria-busy={loading}>
+    <div className="ws-settings-label"><span>Credits</span><span className="ws-settings-tag">{credits ? credits.enforced ? "Prepaid balance" : "Metering off" : loading ? "Loading…" : "Unavailable"}</span></div>
+    <strong className="ws-credits-amount" aria-live="polite">{credits ? `$${credits.balance.toFixed(2)}` : "—"}</strong>
+    <span className="ws-credits-caption">For Hook's own models</span>
+    {credits?.enforced && credits.balance <= 0 ? <p className="ws-settings-help bad">The balance is empty, so Hook's models refuse requests.</p> : null}
+    {error ? <p className="ws-settings-help bad" role="alert">Could not refresh your balance. {error}</p> : null}
+    <div className="ws-settings-actions">
+      <button type="button" className="btn btn-primary" onClick={() => void openExternal("https://hookcode.io/")} title="Where credits are bought">Add credits</button>
+      <button type="button" className="btn btn-ghost" disabled={loading} onClick={() => setRefresh((value) => value + 1)}><RefreshCw strokeWidth={1.9} />{loading ? "Refreshing…" : "Refresh balance"}</button>
+    </div>
+  </section>;
 }
 
 const SOURCE_URL = "https://github.com/BenTimor/Hook";
@@ -51,16 +67,18 @@ const NOTICES_URL = `${SOURCE_URL}/blob/main/THIRD_PARTY_NOTICES.md`;
 /**
  * Hook Workspace's settings.
  *
- * The account, plan and cloud-sync switch are shared with Hook; the model
+ * The account, credit balance and cloud-sync switch are shared with Hook; the model
  * endpoint belongs to this product on this computer. The layout is the same
  * one Hook uses, with the pages this product actually has.
  */
 export function WorkspaceSettings({
   open,
   onClose,
+  onSignOut,
 }: {
   open: boolean;
   onClose: () => void;
+  onSignOut: () => Promise<void>;
 }) {
   const [settings, setSettings] = useState<SettingsView | null>(null);
   const [auth, setAuth] = useState<AuthView | null>(null);
@@ -73,7 +91,7 @@ export function WorkspaceSettings({
   const [manualModel, setManualModel] = useState(false);
   const [fallbackOpen, setFallbackOpen] = useState(false);
   const [busy, setBusy] = useState<
-    "load" | "save" | "remove" | "sync" | "theme" | null
+    "load" | "save" | "remove" | "sync" | "theme" | "logout" | null
   >(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -112,10 +130,20 @@ export function WorkspaceSettings({
   }, [open]);
 
   const free = settings?.plan === "free";
-  const quota = auth?.quota ?? null;
-  const used = quota?.used ?? 0;
-  const limit = quota?.limit ?? 100;
-  const percent = Math.min(100, Math.round((used / Math.max(1, limit)) * 100));
+
+  const signOut = async () => {
+    setBusy("logout");
+    setError(null);
+    setNotice(null);
+    try {
+      await onSignOut();
+      onClose();
+    } catch (caught) {
+      setError(textOf(caught));
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const changeTheme = async (theme: Theme) => {
     const previous = settings;
@@ -212,8 +240,8 @@ export function WorkspaceSettings({
     },
     {
       id: "account",
-      label: "Account & Plan",
-      description: "Who is signed in and what the account includes.",
+      label: "Account & Credits",
+      description: "Your account and prepaid balance.",
       group: "Personal",
       icon: <UserRound strokeWidth={1.8} />,
       content: (
@@ -230,6 +258,15 @@ export function WorkspaceSettings({
                 <strong>{auth?.name || "Signed in"}</strong>
                 <span>{auth?.email ?? "This product's account"}</span>
               </span>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => void signOut()}
+                disabled={busy !== null}
+              >
+                <LogOut strokeWidth={1.9} />
+                {busy === "logout" ? "Signing out…" : "Sign out"}
+              </button>
             </div>
             <p className="ws-settings-help">
               Hook Workspace shares the account, conversations and cloud-sync
@@ -242,55 +279,9 @@ export function WorkspaceSettings({
               </button>
               .
             </p>
+            {error ? <p className="ws-settings-help bad" role="alert">{error}</p> : null}
           </section>
-
-          <section className="ws-settings-block">
-            <div className="ws-settings-label">
-              <span>Plan</span>
-              <span className="ws-plan-pill" data-plan={settings?.plan ?? "preview"}>
-                {planName(settings?.plan)}
-              </span>
-            </div>
-            {free && settings?.customProvider ? (
-              <p className="ws-settings-help">
-                Your own model provider is in use, so Hook's 100-message limit
-                does not apply on this product. Cloud sync is still part of a
-                paid plan.
-              </p>
-            ) : free ? (
-              <>
-                <div className="ws-quota-head">
-                  <strong>
-                    {used} of {limit}
-                  </strong>
-                  <span>messages in the last 24 hours</span>
-                </div>
-                <div className="ws-quota" aria-hidden="true">
-                  <span data-full={used >= limit} style={{ width: `${percent}%` }} />
-                </div>
-                <p className="ws-settings-help">
-                  The free plan keeps conversations on each computer and does not
-                  include coding agents. Hook's model service counts messages; add
-                  your own endpoint on Models to use it without that limit.
-                  {used === 0
-                    ? " Nothing counted in this window yet."
-                    : ` It frees up ${untilReset(quota?.resetAt)}.`}{" "}
-                  <button
-                    className="inline-link"
-                    onClick={() => void openExternal("https://hookcode.io/")}
-                  >
-                    See paid plans
-                  </button>
-                  .
-                </p>
-              </>
-            ) : (
-              <p className="ws-settings-help">
-                Cloud sync and coding agents are included, with no daily message
-                limit from Hook's model service.
-              </p>
-            )}
-          </section>
+          <WorkspaceCredits />
         </>
       ),
     },
@@ -562,7 +553,7 @@ export function WorkspaceSettings({
       description={auth?.email ?? "Signed in to Hook"}
       onClose={onClose}
       width={920}
-      className="settings-dialog"
+      className="settings-dialog ws-settings-dialog"
       bodyClassName="settings-dialog-body"
     >
       <SettingsLayout

@@ -79,6 +79,14 @@ export interface SyncView {
   message: string | null;
 }
 
+/** The account's prepaid balance, from the same command as Hook Chat. */
+export interface CreditBalance {
+  currency: "USD";
+  balanceMicros: number;
+  balance: number;
+  enforced: boolean;
+}
+
 /** The browser preview's account, for the Settings dialog. */
 let demoCloudSync = true;
 let demoTheme: "light" | "dark" = cachedTheme();
@@ -853,6 +861,11 @@ function demoRequest(path: string, method: string, body?: unknown): unknown {
 }
 
 export const api = {
+  creditsBalance: (): Promise<CreditBalance> =>
+    isTauri()
+      ? invoke<CreditBalance>("credits_balance")
+      : Promise.resolve({ currency: "USD", balance: 12.5, balanceMicros: 12_500_000, enforced: true }),
+
   appInfo: (): Promise<AppInfo> =>
     isTauri()
       ? invoke<AppInfo>("app_info")

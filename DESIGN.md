@@ -56,6 +56,14 @@ shared print reset and white-paper export contract intact.
 
 ## Evidence and future checks
 
+Workspace's rail footer contains only Settings, matching the chat product.
+Show account identity and Sign out together on the Account & Credits settings
+page, using the existing account row and a quiet button with a logout icon.
+The credits card matches Hook Chat's USD amount, prepaid status and Add credits /
+Refresh balance actions, with visible loading and failure states.
+In narrow Workspace windows, settings categories become a horizontal scrollable
+strip above the content so account details and credits retain usable width.
+
 The project overview is a compact library. The user's project screenshot is
 the before reference: preserve its warm paper palette, Inter typography and
 quiet icons while replacing uneven type-specific columns with a complete list.
@@ -66,8 +74,9 @@ Design variance and motion stay low; information density is medium. Use a
 counts. All text, icon and surface colors come from shared tokens in both themes.
 Favorites form a compact personal shelf above a single list surface; recently
 opened items form a quiet text strip. A shared New menu replaces repeated
-creation buttons. Every item type has a consistent name, type, folder path,
-modified time and actions. Narrow screens move metadata under the name and
+creation buttons. Every item type has a consistent name, type, modified time
+and actions. The table has no Location column; folder paths remain searchable
+and folder navigation uses breadcrumbs. Narrow screens move type under the name and
 keep type tabs scrollable. Menu reveals and drag insertion cues communicate
 state; rows never animate incidental sorting changes. Reduced motion removes
 the library reveal. Shared Dialog, TextFieldDialog, SelectMenu and PopupMenu

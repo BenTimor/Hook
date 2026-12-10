@@ -323,8 +323,6 @@ export function Workspace({
   return (
     <div className="shell" data-maximized={maximized}>
       <Sidebar
-        email={auth.email ?? null}
-        name={auth.name ?? null}
         homeActive={!project && !invitesOpen}
         invitesActive={invitesOpen}
         onHome={() => {
@@ -337,7 +335,6 @@ export function Workspace({
         }}
         onOpenInvites={showInvites}
         onSettings={() => setSettingsOpen(true)}
-        onLogout={() => void api.authLogout().then(setAuth)}
         onChat={onChat}
       />
 
@@ -449,7 +446,11 @@ export function Workspace({
         />
       </div>
 
-      <WorkspaceSettings open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <WorkspaceSettings
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onSignOut={async () => setAuth(await api.authLogout())}
+      />
 
       <TextFieldDialog
         open={newProject}
