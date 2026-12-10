@@ -365,9 +365,11 @@ rows written before this rule are adopted when the service starts.
   adds another milestone there, dated one day after the milestone before it.
   Milestones themselves are not tree items. A Timeline/List switch at the top
   keeps the same roadmap readable as rows (date, status, title and description),
-  and the choice is remembered on the device. The chat is a fixed-width split
-  beside the page, with no resize handle; when the two no longer fit (720px of
-  working space) it becomes a drawer over the page, closed by its own X. Closing
+  and the choice is remembered on the device. The chat is a resizable split
+  beside the page; its separator supports dragging, arrow keys, Home/End and
+  a double-click reset. Width is remembered on this device, clamped to
+  320–760px while leaving 360px for the work. Below 720px of
+  working space it becomes a drawer over the page, closed by its own X. Closing
   it hides the mounted panel, so the draft, the selected chat and its scroll
   survive; reopening loses nothing. The split, the preview timeline and the
   scrollbars use logical sides, so a Hebrew window flips them without a content
@@ -502,14 +504,21 @@ rows written before this rule are adopted when the service starts.
   is no merge to get wrong. Offline work is the next step, not a promise made
   here.
 - **The chat sits beside the work.** A collapsible right-hand panel embeds the
-  same conversations as Hook (`packages/chat`). It is the chat window at 380px,
+  same conversations as Hook (`packages/chat`). **Ask Hook** above Settings in
+  the left rail opens it; the window-control area contains only window controls.
+  It starts at 380px and can be widened,
   not a reduced panel: the same greeting and suggestions on an empty
   conversation, the same thread and composer, and one button that covers the
   column with the conversation list ׳’ג‚¬ג€ search and new chat included ׳’ג‚¬ג€ because a
   panel inside a panel cannot show both. The thread, the messages and the
   composer are the ones the chat window renders, so there is one chat surface
   to fix, not two. It has no preview panel; a preview is a
-  wide, page-shaped thing, and the dock is deliberately narrow. The window tells
+  wide, page-shaped thing. The composer accepts up to six images through its
+  picker, clipboard paste or drop, including a message with pictures alone.
+  It uses Hook Chat's resize-before-send and image storage commands, and sent
+  pictures open in the same lightbox. Draft text and pictures survive hiding
+  the dock; starting or selecting another chat clears them. A failed send keeps
+  them available to retry. The window tells
   the backend what it is showing ׳’ג‚¬ג€ project, board, open task, selected text ׳’ג‚¬ג€ and
   that rides on the next request as context, so "summarise this board" means the
   board on screen. The context is never stored in the chat.

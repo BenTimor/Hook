@@ -56,7 +56,16 @@ shared print reset and white-paper export contract intact.
 
 ## Evidence and future checks
 
-Workspace's rail footer contains only Settings, matching the chat product.
+Workspace's Ask Hook action is labeled in the rail footer above Settings,
+separate from window controls. The chat starts at 380px with a visible grip on
+its leading edge; pointer and keyboard resizing share the same bounds and
+retain working room. Below 720px of workbench width it becomes a drawer with
+no resizing handle. A quiet line/grip gains accent on hover, focus and drag;
+resizing itself has no width animation. The composer and sent pictures reuse
+Hook Chat's shared picker, paste/drop, six-image limit, thumbnails and lightbox.
+
+Workspace's rail footer groups Ask Hook and Settings; account controls stay
+inside Settings, matching the chat product.
 Show account identity and Sign out together on the Account & Credits settings
 page, using the existing account row and a quiet button with a logout icon.
 The credits card matches Hook Chat's USD amount, prepaid status and Add credits /

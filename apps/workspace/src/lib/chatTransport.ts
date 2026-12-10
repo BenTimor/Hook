@@ -8,6 +8,7 @@ import type {
   DockEvent,
   DockMessage,
   DockReport,
+  DraftImage,
 } from "@hook/chat";
 
 interface ChatMeta {
@@ -99,9 +100,31 @@ export const chatTransport: ChatTransport = {
       }));
   },
 
-  async send(chatId: string | null, text: string): Promise<string> {
-    if (!isTauri()) return demoReply(chatId, text);
-    return invoke<string>("send_message", { chatId, text });
+  async send(chatId: string | null, text: string, images: DraftImage[] = []): Promise<string> {
+    if (!isTauri()) return demoReply(chatId, text, images);
+    return invoke<string>("send_message", { chatId, text,
+      images: images.map(({ dataUrl, width, height }) => ({ dataUrl, width, height })) });
+  },
+
+  async readImage(chatId: string, attachmentId: string): Promise<string> {
+    if (!isTauri()) {
+      const url = demoImages.get(attachmentId);
+      if (!url) throw new Error("This preview image is no longer available.");
+      return url;
+    }
+    return invoke<string>("read_image", { chatId, attachmentId });
+  },
+
+  async openImage(chatId: string, attachmentId: string): Promise<void> {
+    if (isTauri()) await invoke("open_image", { chatId, attachmentId });
+  },
+
+  async saveImage(chatId: string, attachmentId: string): Promise<string> {
+    return isTauri() ? invoke<string>("save_image", { chatId, attachmentId }) : "Preview image";
+  },
+
+  async saveImageAs(chatId: string, attachmentId: string, suggestedName: string): Promise<boolean> {
+    return isTauri() ? invoke<boolean>("save_image_as", { chatId, attachmentId, suggestedName }) : false;
   },
 
   async stop(chatId: string): Promise<void> {
@@ -180,6 +203,7 @@ export const chatTransport: ChatTransport = {
 // exercised properly rather than faked at the last moment.
 const demoListeners = new Set<(chatId: string, event: DockEvent) => void>();
 const demoMessages = new Map<string, DockMessage[]>();
+const demoImages = new Map<string, string>();
 let demoSeq = 0;
 
 // Two conversations so the browser preview has a history worth opening.
@@ -201,13 +225,18 @@ function demoEmit(chatId: string, event: DockEvent): void {
   for (const listener of demoListeners) listener(chatId, event);
 }
 
-function demoReply(chatId: string | null, text: string): string {
+function demoReply(chatId: string | null, text: string, images: DraftImage[] = []): string {
   const id = chatId ?? `chat-demo-${(demoSeq += 1)}`;
   const history = demoMessages.get(id) ?? [];
   const user: DockMessage = {
     id: `m${(demoSeq += 1)}`,
     role: "user",
     content: text,
+    attachments: images.map((image) => {
+      const id = `demo-picture-${crypto.randomUUID()}`;
+      demoImages.set(id, image.dataUrl);
+      return { id, mime: image.dataUrl.split(";")[0].slice(5), width: image.width, height: image.height };
+    }),
   };
   const reply: DockMessage = {
     id: `m${(demoSeq += 1)}`,

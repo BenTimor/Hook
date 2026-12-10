@@ -63,6 +63,8 @@ View equality also covers normalized JSON, filter ids, option order and real
 assignee/sort/layout changes. The project-library tests verify complete listings,
 depth-first tree order, nested folder paths, stable order after edits and safe
 handling of missing or cyclic legacy folder parents.
+The dock geometry tests cover saved wide preferences, minimum working space,
+the drawer breakpoint, narrow windows and invalid stored dimensions.
 Server tests exercise same-id visibility moves,
 immutable ownership (including project-owner denial), stale revisions, private
 isolation and atomic explicit updates to shared view settings.

@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type DragEvent, type ReactNode, type Ref } from "react";
 import {
   ChevronRight,
   FilePlus2,
   FileText,
   Folder as FolderIcon,
   MessageSquare,
+  MessageCircleMore,
   FolderPlus,
   House,
   KanbanSquare,
@@ -66,6 +67,9 @@ export function Sidebar({
   onNewProject,
   onOpenInvites,
   onSettings,
+  onToggleHook,
+  hookOpen,
+  hookButtonRef,
   onChat,
 }: {
   homeActive: boolean;
@@ -74,6 +78,9 @@ export function Sidebar({
   onNewProject: () => void;
   onOpenInvites: () => void;
   onSettings: () => void;
+  onToggleHook: () => void;
+  hookOpen: boolean;
+  hookButtonRef: Ref<HTMLButtonElement>;
   /** Present only when Workspace lives inside the chat window. */
   onChat?: () => void;
 }) {
@@ -929,6 +936,20 @@ export function Sidebar({
         <span className="ws-tree-announcement" role="status" aria-live="polite">{announcement}</span>
 
         <div className="ws-rail-foot">
+          <button
+            type="button"
+            className="ws-nav-row"
+            onClick={onToggleHook}
+            title={hookOpen ? "Hide Hook" : "Ask Hook"}
+            aria-label="Ask Hook"
+            ref={hookButtonRef}
+            aria-expanded={hookOpen}
+            aria-controls="workspace-hook-chat"
+            data-active={hookOpen}
+          >
+            <MessageCircleMore />
+            <span className="ws-nav-label">Ask Hook</span>
+          </button>
           <button
             className="ws-nav-row"
             onClick={onSettings}

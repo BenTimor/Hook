@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Check, Code2, FileDown, FileText, MessageCircleMore, MoreHorizontal, Trash2, X } from "lucide-react";
+import { ArrowLeft, Check, Code2, FileDown, FileText, MoreHorizontal, Trash2, X } from "lucide-react";
 import {
   Dialog,
   SignInCard,
@@ -10,7 +10,7 @@ import {
   applyTheme,
   useWindowState,
 } from "@hook/ui";
-import { ChatDock, type DocumentExportRequest, type DocumentExportResult } from "@hook/chat";
+import type { DocumentExportRequest, DocumentExportResult } from "@hook/chat";
 import {
   DocumentMarkdown,
   PAPERS,
@@ -59,6 +59,7 @@ import { ProjectHome } from "./components/ProjectHome";
 import { Sidebar } from "./components/Sidebar";
 import { WorkspaceHome } from "./components/WorkspaceHome";
 import { WorkspaceSettings } from "./components/WorkspaceSettings";
+import { WorkspaceChatDock } from "./components/WorkspaceChatDock";
 
 export default function App() {
   const maximized = useWindowState();
@@ -164,6 +165,7 @@ export function Workspace({
   const [invitesOpen, setInvitesOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [dockOpen, setDockOpen] = useState(false);
+  const hookButtonRef = useRef<HTMLButtonElement>(null);
   const [newProject, setNewProject] = useState(false);
   const [projectName, setProjectName] = useState("");
 
@@ -335,6 +337,9 @@ export function Workspace({
         }}
         onOpenInvites={showInvites}
         onSettings={() => setSettingsOpen(true)}
+        onToggleHook={() => setDockOpen((open) => !open)}
+        hookOpen={dockOpen}
+        hookButtonRef={hookButtonRef}
         onChat={onChat}
       />
 
@@ -370,16 +375,6 @@ export function Workspace({
             </nav>
           </div>
           <div className="ws-head-right">
-            <button
-              className="icon-btn"
-              data-active={dockOpen}
-              title={dockOpen ? "Hide Hook" : "Ask Hook"}
-              aria-label={dockOpen ? "Hide Hook" : "Ask Hook"}
-              aria-pressed={dockOpen}
-              onClick={() => setDockOpen((open) => !open)}
-            >
-              <MessageCircleMore />
-            </button>
             {windowControls ? <WindowControls /> : null}
           </div>
         </header>
@@ -436,12 +431,12 @@ export function Workspace({
         </div>
       </main>
 
-        <ChatDock
+        <WorkspaceChatDock
           transport={chatTransport}
           open={dockOpen}
           userName={auth.name}
           suggestions={suggestions}
-          onClose={() => setDockOpen(false)}
+          onClose={() => { setDockOpen(false); hookButtonRef.current?.focus(); }}
           className="ws-chat-dock"
         />
       </div>

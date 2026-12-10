@@ -6,7 +6,8 @@ import { Composer } from "./Composer";
 import { greeting } from "./greeting";
 import { ReportDialog } from "./ReportDialog";
 import { Thread } from "./Thread";
-import type { ChatMessage, ChatQuestionAnswers } from "./types";
+import { MessageImages } from "./images";
+import type { ChatMessage, ChatQuestionAnswers, DraftImage } from "./types";
 import "./dock.css";
 
 export interface DockChat {
@@ -59,7 +60,12 @@ export interface DockReport {
 export interface ChatTransport {
   listChats(): Promise<DockChat[]>;
   getChat(id: string): Promise<{ messages: DockMessage[] }>;
-  send(chatId: string | null, text: string): Promise<string>;
+  send(chatId: string | null, text: string, images?: DraftImage[]): Promise<string>;
+  /** Supplying the reader enables pictures in the shared composer and thread. */
+  readImage?(chatId: string, attachmentId: string): Promise<string>;
+  openImage?(chatId: string, attachmentId: string): Promise<void>;
+  saveImage?(chatId: string, attachmentId: string): Promise<string>;
+  saveImageAs?(chatId: string, attachmentId: string, suggestedName: string): Promise<boolean>;
   stop(chatId: string): Promise<void>;
   subscribe(listener: (chatId: string, event: DockEvent) => void): () => void;
   /**
@@ -139,6 +145,7 @@ export function ChatDock({
   const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<DockMessage[]>([]);
   const [draft, setDraft] = useState("");
+  const [draftImages, setDraftImages] = useState<DraftImage[]>([]);
   const [activity, setActivity] = useState<string[] | null>(null);
   // A turn is running while the activity line exists, which outlives each
   // model call: the line is what keeps the panel honest during tools.
@@ -157,11 +164,26 @@ export function ChatDock({
   const [reporting, setReporting] = useState<DockMessage | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [focusTick, setFocusTick] = useState(0);
+  const wasOpen = useRef(open);
+
+  useEffect(() => {
+    if (open && !wasOpen.current) setFocusTick((value) => value + 1);
+    wasOpen.current = open;
+  }, [open]);
 
   const pending = useRef("");
   const frame = useRef<number | null>(null);
   const activeRef = useRef<string | null>(null);
+  const sending = useRef(false);
+  const localPictures = useRef(new Map<string, string>());
   activeRef.current = activeId;
+
+  const readImage = useCallback(async (chatId: string, attachmentId: string) => {
+    const local = localPictures.current.get(attachmentId);
+    if (local) return local;
+    if (!transport.readImage) throw new Error("Pictures are unavailable in this chat.");
+    return transport.readImage(chatId, attachmentId);
+  }, [transport]);
 
   const refreshChats = useCallback(async () => {
     try {
@@ -327,6 +349,8 @@ export function ChatDock({
       setActiveId(id);
       activeRef.current = id;
       setMessages(chat.messages);
+      setDraft("");
+      setDraftImages([]);
       setStreamReasoning("");
     } catch (failure) {
       setError(String(failure));
@@ -334,6 +358,8 @@ export function ChatDock({
   };
 
   const startNew = () => {
+    setDraft("");
+    setDraftImages([]);
     setActiveId(null);
     activeRef.current = null;
     setMessages([]);
@@ -347,19 +373,26 @@ export function ChatDock({
 
   const send = async () => {
     const text = draft.trim();
-    if (!text || busy) return;
+    const images = transport.readImage ? draftImages : [];
+    if ((!text && !images.length) || busy || sending.current) return;
+    sending.current = true;
+    const targetChatId = activeRef.current;
+    const optimisticId = `local-${crypto.randomUUID()}`;
+    localPictures.current = new Map(images.map((image) => [image.id, image.dataUrl]));
     setDraft("");
+    setDraftImages([]);
     setError(null);
     setActivity([]);
     // Optimistic echo: the backend's "started" event replaces this list with
     // the authoritative one a moment later.
     setMessages((current) => [
       ...current,
-      { id: `local-${current.length}`, role: "user", content: text },
+      { id: optimisticId, role: "user", content: text,
+        attachments: images.map((image) => ({ id: image.id, mime: image.dataUrl.split(";")[0].slice(5), width: image.width, height: image.height })) },
     ]);
     try {
-      const chatId = await transport.send(activeRef.current, text);
-      if (chatId !== activeRef.current) {
+      const chatId = await transport.send(targetChatId, text, images);
+      if (chatId !== activeRef.current && activeRef.current === targetChatId) {
         activeRef.current = chatId;
         setActiveId(chatId);
       }
@@ -367,6 +400,11 @@ export function ChatDock({
     } catch (failure) {
       setActivity(null);
       setError(String(failure));
+      setMessages((current) => current.filter((message) => message.id !== optimisticId));
+      setDraft((current) => current ? `${text}${text ? "\n" : ""}${current}` : text);
+      setDraftImages((current) => [...images, ...current.filter((image) => !images.some((sent) => sent.id === image.id))].slice(0, 6));
+    } finally {
+      sending.current = false;
     }
   };
 
@@ -510,6 +548,14 @@ export function ChatDock({
           streamReasoning={streamReasoning}
           activity={activity ?? undefined}
           showDetails={showDetails}
+          renderExtras={transport.readImage ? (message) => <MessageImages
+            chatId={activeId ?? "pending"}
+            attachments={(message.attachments ?? []).map((attachment) => ({ file: "", bytes: 0, ...attachment }))}
+            load={readImage}
+            onOpen={transport.openImage && activeId ? (attachment) => transport.openImage!(activeId, attachment.id) : undefined}
+            onSave={transport.saveImage && activeId ? (attachment) => transport.saveImage!(activeId, attachment.id) : undefined}
+            onSaveAs={transport.saveImageAs && activeId ? async (attachment, suggestedName) => (await transport.saveImageAs!(activeId, attachment.id, suggestedName)) ? suggestedName : null : undefined}
+          /> : undefined}
           onAnswer={
             transport.answerQuestion
               ? (message, answers) => {
@@ -576,6 +622,9 @@ export function ChatDock({
           <Composer
             value={draft}
             onChange={setDraft}
+            images={draftImages}
+            onAddImages={transport.readImage ? (images) => setDraftImages((current) => [...current, ...images].slice(0, 6)) : undefined}
+            onRemoveImage={(id) => setDraftImages((current) => current.filter((image) => image.id !== id))}
             onSend={() => void send()}
             onStop={() => {
               if (activeId) void transport.stop(activeId);

@@ -453,8 +453,14 @@ bash.
   (`Thread showDetails`), and it is asked each time the panel opens. Closing it
   hides the mounted panel instead of unmounting it, so the draft, the selected
   chat and the thread's scroll survive a close and reopen. Workspace puts it in
-  a container that becomes a drawer over the page below 720px of working width;
-  above that the split is fixed, with no resize handle.
+  `WorkspaceChatDock`, which becomes a drawer below 720px of working width.
+  Above that, a pointer/keyboard separator resizes the split from 320–760px,
+  preserving at least 360px for the work. The preferred width is device-local.
+  Ask Hook in the rail footer opens it. `ChatTransport.readImage` enables the
+  shared composer's picker, paste/drop and six-image draft plus the thread's
+  shared `MessageImages`/lightbox. `send` passes the images to `send_message`;
+  Workspace uses the same image read/open/save commands as Hook Chat. A failed
+  send restores the draft and attachments instead of losing them.
 - `packages/chat/src/greeting.ts` — the one greeting catalog and its selection
   logic: six windows on the device's local clock (night wraps 23:00–04:59), a
   per-window shuffle kept in `localStorage` so all twelve lines appear before any
