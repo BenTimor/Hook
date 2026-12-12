@@ -28,6 +28,10 @@ kotlin {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.9.0")
+    // `Plugin.onDestroy(activity: AppCompatActivity)` is what this module
+    // overrides to close the photo picker; tauri-android does not put appcompat
+    // on a plugin's compile classpath, so the override needs it declared here.
+    implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation(project(":tauri-android"))
