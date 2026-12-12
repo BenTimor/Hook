@@ -1,0 +1,6 @@
+01-home.png | Your conversations, and a composer that picks the model: one of Hook's, paid from prepaid credits, or an endpoint you added with your own key.
+02-chat.png | A reply with headings, a table and code, in a conversation the agent named from what it was about.
+03-document.png | A Hook Workspace document opens beside the chat: pages, a callout, a table and a checklist.
+04-advanced.png | Advanced mode shows what the turn did - its thinking and every tool call - above the answer.
+05-question.png | An agent that needs a decision stops and asks, in one card that stays in the conversation.
+06-agents.png | A coding agent's transcript, live: its plan, the tools it ran and what they returned.

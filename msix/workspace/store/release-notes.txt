@@ -1,0 +1,13 @@
+HookWorkspace 0.1.9
+
+The first HookWorkspace on the Microsoft Store. One window for a project: boards of tasks, Markdown documents, roadmaps, brainstorms and the people they are shared with, with Hook's chat beside them.
+
+Boards carry views. A view is filters, hidden columns, column order, one sort, grouping and layout; yours saves as you work, and a view you share becomes a tab for the project. All tasks stays personal and wins over the board's default. Dragging a row is disabled while a property sorts the board, and a filter no longer loses the rows you are not looking at.
+
+The project home is a searchable library for all five kinds of item, in the rail's own order with folders as paths, and favorites and recent work stay on this computer.
+
+Documents have pages: A4 or Letter on the document's settings line, a page break where you want one, a page that can turn landscape on its own, and Export as PDF that cuts at the seams and can export a range.
+
+Ask Hook opens beside the work and resizes from 320 to 760 pixels, or becomes a drawer when the window is narrow. A provider you add is shared with HookChat, and a picture dropped into a document is stored once.
+
+Dark mode is neutral charcoal with forest-green actions, and the setting is per device.

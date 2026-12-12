@@ -1,14 +1,32 @@
 # Microsoft Store (MSIX)
 
-The second channel: Partner Center identity, the package, the taskbar icon, Store updates and policy 11.16.
+The second channel: Partner Center identities, the packages, the taskbar icon, Store updates and policy 11.16.
 
-Hook also ships as an MSIX through the Microsoft Store. Microsoft signs that
-package with its own certificate, so Store installs never see a SmartScreen
-prompt even though the direct installer is unsigned. This is a second channel,
-not a replacement: the direct NSIS installer and the custom updater keep
-working, and the same source will later build macOS and Linux packages.
+Hook ships two desktop products to the Microsoft Store: **HookChat** (the chat
+app) and **HookWorkspace**. They are separate listings, separate packages and
+separate Store ids, under one account, one publisher and one Partner Center
+registration. Microsoft signs the uploads with its own certificate, so Store
+installs never see a SmartScreen prompt even though the direct installer is
+unsigned. This is a second channel, not a replacement.
+
+The directory `apps/chat` is still the chat app and `apps/workspace` is still
+Workspace. Only the *Store name* changes: the executable, the window, the tray
+and the `%APPDATA%` folder (`app.hook.chat`) keep saying Hook, so a HookChat
+listing reads the conversations a HookCode install wrote. That name and the
+package filename both come from `storeName` in `scripts/products.mjs`, which is
+the one place to change if a product is renamed again.
 
 ## One-time setup (Partner Center)
+
+| | HookChat | HookWorkspace |
+| --- | --- | --- |
+| Partner Center name | `HookChat` | `HookWorkspace` |
+| Identity name | `BenTimor.HookCode` | `BenTimor.HookWorkspace` |
+| Display name | `HookChat` | `HookWorkspace` |
+| Publisher | `CN=62C8B736-…` | same account, same publisher |
+| Identity file | `msix/chat/identity.json` | `msix/workspace/identity.json` |
+| Listing id | `[update] store_ids.chat` + `release.config.json` `store.productId` | `[update] store_ids.workspace` + `products.workspace.store.productId` |
+| Store copy | `msix/chat/store/` | `msix/workspace/store/` |
 
 1. Create a free developer account at
    [storedeveloper.microsoft.com](https://storedeveloper.microsoft.com). A
@@ -16,65 +34,92 @@ working, and the same source will later build macOS and Linux packages.
    documents) and a business-domain email; an Individual account verifies with
    an ID and selfie. Both are free.
 2. Partner Center → Apps and Games → New product → **MSIX or PWA app** → reserve
-   the name `HookCode`.
-3. On the product's **Package identity** page, copy the Identity Name (for
-   example `BenTimor.HookCode`), the Publisher (`CN=...`) and the Store ID
-   (`9N...`).
-4. Fill `msix/chat/identity.json` with those values and a publisher display name.
-5. Put the Store ID in both places that carry it: `harness.config.ci.toml` for
-   the packaged app, and `release.config.json` for the website.
+   the name. HookChat and HookWorkspace are two products, not two submissions
+   of one.
+3. On each product's **Package identity** page, copy the Identity Name, the
+   Publisher (`CN=…`) and the Store ID (`9N…`).
+4. Put the identity in `msix/<product>/identity.json` (identity name, publisher
+   and a publisher display name). The two products share the publisher string;
+   it belongs to the account, not to a listing.
+5. Put each Store ID in the two places that carry it. A packaged build reads the
+   compiled-in copy, and the website reads the committed one. Today HookChat is
+   `9NX9J93HP25M` (the id it kept through the rename) and HookWorkspace is
+   `9P8M5Z8NPQNJ`:
 
    ```toml
+   # harness.config.ci.toml (and the local harness.config.toml)
    [update]
-   store_id = "9N..."
+   store_ids = { chat = "9NX9J93HP25M", workspace = "9P8M5Z8NPQNJ" }
    ```
 
    ```json
-   { "store": { "productId": "9N...", "latest": null, "minimumVersion": "0.1.0" } }
+   {
+     "store": { "productId": "9NX9J93HP25M", "latest": "0.6.3", "minimumVersion": "0.6.1" },
+     "products": {
+       "workspace": { "store": { "productId": "9P8M5Z8NPQNJ", "latest": null, "minimumVersion": "0.1.0" } }
+     }
+   }
    ```
 
-The reserved product name is **HookCode**; the MSIX display name matches it, while
-the app's own window and chat UI stay branded **Hook**. Until step 4,
-`node scripts/build-msix.mjs` prints these instructions and exits without
-packaging, so a direct release is never blocked by an unconfigured Store
-identity.
+   An empty id is honest rather than broken: the packaged app's "Update from
+   Microsoft Store" opens the Store's Downloads & updates page instead of
+   someone else's product page, and `/api/waitlist/status` returns no `store`
+   object, so the website hides its Store button until the id is filled. Two
+   products are two listings, and each opens its own page — never the other's.
 
-The listing is whitelisted, so it opens only for accounts Microsoft has approved.
-That is why the website shows its button on the approved screen and nowhere else:
-`/api/waitlist/status` returns `store: { productId, url }` from
-`storeListing()` in `server/releases.mjs`, which reads the id out of
-`release.config.json`. The packaged app keeps its own copy in
-`harness.config.ci.toml`, because a Store build cannot ask the server which
-listing it came from.
+   `[update] store_id` (one id, the chat app's) is still read as HookChat's
+   fallback, so a config that predates the split keeps working. It is never
+   offered to Workspace.
+
+The listing is whitelisted while the account is in early access, so it opens only
+for accounts Microsoft has approved. That is why the website shows its button on
+the approved screen and nowhere else: `/api/waitlist/status` returns
+`store: { productId, url }` from `storeListing()` in `server/releases.mjs`.
 
 ## Build the package
 
 ```bash
-pnpm app:msix      # fetch the engine, build Hook.exe, package the MSIX
+pnpm app:msix               # chat: fetch the engine, build Hook.exe, package it
+pnpm workspace:app:msix     # Workspace: the same, from apps/workspace
 ```
 
-The result is `release/Hook-<version>-x64.msix` (about 84 MB with the bundled
-engine and git). CI does not package the Store build: it is made here, on
-demand, from the commit that was published, and submitted when you decide to
-(`pnpm release -- --store` packages it and prints the submit command). The
-package is deliberately unsigned: Partner Center re-signs Store submissions, and
-signing it yourself with a self-signed certificate only breaks the upload. For
-local sideload testing, pass `--sign dev.pfx --password …` to sign with a
-development certificate.
+| | HookChat | HookWorkspace |
+| --- | --- | --- |
+| File | `release/HookChat-<version>-x64.msix` | `release/HookWorkspace-<version>-x64.msix` |
+| Version | `0.6.7.0` | `0.1.9.0` |
+| Size | about 87 MB | about 87 MB |
+| Contents | `Hook.exe` + `resources/pi-runtime` + `resources/git` + 46 icon assets | `Hook Workspace.exe` + the same resources and icons |
+
+CI does not package the Store build: it is made here, on demand, from the commit
+that was published, and submitted when you decide to (`pnpm release -- --store`
+packages the chat app and prints the submit command). The package is deliberately
+unsigned — Partner Center re-signs Store submissions, and signing it yourself
+with a self-signed certificate only breaks the upload. For local sideload
+testing, pass `--sign dev.pfx --password …` to sign with a development
+certificate.
 
 A package version has four numeric parts, so the script writes `<semver>.0`
-(0.2.1 → `0.2.1.0`) and the manifest is not edited by hand. Every Store
-submission needs a version higher than the one you published before it, which a
-`pnpm version:bump patch` per submission already gives you.
+(0.6.7 → `0.6.7.0`) and the manifest is not edited by hand. Every Store
+submission needs a version higher than the one published before it under the
+same listing, which a `pnpm version:bump patch` per submission already gives you.
 
-The package contains `Hook.exe` plus `resources/pi-runtime` and `resources/git`,
-and declares `runFullTrust` (the coding agents spawn a bundled Node runtime and work in the
-user's project folders) and `unvirtualizedResources`. The latter opts
-`%APPDATA%\app.hook.chat` out of MSIX AppData virtualization, so the Store and
-direct builds share chats, sign-in and project notes — and uninstalling the
-Store app does not delete them. It needs the Evergreen WebView2 Runtime, which is
-preinstalled on Windows 11 and on Windows 10 machines with Edge; the Store
-listing states the requirement.
+**A rename keeps the package identity.** Partner Center never changes a
+product's `Package/Identity/Name`, so HookChat is still `BenTimor.HookCode` with
+the same Store id (`9NX9J93HP25M`) and the same version history: 0.6.7 is an
+update to the 0.6.3 install, not a new listing. Only `DisplayName` — the name in
+Start, the taskbar and the Store — became HookChat, and that comes from
+`storeName` in `scripts/products.mjs`. Do not "fix" the identity to match the
+display name: an upload whose identity does not match the reservation is
+rejected. A genuinely new product (HookWorkspace) gets a new identity and id of
+its own.
+
+The package declares `runFullTrust` (the coding agents spawn a bundled Node
+runtime and work in the user's project folders) and `unvirtualizedResources`.
+The latter opts `%APPDATA%\app.hook.chat` (and, for Workspace, `app.hook` too)
+out of MSIX AppData virtualization, so the Store and direct builds share chats,
+sign-in and project notes — and uninstalling the Store app does not delete them.
+Both need the Evergreen WebView2 Runtime, which is preinstalled on Windows 11 and
+on Windows 10 machines with Edge; the listing states the requirement.
 
 `makeappx` is taken from the newest installed Windows SDK, which must know the
 `uap17` namespace the manifest uses (the 10.0.26100 SDK does; anything from
@@ -85,10 +130,10 @@ a package that fails the same way at install time.
 
 A packaged app's taskbar, Start and search icon is drawn on a square *plate*
 filled with `uap:VisualElements/@BackgroundColor` unless the package carries
-the per-size, unplated AppList assets. Hook's mark is a rounded square, so the
+the per-size, unplated AppList assets. The mark is a rounded square, so the
 plate showed through its four corners: with `BackgroundColor="transparent"`
 that is the user's accent colour, which looked like a red ring around the
-taskbar button on a red-accent machine. The manifest therefore names the mark's
+taskbar button on a red-accent machine. Each manifest therefore names the mark's
 own fill (`#191817` for chat, `#171716` for Workspace), and
 `pnpm msix:icons` renders
 `Square44x44Logo.targetsize-<n>[_altform-unplated|_altform-lightunplated].png`
@@ -99,40 +144,42 @@ them, so rerun `pnpm msix:icons` whenever the mark changes. The names follow the
 
 ## Updating a Store install
 
-MSIX never services a package that is in use. An update that finds Hook running
-fails with `ERROR_PACKAGES_IN_USE` (`0x80073D02`) — and the Store reports that as
-a failed update with no reason at all, which reads as "try again". Closing Hook
-is what makes it work, because the package's files (the exe and the bundled
-`resources/pi-runtime` and `resources/git` that agent subprocesses load) are
-locked while it runs. Two things keep that from being the user's problem:
+MSIX never services a package that is in use. An update that finds the app
+running fails with `ERROR_PACKAGES_IN_USE` (`0x80073D02`) — and the Store reports
+that as a failed update with no reason at all, which reads as "try again".
+Closing the app is what makes it work, because the package's files (the exe and
+the bundled `resources/pi-runtime` and `resources/git` that agent subprocesses
+load) are locked while it runs. Two things keep that from being the user's
+problem:
 
 - The manifest declares `<uap17:UpdateWhileInUse>defer</uap17:UpdateWhileInUse>`
   in `<Properties>`. Windows then **holds** the update and finishes it the next
-  time Hook closes, instead of failing. Honoured on Windows 11 24H2 (build
+  time the app closes, instead of failing. Honoured on Windows 11 24H2 (build
   26100) and later; older Windows ignores it, so it is listed in
   `IgnorableNamespaces`.
-- The in-app Store button closes Hook before it hands over
+- The in-app Store button closes the app before it hands over
   (`open_store_update` → `update::open_store_for_update`), so the deployment
   never meets a locked package on any Windows version. `on_exit` stops the
   coding agents and the preview server first, which is what actually releases
-  the package files. Reopening Hook is the user's job — Windows will not
-  relaunch a full-trust app after a Store install.
+  the package files. Reopening is the user's job — Windows will not relaunch a
+  full-trust app after a Store install.
 
 Neither reaches an install whose package predates the change; that one update
-still needs Hook closed by hand. `scripts/msix.test.mjs` fails if a template
-loses the element, the namespace or a placeholder the packager fills.
+still needs the app closed by hand. `scripts/msix.test.mjs` fails if a template
+loses the element, the namespace, a placeholder the packager fills, or the
+`{{DISPLAY_NAME}}` that makes the display name the reserved Store name.
 
 ## Store policy 11.16: live generative AI
 
-Hook replies and coding-agent steps are created live by a model, so the Store
-requires four things — all but the Partner Center declarations are handled by
-the app:
+HookChat's replies and coding-agent steps, and anything Workspace's chat writes,
+are created live by a model, so the Store requires four things — all but the
+Partner Center declarations are handled by the app:
 
 | Requirement | Where |
 |---|---|
-| Disclose live generative AI in the listing | description draft below |
+| Disclose live generative AI in the listing | `full-description.txt` in both store folders |
 | Declare it in Partner Center | Properties → “This product incorporates generative AI features” |
-| Let users report inappropriate output | **Report** on every assistant reply, with an optional “include the whole conversation” toggle |
+| Let users report inappropriate output | **Report** on every assistant reply, with an optional “include the whole conversation” toggle; Workspace also reports a comment someone else wrote |
 | Act on reports | `./scripts/ai-reports.sh --list`, `--show <id>`, `--resolve <id>` |
 
 The endpoint is `POST /api/reports` (approved accounts only). It stores the
@@ -142,23 +189,56 @@ always included, so the dialog warns against reporting secrets.
 
 ## Store listing draft
 
-The Partner Center copy is kept as plain text under `msix/chat/store/`, one file
-per field, ready to select and paste without Markdown or rich text:
+The Partner Center copy is kept as plain text under `msix/<product>/store/`, one
+file per field, ready to select and paste without Markdown or rich text:
 
-- `short-description.txt` (241 characters; limit 256)
-- `full-description.txt` (9,948 characters; limit 10,000)
-- `feature-bullets.txt` (one sentence per line, 20 of them — Partner Center takes
-  at most 20, each under 200 characters)
-- `release-notes.txt` (one section per version, newest first; copy only the
-  newest — the 0.6.6 section is 1,485 characters, limit 1,500)
+| | HookChat | HookWorkspace |
+| --- | --- | --- |
+| `short-description.txt` | 218 characters (limit 256) | 217 |
+| `full-description.txt` | under 10,000 characters | about 7,400 |
+| `feature-bullets.txt` | 20 lines, each under 200 characters | 20 |
+| `release-notes.txt` | one section per version, newest first; copy only the newest (0.6.7 is under 1,000, limit 1,500) | one section, 0.1.9 |
 
-These are the 0.6.6 listing and release notes. The package itself is built from
-this commit at `0.6.6.0`, and `store.latest` in `release.config.json` stays at
-the certified 0.6.3 until Microsoft certifies this one, so a Store install is
-not yet told the update exists. Search terms: AI chat, coding
-agent, AI assistant, code assistant, developer tools, cross-device sync,
-project sync. ("ChatGPT import" is tempting but it is someone else's trademark
-in a keyword field - leave it out unless you want to argue about it.)
+The two `release-notes.txt` files differ on purpose: HookChat keeps its history
+(HookCode sections included — that is what shipped), and HookWorkspace's file
+starts with its first Store release.
+
+`store-logo-300.png` is the 300×300 listing logo, rendered from the product's
+`src-tauri/icons/icon.png` and kept beside the copy.
+
+`capability-justification.md` in each product's folder holds the answers to
+Partner Center's two required capability questions — `runFullTrust` and
+`unvirtualizedResources` — with a short variant of each for a field that has a
+tight limit. The chat app's answer is about the engine it runs; Workspace's is
+about the account data it shares. They travel with
+the listing because the reasons are about this product's data layout, not about
+the package: the shared `%APPDATA%pp.hook` account file and the two installer
+channels are what the `unvirtualizedResources` opt-out is for.
+
+`screenshots/` holds six 1920×1080 PNGs per product with `captions.txt` beside
+them (one `file.png | caption` line each; Partner Center takes up to ten and a
+caption of 200 characters). They are captured from the browser previews — the
+demo backend is `apps/chat/src/lib/mock.ts` and `apps/workspace/src/lib/bridge.ts`,
+which is why the sample projects are written out there — at a 1920×1080 viewport:
+
+```bash
+pnpm dev            # chat, http://127.0.0.1:1420
+pnpm workspace:web  # Workspace, http://127.0.0.1:1430
+```
+
+Drive headless Chrome over the DevTools protocol
+(`--headless=new --remote-debugging-port=9333`), open the view you want, and
+capture with `Page.captureScreenshot`. The preview honours `?advanced=1`,
+`?preview=board|document|roadmap|brainstorm` and `?agents=1` for the states a
+screenshot is meant to show. Clear `localStorage` first: the rail remembers
+which projects were open, so a second run's clicks toggle a row that is already
+expanded.
+
+Search terms for HookChat: AI chat, coding agent, AI assistant, code assistant,
+developer tools, cross-device sync, project sync. For HookWorkspace: project
+management, tasks, kanban, board, notes, documents, Markdown, team, roadmap,
+brainstorm. ("ChatGPT import" is tempting but it is someone else's trademark in
+a keyword field — leave it out unless you want to argue about it.)
 
 ---
 

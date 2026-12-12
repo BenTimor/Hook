@@ -53,7 +53,8 @@
     "test:greetings": "node --test packages/chat/src/greeting.test.ts",
     "test:workspace": "node --test apps/workspace/src/lib/documentUpdates.test.ts apps/workspace/src/lib/workspaceTree.test.ts apps/workspace/src/lib/projectOverview.test.ts apps/workspace/src/lib/chatDockLayout.test.ts apps/workspace/src/lib/boardTasks.test.ts apps/workspace/src/lib/boardPreferenceWriter.test.ts apps/workspace/src/lib/boardFilters.test.ts",
     "waitlist:start": "node --env-file-if-exists=.env.waitlist.local server/waitlist.mjs",
-    "mock": "node dev/mock-provider.mjs"
+    "mock": "node dev/mock-provider.mjs",
+    "workspace:app:msix": "node scripts/backend-mode.mjs production workspace pnpm --dir apps/workspace run app:msix"
   },
   "dependencies": {
     "@fontsource-variable/inter": "catalog:",

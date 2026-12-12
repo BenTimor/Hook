@@ -84,7 +84,7 @@ fn machine_kind(product: crate::Product) -> &'static str {
 }
 
 fn host_role(product: crate::Product, capabilities: crate::Capabilities) -> &'static str {
-    // Hook is the host. Workspace and HookCode drive machines but never accept
+    // Hook is the host. Workspace and HookChat drive machines but never accept
     // agent commands themselves; a phone has no project folder and Workspace is
     // a second window on a machine Hook already owns.
     if product == crate::Product::Chat && capabilities.coding_agents {

@@ -7,7 +7,7 @@ not a second store: conversations still travel through `/api/sync`, and a viewer
 that missed frames catches up by reloading the chat.
 
 The machine that actually runs an agent is the **host**. Every other device is a
-**controller**. Hook (the chat app) and `hookd` are hosts; HookCode on a phone
+**controller**. Hook (the chat app) and `hookd` are hosts; HookChat on a phone
 and Hook Workspace are controllers. A machine can have one host connection and
 any number of controller connections — Hook and Workspace on the same computer
 share one device id, and a command for that machine always goes to the host.

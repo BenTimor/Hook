@@ -1,6 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { cachedTheme, isTauri } from "@hook/ui";
+// The demo answers with the app's own version, not a typed copy: the footer of
+// a browser preview is what a Store screenshot shows.
+import { version as appVersion } from "../../package.json";
 import { placeTreeItem, projectTreeItems, type TreeKind } from "./workspaceTree";
 
 import type {
@@ -111,11 +114,27 @@ const DEMO_PROJECT: Project = {
   seq: 1,
 };
 
+/** A second project, so Home and the rail read like an account with work in it. */
+const DEMO_SECOND_PROJECT: Project = {
+  id: "wp_launch",
+  name: "Q1 launch",
+  description: "The campaign around the first public build.",
+  owner: "local-preview",
+  mine: true,
+  role: "owner",
+  createdAt: 0,
+  updatedAt: 0,
+  seq: 2,
+};
+
 /** A browser build (`pnpm workspace:dev`) has no backend; keep it browsable. */
 let demoClock = 1_700_000_000_000;
 let demoSeq = 10;
 const demoId = (prefix: string) => `${prefix}_${(demoSeq += 1).toString(36)}`;
 const demoNow = () => (demoClock += 1_000);
+/** A date relative to today, so the demo board never reads as stale. */
+const demoDate = (days: number) =>
+  new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 
 const DEMO_COLUMNS: Column[] = [
   {
@@ -129,11 +148,99 @@ const DEMO_COLUMNS: Column[] = [
     ],
   },
   { id: "col_assignee", name: "Assignee", type: "person" },
+  { id: "col_due", name: "Due", type: "date" },
+  { id: "col_effort", name: "Effort", type: "number" },
+  { id: "col_progress", name: "Progress", type: "progress" },
+  {
+    id: "col_tags",
+    name: "Tags",
+    type: "multiselect",
+    options: [
+      { id: "opt_design", label: "Design", color: "purple" },
+      { id: "opt_build", label: "Build", color: "blue" },
+      { id: "opt_copy", label: "Copy", color: "green" },
+    ],
+  },
 ];
+
+/**
+ * One row on a demo board. The browser preview is what a screenshot of the app
+ * shows, so the sample project reads like work instead of two empty rows: every
+ * property type the board supports has a value on at least one task.
+ */
+function demoTask(
+  projectId: string,
+  boardId: string,
+  id: string,
+  title: string,
+  status: string,
+  person: string | null,
+  position: number,
+  fields: Record<string, unknown> = {},
+): Task {
+  return {
+    id,
+    projectId,
+    boardId,
+    title,
+    description: "",
+    status,
+    assignee: person,
+    assignees: person ? [person] : [],
+    fields,
+    position,
+    createdBy: "local-preview",
+    createdAt: 1_700_000_000_000 + position * 1_000,
+    updatedAt: 1_700_000_000_000 + position * 1_000,
+    seq: 100 + position,
+  };
+}
+
+/**
+ * The demo document. It uses the whole dialect on purpose — a page size, a
+ * callout, colour, keys, a formula, a checklist and a chart — because the
+ * browser preview is what the documentation and the Store screenshots show.
+ */
+const DEMO_DOCUMENT = `::meta{pages=a4}
+# Brand brief
+
+Quiet, warm, a little literary. The page should feel like paper that happens to be :mark[on a screen].
+
+:::note[What we are selling]
+A place to think, together. Not a productivity system, and never a dashboard.
+:::
+
+## Type and colour
+
+| Use | Choice |
+| --- | --- |
+| Headings | Inter, semibold |
+| Body | Inter, 16px |
+| Quotes | A serif, for the editorial voice |
+| Accent | Forest green, used sparingly |
+
+Press :kbd[Ctrl+K] to reach anything from anywhere.
+
+## The opening line
+
+The area of a circle is $\\pi r^2$, so a full-bleed circle at 320px holds about 80,000 px².
+
+> Make room for another idea.
+
+- [x] Agree the line
+- [x] Agree the tone
+- [ ] Agree what happens after the click
+
+::pagebreak
+
+## After the click
+
+The quietest possible next step: a short, kind email. No modal, no confetti, no countdown.
+`;
 
 /** In-memory stand-in for the workspace API, so the UI is clickable in a browser. */
 const demo = {
-  projects: [DEMO_PROJECT],
+  projects: [DEMO_PROJECT, DEMO_SECOND_PROJECT],
   boards: [
     {
       id: "bd_demo",
@@ -146,40 +253,85 @@ const demo = {
       updatedAt: demoNow(),
       seq: 4,
     },
+    {
+      id: "bd_launch",
+      projectId: DEMO_SECOND_PROJECT.id,
+      folderId: null,
+      name: "Launch checklist",
+      description: "",
+      columns: DEMO_COLUMNS,
+      position: 0,
+      updatedAt: demoNow(),
+      seq: 40,
+    },
   ] as Board[],
   tasks: [
-    {
-      id: "tk_demo1",
-      projectId: DEMO_PROJECT.id,
-      boardId: "bd_demo",
-      title: "Pick a type stack",
-      description: "Inter, a serif for quotes, and nothing else.",
-      status: "opt_done",
-      assignee: null,
-      assignees: [],
-      fields: {},
-      position: 0,
-      createdBy: "local-preview",
-      createdAt: demoNow(),
-      updatedAt: demoNow(),
-      seq: 5,
-    },
-    {
-      id: "tk_demo2",
-      projectId: DEMO_PROJECT.id,
-      boardId: "bd_demo",
-      title: "Draw the empty states",
-      description: "",
-      status: "opt_doing",
-      assignee: null,
-      assignees: [],
-      fields: {},
-      position: 0,
-      createdBy: "local-preview",
-      createdAt: demoNow(),
-      updatedAt: demoNow(),
-      seq: 6,
-    },
+    demoTask(DEMO_PROJECT.id, "bd_demo", "tk_demo1", "Pick a type stack", "opt_done", "mira", 0, {
+      col_due: demoDate(-6),
+      col_effort: 2,
+      col_progress: 100,
+      col_tags: ["opt_design"],
+    }),
+    demoTask(DEMO_PROJECT.id, "bd_demo", "tk_demo2", "Draw the empty states", "opt_doing", "mira", 1, {
+      col_due: demoDate(3),
+      col_effort: 3,
+      col_progress: 60,
+      col_tags: ["opt_design"],
+    }),
+    demoTask(DEMO_PROJECT.id, "bd_demo", "tk_demo3", "Wire the pricing table", "opt_doing", "tomas", 2, {
+      col_due: demoDate(5),
+      col_effort: 5,
+      col_progress: 40,
+      col_tags: ["opt_build"],
+    }),
+    demoTask(DEMO_PROJECT.id, "bd_demo", "tk_demo4", "Rewrite the hero", "opt_doing", "local-preview", 3, {
+      col_due: demoDate(1),
+      col_effort: 2,
+      col_progress: 45,
+      col_tags: ["opt_copy"],
+    }),
+    demoTask(DEMO_PROJECT.id, "bd_demo", "tk_demo5", "Shoot the studio photos", "opt_todo", "mira", 4, {
+      col_due: demoDate(9),
+      col_effort: 4,
+      col_progress: 0,
+      col_tags: ["opt_design"],
+    }),
+    demoTask(DEMO_PROJECT.id, "bd_demo", "tk_demo6", "Ship the 404 page", "opt_done", null, 5, {
+      col_due: demoDate(-2),
+      col_effort: 1,
+      col_progress: 100,
+      col_tags: ["opt_build"],
+    }),
+    demoTask(DEMO_PROJECT.id, "bd_demo", "tk_demo7", "Check the contrast ratios", "opt_todo", "tomas", 6, {
+      col_due: demoDate(7),
+      col_effort: 1,
+      col_progress: 10,
+      col_tags: ["opt_design", "opt_build"],
+    }),
+    demoTask(DEMO_PROJECT.id, "bd_demo", "tk_demo8", "Publish the changelog", "opt_todo", null, 7, {
+      col_due: demoDate(12),
+      col_effort: 2,
+      col_progress: 0,
+      col_tags: ["opt_copy"],
+    }),
+    demoTask(DEMO_SECOND_PROJECT.id, "bd_launch", "tk_launch1", "Book the studio", "opt_done", "tomas", 0, {
+      col_due: demoDate(-3),
+      col_effort: 1,
+      col_progress: 100,
+      col_tags: ["opt_copy"],
+    }),
+    demoTask(DEMO_SECOND_PROJECT.id, "bd_launch", "tk_launch2", "Write the announcement", "opt_doing", "local-preview", 1, {
+      col_due: demoDate(4),
+      col_effort: 3,
+      col_progress: 55,
+      col_tags: ["opt_copy"],
+    }),
+    demoTask(DEMO_SECOND_PROJECT.id, "bd_launch", "tk_launch3", "Prepare the first-week metrics", "opt_todo", "mira", 2, {
+      col_due: demoDate(10),
+      col_effort: 2,
+      col_progress: 0,
+      col_tags: ["opt_build"],
+    }),
   ] as Task[],
   comments: [] as Comment[],
   documents: [
@@ -188,8 +340,8 @@ const demo = {
       projectId: DEMO_PROJECT.id,
       folderId: null,
       title: "Brand brief",
-      markdown: "# Brand brief\n\nQuiet, warm, a little literary.\n",
-      bytes: 44,
+      markdown: DEMO_DOCUMENT,
+      bytes: DEMO_DOCUMENT.length,
       rev: 1,
       updatedBy: "local-preview",
       createdAt: demoNow(),
@@ -211,17 +363,56 @@ const demo = {
   ] as Roadmap[],
   milestones: [
     {
-      id: "ms_demo",
+      id: "ms_demo1",
       projectId: DEMO_PROJECT.id,
       roadmapId: "rm_demo",
-      title: "First release",
-      description: "Ship the first public build.",
-      dueDate: new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10),
-      status: "active",
+      title: "Brand direction locked",
+      description: "Type, colour and the opening line, agreed.",
+      dueDate: demoDate(-14),
+      status: "done",
       position: 0,
       createdAt: demoNow(),
       updatedAt: demoNow(),
-      seq: 9,
+      seq: 90,
+    },
+    {
+      id: "ms_demo2",
+      projectId: DEMO_PROJECT.id,
+      roadmapId: "rm_demo",
+      title: "First public build",
+      description: "The site, the changelog and the 404 page.",
+      dueDate: demoDate(14),
+      status: "active",
+      position: 1,
+      createdAt: demoNow(),
+      updatedAt: demoNow(),
+      seq: 91,
+    },
+    {
+      id: "ms_demo3",
+      projectId: DEMO_PROJECT.id,
+      roadmapId: "rm_demo",
+      title: "Launch week",
+      description: "Invite-only, then open.",
+      dueDate: demoDate(35),
+      status: "planned",
+      position: 2,
+      createdAt: demoNow(),
+      updatedAt: demoNow(),
+      seq: 92,
+    },
+    {
+      id: "ms_demo4",
+      projectId: DEMO_PROJECT.id,
+      roadmapId: "rm_demo",
+      title: "What we learned",
+      description: "Read the first week back to ourselves.",
+      dueDate: demoDate(52),
+      status: "planned",
+      position: 3,
+      createdAt: demoNow(),
+      updatedAt: demoNow(),
+      seq: 93,
     },
   ] as Milestone[],
   brainstorms: [
@@ -267,6 +458,36 @@ const demo = {
       updatedAt: demoNow(),
       seq: 13,
     },
+    {
+      id: "bi_demo4",
+      projectId: DEMO_PROJECT.id,
+      brainstormId: "bs_demo",
+      text: "Longhand",
+      position: 3,
+      createdAt: demoNow(),
+      updatedAt: demoNow(),
+      seq: 14,
+    },
+    {
+      id: "bi_demo5",
+      projectId: DEMO_PROJECT.id,
+      brainstormId: "bs_demo",
+      text: "Paperclip",
+      position: 4,
+      createdAt: demoNow(),
+      updatedAt: demoNow(),
+      seq: 15,
+    },
+    {
+      id: "bi_demo6",
+      projectId: DEMO_PROJECT.id,
+      brainstormId: "bs_demo",
+      text: "A room of one's own",
+      position: 5,
+      createdAt: demoNow(),
+      updatedAt: demoNow(),
+      seq: 16,
+    },
   ] as BrainstormIdea[],
   folders: [
     {
@@ -286,6 +507,20 @@ const demo = {
       joinedAt: demoNow(),
       email: "you@example.com",
       name: "You",
+    },
+    {
+      subject: "mira",
+      role: "editor",
+      joinedAt: demoNow(),
+      email: "mira@example.com",
+      name: "Mira",
+    },
+    {
+      subject: "tomas",
+      role: "manager",
+      joinedAt: demoNow(),
+      email: "tomas@example.com",
+      name: "Tomas",
     },
   ] as Member[],
   invites: [] as Invite[],
@@ -869,7 +1104,7 @@ export const api = {
   appInfo: (): Promise<AppInfo> =>
     isTauri()
       ? invoke<AppInfo>("app_info")
-      : Promise.resolve({ version: "0.1.0", product: "workspace" }),
+      : Promise.resolve({ version: appVersion, product: "workspace" }),
 
   authStatus: (): Promise<AuthView> =>
     isTauri()

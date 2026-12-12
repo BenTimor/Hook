@@ -48,7 +48,7 @@ apps/chat/                     the chat product (and Workspace, on macOS)
   src/styles/        this product's layout (the foundation lives in packages/ui)
 apps/workspace/                Hook Workspace; `App.tsx` exports the tree the
                                chat window mounts (`onChat`, `windowControls`)
-apps/mobile/                   HookCode on a phone (no agents, no folder)
+apps/mobile/                   HookChat on a phone (no agents, no folder)
   src/components/    AppHeader, ChatDrawer, Home, Conversation,
                      WorkspaceTasks, PreviewSheet, SettingsSheet
   src/mobile.css     the phone's re-skin of the shared thread and composer

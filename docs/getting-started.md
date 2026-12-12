@@ -9,7 +9,7 @@ Prerequisites, the dev loop, a build, the outputs it leaves, and the two traps t
 Prerequisites: Node 20+, Rust stable, and the platform's native toolchain:
 MSVC plus the WebView2 runtime on Windows, Xcode Command Line Tools on macOS
 (`xcode-select --install`; it also provides the system `git`). Hook's chat app
-builds natively on both; Hook Workspace and HookCode remain Windows/mobile-only
+builds natively on both; Hook Workspace and HookChat remain Windows/mobile-only
 for now.
 
 ```bash

@@ -230,14 +230,25 @@ for id in "${PRODUCTS[@]}"; do
   if [ "$STORE" = 1 ]; then
     step "$id $version: Microsoft Store package"
     node scripts/build-msix.mjs --product "$id"
-    msix="release/$stem-$version-x64.msix"
+    # The package is named for the Store listing, which is `storeName` in
+    # scripts/products.mjs — not the executable. Ask that one place rather than
+    # repeating the name here, or a rename leaves this looking for a file the
+    # packager no longer writes.
+    msix_stem=$(node -e 'import("./scripts/products.mjs").then((m) => { const p = m.PRODUCTS[process.argv[1]]; process.stdout.write((p.storeName ?? p.name).replaceAll(" ", "-")); })' "$id")
+    msix="release/$msix_stem-$version-x64.msix"
     if [ -f "$msix" ]; then
-      echo "  submit it when you are ready (--noCommit keeps it a draft):"
-      if [ "$id" = "chat" ]; then
+      # `[update] store_ids` names one listing per product; the legacy single
+      # `store_id` is HookChat's fallback only.
+      store_id=$(node -e 'const { readFileSync } = require("fs"); const id = process.argv[1]; const text = readFileSync("harness.config.ci.toml", "utf8"); const block = /store_ids\s*=\s*\{([^}]*)\}/.exec(text); const hit = block && new RegExp("(?:^|[,{\\s])" + id + "\\s*=\\s*\"([^\"]*)\"").exec(block[1]); process.stdout.write(hit ? hit[1] : "");' "$id")
+      if [ -z "$store_id" ]; then
         store_id=$(sed -n 's/^store_id = "\([^"]*\)"/\1/p' harness.config.ci.toml | head -1)
-        echo "    msstore publish . --inputFile $msix --appId ${store_id:-<product-id>} --noCommit"
+      fi
+      echo "  submit it when you are ready (--noCommit keeps it a draft):"
+      if [ -n "$store_id" ]; then
+        echo "    msstore publish . --inputFile $msix --appId $store_id --noCommit"
       else
-        echo "    no Store product id yet — reserve the app in Partner Center first"
+        echo "    no Store product id for $id yet — reserve it in Partner Center,"
+        echo "    put the 9N… id in harness.config.ci.toml [update] store_ids, and run this again"
       fi
       echo "  after certification: set store.latest in release.config.json and push"
     fi

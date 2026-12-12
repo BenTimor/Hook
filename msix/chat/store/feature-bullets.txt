@@ -1,7 +1,7 @@
-Run coding agents on any computer signed in to your account, and start, steer or stop a run from another PC or from HookCode on your phone.
+Run coding agents on any computer signed in to your account — start, steer or stop a run from another PC or from HookChat on your phone, in a project that computer already has or one you create there.
 Watch a run live — its answer, plan, tool calls and preview — wherever it is running; a remote preview opens through a short-lived link.
-Create a project, or a coding chat that lives there, on another computer from the New chat menu, without typing a path.
 Pick Hook's model or your own endpoint: Hook's are paid from prepaid credits, and your own key costs nothing from us.
+Add any OpenAI-compatible endpoint: Hook finds its models, and the endpoint, key or model list can be edited later without starting over.
 The agent knows who is asking, and what your role in a project is, instead of guessing from whose name is on the work.
 An agent can stop and ask: up to six questions in one card, as a list, checkboxes or a free answer, and the card stays in the chat.
 Format a reply with colour, highlights, keycaps and callout boxes; pasted elsewhere it is plain prose again.
@@ -12,9 +12,9 @@ A roadmap, a brainstorm, a board, a task or a document the agent made opens besi
 Advanced mode shows the model's thinking, every tool call and a running agent's transcript; thinking reads at its full length, so the conversation is the only thing that scrolls.
 Memory carries preferences and decisions between conversations; pin, edit or forget anything.
 Bring your ChatGPT or Claude history with you in one import, and re-import whenever you want.
-Projects are backed by private git, so agents continue from the latest saved work.
+Projects are folders on your computer; an agent works in the folder you choose and nothing in it is uploaded.
 A folder that is already your own clone runs your own git, with your credential helper and SSH keys.
-Delete a project and its files wait in the trash for a week, ready to be restored; the change reaches your other computers.
-Search, pin and undoably delete conversations, and update HookCode from inside the app.
+Delete a project and its folder waits in the trash for a week, ready to be restored.
+Search, pin and undoably delete conversations; the Microsoft Store keeps the app up to date.
 Close the window and the tray keeps Hook and its agents running; Quit from the tray stops them.
-Report inappropriate AI output from inside the app.
+Report inappropriate AI output from inside the app, optionally with the whole conversation.

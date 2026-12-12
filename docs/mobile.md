@@ -128,6 +128,12 @@ It is the same code, not a second implementation:
   Console distribute it. `scripts/release.sh` does not touch it, and
   `scripts/products.mjs` marks it `kind: "mobile"` so nothing assumes an NSIS
   bundle exists.
+- **The name on the device is `productName`.** `apps/mobile/src-tauri/tauri.conf.json`
+  says `HookChat`, so `tauri android init` writes it into
+  `gen/android/app/src/main/res/values/strings.xml` (`app_name`) and
+  `tauri ios init` names the bundle `HookChat.app`; the window and the UI inside
+  it stay Hook. `gen/` is generated, so a rename follows from re-running `init`
+  — or from editing that `app_name` in a project that is already initialized.
 
 ## A physical iPhone with a free Personal Team
 
@@ -158,7 +164,7 @@ dev-server flow when the phone has to work away from the Mac:
 pnpm --dir apps/mobile exec tauri ios build --debug --target aarch64
 xcrun devicectl list devices
 xcrun devicectl device install app --device <UDID> \
-  ~/Library/Developer/Xcode/DerivedData/hook-mobile-*/Build/Products/debug-iphoneos/Hook.app
+  ~/Library/Developer/Xcode/DerivedData/hook-mobile-*/Build/Products/debug-iphoneos/HookChat.app
 xcrun devicectl device process launch --device <UDID> app.hook.mobile
 ```
 
@@ -169,7 +175,7 @@ on the same network and the Mac must keep running.
 
 A free provisioning profile expires after 7 days. Run the same `tauri ios build`
 again (it renews the profile through Xcode's automatic signing), reinstall the
-new `Hook.app`, and launch it. If iOS says the developer is untrusted after
+new `HookChat.app`, and launch it. If iOS says the developer is untrusted after
 a reinstall, approve it under **Settings → General → VPN & Device Management**.
 Nothing here publishes to TestFlight or the App Store.
 

@@ -1,3 +1,15 @@
+HookChat 0.6.7
+
+HookCode is HookChat now. Same app, same account, same conversations: the Store listing, the name in Start and the taskbar, and the phone's label are what changed, and your chats are where they were.
+
+A provider you add is set up in one form: Hook asks the endpoint which models it serves instead of making you type a list. An endpoint added earlier can be edited - address, key, models - without deleting it and starting again, and HookChat on your phone shows the same provider setup.
+
+A project is a folder on the computer it is on. Hook's private git for projects is switched off, so nothing in a project folder is uploaded: an agent reads, edits and runs commands there, and your conversations and pictures are what sync.
+
+Windows installs and updates through the Microsoft Store now; hookcode.io no longer serves an installer.
+
+Smaller: the model picker no longer repeats the key label on every option, and changing the model cannot interrupt the next request's accounting.
+
 HookCode 0.6.6
 
 Hook's own models are paid from credits now, and your own provider is the other way in. There are no plans or subscriptions: a request runs only while your balance covers the prompt plus the model's whole output ceiling, and you pay for what it used. Pick the model in the composer - Hook's, or an endpoint you added with your own key; the chat keeps it, and this computer remembers it for the next one. An endpoint of your own never reaches our server.

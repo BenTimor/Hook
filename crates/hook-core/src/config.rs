@@ -83,8 +83,18 @@ impl ImageConfig {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct UpdateConfig {
     /// Microsoft Store product id. Empty opens the Store's update page.
+    ///
+    /// This is the chat app's listing: it predates the second product, and it
+    /// is only ever offered to the chat app. A product with no answer in
+    /// `store_ids` opens the Store's downloads page instead of someone else's
+    /// product page, because a Workspace install that opened HookChat would
+    /// offer an app the reader does not have.
     #[serde(default)]
     pub store_id: Option<String>,
+    /// One Store product id per product slug: `[update.store_ids]` in the TOML
+    /// (`chat`, `workspace`). Two products in one account are two listings.
+    #[serde(default)]
+    pub store_ids: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

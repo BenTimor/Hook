@@ -8,7 +8,7 @@ import { deviceViews } from "./devices.mjs";
  *
  * One WebSocket per running product. A machine has exactly one `host`
  * connection (Hook or `hookd`); every other connection is a controller
- * (Hook Workspace, HookCode). Commands addressed to a machine go to its host
+ * (Hook Workspace, HookChat). Commands addressed to a machine go to its host
  * connection, so a Workspace window on the same computer cannot execute them
  * itself and two products cannot both claim the same run.
  *

@@ -19,7 +19,7 @@ separately, which is what makes the dual-licensing model possible.
 Three things sit outside the code license:
 
 - **The name and the mark.** The AGPL grants no rights to the names Hook, Hook
-  Workspace or HookCode, to the logo, or to `hookcode.io`. A fork must rebrand —
+  Workspace or HookChat, to the logo, or to `hookcode.io`. A fork must rebrand —
   see [TRADEMARK.md](../TRADEMARK.md). This is what actually makes resale
   unattractive, and it is deliberately separate from the license.
 - **Bundled third-party software.** MinGit (GPL-2.0-only), Node (MIT) and the pi

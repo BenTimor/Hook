@@ -1,0 +1,1 @@
+HookWorkspace keeps a project in one window: boards with saved views and custom properties, Markdown documents with pages and PDF export, roadmaps, brainstorms, roles and comments, with Hook's AI chat beside the work.

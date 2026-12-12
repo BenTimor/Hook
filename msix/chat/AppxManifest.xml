@@ -23,7 +23,10 @@
   />
 
   <Properties>
-    <DisplayName>HookCode</DisplayName>
+    <!-- The name Partner Center reserves, filled from scripts/products.mjs
+         (`storeName`). Start, search and the taskbar show this; the window
+         itself is still Hook. -->
+    <DisplayName>{{DISPLAY_NAME}}</DisplayName>
     <PublisherDisplayName>{{PUBLISHER_DISPLAY_NAME}}</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
 
@@ -83,8 +86,8 @@
         that keep one, and the Store description page uses it too.
       -->
       <uap:VisualElements
-        DisplayName="HookCode"
-        Description="HookCode — a local AI chat harness with coding agents."
+        DisplayName="{{DISPLAY_NAME}}"
+        Description="HookChat — chat with an AI model and run coding agents on your own computer."
         BackgroundColor="#191817"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png"

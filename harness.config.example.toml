@@ -60,10 +60,10 @@ base_url = "https://hookcode.io"
 required = true
 
 [update]
-# Microsoft Store product id (for example "9NBLGGH4R315"). The packaged (MSIX)
-# build sends "Update from Microsoft Store" here. Empty opens the Store's
-# downloads & updates page. The direct NSIS build ignores this.
-store_id = ""
+# Microsoft Store product ids, one per Store listing — the key is the product
+# slug in scripts/products.mjs. Empty opens the Store's Downloads & updates
+# page instead of a product page. The direct NSIS build ignores this.
+store_ids = { chat = "", workspace = "" }
 
 [model]
 name = "gpt-5.1"

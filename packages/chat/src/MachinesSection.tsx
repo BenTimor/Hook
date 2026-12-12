@@ -70,7 +70,7 @@ function failure(error: unknown): string {
 }
 
 /**
- * The account's machines, shared by Hook and HookCode.
+ * The account's machines, shared by Hook and HookChat.
  *
  * It draws only; the parent supplies the actions and the surrounding settings
  * section. A machine Hook is not running on is still listed, with the last time

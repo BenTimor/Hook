@@ -303,7 +303,7 @@ export function WorkspaceSettings({
             Use your own OpenAI-compatible endpoint instead of Hook's models; it
             must speak the chat-completions API including tool calling. The key is
             saved in this product's folder on this computer, sent only to the
-            endpoint you enter, and never uploaded or synced. Hook and HookCode
+            endpoint you enter, and never uploaded or synced. Hook and HookChat
             keep their own.
             {free
               ? " On the free plan this also lifts the 100-message limit and lets the desktop app start coding agents; Hook does not meter requests that go to your provider."
@@ -505,7 +505,7 @@ export function WorkspaceSettings({
               </label>
               <p className="ws-settings-help">
                 The switch belongs to the account, so it applies to Hook and
-                HookCode too. When it is off, new conversations stay on this
+                HookChat too. When it is off, new conversations stay on this
                 computer.
                 {sync?.state === "syncing" ? " Saving your latest changes..." : ""}
               </p>

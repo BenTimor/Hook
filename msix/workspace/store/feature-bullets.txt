@@ -1,0 +1,20 @@
+A board is a table of tasks with the properties you choose: status, people, dates, a timeline, progress, links and more.
+A view is filters, hidden columns, order, one sort, grouping and layout; yours saves as you work, and a view you share becomes a tab for the project.
+All tasks is always personal and wins over the board's default, so a saved view can never hide your work from you.
+Start from a template - to-do, weekly planner, habit tracker, product roadmap, sprint board, bug tracker, CRM and more - or build your own properties.
+Write documents in a formatted Markdown editor that draws headings, callouts, checklists, tables, code and pictures as what they are.
+Make a document a stack of A4 or Letter pages, turn one page landscape, and export the pages you choose as a PDF with their own numbers.
+Put a chart, a sketch or a diagram in a document: the block keeps its data as text, draws it, and shows its source while you edit it.
+Write right to left: a document's direction is part of the document, and its lists, tables and quotes flip with it.
+Read a roadmap as a timeline of milestones and a brainstorm as a central word with its ideas around it.
+Search a whole project at once - boards, tasks, documents, roadmaps and brainstorms - in the rail's own order, with favorites and recent work on this computer.
+Ask Hook from the rail footer: the chat dock resizes from 320 to 760 pixels, becomes a drawer on a narrow window, and keeps your draft when you close it.
+Hook knows who is asking and your role in the open project, so "assigned to me" means you.
+Share a project and give each person a role: owner, manager, editor or viewer. Permissions are checked on the server.
+Comment on a task, and report a comment somebody else wrote for review without reporting the AI.
+Run a coding agent on any computer signed in to your account and watch it work from here; Hook hosts the engine.
+An agent's edit appears in the open document without closing it, and an unsaved draft is never overwritten.
+Every change reaches your other devices through your account.
+Pictures are stored once with one id, wherever a document or a chat names them.
+Hook's models are paid from prepaid credits; add your own OpenAI-compatible endpoint instead if you prefer.
+Dark and light are per device; advanced mode follows your account. Export any document as a PDF or print it.

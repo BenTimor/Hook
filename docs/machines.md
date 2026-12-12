@@ -3,7 +3,7 @@
 Running coding work on another computer of the same account, and the folder picker a controller may reach.
 
 A paid account with cloud sync on can run coding work on any computer connected
-to the same account. Hook is the host; Hook Workspace and HookCode are
+to the same account. Hook is the host; Hook Workspace and HookChat are
 controllers, so they can start, steer and stop work on a host but never run an
 agent themselves.
 

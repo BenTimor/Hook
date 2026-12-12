@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 
-use crate::config::HarnessConfig;
+use crate::config::{HarnessConfig, UpdateConfig};
 
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -288,8 +288,26 @@ pub fn current_channel() -> UpdateChannel {
 }
 
 /// The Store page to open for a packaged build.
-pub fn store_url(cfg: &HarnessConfig) -> String {
-    store_url_for(cfg.update.store_id.as_deref())
+///
+/// The page belongs to the product, not to the build: one account can have
+/// several listings, and a Workspace package that opened the chat app's page
+/// would offer an app the reader does not own.
+pub fn store_url(cfg: &HarnessConfig, product: crate::Product) -> String {
+    store_url_for(store_id_for(&cfg.update, product))
+}
+
+/// Which listing this product answers to. `store_id` is the chat app's own id
+/// from before a second product existed, so it is a fallback for the chat app
+/// only — never inherited by another product.
+fn store_id_for(update: &UpdateConfig, product: crate::Product) -> Option<&str> {
+    update
+        .store_ids
+        .get(product.slug())
+        .map(String::as_str)
+        .or(match product {
+            crate::Product::Chat => update.store_id.as_deref(),
+            _ => None,
+        })
 }
 
 fn store_url_for(store_id: Option<&str>) -> String {
@@ -300,8 +318,8 @@ fn store_url_for(store_id: Option<&str>) -> String {
 }
 
 /// Open the Store's update surface. Store apps never download an installer.
-pub fn open_store(cfg: &HarnessConfig) -> Result<(), String> {
-    let url = store_url(cfg);
+pub fn open_store(cfg: &HarnessConfig, product: crate::Product) -> Result<(), String> {
+    let url = store_url(cfg, product);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -329,8 +347,12 @@ pub fn open_store(cfg: &HarnessConfig) -> Result<(), String> {
 /// no such option, so the user's click closes Hook first either way. `on_exit`
 /// stops the coding agents and the preview server before the process goes away,
 /// which is what releases `resources/pi-runtime` and `resources/git`.
-pub fn open_store_for_update(app: &AppHandle, cfg: &HarnessConfig) -> Result<(), String> {
-    open_store(cfg)?;
+pub fn open_store_for_update(
+    app: &AppHandle,
+    cfg: &HarnessConfig,
+    product: crate::Product,
+) -> Result<(), String> {
+    open_store(cfg, product)?;
     // The shell launches the Store as its own process, but the protocol handler
     // needs a moment before this one disappears. Long enough to be reliable,
     // short enough that the window does not look stuck.
@@ -817,6 +839,35 @@ mod tests {
             store_url_for(None),
             "ms-windows-store://downloadsandupdates"
         );
+    }
+
+    /// Two products in one account are two Store listings. The chat app's id
+    /// is the one that predates them, and it must not answer for Workspace: a
+    /// packaged Workspace that opened HookChat would offer an app the reader
+    /// does not own.
+    #[test]
+    fn each_product_opens_its_own_store_page() {
+        let update = UpdateConfig {
+            store_id: Some("9NCHAT000000".into()),
+            store_ids: std::collections::BTreeMap::from([
+                ("chat".to_string(), "9NCHAT000001".to_string()),
+                ("workspace".to_string(), "9NWS00000000".to_string()),
+            ]),
+        };
+        assert_eq!(store_id_for(&update, crate::Product::Chat), Some("9NCHAT000001"));
+        assert_eq!(
+            store_id_for(&update, crate::Product::Workspace),
+            Some("9NWS00000000")
+        );
+
+        // A build that only knows the old key keeps the chat app working and
+        // leaves Workspace on the Store's downloads page.
+        let legacy = UpdateConfig {
+            store_id: Some("9NCHAT000000".into()),
+            ..Default::default()
+        };
+        assert_eq!(store_id_for(&legacy, crate::Product::Chat), Some("9NCHAT000000"));
+        assert_eq!(store_id_for(&legacy, crate::Product::Workspace), None);
     }
 
     #[test]

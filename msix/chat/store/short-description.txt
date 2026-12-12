@@ -1,1 +1,1 @@
-HookCode is the Microsoft Store edition of Hook, an AI chat app with coding agents for Windows. Run agents on any signed-in computer, watch and steer them live, and pick up the work anywhere. Pay with credits, or add your own model provider.
+HookChat is Hook on Windows: an AI chat app with coding agents. Run agents on any computer you have signed in, watch and steer them live, and pick up the work anywhere. Pay with credits, or add your own model provider.

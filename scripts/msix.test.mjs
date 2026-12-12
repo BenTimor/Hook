@@ -70,6 +70,34 @@ test("every placeholder in a template is one the packager fills", () => {
 });
 
 /**
+ * The DisplayName is the name Partner Center reserved, which is a Store fact,
+ * not the app's own name: the executable, the window and the tray stay
+ * `product.name`. Both halves are written once — `storeName` in
+ * scripts/products.mjs — so a rename is one line plus the template, and a
+ * hardcoded name in a template cannot drift from the descriptor. A hardcoded
+ * "HookCode" here is what made the HookChat rename a package-wide search.
+ */
+test("the package display name is the reserved Store name", () => {
+  for (const product of products) {
+    assert.ok(
+      typeof product.storeName === "string" && product.storeName.trim(),
+      `${product.id} has no storeName in scripts/products.mjs`,
+    );
+    const xml = manifestFor(product);
+    assert.match(
+      propertiesOf(xml),
+      /<DisplayName>\{\{DISPLAY_NAME\}\}<\/DisplayName>/,
+      `${product.msix} hardcodes Properties/DisplayName instead of {{DISPLAY_NAME}}`,
+    );
+    assert.match(
+      xml,
+      /DisplayName="\{\{DISPLAY_NAME\}\}"/,
+      `${product.msix} hardcodes VisualElements/@DisplayName instead of {{DISPLAY_NAME}}`,
+    );
+  }
+});
+
+/**
  * A packaged app's taskbar/Start icon is drawn on a square "plate" filled with
  * uap:VisualElements/@BackgroundColor unless the package carries per-size,
  * unplated AppList variants. "transparent" resolves to the user's accent

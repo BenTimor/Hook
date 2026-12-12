@@ -1,0 +1,6 @@
+01-home.png | Home lists your projects, and Hook's chat opens beside them from the rail footer.
+02-board.png | A board with the properties you choose: status, people, dates, effort, progress and tags.
+03-document.png | The formatted Markdown editor: an A4 page, a table, keyboard keys, a formula and a checklist.
+04-roadmap.png | A roadmap draws its milestones on a timeline, with due dates and a status.
+05-brainstorm.png | A brainstorm draws its central word with the ideas around it.
+06-chat.png | Ask Hook from the rail footer and the chat opens beside the work, with the same account and models.

@@ -2323,7 +2323,7 @@ pub fn open_store_update(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    crate::update::open_store_for_update(&app, &state.cfg)
+    crate::update::open_store_for_update(&app, &state.cfg, state.product)
 }
 
 /// Download the newest installer, verify it, launch it and exit Hook. The

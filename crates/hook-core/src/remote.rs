@@ -5,7 +5,7 @@
 //! run, and where the answer is shaped for the caller.
 //!
 //! A controller never executes an agent itself. A "this computer" command from
-//! Hook Workspace or HookCode is still an RPC: the relay routes it to the Hook
+//! Hook Workspace or HookChat is still an RPC: the relay routes it to the Hook
 //! host on that machine, which is the one process that owns the engine.
 
 use std::collections::HashSet;

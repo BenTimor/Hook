@@ -1680,7 +1680,7 @@ textarea {
 /* ---------------------------------------------------------------------------
  * Signing in
  *
- * One card, four hosts: the chat window, Hook Workspace, HookCode on a phone and
+ * One card, four hosts: the chat window, Hook Workspace, HookChat on a phone and
  * Hook Browser. `SignInCard.tsx` renders it and this is what it looks like.
  *
  * Without `data-surface` it is a column on a page the host already painted — the

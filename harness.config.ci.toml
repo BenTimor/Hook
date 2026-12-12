@@ -59,10 +59,16 @@ base_url = "https://hookcode.io"
 required = true
 
 [update]
-# Microsoft Store product id (for example "9NBLGGH4R315"). The packaged (MSIX)
-# build sends "Update from Microsoft Store" here. Empty opens the Store's
-# downloads & updates page. The direct NSIS build ignores this.
-store_id = "9NX9J93HP25M"
+# Microsoft Store product ids, one per Store listing — the key is the product
+# slug in scripts/products.mjs. The packaged (MSIX) build sends "Update from
+# Microsoft Store" to its own product's page; an empty id, or a product with no
+# entry, opens the Store's Downloads & updates page instead. The direct NSIS
+# build ignores this.
+#
+# HookChat is `chat`; Hook Workspace is `workspace`. The single `store_id` key
+# this replaced is still read as the chat app's fallback, so a config that has
+# not been split keeps working.
+store_ids = { chat = "9NX9J93HP25M", workspace = "9P8M5Z8NPQNJ" }
 
 [model]
 # The single model id the proxy and the coding engine share. The proxy ignores

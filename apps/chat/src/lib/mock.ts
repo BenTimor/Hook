@@ -4,6 +4,11 @@
  * gives the real app a graceful no-runtime fallback.
  */
 import { cachedTheme } from "@hook/ui";
+// The version the window reports, read from the app's own package.json rather
+// than typed here: the browser preview draws it in the footer, and a hardcoded
+// copy went two releases stale (a Store screenshot showed 0.1.2 on a 0.6.6
+// build). The backend answers the same number in the desktop app.
+import { version as appVersion } from "../../package.json";
 import type {
   CreditBalance,
   ModelCatalogue,
@@ -410,11 +415,11 @@ function build(): Record<string, Chat> {
 
   add(
     "c1",
-    "Stateless auth without the session table",
+    "Streaming tokens into the UI",
     now - 9 * 60_000,
     true,
     [
-      msg("user", "I want to drop the session table and move to stateless JWTs. What actually breaks?", now - 12 * 60_000),
+      msg("user", "What is the cleanest way to stream model tokens into the UI, without a socket?", now - 12 * 60_000),
       msg("assistant", REPLY, now - 9 * 60_000),
     ],
     now - 2 * DAY,
@@ -468,7 +473,7 @@ function build(): Record<string, Chat> {
 let chats = build();
 const trashed: Record<string, Chat> = {};
 const cancelled = new Set<string>();
-const info: AppInfo = { version: "0.1.2" };
+const info: AppInfo = { version: appVersion };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -1037,7 +1042,7 @@ export const mock = {
     // Design-time path: a message containing "question" gets the real card, in
     // the state the backend asks it, so the surface can be looked at without a
     // model that decides to ask something.
-    if (command === "send_message" && /question/i.test(lastUser)) {
+    if (command === "send_message" && /\bquestion/i.test(lastUser)) {
       target.messages.push({
         id: id("m"),
         role: "question",

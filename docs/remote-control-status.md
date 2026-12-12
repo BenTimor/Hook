@@ -27,7 +27,7 @@ previews. It is a handoff, not user documentation; the user-facing copy lives in
 - **Every agent operation names a machine**, even when there is only one. This is
   a required tool argument and is part of the conversation history, so a later
   turn (on any device) can see where work happened.
-- **Only Hook hosts agents.** Hook Workspace and HookCode are controllers: they
+- **Only Hook hosts agents.** Hook Workspace and HookChat are controllers: they
   send commands to a Hook host and watch the result. Workspace is no longer a
   local `pi` host. "This computer" in Workspace is forwarded to the local Hook
   process; if Hook is not running, Workspace cannot start an agent there.
@@ -183,10 +183,10 @@ The contract is `docs/relay-protocol.md`.
 
 ### 2.3 UI
 
-- `packages/chat/src/MachinesSection.tsx` (shared by Hook and HookCode):
+- `packages/chat/src/MachinesSection.tsx` (shared by Hook and HookChat):
   online dot, kind, platform, version, cores/projects, "this computer", "runs
   agents", inline rename, accept-remote-work switch, remove.
-- Hook Settings → **Your machines**; HookCode Settings → **Your machines**.
+- Hook Settings → **Your machines**; HookChat Settings → **Your machines**.
 - `hook://devices` event, `devices_list` / `device_rename` /
   `device_set_remote` / `device_remove`, `subscribe_chat` / `unsubscribe_chat`.
 - Agent board and tree show the machine; Stop asks remote hosts in addition to
@@ -195,7 +195,7 @@ The contract is `docs/relay-protocol.md`.
   `PreviewSheet` renders a page in an iframe (previously it had no page branch).
 - `RemoteChatDialog` (shared): pick a host and one of its projects, or create a
   project there with **New project**. Hook's New chat menu has **Coding agent on
-  another machine…**; HookCode's home screen has **Code on a machine**. Remote
+  another machine…**; HookChat's home screen has **Code on a machine**. Remote
   chats show the machine in the row and in the header, and the pane chip says
   **On <machine>** (with **· offline** when the relay is down). A remote chat
   hides Delete and Change folder; those belong to the host.
@@ -235,7 +235,7 @@ The contract is `docs/relay-protocol.md`.
   `preview.test.mjs` and the new stub test in `sync.test.mjs`.
 - `cargo test -p hook-core` — 201 unit + integration tests passing, including
   the stub/cache store tests.
-- `cargo check --workspace` — pass (Hook, Workspace, HookCode).
+- `cargo check --workspace` — pass (Hook, Workspace, HookChat).
 - `pnpm test:licenses` — pass (`ws`, `tokio-tungstenite`, `base64` are
   MIT/Apache-compatible).
 - `git diff --check` — clean. Line endings were normalised back to LF.

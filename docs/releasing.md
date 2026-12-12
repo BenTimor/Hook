@@ -18,16 +18,26 @@ recent releases with their sizes, checksums and dates. What Hook does with it:
   published build to that build, so a typo cannot brick everyone.
 
 A packaged Microsoft Store build uses its own pair (`store.latest` /
-`store.minimumVersion`) because certification lags behind direct releases; see
+`store.minimumVersion`) because certification lags behind direct releases, and
+each product is its own listing with its own `store.productId`; see
 [Microsoft Store (MSIX)](microsoft-store.md). The live config is:
 
 ```json
 {
   "minimumVersion": "0.6.1",
-  "store": { "latest": "0.6.3", "minimumVersion": "0.6.1" }
+  "store": { "productId": "9NX9J93HP25M", "latest": "0.6.3", "minimumVersion": "0.6.1" },
+  "products": {
+    "workspace": {
+      "store": { "productId": "9P8M5Z8NPQNJ", "latest": null, "minimumVersion": "0.1.0" }
+    }
+  }
 }
 ```
 
+`store.productId` is the `9N…` id of that product's listing. HookChat kept
+`9NX9J93HP25M` through the rename, so its Store button still links the same
+product; an empty id would hide the website's Store button instead, which is
+what a product without a listing should do.
 `store.latest` names the version Microsoft has certified (0.6.3) and moves
 again only after the next submission is certified; an empty value means Store
 builds are never told an update exists. Its floor is `0.6.1`, so a Store
@@ -38,8 +48,11 @@ have, so a floor above `store.latest` falls back to it. The direct floor is
 still serve its own installers — but hookcode.io serves none, so its `releases`
 list is a record of what was published rather than a set of downloads. The two
 channels lag each other on purpose: 0.6.4 reached only the direct channel, and
-0.6.5 is the next Store submission, so it is in `store.latest` only once
-Microsoft certifies it. The Store's own install has a constraint the direct
+0.6.7 is the next Store submission, so it is in `store.latest` only once
+Microsoft certifies it. The HookChat rename kept the listing's package identity
+(`BenTimor.HookCode`) and its Store id, so 0.6.7 is an ordinary update to the
+certified 0.6.3 and the version history continues. Workspace's `store.latest`
+stays null until its first package is certified. The Store's own install has a constraint the direct
 channel does not: see
 [Updating a Store install](microsoft-store.md#updating-a-store-install).
 
@@ -111,7 +124,9 @@ build above:
 pnpm version:bump patch                 # patch|minor|major, add --product workspace
 pnpm release                            # every product whose source changed
 pnpm release -- --dry-run               # build and merge the index, upload nothing
-pnpm release -- --store                 # also package the MSIX and print the submit
+pnpm release -- --store                 # also package the chat MSIX and print the
+                                        # submit command (workspace: pnpm
+                                        # workspace:app:msix)
 ```
 
 `scripts/release.sh` refuses to run from anything but a clean, already-pushed

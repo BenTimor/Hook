@@ -1,0 +1,75 @@
+HookWorkspace is where projects live: boards of tasks, Markdown documents, roadmaps, brainstorms and the people they are shared with - with Hook's AI chat beside them.
+
+Every project is a tree in the rail: folders that nest, and the boards, documents, roadmaps and brainstorms inside them. Home lists your projects and any invitation waiting for you, and the project home searches all five kinds of item in one place, with the work you opened recently and the items you starred on this computer.
+
+BOARDS
+
+A board is a table of tasks with the properties you choose: status with your own colour-coded labels, text, long text, number, checkbox, single and multiple select, people, date, date and time, a date range drawn as a timeline, progress, links, email and phone. Values stay with the task, so a row reads the way you set the board up.
+
+A view is one way of looking at a board: filters, hidden columns, column order, one sort, grouping and layout. Your own view is personal and saves as you work; a view you share becomes a tab for everyone in the project, and a manager or owner chooses the board's default. "All tasks" is always yours, unfiltered by anyone else's default. A filter can match a title, a status, a person or a date, and a saved view is pruned when a column it used is gone, so it never keeps a rule that cannot match.
+
+Start from a template when that is quicker: a simple to-do, personal tasks, a weekly planner, a habit tracker, an assignment or study planner, a course planner, exam preparation, a product roadmap, a sprint board, a feature tracker, a bug tracker, a project tracker or a CRM pipeline. A template is only a starting point - it creates an ordinary board with example rows.
+
+Drag a row to move it within its column, or move a row in the rail with a menu action or Alt+Arrow. A filter never hides the rows you are not looking at: a drag on a filtered board leaves the others where they were.
+
+DOCUMENTS
+
+The editor is a formatted Markdown editor: you write Markdown, and it draws headings, bold, italics, lists, checklists, quotes, tables, code, links and pictures as what they are. The markers hide while you read, and an edit never changes them - Backspace at the start of a heading joins the line above into it, and typing at the end of a bold run stays in the run.
+
+The same text gives you more than Markdown: colour, highlight, underline, keyboard keys, and callout boxes for notes, tips, warnings and dangers. Formulas draw as formulas, mid-sentence or across a block, and the TeX shows again only while you edit it. A document can hold a chart, a sketch or a diagram: the block keeps its data as text, draws it, and shows its source again while the cursor is inside it.
+
+A document can be a stack of pages: A4 or Letter, set on the document's own settings line, with a page break where you want one and a page that can be turned landscape on its own. The editor draws the seams, and Export as PDF cuts at them - every page, or a range you choose, with each selected page keeping the number it has on screen.
+
+Write right to left where your language needs it: a document's direction is in its text, a quoted passage in another language flips with one line, and lists, tables and quotes follow. Copy gives you the words without the markers.
+
+Pictures added by the toolbar, the clipboard or a dropped file are stored once with one id, so the same image is one file in every document and chat that names it.
+
+ROADMAPS AND BRAINSTORMS
+
+A roadmap lists milestones with due dates and a status, drawn as a timeline or as a list. A brainstorm is a central word with its ideas around it, and falls back to a list when the window is too narrow for the ring.
+
+PEOPLE AND PERMISSIONS
+
+Share a project with your team and give each person a role: owner, manager, editor or viewer. Permissions are checked on the server for every request, so the window's buttons are a convenience and never the rule. A task can be assigned to a member or to someone invited who has not accepted yet - accepting the invitation puts their name on the work.
+
+A comment on a task is somebody else's words, so a comment can be reported for review on its own, without reporting the AI.
+
+A project's changes reach every device through your account, on a short poll or as soon as an agent writes. An edit arrives in the open document without closing it, and an unsaved draft is never overwritten: you choose Load latest or Keep mine.
+
+THE CHAT BESIDE IT
+
+Ask Hook from the rail footer and a chat opens beside the work: the same account, the same models and the same memory as HookChat, and with cloud sync on the same conversations. The split resizes from 320 to 760 pixels and becomes a drawer on a narrow window; closing the panel keeps your draft, the conversation you had open and your place in it.
+
+The agent can make the thing you are looking at. Ask for a board, a task, a document, a roadmap or a brainstorm and it opens beside the conversation; a write the panel already shows is re-read, so an agent's edit is on screen without closing and reopening the document.
+
+Hook knows who it is asking for: your name and plan travel with the request, and inside a project your role does too, so "assigned to me" means you.
+
+AGENTS ON YOUR OTHER COMPUTERS
+
+HookWorkspace is a controller, never a host. It can start, steer and stop a coding agent on any computer signed in to your account where Hook is running, and watch the run live. The engine, the folder and the session stay on that computer; nothing about the run is copied here.
+
+ACCOUNT AND MODELS
+
+Sign in with your Hook account - the same one HookChat and HookChat on your phone use, with the same projects, boards and documents. Hook's models are paid from a prepaid balance: a request runs only while the balance covers the prompt plus the model's whole output ceiling, and you are charged for what it used. Add an OpenAI-compatible endpoint of your own and it bills you directly and never passes through us; the key stays in this product's folder on this computer unless you turn on the encrypted account copy.
+
+Settings has Account & Credits with your balance and Sign out, Models, appearance and the account-wide cloud-sync switch. Dark and light are per device; advanced mode follows the account, so the thinking and tool calls you turned on in HookChat are here too.
+
+LIVE GENERATIVE AI
+
+HookWorkspace uses live generative AI, in the chat beside your work and in anything an agent writes into a project. Output can be wrong, incomplete or inappropriate - check important results before relying on them. Use Report on a reply, or report a comment someone else wrote, to send it to us for review, optionally with the whole conversation.
+
+REQUIREMENTS
+
+Windows 10 version 2004 (build 19041) or later, or Windows 11.
+
+Microsoft Edge WebView2 Runtime (preinstalled on Windows 11 and on Windows 10 with Edge).
+
+A Hook account. HookWorkspace is in early access: sign in with the Google account that was approved, or join the waitlist at https://hookcode.io.
+
+An internet connection: a project lives on your account, so it is on every computer you sign in to.
+
+HookWorkspace is free to download. Hook's own models are paid from a prepaid balance - add credits at hookcode.io, or add a model provider of your own in Settings. There is no subscription.
+
+Support: https://hookcode.io
+Privacy: https://hookcode.io/privacy
+Terms: https://hookcode.io/terms

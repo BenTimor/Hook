@@ -24,6 +24,12 @@ const run = promisify(execFile);
 
 const product = productFromArgs();
 const msixDir = join(root, product.msix);
+/**
+ * The name Partner Center knows this product by. It is the package's
+ * DisplayName and the package filename, but not the app's own name: the
+ * executable, the window and the tray keep `product.name`.
+ */
+const storeName = product.storeName ?? product.name;
 
 const archIndex = process.argv.indexOf("--arch");
 const arch = archIndex >= 0 ? process.argv[archIndex + 1] : "x64";
@@ -32,8 +38,8 @@ if (!["x64", "arm64"].includes(arch)) {
 }
 
 if (!existsSync(join(msixDir, "identity.json"))) {
-  console.log(`MSIX is not configured for ${product.name} — nothing to package.`);
-  console.log(`  1. Reserve ${product.name} in Partner Center (MSIX or PWA app).`);
+  console.log(`MSIX is not configured for ${storeName} — nothing to package.`);
+  console.log(`  1. Reserve ${storeName} in Partner Center (MSIX or PWA app).`);
   console.log(`  2. Copy Identity Name and Publisher into ${product.msix}/identity.json.`);
   console.log("  3. Put the Store product id in harness.config.ci.toml.");
   process.exit(0);
@@ -51,10 +57,10 @@ const version = `${pkg.version.split("-")[0]}.0`;
 
 if (!identity.identityName?.trim() || !identity.publisher?.trim()) {
   console.log("MSIX is not configured yet — nothing to package.");
-  console.log(`  1. Reserve ${product.name} in Partner Center (MSIX or PWA app).`);
+  console.log(`  1. Reserve ${storeName} in Partner Center (MSIX or PWA app).`);
   console.log(`  2. Copy Identity Name and Publisher into ${product.msix}/identity.json.`);
-  console.log("  3. Put the Store product id in harness.config.ci.toml [update] store_id.");
-  console.log("  4. Run `pnpm app:msix` again.");
+  console.log("  3. Put the Store product id in harness.config.ci.toml [update] store_ids.");
+  console.log(`  4. Run \`pnpm --dir ${product.dir} run app:msix\` again.`);
   process.exit(0);
 }
 
@@ -110,7 +116,7 @@ const filled = manifest
   .replaceAll("{{IDENTITY_NAME}}", identity.identityName.trim())
   .replaceAll("{{PUBLISHER}}", identity.publisher.trim())
   .replaceAll("{{PUBLISHER_DISPLAY_NAME}}", (identity.publisherDisplayName || product.name).trim())
-  .replaceAll("{{DISPLAY_NAME}}", product.name)
+  .replaceAll("{{DISPLAY_NAME}}", storeName)
   .replaceAll("{{EXECUTABLE}}", exeName)
   .replaceAll("{{DATA_FOLDER}}", product.identifier)
   .replaceAll("{{VERSION}}", version)
@@ -119,7 +125,10 @@ await writeFile(join(stage, "AppxManifest.xml"), filled);
 
 const release = join(root, "release");
 await mkdir(release, { recursive: true });
-const slug = product.binary.replaceAll(" ", "-");
+// The package is named for the Store listing, so two installers in `release/`
+// cannot be mistaken for the same product: HookChat-0.6.7-x64.msix is the
+// packaged (Store) chat app, Hook-0.6.7-setup.exe the direct one.
+const slug = storeName.replaceAll(" ", "-");
 const output = join(release, `${slug}-${pkg.version}-${arch}.msix`);
 await rm(output, { force: true });
 // makeappx prints one line per payload file; the default execFile buffer is
