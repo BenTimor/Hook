@@ -110,9 +110,11 @@ export function PublicSitePage({ workspaceCurrent = false, children }: {
   return (
     <div className="site" data-screen="landing">
       <header className="site-header">
-        <a className="wordmark" href="/" aria-label="Hook home"><HookMark size={29} /><span>Hook</span></a>
-        <div className="landing-header-actions">
+        <div className="site-header-left">
+          <a className="wordmark" href="/" aria-label="Hook home"><HookMark size={29} /><span>Hook</span></a>
           <ProductLinks workspaceCurrent={workspaceCurrent} />
+        </div>
+        <div className="landing-header-actions">
           <SiteLinksDropdown />
           {signedIn && !onboardingEnabled ? (
             <button type="button" className="google-signin" onClick={() => void signOut()}

@@ -209,15 +209,18 @@ function OnboardingWaitlist() {
           transition={{ type: "spring", stiffness: 80, damping: 25 }}
         />
         <header className="site-header">
-          <button
-            className="wordmark"
-            onClick={() => go("landing")}
-            disabled={busy || approved}
-            aria-label="Hook home"
-          >
-            <HookMark size={29} />
-            <span>Hook</span>
-          </button>
+          <div className="site-header-left">
+            <button
+              className="wordmark"
+              onClick={() => go("landing")}
+              disabled={busy || approved}
+              aria-label="Hook home"
+            >
+              <HookMark size={29} />
+              <span>Hook</span>
+            </button>
+            {publicLanding ? <ProductLinks /> : null}
+          </div>
           {approved ? (
             <span className="availability" data-approved="true">
               <span aria-hidden="true" />
@@ -225,7 +228,6 @@ function OnboardingWaitlist() {
             </span>
           ) : publicLanding ? (
             <div className="landing-header-actions">
-              <ProductLinks />
               <SiteLinksDropdown />
               <GoogleSignInButton onSignIn={() => void signUp()} busy={busy} checking={checking} />
             </div>

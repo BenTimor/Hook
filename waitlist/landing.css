@@ -32,6 +32,7 @@
   font-size: 13px;
   font-weight: 560;
   text-decoration: none;
+  white-space: nowrap;
 }
 .browser-coming-soon { gap: 5px; color: var(--landing-muted); }
 .browser-coming-soon > span {
@@ -813,6 +814,7 @@
 }
 
 @media (max-width: 660px) {
+  .site-header-left { gap: 10px; }
   .landing-header-actions { gap: 6px; }
   .google-signin { padding-inline: 12px; }
   .google-signin-label { display: none; }
@@ -839,6 +841,7 @@
 
 @media (max-width: 480px) {
   .site[data-screen="landing"] .wordmark > span { display: none; }
+  .site-header-left { gap: 6px; }
 }
 
 @media (max-width: 420px) {

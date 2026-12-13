@@ -38,6 +38,13 @@ p, h1, figure { margin: 0; }
   border-bottom: 1px solid var(--line);
 }
 
+.site-header-left {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  min-width: 0;
+}
+
 .wordmark {
   display: inline-flex;
   align-items: center;
