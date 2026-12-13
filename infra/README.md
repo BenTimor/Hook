@@ -212,6 +212,18 @@ container was recreated. Caddy is reloaded after the swap:
 docker exec hook-web-caddy-1 caddy reload --config /srv/hook-web/caddy/Caddyfile
 ```
 
+The site build is the same trap one level up, so it is never swapped as a
+directory. `deploy-waitlist.sh` unpacks `dist-waitlist/` into
+`/opt/hook-web/site.new` and moves its entries into `/opt/hook-web/site`, which
+keeps that directory's inode. Replacing it (`rm -rf site && mkdir site`) leaves
+the container serving the old, now-empty directory, and the symptom is a site
+where `/api/*` answers while every page returns 404 — no TLS error, no container
+down, nothing in a log to see. Two guards catch that shape now: the script
+checks that the container can see `/srv/hook-web/site/index.html` and recreates
+Caddy when it cannot (which is also the repair for a box already in that state),
+and the final probe fails the deploy unless `/` and `/api/waitlist/status`
+answer 200.
+
 ## Why a container instead of static files
 
 Hook's landing page needs `/api/*` (Google OAuth, desktop device login, SQLite,

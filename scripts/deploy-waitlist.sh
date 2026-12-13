@@ -94,8 +94,17 @@ else
   step "Server image unchanged (${IMAGE_HASH:0:11})"
 fi
 step "Uploading dist-waitlist/ → $HOST:$DIR/site"
+# Unpacked beside the live tree and then moved into it, never by replacing
+# $DIR/site itself. Caddy bind-mounts that directory and a mount holds the inode
+# it was created with, so `rm -rf site && mkdir site` leaves the container
+# serving the old, emptied one: /api keeps answering (that is a container) while
+# every static path 404s. The same trap as the site blocks below, one level up.
 tar --owner=0 --group=0 --numeric-owner -czf - -C dist-waitlist . |
-  ssh_do "rm -rf '$DIR/site' && mkdir -p '$DIR/site' && tar -xzf - -C '$DIR/site'"
+  ssh_do "rm -rf '$DIR/site.new' && mkdir -p '$DIR/site.new' && tar -xzf - -C '$DIR/site.new' &&
+          mkdir -p '$DIR/site' &&
+          find '$DIR/site' -mindepth 1 -maxdepth 1 -exec rm -rf {} + &&
+          find '$DIR/site.new' -mindepth 1 -maxdepth 1 -exec mv -t '$DIR/site/' {} + &&
+          rmdir '$DIR/site.new'"
 
 COMPOSE_CHANGED=0
 step "Syncing $DIR/docker-compose.yml"
@@ -303,6 +312,21 @@ else
   echo "  site updated, API untouched (nothing it runs changed)"
 fi
 
+step "Checking that Caddy can see the site"
+# A bind mount keeps the directory it was created with, so a Caddy container
+# that started before this $DIR/site serves an empty tree. Recreating it is also
+# the repair for a box whose pages went missing while the API stayed up.
+if ! ssh_do "test -f '$DIR/site/index.html'"; then
+  echo "  !! $DIR/site has no index.html — the build did not upload" >&2
+  exit 1
+fi
+if ssh_do "docker exec $CADDY_CONTAINER ls /srv/hook-web/site/index.html >/dev/null 2>&1"; then
+  echo "  in sync"
+else
+  echo "  container is serving a different directory — recreating caddy"
+  ssh_do "cd '$DIR' && docker compose up -d --force-recreate --no-deps caddy" 2>&1 | tail -4
+fi
+
 # Only a rebuild that actually happened may claim the fingerprint; a failed
 # deploy retries the rebuild on the next run instead of shipping a stale image.
 if [ "$IMAGE_CHANGED" = 1 ]; then
@@ -327,9 +351,23 @@ probe() {
     printf '  %-28s → no TLS yet (is %s pointing here?)\n' "$1" "$DOMAIN"
   fi
 }
-probe /
+# The two routes a deploy cannot leave broken. A non-200 on `/` is never a
+# certificate delay — Caddy answered, so the static tree is not there — which is
+# the failure a green "Deployed" line used to hide.
+SITE_FAILED=0
+check_site() {
+  local code
+  if code=$(curl -ksS --resolve "$DOMAIN:443:127.0.0.1" -o /dev/null -w '%{http_code}' \
+       "https://$DOMAIN$1" 2>/dev/null); then
+    printf '  %-28s → HTTP %s\n' "$1" "$code"
+    [ "$code" = 200 ] || SITE_FAILED=1
+  else
+    printf '  %-28s → no TLS yet (is %s pointing here?)\n' "$1" "$DOMAIN"
+  fi
+}
+check_site /
+check_site /api/waitlist/status
 probe /favicon.svg
-probe /api/waitlist/status
 probe /api/releases
 probe /api/v1/models
 if [ ! -s "$DIR/data/releases/Hook-setup.exe" ]; then
@@ -340,6 +378,10 @@ if [ ! -s "$DIR/data/signups.sqlite" ]; then
 fi
 if ! grep -q '^GOOGLE_CLIENT_ID=.' "$DIR/.env"; then
   echo "  next: put the OAuth client id/secret in $DIR/.env, then: docker compose up -d waitlist"
+fi
+if [ "$SITE_FAILED" = 1 ]; then
+  echo "  !! the site is not answering 200 — not reporting success" >&2
+  exit 1
 fi
 REMOTE
 
