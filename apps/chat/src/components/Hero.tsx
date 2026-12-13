@@ -23,7 +23,7 @@ export function Hero() {
         <HookMark className="hero-mark" />
         <h1>{greeting(name)}</h1>
         <p>Ask anything. Every conversation is stored on this machine.</p>
-        <Composer modelPlacement="under" />
+        <Composer />
         <div className="chips">
           {SUGGESTIONS.map(({ icon: Icon, label }) => (
             <button

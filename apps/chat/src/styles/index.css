@@ -997,10 +997,11 @@ body[data-preview-dragging="true"] iframe {
   flex: 0 0 auto;
 }
 
-/* The model control hangs under the input, so the dock has to leave room for
-   it: the block is 26px tall and hangs 6px below the composer's own bottom. */
-.composer-dock:has(.composer-wrap[data-model-placement="under"]) {
-  padding-bottom: 24px;
+/* Match Workspace's two-row composer, with a little more writing room for
+   the main chat. Models and actions stay inside the same rounded frame. */
+.chat-composer .composer-row textarea {
+  min-height: 44px;
+  padding: 10px 6px;
 }
 
 .composer-hint {
@@ -1041,12 +1042,6 @@ body[data-preview-dragging="true"] iframe {
 
 .hero .composer-wrap {
   margin: 0;
-}
-
-/* The model control hangs under the input, so the chips below it start lower
-   than they would with the picker inside the box. */
-.hero .composer-wrap[data-model-placement="under"] {
-  margin-bottom: 12px;
 }
 
 @keyframes heroIn {

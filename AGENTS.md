@@ -463,6 +463,12 @@ bash.
   shared `MessageImages`/lightbox. `send` passes the images to `send_message`;
   Workspace uses the same image read/open/save commands as Hook Chat. A failed
   send restores the draft and attachments instead of losing them.
+  `ChatTransport.models` / `chooseModel` enable the shared `ModelPicker` in
+  Workspace's dock: personal providers and Hook's priced catalogue, with the
+  same `set_chat_model` / `set_model` commands as the chat app. The conversation
+  retains its model and new chats use the device default; a change during a
+  reply applies to the next turn. The dock keeps the draft above the controls
+  so a long model name cannot squeeze the input at its narrowest width.
 - `packages/chat/src/greeting.ts` — the one greeting catalog and its selection
   logic: six windows on the device's local clock (night wraps 23:00–04:59), a
   per-window shuffle kept in `localStorage` so all twelve lines appear before any
@@ -1118,13 +1124,15 @@ Changing one side of a boundary is the most common way to break this repo.
   one goes straight to that endpoint with that key, Hook's goes to the proxy. A
   model with no price must never appear in the list — an option that cannot be
   paid for is a trap, not a choice. Where the picker sits is the host's call:
-  `Composer`'s `modelPlacement` is `inline` (in the row beside the attach
-  button — the phone, and every dock) or `under` (a block hung off the input's
-  bottom-left corner, which is what the chat window does: the box's corner is
-  squared and the block continues it). `under` measures the
+  the chat window and Workspace's dock use `Composer layout="stacked"`: the
+  full-width draft sits above attachments, model and Send inside one frame.
+  Its grid keeps Stop beside Send while steering a coding agent. The phone
+  uses the same arrangement with its own touch sizing. `modelPlacement` still
+  supports `inline` (inside the frame) and `under` (a legacy block hung off the
+  input's bottom-left corner). `under` measures the
   room against the input box, not the block, so the list clears the input when
-  it opens upwards — and the block's own overhang is room the layout has to
-  leave for it (`apps/chat`'s hero and `.composer-dock`).
+  it opens upwards. A caller using `under` must leave room for the block's
+  overhang below the composer.
 - **A second (or twentieth) model provider:** `settings.rs` (`providers:
   Vec<CustomProvider>`, `MAX_PROVIDERS`, unique ids, `mirror_primary`) →
   `commands::{save_provider, delete_provider, provider_models}`

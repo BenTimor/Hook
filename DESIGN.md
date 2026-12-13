@@ -73,6 +73,12 @@ the provider form readable at the same density as the other settings pages.
 On phones, text always sits above a separate row of attachment, model and
 send/stop controls. Keep a real layout gap between them; scrollable textarea
 padding cannot reserve space for overlaid buttons at every scroll position.
+The main chat and Workspace's chat dock share `Composer layout="stacked"`:
+the draft takes the full width above attachments, model and Send, all inside
+one rounded frame. The main chat leaves at least 44px for the writing area;
+the dock keeps its compact sizing. Stop stays beside Send while steering an
+agent. Reuse the shared searchable picker, keep personal providers before
+Hook's catalogue, and cap its menu to the panel width even at the 320px minimum split.
 The phone's Plus opens a small rounded popover anchored above the button,
 not a full-width sheet. Camera and Photos have circular icon wells, 56px rows,
 and direct native actions; Files carries a quiet Soon label and stays disabled.

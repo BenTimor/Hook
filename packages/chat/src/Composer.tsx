@@ -97,6 +97,8 @@ export interface ComposerProps {
    * window's empty space.
    */
   modelPlacement?: "inline" | "under";
+  /** A full-width writing area above an internal attachment/model/action row. */
+  layout?: "inline" | "stacked";
   className?: string;
 }
 
@@ -126,6 +128,7 @@ export function Composer({
   commands = [],
   modelControl,
   modelPlacement = "inline",
+  layout = "inline",
   className,
 }: ComposerProps) {
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -281,6 +284,7 @@ export function Composer({
       className={className ? `composer-wrap ${className}` : "composer-wrap"}
       data-focused={focused || undefined}
       data-model-placement={modelPlacement}
+      data-layout={layout}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();

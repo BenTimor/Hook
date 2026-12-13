@@ -7,6 +7,7 @@ import { greeting } from "./greeting";
 import { ReportDialog } from "./ReportDialog";
 import { Thread } from "./Thread";
 import { MessageImages } from "./images";
+import { ModelPicker, type ModelGroup } from "./ModelPicker";
 import type { ChatMessage, ChatQuestionAnswers, DraftImage } from "./types";
 import "./dock.css";
 
@@ -14,6 +15,7 @@ export interface DockChat {
   id: string;
   title: string;
   updatedAt: number;
+  model?: string | null;
   /**
    * The account's cloud sync is off, so this conversation is only on this
    * computer. A product that can answer sets it; the dock only draws it.
@@ -59,7 +61,11 @@ export interface DockReport {
 
 export interface ChatTransport {
   listChats(): Promise<DockChat[]>;
-  getChat(id: string): Promise<{ messages: DockMessage[] }>;
+  getChat(id: string): Promise<{ messages: DockMessage[]; model?: string | null }>;
+  /** The host supplies its catalogue, personal providers and device default. */
+  models?(): Promise<DockModels>;
+  /** Persists the conversation's choice and the default for the next chat. */
+  chooseModel?(chatId: string | null, model: string | null): Promise<void>;
   send(chatId: string | null, text: string, images?: DraftImage[]): Promise<string>;
   /** Supplying the reader enables pictures in the shared composer and thread. */
   readImage?(chatId: string, attachmentId: string): Promise<string>;
@@ -95,6 +101,13 @@ export interface ChatTransport {
   ): Promise<void>;
   /** Skip the questions: the agent decides and carries on. */
   declineQuestion?(chatId: string, messageId: string): Promise<void>;
+}
+
+export interface DockModels {
+  groups: ModelGroup[];
+  model: string | null;
+  defaultModel: string | null;
+  credits?: { balance: number; enforced: boolean } | null;
 }
 
 /**
@@ -164,6 +177,12 @@ export function ChatDock({
   const [reporting, setReporting] = useState<DockMessage | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [focusTick, setFocusTick] = useState(0);
+  const [models, setModels] = useState<DockModels | null>(null);
+  const [choosingModel, setChoosingModel] = useState(false);
+  const modelWrite = useRef(false);
+  const modelRevision = useRef(0);
+  const openingChat = useRef(0);
+  const [chatLoading, setChatLoading] = useState(false);
   const wasOpen = useRef(open);
 
   useEffect(() => {
@@ -186,8 +205,15 @@ export function ChatDock({
   }, [transport]);
 
   const refreshChats = useCallback(async () => {
+    const revision = modelRevision.current;
     try {
-      setChats(await transport.listChats());
+      const next = await transport.listChats();
+      setChats((current) => next.map((chat) => {
+        // A list requested before the model save must not undo its label.
+        if (revision === modelRevision.current && !modelWrite.current) return chat;
+        const previous = current.find((item) => item.id === chat.id);
+        return previous ? { ...chat, model: previous.model } : chat;
+      }));
     } catch {
       // A list that cannot load is not worth an error banner; the next send
       // will surface the real problem.
@@ -198,6 +224,49 @@ export function ChatDock({
     if (!open) return;
     void refreshChats();
   }, [open, refreshChats]);
+
+  useEffect(() => {
+    if (!open || !transport.models || !transport.chooseModel) return;
+    let cancelled = false;
+    const read = async () => {
+      const revision = modelRevision.current;
+      try {
+        const next = await transport.models!();
+        if (!cancelled && !modelWrite.current && revision === modelRevision.current) setModels(next);
+      } catch (failure) {
+        if (!cancelled) setError(String(failure));
+      }
+    };
+    void read();
+    // Providers may have changed in Settings while this panel was hidden.
+    const onShown = () => {
+      if (document.visibilityState === "visible") void read();
+    };
+    document.addEventListener("visibilitychange", onShown);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onShown);
+    };
+  }, [open, transport]);
+
+  const chooseModel = async (model: string | null) => {
+    if (!transport.chooseModel || modelWrite.current || chatLoading) return;
+    const chatId = activeRef.current;
+    modelWrite.current = true;
+    modelRevision.current += 1;
+    setChoosingModel(true);
+    setError(null);
+    try {
+      await transport.chooseModel(chatId, model);
+      setChats((current) => current.map((chat) => chat.id === chatId ? { ...chat, model } : chat));
+      setModels((current) => current ? { ...current, model } : current);
+    } catch (failure) {
+      setError(String(failure));
+    } finally {
+      modelWrite.current = false;
+      setChoosingModel(false);
+    }
+  };
 
   const readAdvanced = useCallback(async () => {
     if (!transport.advancedMode) return;
@@ -341,11 +410,15 @@ export function ChatDock({
   }, [open, transport, refreshChats]);
 
   const openChat = async (id: string) => {
+    const request = ++openingChat.current;
+    setChatLoading(true);
     setHistoryOpen(false);
     setQuery("");
     setError(null);
     try {
       const chat = await transport.getChat(id);
+      if (request !== openingChat.current) return;
+      setChats((current) => current.map((item) => item.id === id ? { ...item, model: chat.model } : item));
       setActiveId(id);
       activeRef.current = id;
       setMessages(chat.messages);
@@ -353,11 +426,15 @@ export function ChatDock({
       setDraftImages([]);
       setStreamReasoning("");
     } catch (failure) {
-      setError(String(failure));
+      if (request === openingChat.current) setError(String(failure));
+    } finally {
+      if (request === openingChat.current) setChatLoading(false);
     }
   };
 
   const startNew = () => {
+    openingChat.current += 1;
+    setChatLoading(false);
     setDraft("");
     setDraftImages([]);
     setActiveId(null);
@@ -374,7 +451,7 @@ export function ChatDock({
   const send = async () => {
     const text = draft.trim();
     const images = transport.readImage ? draftImages : [];
-    if ((!text && !images.length) || busy || sending.current) return;
+    if ((!text && !images.length) || busy || sending.current || modelWrite.current || chatLoading) return;
     sending.current = true;
     const targetChatId = activeRef.current;
     const optimisticId = `local-${crypto.randomUUID()}`;
@@ -413,6 +490,9 @@ export function ChatDock({
   // the panel should throw away. `hidden` is drawn by the dock's own stylesheet
   // so the product's layout cannot accidentally show it again.
   const activeChat = chats.find((chat) => chat.id === activeId) ?? null;
+  const chosenModel = activeChat?.model ?? models?.model ?? null;
+  const defaultChoice = models?.groups.flatMap((group) => group.models)
+    .find((model) => model.ref === models.defaultModel);
   const listed = hits ?? chats;
   // Whether this conversation has anything a reader would see. The whole message
   // list is handed to the thread, tool traffic and hidden frames included, so the
@@ -630,6 +710,19 @@ export function ChatDock({
               if (activeId) void transport.stop(activeId);
             }}
             busy={busy}
+            ready={!choosingModel && !chatLoading}
+            layout={models && transport.chooseModel ? "stacked" : "inline"}
+            modelControl={models && transport.chooseModel ? <ModelPicker
+              value={chosenModel}
+              fallbackLabel={chosenModel ?? defaultChoice?.name ?? "Choose a model"}
+              groups={models.groups}
+              disabled={choosingModel || chatLoading}
+              onPick={(model) => void chooseModel(model)}
+              emptyNote="No models available. Add a provider in Settings or sign in to use Hook's models."
+              footer={models.credits?.enforced
+                ? `Credits: $${models.credits.balance.toFixed(2)}`
+                : "Paid from credits, or free with your own key."}
+            /> : undefined}
             placeholder="Ask anything…"
             focusKey={`${activeId ?? "new"}-${focusTick}`}
           />

@@ -642,6 +642,60 @@
   margin-bottom: calc((14.8px * 1.55 + 17px - 30px) / 2);
 }
 
+/* One writing surface, with controls in their own row inside its frame. The
+   same layout serves the chat window and the narrow Workspace panel. */
+.composer-wrap[data-layout="stacked"] {
+  container-type: inline-size;
+}
+
+.composer-wrap[data-layout="stacked"] .composer-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.composer-wrap[data-layout="stacked"] textarea {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  width: 100%;
+}
+
+.composer-wrap[data-layout="stacked"] .attach-btn {
+  grid-column: 1;
+  grid-row: 2;
+  margin: 0;
+}
+
+.composer-wrap[data-layout="stacked"] .composer-model {
+  grid-column: 2;
+  grid-row: 2;
+}
+
+.composer-wrap[data-layout="stacked"] .composer-row .send-btn {
+  grid-column: 4;
+  grid-row: 2;
+  margin: 0;
+}
+
+.composer-wrap[data-layout="stacked"] .send-btn[data-stop="true"]:not(:last-child) {
+  grid-column: 3;
+}
+
+.composer-wrap[data-layout="stacked"] .model-picker,
+.composer-wrap[data-layout="stacked"] .model-picker-btn {
+  max-width: 100%;
+}
+
+.composer-wrap[data-layout="stacked"] .model-picker-panel {
+  inset-inline-start: calc(-1 * var(--composer-model-offset, 36px));
+  width: min(340px, calc(100cqw - 24px));
+}
+
+.composer-wrap[data-layout="stacked"] .composer-row:not(:has(> .attach-btn)) .model-picker-panel {
+  inset-inline-start: 0;
+}
+
 .attach-btn {
   flex: 0 0 auto;
   display: flex;

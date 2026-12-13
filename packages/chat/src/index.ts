@@ -15,6 +15,7 @@ export { ModelPicker, modelGroupsFrom, modelPrice } from "./ModelPicker";
 export { ModelProviders } from "./ModelProviders";
 export type { ModelProvider, ModelProviderInput } from "./ModelProviders";
 export type { ModelChoice, ModelGroup, ModelPickerProps } from "./ModelPicker";
+export type { DockModels } from "./ChatDock";
 export { ReportDialog } from "./ReportDialog";
 export { REPORT_REASONS } from "./ReportDialog";
 export { Lightbox, MessageImages } from "./images";

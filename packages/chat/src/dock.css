@@ -416,6 +416,7 @@
 
 .dock .composer-wrap {
   max-width: none;
+  --composer-model-offset: 32px;
 }
 
 .dock .composer {

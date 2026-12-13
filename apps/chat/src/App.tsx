@@ -165,7 +165,7 @@ export default function App() {
               <Thread />
               <div className="composer-dock">
                 <AgentBoard />
-                <Composer modelPlacement="under" />
+                <Composer />
               </div>
             </>
           ) : (

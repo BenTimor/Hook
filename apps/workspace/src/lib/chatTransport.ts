@@ -1,12 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isTauri } from "@hook/ui";
+import { modelGroupsFrom, modelPrice } from "@hook/chat";
+import { api } from "./bridge";
 import type {
   ChatQuestionAnswers,
   ChatTransport,
   DockChat,
   DockEvent,
   DockMessage,
+  DockModels,
   DockReport,
   DraftImage,
 } from "@hook/chat";
@@ -17,6 +20,7 @@ interface ChatMeta {
   updatedAt: number;
   /** "coding" for a conversation the user has with a coding agent directly. */
   kind?: string;
+  model?: string | null;
 }
 
 interface Chat {
@@ -46,6 +50,42 @@ async function cloudOff(): Promise<boolean> {
  * shows up in Hook a few seconds later, and the other way round.
  */
 export const chatTransport: ChatTransport = {
+  async models(): Promise<DockModels> {
+    if (!isTauri()) {
+      const settings = await api.getSettings();
+      return {
+        model: demoModel,
+        defaultModel: "deepseek/deepseek-flash",
+        groups: modelGroupsFrom({ providers: [
+          ...(settings.customProvider ? [{ id: "custom", name: "Your provider", model: settings.customProvider.model, models: [settings.customProvider.model] }] : []),
+          { id: "deepseek", name: "DeepSeek", model: "deepseek-flash", models: ["deepseek-flash", "deepseek-pro"] },
+        ], ownHint: "Browser preview" }),
+      };
+    }
+    const [settings, catalogue, credits] = await Promise.all([
+      invoke<{ model: string | null; providers: { id: string; name: string; model: string; models: string[] }[] }>("get_settings"),
+      invoke<NonNullable<Parameters<typeof modelGroupsFrom>[0]["catalogue"]> & { default: string | null }>("model_catalogue").catch(() => null),
+      api.creditsBalance().catch(() => null),
+    ]);
+    return {
+      groups: modelGroupsFrom({ catalogue, providers: settings.providers, price: modelPrice }),
+      model: settings.model,
+      defaultModel: catalogue?.default ?? null,
+      credits,
+    };
+  },
+
+  async chooseModel(chatId: string | null, model: string | null): Promise<void> {
+    if (!isTauri()) {
+      demoModel = model;
+      const chat = demoList.find((item) => item.id === chatId);
+      if (chat) chat.model = model;
+      return;
+    }
+    if (chatId) await invoke("set_chat_model", { chatId, model });
+    else await invoke("set_model", { model });
+  },
+
   async listChats(): Promise<DockChat[]> {
     if (!isTauri()) return demoList;
     const [chats, unsynced] = await Promise.all([
@@ -61,12 +101,13 @@ export const chatTransport: ChatTransport = {
         id: chat.id,
         title: chat.title,
         updatedAt: chat.updatedAt,
+        model: chat.model,
         unsynced,
       }));
   },
 
-  async getChat(id: string): Promise<{ messages: DockMessage[] }> {
-    if (!isTauri()) return { messages: demoMessages.get(id) ?? [] };
+  async getChat(id: string): Promise<{ messages: DockMessage[]; model?: string | null }> {
+    if (!isTauri()) return { messages: demoMessages.get(id) ?? [], model: demoList.find((chat) => chat.id === id)?.model };
     if (liveChat && liveChat !== id) {
       void invoke("unsubscribe_chat", { chatId: liveChat });
     }
@@ -75,7 +116,7 @@ export const chatTransport: ChatTransport = {
     // controller even though it never shows the agent board.
     void invoke("subscribe_chat", { chatId: id });
     const chat = await invoke<Chat>("get_chat", { chatId: id });
-    return { messages: chat.messages };
+    return { messages: chat.messages, model: chat.meta.model };
   },
 
   async searchChats(query: string): Promise<DockChat[]> {
@@ -205,6 +246,7 @@ const demoListeners = new Set<(chatId: string, event: DockEvent) => void>();
 const demoMessages = new Map<string, DockMessage[]>();
 const demoImages = new Map<string, string>();
 let demoSeq = 0;
+let demoModel: string | null = null;
 
 // Two conversations so the browser preview has a history worth opening.
 const demoList: DockChat[] = [
@@ -251,6 +293,7 @@ function demoReply(chatId: string | null, text: string, images: DraftImage[] = [
       id,
       title: text.slice(0, 40) || "New chat",
       updatedAt: Date.now(),
+      model: demoModel,
     });
   }
   demoEmit(id, { kind: "started", messages: next.map((message) => ({ ...message })) });
