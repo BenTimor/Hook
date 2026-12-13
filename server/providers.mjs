@@ -421,38 +421,47 @@ export function liveCapabilities(env = process.env, options = {}) {
   if (liveInFlight) return liveInFlight;
   const map = new Map();
   liveInFlight = (async () => {
-    for (const entry of providers()) {
-      if (!keyed(entry, env)) continue;
-      const key = entry.keyEnv ? String(env[entry.keyEnv] || "").trim() : "";
-      let body;
-      try {
-        const response = await fetchImpl(`${entry.baseUrl}${entry.modelsPath}`, {
-          headers: {
-            accept: "application/json",
-            ...(key ? { authorization: `Bearer ${key}` } : {}),
-            "user-agent": "Hook-Catalogue/1.0",
-          },
-          signal: AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined,
-        });
-        if (!response.ok) {
-          console.error(`hook: ${entry.name} answered ${response.status} for its model list`);
-          continue;
-        }
-        body = await response.json();
-      } catch (error) {
-        // A provider that is down, slow or has no `/models` is not a reason to
-        // lose the rest of the catalogue: those models keep what their file says.
-        console.error(`hook: could not read ${entry.name}'s model list: ${error.message}`);
-        continue;
-      }
-      const list = Array.isArray(body?.data) ? body.data : Array.isArray(body?.models) ? body.models : [];
-      for (const card of list) {
-        const id = typeof card === "string" ? card : card?.id;
-        if (typeof id !== "string" || !id.trim()) continue;
-        const vision = seesImages(card);
-        if (vision !== null) map.set(`${entry.id}/${id.trim()}`, vision);
-      }
-    }
+    // All of the endpoints at once. One that hangs must not put the others (and
+    // the client waiting on its `/models` card) behind its own timeout.
+    await Promise.all(
+      providers()
+        .filter((entry) => keyed(entry, env))
+        .map(async (entry) => {
+          const key = entry.keyEnv ? String(env[entry.keyEnv] || "").trim() : "";
+          let body;
+          try {
+            const response = await fetchImpl(`${entry.baseUrl}${entry.modelsPath}`, {
+              headers: {
+                accept: "application/json",
+                ...(key ? { authorization: `Bearer ${key}` } : {}),
+                "user-agent": "Hook-Catalogue/1.0",
+              },
+              signal: AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined,
+            });
+            if (!response.ok) {
+              console.error(`hook: ${entry.name} answered ${response.status} for its model list`);
+              return;
+            }
+            body = await response.json();
+          } catch (error) {
+            // A provider that is down, slow or has no `/models` is not a reason to
+            // lose the rest of the catalogue: those models keep what the file says.
+            console.error(`hook: could not read ${entry.name}'s model list: ${error.message}`);
+            return;
+          }
+          const list = Array.isArray(body?.data)
+            ? body.data
+            : Array.isArray(body?.models)
+              ? body.models
+              : [];
+          for (const card of list) {
+            const id = typeof card === "string" ? card : card?.id;
+            if (typeof id !== "string" || !id.trim()) continue;
+            const vision = seesImages(card);
+            if (vision !== null) map.set(`${entry.id}/${id.trim()}`, vision);
+          }
+        }),
+    );
     live = { at: now, map };
     return map;
   })().finally(() => {

@@ -542,6 +542,10 @@ pub struct Capabilities {
     pub known: bool,
     /// The model accepts image parts.
     pub vision: bool,
+    /// The model the endpoint named in its answer, when it named one. It differs
+    /// from the name asked for when the service resolves a default (`hook`) to
+    /// the deployment's own model, and that model is the one worth remembering.
+    pub model: Option<String>,
 }
 
 /// One model at one endpoint: what a capability answer belongs to.
@@ -704,15 +708,23 @@ async fn fetch_cards(
 /// sent as image parts.
 pub async fn fetch_capabilities(cfg: &HarnessConfig, token: &str, byok: bool) -> Capabilities {
     if !byok {
-        // The catalogue route answers one card, and answering *that* model is
-        // the whole point: the build's own model name is not a card id there,
-        // which is why matching it in the list found nothing.
+        // The catalogue route answers the card of one model, and answering *that*
+        // model is the whole point: the build's own model name is not a card id
+        // there, which is why matching it in the list found nothing.
+        //
+        // One card is an answer about one model. More than one means the service
+        // ignored `?model=` — a deployment running an older Hook — and a list is
+        // not an answer about this model, so it is matched by name below instead.
+        // Taking the first card there gave every model the first model's eyes.
         if let Some(cards) = fetch_cards_at(cfg, token, byok, Some(&cfg.model.name)).await {
-            if let Some((_, vision)) = cards.first() {
-                return Capabilities {
-                    known: true,
-                    vision: *vision,
-                };
+            if cards.len() == 1 {
+                if let Some((id, vision)) = cards.into_iter().next() {
+                    return Capabilities {
+                        known: true,
+                        vision,
+                        model: Some(id),
+                    };
+                }
             }
         }
     }
@@ -724,6 +736,7 @@ pub async fn fetch_capabilities(cfg: &HarnessConfig, token: &str, byok: bool) ->
         Some(vision) => Capabilities {
             known: true,
             vision,
+            model: None,
         },
         None => Capabilities::default(),
     }
@@ -1347,6 +1360,69 @@ mod tests {
         (format!("http://127.0.0.1:{port}/v1"), server)
     }
 
+    /// A `/models` endpoint that ignores `?model=` and answers the whole
+    /// catalogue anyway — a deployment running an older Hook than the app. A list
+    /// is not an answer about one model, so the app must match by name instead of
+    /// taking the first card, or every model inherits the first model's eyes.
+    fn models_server_ignoring_the_model_query(
+        requests: usize,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::{BufRead, BufReader, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(requests) {
+                let Ok(mut stream) = stream else { continue };
+                let Ok(snapshot) = stream.try_clone() else { continue };
+                let mut reader = BufReader::new(snapshot);
+                let mut request = String::new();
+                let _ = reader.read_line(&mut request);
+                loop {
+                    let mut header = String::new();
+                    match reader.read_line(&mut header) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) if header == "\r\n" => break,
+                        Ok(_) => continue,
+                    }
+                }
+                let body = serde_json::json!({"object":"list","data":[
+                    {"id":"deepseek/deepseek-v4-pro","input_modalities":["text","image"]},
+                    {"id":"opencode/glm-5","input_modalities":["text"]}
+                ]})
+                .to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.flush();
+            }
+        });
+        (format!("http://127.0.0.1:{port}/v1"), server)
+    }
+
+    #[tokio::test]
+    async fn an_older_service_that_ignores_the_query_is_matched_by_name() {
+        let (base_url, server) = models_server_ignoring_the_model_query(2);
+        let mut cfg = mock_config();
+        cfg.provider.base_url = base_url;
+
+        // `?model=opencode/glm-5` answers the whole catalogue; the first card can
+        // see pictures and glm-5 cannot.
+        cfg.model.name = "opencode/glm-5".into();
+        let caps = fetch_capabilities(&cfg, "test-token", false).await;
+        assert!(caps.known);
+        assert!(!caps.vision, "matched by name, not by position");
+
+        // And a model the list does not name is unknown, not the first card.
+        cfg.model.name = "deepseek/missing".into();
+        let caps = fetch_capabilities(&cfg, "test-token", false).await;
+        assert!(!caps.known);
+        server.join().expect("server thread");
+    }
+
     #[tokio::test]
     async fn the_card_is_asked_for_by_the_model_that_will_be_used() {
         // The regression: with a catalogue the build's own model name is not a
@@ -1360,6 +1436,11 @@ mod tests {
         let caps = fetch_capabilities(&cfg, "test-token", false).await;
         assert!(caps.known, "the service answered for its own model");
         assert!(caps.vision, "the deployment's own model can see pictures");
+        assert_eq!(
+            caps.model.as_deref(),
+            Some("deepseek/deepseek-v4-pro"),
+            "the service named the model `hook` resolves to"
+        );
 
         cfg.model.name = "opencode/glm-5".into();
         let caps = fetch_capabilities(&cfg, "test-token", false).await;
@@ -1653,7 +1734,13 @@ pub async fn refresh_capabilities(state: &Arc<AppState>) {
             // service's own model, which is what it answers the card of.
             let caps = fetch_capabilities(&hook.cfg, &hook.token, hook.byok).await;
             if caps.known {
+                // Under the name a request carries, and under the model the service
+                // said that name resolves to — the second is what a chat's own
+                // choice will be matched against.
                 state.vision.record(ModelKey::of(&hook.cfg), caps.vision);
+                if let Some(model) = caps.model {
+                    state.vision.record(ModelKey::at(&host, &model), caps.vision);
+                }
             }
         }
     }
