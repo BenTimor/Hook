@@ -2,7 +2,7 @@
   "minimumVersion": "0.6.1",
   "store": {
     "productId": "9NX9J93HP25M",
-    "latest": "0.6.3",
+    "latest": "0.6.7",
     "minimumVersion": "0.6.1"
   },
   "products": {
@@ -10,7 +10,7 @@
       "minimumVersion": "0.1.0",
       "store": {
         "productId": "9P8M5Z8NPQNJ",
-        "latest": null,
+        "latest": "0.1.9",
         "minimumVersion": "0.1.0"
       }
     }

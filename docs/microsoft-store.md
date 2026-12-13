@@ -54,12 +54,16 @@ the one place to change if a product is renamed again.
 
    ```json
    {
-     "store": { "productId": "9NX9J93HP25M", "latest": "0.6.3", "minimumVersion": "0.6.1" },
+     "store": { "productId": "9NX9J93HP25M", "latest": "0.6.7", "minimumVersion": "0.6.1" },
      "products": {
-       "workspace": { "store": { "productId": "9P8M5Z8NPQNJ", "latest": null, "minimumVersion": "0.1.0" } }
+       "workspace": { "store": { "productId": "9P8M5Z8NPQNJ", "latest": "0.1.9", "minimumVersion": "0.1.0" } }
      }
    }
    ```
+
+   `latest` is the version Microsoft has certified: it moves only after a
+   submission passes certification, and until then Store installs are not told
+   the update exists.
 
    An empty id is honest rather than broken: the packaged app's "Update from
    Microsoft Store" opens the Store's Downloads & updates page instead of
