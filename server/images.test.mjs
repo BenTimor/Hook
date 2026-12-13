@@ -1,17 +1,15 @@
 /**
  * Making pictures is an account request, not a build-time secret.
  *
- * **Pictures are not launched.** `server/images.mjs` answers every account with
- * "it's coming soon" before it looks at the key, the plan or the body, and this
- * file pins that: a server that happens to have an endpoint key configured must
- * not be the difference between a feature being on for some people and off for
- * others. The endpoint is never asked, so nothing is spent.
+ * These tests pin the rules that make that safe: no token, no picture; an
+ * account on the free tier is told the feature is coming soon and nothing is
+ * spent; an account above it gets a picture, made with **the server's** key and
+ * never the caller's; and a deployment with no key says so instead of failing
+ * halfway through.
  *
- * The implementation behind `PICTURES_ENABLED` keeps its own rules — `n` is
- * clamped, references travel inline, a prompt is cleaned up — and those tests
- * belong here again on the day that one constant flips. Until then the useful
- * assertions are the ones below: closed for everyone, identical answer, no
- * upstream call.
+ * The plan is read here and nowhere else, as a rollout switch (`PICTURES_PLANS`
+ * in `server/images.mjs`). A test that changes it is testing a launch decision,
+ * not a tier system — see `docs/plans.md`.
  */
 
 import assert from "node:assert/strict";
@@ -29,7 +27,7 @@ const PAID_TOKEN = "hk_paid_pictures_token_0123456789abcd";
 const FREE_TOKEN = "hk_free_pictures_token_0123456789abcd";
 const UPSTREAM_KEY = "sk-or-v1-not-a-real-key";
 
-/** A 4x4 PNG, base64: what the endpoint would send back for a picture. */
+/** A 4x4 PNG, base64: what the endpoint sends back for a picture. */
 const PNG_B64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFUlEQVR42mP8z8BQz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC";
 
@@ -37,13 +35,14 @@ async function setup(t, { env = {}, seen = {} } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "hook-images-test-"));
   const dbPath = join(directory, "signups.sqlite");
 
-  // A stub for the image endpoint. Nothing may reach it while pictures are
-  // off, which is the assertion this fixture exists to make possible.
+  // A stub for the image endpoint. It records what the service asked for, so
+  // the tests can check the body and the credential the request carried.
   const upstreamApp = express();
   upstreamApp.use(express.json({ limit: "1mb" }));
   upstreamApp.post("/api/v1/images", (req, res) => {
     seen.calls = (seen.calls ?? 0) + 1;
     seen.body = req.body;
+    seen.authorization = req.get("authorization");
     res.json({
       created: 1_700_000_000,
       data: [{ b64_json: PNG_B64, media_type: "image/png" }],
@@ -72,7 +71,7 @@ async function setup(t, { env = {}, seen = {} } = {}) {
   app.use("/api", api.router);
 
   const db = new DatabaseSync(dbPath);
-  // One `free` row and one `pro` row: the answer must not depend on the label.
+  // One `free` row and one `pro` row: the launch switch is the only difference.
   for (const [subject, email, plan] of [
     ["paid-1", "paid@example.test", "pro"],
     ["free-1", "free@example.test", "free"],
@@ -125,27 +124,44 @@ test("no token, no picture", async (t) => {
   assert.equal(seen.calls, undefined, "the endpoint was never asked");
 });
 
-test("every account is told the same thing, and nothing is spent", async (t) => {
+test("the free tier is told pictures are coming soon, and nothing is spent", async (t) => {
   const { origin, seen } = await setup(t);
-
-  for (const token of [FREE_TOKEN, PAID_TOKEN]) {
-    const response = await ask(origin, { prompt: "a red fox", n: 2 }, token);
-    assert.equal(response.status, 403);
-    const body = await response.json();
-    assert.equal(body.error.code, "image_unavailable");
-    assert.match(body.error.message, /coming soon/i);
-  }
-
-  // The whole point of the refusal being first: no key was spent, on any plan.
+  const response = await ask(origin, { prompt: "a red fox", n: 2 }, FREE_TOKEN);
+  assert.equal(response.status, 403);
+  const body = await response.json();
+  assert.equal(body.error.code, "image_unavailable");
+  assert.match(body.error.message, /coming soon/i);
+  // The refusal comes before the key, before the body and before the endpoint.
   assert.equal(seen.calls, undefined);
 });
 
-test("a deployment with no picture key gives the same answer, not a worse one", async (t) => {
-  // The flag comes before the key check on purpose: otherwise whether the
-  // feature exists would depend on how a server was configured.
+test("an account above free gets the picture, made with the server's key", async (t) => {
+  const { origin, seen } = await setup(t);
+  const response = await ask(
+    origin,
+    { prompt: "a red fox", aspect_ratio: "16:9", n: 1 },
+    PAID_TOKEN,
+  );
+  assert.equal(response.status, 200);
+
+  const body = await response.json();
+  assert.equal(body.data.length, 1);
+  assert.equal(body.data[0].b64_json, PNG_B64);
+  assert.equal(body.data[0].media_type, "image/png");
+
+  // The endpoint saw the deployment's credential, never the caller's token, and
+  // the shape the app's request turned into.
+  assert.equal(seen.calls, 1);
+  assert.equal(seen.authorization, `Bearer ${UPSTREAM_KEY}`);
+  assert.equal(seen.body.prompt, "a red fox");
+  assert.equal(seen.body.aspect_ratio, "16:9");
+  assert.equal(seen.body.response_format, "b64_json");
+});
+
+test("a deployment with no picture key says so instead of failing later", async (t) => {
   const { origin, seen } = await setup(t, { env: { OPENROUTER_API_KEY: "" } });
-  const response = await ask(origin, { prompt: "a red fox" });
-  assert.equal(response.status, 403);
+  const response = await ask(origin, { prompt: "a red fox" }, PAID_TOKEN);
+  assert.equal(response.status, 503);
   assert.equal((await response.json()).error.code, "image_unavailable");
   assert.equal(seen.calls, undefined);
 });

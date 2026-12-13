@@ -1072,7 +1072,10 @@ Changing one side of a boundary is the most common way to break this repo.
   window) are gone, and `plan` is a label recorded on `usage_events` and
   `client_events` that nothing branches on. Do not reintroduce a gate on it: if
   something must be paid for, it goes through `creditRefusal`, and if it must be
-  counted, it is a ledger row.
+  counted, it is a ledger row. The one exception is `PICTURES_PLANS` in
+  `server/images.mjs` — a pictures rollout switch on the free tier, to be deleted
+  when pictures launch for everyone. It is not a tier and must not be joined by
+  a second one.
   The pieces a change here touches: `server/plans.mjs` (`syncRefusal`,
   `remoteRefusal`) → `server/{sync,provider,git,devices,relay,preview-tunnel}.mjs`
   (the callers) → `auth.rs` (`plan`, `cloud_sync`) → `sync.rs` (`policy_for`,
@@ -1102,8 +1105,9 @@ Changing one side of a boundary is the most common way to break this repo.
   (`HOOK_CREDITS=enforce ./scripts/deploy-waitlist.sh`, which recreates the
   container because the proxy reads it at boot), so deploying the code never stops
   a deployment that has not handed out credits. Pictures are not metered because
-  they are not made: `PICTURES_ENABLED` in `server/images.mjs` is off, and the
-  route answers `403 image_unavailable` before it looks at the key.
+  they are not sold: `PICTURES_PLANS` in `server/images.mjs` is a rollout switch
+  that answers the free tier with "coming soon" and serves everyone above it,
+  and it is the one place a plan is still read.
   **A deployment can sell several providers, one credential each.** Every
   `server/providers/*.json` names its vendor's key (`DEEPSEEK_API_KEY`,
   `OPENCODE_GO_API_KEY`, `OPENCODE_API_KEY`), and `providers.mjs::keyed` is what

@@ -100,12 +100,17 @@ exactly one way to use Hook's models, which is its own provider:
 ./scripts/waitlist-admin.sh --credits-add someone@example.com 25    # +$25
 ```
 
-What is not metered: **pictures**, because they are not made at all. The route
-answers every account with `403 image_unavailable` and a sentence saying the
-feature is coming soon, before it looks at the key or the body
-(`PICTURES_ENABLED` in `server/images.mjs`). Nothing reaches the image endpoint,
-so nothing is spent. The implementation behind that constant keeps its own
-rules, ready for the day it flips.
+What is not metered: **pictures**. They are not sold, and they are not launched
+on `free` either — the route answers the free tier with `403 image_unavailable`
+and "it's coming soon" before it looks at the key or the body
+(`PICTURES_PLANS` in `server/images.mjs`). Above `free` they work, and the
+deployment pays the image endpoint for them.
+
+That set is **the one place a plan is still read**, and it is a rollout switch,
+not a tier: when pictures launch for everyone, deleting `PICTURES_PLANS` and its
+check is the whole change. Do not grow a second one — anything else that must be
+paid for goes through `creditRefusal` (a charge) or the sync switch (a
+permission).
 
 ### What the balance is shown as
 

@@ -16,23 +16,23 @@ import { apiError, requireApiUser } from "./tokens.mjs";
  * a signed URL expires in a day, and the picture is meant to outlive the turn
  * that made it.
  *
- * Two things keep the key from being spent by a loop or by a new account: the
- * limiter below caps how much one account can have in flight at once, and
- * `PICTURES_ENABLED` is the switch that decides whether the route answers at
- * all.
+ * Two things keep the key from being spent by a loop: the limiter below caps
+ * how much one account can have in flight at once, and `PICTURES_PLANS` decides
+ * who the route answers at all.
  *
- * ## Off for now
+ * ## Not launched on the free tier
  *
- * Pictures are not launched. The route answers `403 image_unavailable` with a
- * sentence that says so before it looks at anything else: a key that happened
- * to be configured on a server must not be the difference between a feature
- * being on and off, because that is how a half-launched feature appears for
- * some people and not others. Turning it on is this one constant, and the
- * implementation below is kept intact for that day.
+ * Pictures are off for `free` and on above it. This is the only place a plan is
+ * read, and it is a **rollout switch, not an entitlement**: `free` is the public
+ * tier, pictures are not launched on it, and when they are this set and the
+ * check below are what to delete. Nothing else about an account's plan is
+ * decided here — credits are the only money (`server/credits.mjs`) and the sync
+ * switch is the only permission (`server/plans.mjs`). An unknown value is
+ * refused rather than trusted, which is why this is a set and not `!== "free"`.
  */
 
-/** Pictures are not offered yet. See "Off for now" above. */
-const PICTURES_ENABLED = false;
+/** Plans pictures are launched on. Delete with the check in `router.post`. */
+const PICTURES_PLANS = new Set(["plus", "pro"]);
 const COMING_SOON =
   "Making pictures inside Hook isn't available yet — it's coming soon. Everything else works as usual.";
 
@@ -185,7 +185,7 @@ export function createImageRouter({ env, db }) {
   router.post("/", async (req, res) => {
     const row = requireApiUser(db, req, res);
     if (!row) return;
-    if (!PICTURES_ENABLED)
+    if (!PICTURES_PLANS.has(planOf(row)))
       return apiError(res, 403, COMING_SOON, "image_unavailable");
     if (!apiKey)
       return apiError(

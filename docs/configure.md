@@ -134,11 +134,10 @@ The shape is the model's own choice, from the ratios the endpoint lists
 (`1:1`, `16:9`, `9:16`, `21:9` …), and the request validates it: an unrecognised
 ratio is dropped instead of forwarded.
 
-The service decides what a picture costs the account — which, today, is nothing
-because pictures are **not made at all**: `PICTURES_ENABLED` in
-`server/images.mjs` is off and the route answers `403 image_unavailable` before
-it looks at the key, so the endpoint is never asked. What it will cost when it
-launches is `docs/plans.md`'s decision.
+The service decides what a picture costs the account — which, today, is nothing:
+pictures are not sold. They are launched above the free tier only
+(`PICTURES_PLANS` in `server/images.mjs`), so the free tier is told the feature
+is coming soon and never reaches the endpoint. `docs/plans.md` has the rule.
 
 ---
 
