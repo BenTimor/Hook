@@ -1195,6 +1195,41 @@ test("a stale document write is refused and the current copy comes back", async 
   assert.ok(list.body.documents[0].bytes > 0);
 });
 
+test("a document keeps its trailing whitespace, final newline and heading marker", async (t) => {
+  const { request } = await setup(t);
+  const project = (await request("/projects", { method: "POST", body: { name: "Whitespace" } })).body.project;
+  const markdown = "# Title \n\nBody \n\n";
+  const created = await request(`/projects/${project.id}/documents`, {
+    method: "POST",
+    body: { title: "Whitespace", markdown },
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.document.markdown, markdown);
+
+  const id = created.body.document.id;
+  const updated = "Line\n# ";
+  const patched = await request(`/documents/${id}`, {
+    method: "PATCH",
+    body: { markdown: updated, baseRev: created.body.document.rev },
+  });
+  assert.equal(patched.status, 200);
+  assert.equal(patched.body.document.markdown, updated);
+  assert.equal((await request(`/documents/${id}`)).body.document.markdown, updated);
+});
+
+test("a task description keeps its whitespace too", async (t) => {
+  const { request } = await setup(t);
+  const project = (await request("/projects", { method: "POST", body: { name: "Whitespace tasks" } })).body.project;
+  const board = (await request(`/projects/${project.id}/boards`, { method: "POST", body: { name: "Board" } })).body.board;
+  const description = "Line \n\n";
+  const created = await request(`/boards/${board.id}/tasks`, {
+    method: "POST",
+    body: { title: "Task", description },
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.task.description, description);
+});
+
 test("a document's direction is its Markdown, not a column", async (t) => {
   const { request } = await setup(t);
   const project = await sharedProject(request);

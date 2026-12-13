@@ -409,6 +409,23 @@ function text(value, max) {
   return trimmed.length <= max ? trimmed : null;
 }
 
+/**
+ * A Markdown field keeps its whitespace exactly: a trailing space, a final
+ * newline and the space after `#` are part of the document. `text()` is for
+ * names, titles and addresses; trimming a document is what made a just-typed
+ * space disappear and turned an empty heading's `# ` into a bare `#`.
+ */
+function source(value, max) {
+  if (typeof value !== "string") return null;
+  return value.length <= max ? value : null;
+}
+
+/** The same rule for a field limited in UTF-8 bytes, as a document is. */
+function sourceBytes(value, maxBytes) {
+  if (typeof value !== "string") return null;
+  return Buffer.byteLength(value, "utf8") <= maxBytes ? value : null;
+}
+
 function emailKey(value) {
   const email = typeof value === "string" ? value.trim().toLowerCase() : "";
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || email.length > 254) return null;
@@ -993,7 +1010,7 @@ export function createWorkspaceRouter({ db, env = {} }) {
     const subject = result.google_subject;
     const name = projectName(req.body?.name);
     if (!name) return badRequest(res, "Give the project a name (80 characters at most).");
-    const description = text(req.body?.description ?? "", 2000);
+    const description = source(req.body?.description ?? "", 2000);
     if (description === null) return badRequest(res, "That description is too long.");
 
     const owned = db
@@ -1036,7 +1053,7 @@ export function createWorkspaceRouter({ db, env = {} }) {
     const description =
       req.body?.description === undefined
         ? current.description
-        : text(req.body.description, 2000);
+        : source(req.body.description, 2000);
     if (description === null) return badRequest(res, "That description is too long.");
 
     const at = now();
@@ -1644,7 +1661,7 @@ export function createWorkspaceRouter({ db, env = {} }) {
     }
     const name = text(req.body?.name, 80);
     if (!name) return badRequest(res, "Give the board a name (80 characters at most).");
-    const description = text(req.body?.description ?? "", 2000);
+    const description = source(req.body?.description ?? "", 2000);
     if (description === null) return badRequest(res, "That description is too long.");
     const columns = parseColumns(
       req.body?.columns ?? [
@@ -1702,7 +1719,7 @@ export function createWorkspaceRouter({ db, env = {} }) {
       fields.name = name;
     }
     if (req.body?.description !== undefined) {
-      const description = text(req.body.description, 2000);
+      const description = source(req.body.description, 2000);
       if (description === null) return badRequest(res, "That description is too long.");
       fields.description = description;
     }
@@ -1819,7 +1836,7 @@ export function createWorkspaceRouter({ db, env = {} }) {
     if (!who) return;
     const title = text(req.body?.title, 200);
     if (!title) return badRequest(res, "Give the task a title (200 characters at most).");
-    const description = text(req.body?.description ?? "", limit.documentBytes);
+    const description = sourceBytes(req.body?.description ?? "", limit.documentBytes);
     if (description === null) return badRequest(res, "That description is too long.");
     const board = db.prepare("SELECT columns FROM ws_boards WHERE id = ?").get(boardId);
     const columns = JSON.parse(board.columns);
@@ -1873,7 +1890,7 @@ export function createWorkspaceRouter({ db, env = {} }) {
       fields.title = title;
     }
     if (req.body?.description !== undefined) {
-      const description = text(req.body.description, limit.documentBytes);
+      const description = sourceBytes(req.body.description, limit.documentBytes);
       if (description === null) return badRequest(res, "That description is too long.");
       fields.description = description;
     }
@@ -1941,8 +1958,8 @@ export function createWorkspaceRouter({ db, env = {} }) {
     if (!task) return notFound(res);
     const who = actor(req, res, task.project_id, "write");
     if (!who) return;
-    const body = text(req.body?.body, limit.commentBytes);
-    if (!body) return badRequest(res, "Write something first.");
+    const body = sourceBytes(req.body?.body, limit.commentBytes);
+    if (!body || !body.trim()) return badRequest(res, "Write something first.");
     // The chat agent comments as the user, marked so readers know how it was
     // written and which conversation to open.
     const kind = req.body?.authorKind === "agent" ? "agent" : "user";
@@ -1970,8 +1987,8 @@ export function createWorkspaceRouter({ db, env = {} }) {
     if (comment.author !== who.subject && !can(who.role, "manageMembers")) {
       return forbidden(res, "Only the author, a manager or the owner can edit a comment.");
     }
-    const body = text(req.body?.body, limit.commentBytes);
-    if (!body) return badRequest(res, "Write something first.");
+    const body = sourceBytes(req.body?.body, limit.commentBytes);
+    if (!body || !body.trim()) return badRequest(res, "Write something first.");
     res.json({ comment: shapeComment(update(db, "comments", comment.id, { body })) });
   });
 
@@ -2010,7 +2027,7 @@ export function createWorkspaceRouter({ db, env = {} }) {
     const who = actor(req, res, id, "write");
     if (!who) return;
     const title = text(req.body?.title, 200) ?? "Untitled";
-    const markdown = text(req.body?.markdown ?? "", limit.documentBytes);
+    const markdown = sourceBytes(req.body?.markdown ?? "", limit.documentBytes);
     if (markdown === null) return badRequest(res, "That document is too large.", "document_too_large");
     const at = now();
     const row = insert(db, "documents", {
@@ -2039,7 +2056,7 @@ export function createWorkspaceRouter({ db, env = {} }) {
     }
     if (req.body?.folderId !== undefined) fields.folder_id = req.body.folderId ?? null;
     if (req.body?.markdown !== undefined) {
-      const markdown = text(req.body.markdown, limit.documentBytes);
+      const markdown = sourceBytes(req.body.markdown, limit.documentBytes);
       if (markdown === null) return badRequest(res, "That document is too large.", "document_too_large");
       // Markdown is the source of truth, so the only merge question is "did you
       // edit the version you read?". A stale write is refused and the current
@@ -2107,7 +2124,7 @@ export function createWorkspaceRouter({ db, env = {} }) {
       return badRequest(res, "This project has reached its roadmap limit.", "roadmap_quota");
     }
     const name = text(req.body?.name, 200) ?? "Roadmap";
-    const description = text(req.body?.description ?? "", 2000);
+    const description = source(req.body?.description ?? "", 2000);
     if (description === null) return badRequest(res, "That description is too long.");
     const row = insert(db, "roadmaps", {
       project_id: id,
@@ -2132,7 +2149,7 @@ export function createWorkspaceRouter({ db, env = {} }) {
       fields.name = name;
     }
     if (req.body?.description !== undefined) {
-      const description = text(req.body.description, 2000);
+      const description = source(req.body.description, 2000);
       if (description === null) return badRequest(res, "That description is too long.");
       fields.description = description;
     }
@@ -2177,7 +2194,7 @@ export function createWorkspaceRouter({ db, env = {} }) {
       return badRequest(res, "This roadmap has reached its milestone limit.", "milestone_quota");
     }
     const title = text(req.body?.title, 200) ?? "Milestone";
-    const description = text(req.body?.description ?? "", limit.documentBytes);
+    const description = sourceBytes(req.body?.description ?? "", limit.documentBytes);
     if (description === null) return badRequest(res, "That description is too long.");
     const dueDate = req.body?.dueDate ?? null;
     if (dueDate !== null && (typeof dueDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate))) {
@@ -2218,7 +2235,7 @@ export function createWorkspaceRouter({ db, env = {} }) {
       fields.title = title;
     }
     if (req.body?.description !== undefined) {
-      const description = text(req.body.description, limit.documentBytes);
+      const description = sourceBytes(req.body.description, limit.documentBytes);
       if (description === null) return badRequest(res, "That description is too long.");
       fields.description = description;
     }
@@ -2285,7 +2302,7 @@ export function createWorkspaceRouter({ db, env = {} }) {
       return badRequest(res, "This project has reached its brainstorm limit.", "brainstorm_quota");
     }
     const name = text(req.body?.name, 120) ?? "Brainstorm";
-    const description = text(req.body?.description ?? "", 2000);
+    const description = source(req.body?.description ?? "", 2000);
     if (description === null) return badRequest(res, "That description is too long.");
     const row = insert(db, "brainstorms", {
       project_id: id,
@@ -2310,7 +2327,7 @@ export function createWorkspaceRouter({ db, env = {} }) {
       fields.name = name;
     }
     if (req.body?.description !== undefined) {
-      const description = text(req.body.description, 2000);
+      const description = source(req.body.description, 2000);
       if (description === null) return badRequest(res, "That description is too long.");
       fields.description = description;
     }

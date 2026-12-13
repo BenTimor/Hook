@@ -919,7 +919,10 @@ function DocumentPage({
           if (result.document) {
             const saved = result.document;
             baseRev.current = Math.max(baseRev.current, saved.rev);
-            setLoaded((current) => current && current.rev > saved.rev ? current : saved);
+            // The editor is the author of this save: keep its buffer as the
+            // text for this revision, so a service that normalizes Markdown
+            // cannot write the normalization back over a just-typed space.
+            setLoaded((current) => current && current.rev > saved.rev ? current : { ...saved, markdown });
             return true;
           }
           return false;
