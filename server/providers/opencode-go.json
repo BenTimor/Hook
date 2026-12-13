@@ -33,7 +33,7 @@
       "name": "DeepSeek V4 Pro",
       "context": 1000000,
       "maxOutput": 384000,
-      "vision": true,
+      "vision": false,
       "pricing": {
         "peak": { "input": 1.32, "cachedInput": 0.044, "output": 3.96 },
         "offPeak": { "input": 0.66, "cachedInput": 0.022, "output": 1.98 }

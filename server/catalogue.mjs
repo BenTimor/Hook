@@ -23,13 +23,13 @@
 
 import { Router } from "express";
 import { apiUser } from "./tokens.mjs";
-import { PRICE_UNIT, catalogueForClient } from "./providers.mjs";
+import { PRICE_UNIT, catalogueForClient, liveCapabilities } from "./providers.mjs";
 import { balanceMicros } from "./credits.mjs";
 
 export function createCatalogueRouter({ db }) {
   const router = Router();
 
-  router.get("/", (req, res) => {
+  router.get("/", async (req, res) => {
     const result = apiUser(db, req);
     if (!result.row) {
       return res.status(result.status).json({
@@ -51,7 +51,11 @@ export function createCatalogueRouter({ db }) {
         providers: [],
         creditsRequired: true,
       });
-    const providers = catalogueForClient();
+    // What each model can actually do, read from its provider's `/models`
+    // (cached, warmed at boot, and never fatal). A card that publishes nothing
+    // falls back to the file's declared flag.
+    const capabilities = await liveCapabilities().catch(() => null);
+    const providers = catalogueForClient(process.env, capabilities);
     res.json({
       currency: "USD",
       unit: PRICE_UNIT,

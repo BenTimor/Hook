@@ -1,5 +1,5 @@
 import { Check, ChevronDown, Search } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 /**
  * One model a person can pick.
@@ -110,15 +110,31 @@ export function ModelPicker({
       .filter((group) => group.models.length > 0);
   }, [groups, query]);
 
+  /**
+   * Close the panel, letting go of the search field first.
+   *
+   * On a phone the search field takes the keyboard when the panel opens, and
+   * the panel — and that field with it — is removed from the DOM the moment a
+   * model is picked. Android's WebView keeps its input connection on a field
+   * that no longer exists, and the composer beside it can then never bring the
+   * keyboard back: you pick a model, the keyboard goes, and the app has no way
+   * to type into it again until it is restarted. Blurring first releases the
+   * IME while the field still exists, which is what keeps the phone usable.
+   */
+  const close = useCallback(() => {
+    search.current?.blur();
+    setOpen(false);
+  }, []);
+
   // A click anywhere else closes it, and so does Escape. The listener is on
   // the document because the panel overlaps the thread, not the button.
   useEffect(() => {
     if (!open) return;
     const onDown = (event: MouseEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
+      if (!root.current?.contains(event.target as Node)) close();
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape") close();
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
@@ -126,7 +142,7 @@ export function ModelPicker({
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [open]);
+  }, [open, close]);
 
   useEffect(() => {
     if (open) {
@@ -162,8 +178,14 @@ export function ModelPicker({
           ? Math.round(block.bottom - box.top + 8)
           : undefined,
       );
-      // The search box is why somebody opened it with a keyboard.
-      requestAnimationFrame(() => search.current?.focus());
+      // The search box is why somebody opened it with a keyboard — and a phone
+      // has none to open it with. Focusing it there raises the IME over the
+      // list it was opened to show, and it is the field whose removal breaks the
+      // composer (see `close`). A touch screen gets the list and no keyboard.
+      const typing = window.matchMedia?.("(pointer: fine)").matches ?? true;
+      requestAnimationFrame(() => {
+        if (typing) search.current?.focus({ preventScroll: true });
+      });
     }
   }, [open, placement]);
 
@@ -184,7 +206,7 @@ export function ModelPicker({
         aria-haspopup="listbox"
         aria-expanded={open}
         title={current ? `${current.providerName} · ${current.name}` : label}
-        onClick={() => setOpen((was) => !was)}
+        onClick={() => (open ? close() : setOpen(true))}
       >
         {provider ? <span className="model-picker-provider">{provider}</span> : null}
         <span className="model-picker-name">{label}</span>
@@ -238,7 +260,7 @@ export function ModelPicker({
                         aria-selected={active}
                         className={`model-row${active ? " is-active" : ""}`}
                         onClick={() => {
-                          setOpen(false);
+                          close();
                           onPick(model.ref);
                         }}
                       >
@@ -325,7 +347,13 @@ export function modelGroupsFrom(input: {
           providerName: provider.name,
           name: model.name,
           vision: model.vision,
-          hint: rate && input.price ? input.price(rate) : undefined,
+          // The card's two facts on one dim line: what it costs and whether it
+          // can be handed a picture. "Why can't it see my screenshot" is a
+          // question the list can answer before the reply has to.
+          hint:
+            [rate && input.price ? input.price(rate) : null, model.vision ? "sees images" : null]
+              .filter(Boolean)
+              .join(" · ") || undefined,
         };
       }),
     });

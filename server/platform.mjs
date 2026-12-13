@@ -9,6 +9,7 @@ import { createPreviewTunnel } from "./preview-tunnel.mjs";
 import { createEventsRouter } from "./events.mjs";
 import { createGitRouter } from "./git.mjs";
 import { createImageRouter } from "./images.mjs";
+import { liveCapabilities } from "./providers.mjs";
 import { createProviderRouter } from "./provider.mjs";
 import { createReportsRouter } from "./reports.mjs";
 import { publicReleaseInfo } from "./releases.mjs";
@@ -111,6 +112,10 @@ export function createPlatform(env, { verifyGoogle } = {}) {
     // The models Hook can serve from credits, with their prices. The picker
     // draws this list, and the proxy accepts exactly what it names.
     router.use("/providers", createCatalogueRouter({ db: waitlist.db }));
+    // What each served model can do, asked once at boot rather than on the first
+    // turn: the picker already knows which models take a picture, and the proxy's
+    // cards answer honestly. One request per keyed provider, cached.
+    void liveCapabilities(env);
     // Hook Workspace: projects, boards, tasks, documents and their people. The
     // chat agent talks to the same routes, so the product works without this
     // app installed.

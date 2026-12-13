@@ -5,11 +5,38 @@ The OpenAI-compatible proxy that keeps the provider key server-side, what it met
 ## Proxy and usage
 
 `/api/v1/chat/completions` is OpenAI-compatible, so the chat agent and pi use it
-unchanged. The app does not send a provider or a meaningful model: the proxy
-injects `DEEPSEEK_MODEL`, the server key and `stream_options.include_usage`, then
-relays the SSE stream byte-for-byte. `/api/v1/models` describes the single
-`HOOK_MODEL_ID` model (with the configured model's context, output and image
-capabilities) so the app's capability probe works.
+unchanged. A request may name a `provider/model` ref from the catalogue, or name
+nothing at all — then the proxy serves `DEEPSEEK_MODEL` (the deployment's own
+model), injects the server key and `stream_options.include_usage`, and relays the
+SSE stream byte-for-byte. `/api/v1/models` lists every model the catalogue sells,
+one card each; `?model=<ref>` answers the card of that one model, which is what
+the app asks for before it decides whether to send a picture.
+
+## What a model can do
+
+Image capability is a fact about a model at an endpoint, and it is read from that
+endpoint rather than asserted in a file:
+
+- `server/modalities.mjs` is the one reader of the shapes a `/models` card uses —
+  `modalities.input` (OpenCode's gateways, which list *mime types*:
+  `"image/png"`, not a bare `"image"`), `input_modalities` (newer
+  OpenAI-compatible APIs, and Hook's own cards), `architecture.*` (OpenRouter)
+  and the boolean flags. The app has the same rule in
+  `crates/hook-core/src/provider.rs::supports_vision`; a new shape belongs in both.
+- `providers.mjs::liveCapabilities` asks each *keyed* provider's `/models` once
+  (cached for 30 minutes, warmed at boot, never fatal) and answers
+  `provider/model → true|false`. An endpoint that is down or silent is simply
+  absent, and the model keeps its declared value.
+- `vision` in `server/providers/*.json` is the **declared fallback** for an
+  upstream that publishes nothing — DeepSeek's `/models` is ids only. Where the
+  endpoint does publish a card, the endpoint wins: `opencode-go/deepseek-v4-pro`
+  is declared `false` because its gateway lists `modalities.input: ["text"]`,
+  and claiming vision there is how Hook came to send pictures the gateway
+  silently dropped, with the model answering that it could not see them.
+
+So a deployment that moves to a gateway publishing capabilities needs no code
+change, and one whose file is wrong is overruled by the upstream instead of
+quietly billing for tokens the model never looked at.
 
 The upstream is any OpenAI-compatible gateway that `DEEPSEEK_BASE_URL` names.
 One of them needs more than a key: a gateway that routes each request by a

@@ -363,9 +363,12 @@ export const mobile = {
   openUrl: (url: string): Promise<void> =>
     isTauri() ? invoke<void>("open_url", { url }) : demo.openUrl(url),
 
-  readImage: (chatId: string, file: string): Promise<string> =>
+  // The command's argument is `attachmentId`; Tauri renames a command argument
+  // to camelCase, so anything else is a missing field and every picture fails
+  // to load — which on a phone is a message with nothing in it.
+  readImage: (chatId: string, attachmentId: string): Promise<string> =>
     isTauri()
-      ? invoke<string>("read_image", { chatId, file })
+      ? invoke<string>("read_image", { chatId, attachmentId })
       : Promise.resolve(""),
 
   /** Any picture Hook holds, by id: a document's picture on a phone. */

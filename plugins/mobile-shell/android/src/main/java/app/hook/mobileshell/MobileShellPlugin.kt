@@ -30,6 +30,8 @@ import app.tauri.plugin.Plugin
 @TauriPlugin
 class MobileShellPlugin(private val activity: Activity) : Plugin(activity) {
   private var installed = false
+  /** The page, kept so focus can be taken back when a native picker returns. */
+  private var webView: WebView? = null
   private val photos = PhotoPicker(activity) { invoke, intent ->
     startActivityForResult(invoke, intent, "photoResult")
   }
@@ -39,6 +41,21 @@ class MobileShellPlugin(private val activity: Activity) : Plugin(activity) {
 
   @ActivityCallback
   fun photoResult(invoke: Invoke, result: ActivityResult) { photos.result(invoke, result) }
+
+  /**
+   * Take focus back when this window comes to the front again.
+   *
+   * A native picker owns the window while it runs, and on the way back the
+   * WebView is left without focus: taps still reach the page — buttons and menus
+   * work — but a text field never takes focus, so the composer cannot be typed
+   * into and the app looks dead until it is restarted. That is what happened
+   * after picking a photo with the keyboard down. Re-focusing the WebView once
+   * the window has settled is what repairs it; a field already focused keeps it.
+   */
+  override fun onResume(activity: AppCompatActivity) {
+    val view = webView ?: return
+    view.post { view.requestFocus() }
+  }
 
   override fun onDestroy(activity: AppCompatActivity) { photos.close() }
 
@@ -51,6 +68,7 @@ class MobileShellPlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   override fun load(webView: WebView) {
+    this.webView = webView
     install()
   }
 

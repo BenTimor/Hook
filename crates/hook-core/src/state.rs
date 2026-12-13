@@ -19,7 +19,7 @@ use crate::config;
 use crate::events::EventSink;
 use crate::preview::PreviewManager;
 use crate::projects::ProjectsStore;
-use crate::provider::CancelToken;
+use crate::provider::{self, CancelToken};
 use crate::settings::SettingsStore;
 use crate::store::Store;
 use crate::turn::{self, TurnState};
@@ -61,11 +61,10 @@ pub struct AppState {
     /// Deltas waiting for the next relay frame of a chat this machine hosts.
     /// Coalesced so a fast model cannot outrun the relay's frame budget.
     pub mirror: turn::MirrorState,
-    /// Whether the model can see images, taken from its `/models` card.
-    pub vision: Arc<std::sync::atomic::AtomicBool>,
-    /// Set when the endpoint rejects image parts anyway, so later turns stop
-    /// trying. A card can promise more than the endpoint delivers.
-    pub vision_off: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether each model can see pictures, from its `/models` card: one answer
+    /// per endpoint and model, because a conversation on a vision model and one
+    /// on a text-only model share this process (`provider::VisionBook`).
+    pub vision: Arc<provider::VisionBook>,
     /// Set when the endpoint refused a context frame sent as a trailing
     /// `system` message, so later turns send it as `user` instead. A card can
     /// promise more than the endpoint delivers; so can a config.
@@ -129,6 +128,27 @@ impl AppState {
         self.auth
             .advanced_mode()
             .unwrap_or_else(|| self.settings.advanced_mode())
+    }
+
+    /// Where this conversation's messages go, resolved the way a turn resolves
+    /// it. A tool that runs outside the turn (the `pictures` family, a picture
+    /// handed to a directly-driven agent) needs the same answer, and it belongs
+    /// to the chat's model, not to the process.
+    pub fn target_for(&self, chat_id: &str) -> Option<provider::ProviderTarget> {
+        provider::ProviderTarget::resolve_for(
+            &self.cfg,
+            &self.settings.providers(),
+            self.auth.token(),
+            self.model_for(chat_id).as_deref(),
+        )
+        .ok()
+    }
+
+    /// Whether the model this conversation answers with can be handed a picture.
+    pub fn sees_images(&self, chat_id: &str) -> bool {
+        self.target_for(chat_id)
+            .map(|target| self.vision.sees(&provider::ModelKey::of(&target.cfg)))
+            .unwrap_or(false)
     }
 
     /// The live context block, if the product set one.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { ownGatewayIsDeepseek, ownModel, searchUrl } from "./deepseek.mjs";
+import { defaultCard, modelCard, ownGatewayIsDeepseek, ownModel, searchUrl } from "./deepseek.mjs";
 
 /**
  * The search tool is a second upstream. A deployment can point the chat at one
@@ -103,4 +103,49 @@ test("the DeepSeek URL override follows the deployment's own model", () => {
   );
   // A model nothing prices has no provider to follow.
   assert.equal(ownGatewayIsDeepseek({ DEEPSEEK_MODEL: "not-a-model" }), false);
+});
+
+/**
+ * `/models?model=hook` is how a client learns whether it may send a picture, and
+ * `hook` is served by the deployment's own model — not by the first card in the
+ * catalogue. Answering with the wrong model's capabilities either withholds a
+ * picture from a model that reads them or sends one to a model that does not.
+ */
+test("the default model answers with its own card, not the first one", () => {
+  const cards = [
+    { id: "deepseek/deepseek-flash", input_modalities: ["text"] },
+    { id: "opencode-go/deepseek-v4.1-flash", input_modalities: ["text", "image"] },
+  ];
+  // The deployment runs the second one, which is not cards[0].
+  assert.equal(
+    defaultCard(cards, { ref: "opencode-go/deepseek-v4.1-flash" }, "x").id,
+    "opencode-go/deepseek-v4.1-flash",
+  );
+  // An unpriced own model has no card of its own: the list is still the answer.
+  assert.equal(defaultCard(cards, null, "hook").id, cards[0].id);
+  assert.equal(defaultCard([], null, "hook"), undefined);
+});
+
+/**
+ * The card the proxy hands the app is what decides whether a picture is attached
+ * at all, so it has to carry the endpoint's own answer. `opencode-go/deepseek-v4-pro`
+ * is declared vision-capable in its file while its gateway lists
+ * `modalities.input: ["text"]` — the app believed the card, sent the picture, and
+ * the model answered that it could not see it.
+ */
+test("a card says what the endpoint said, not what the file declares", () => {
+  const ref = "opencode-go/deepseek-v4-pro";
+  const declared = { name: "DeepSeek V4 Pro", context: 1_000_000, maxOutput: 384_000, vision: true };
+
+  const honest = modelCard({}, ref, "OpenCode Go", declared, new Map([[ref, false]]));
+  assert.deepEqual(honest.input_modalities, ["text"]);
+
+  // A model that does see pictures says so.
+  const seen = modelCard({}, "opencode-go/deepseek-v4.1-flash", "OpenCode Go", declared, new Map([["opencode-go/deepseek-v4.1-flash", true]]));
+  assert.deepEqual(seen.input_modalities, ["text", "image"]);
+  assert.equal(seen.id, "opencode-go/deepseek-v4.1-flash");
+
+  // Nobody told us about this one: the file's declaration stands.
+  const unknown = modelCard({}, "deepseek/deepseek-flash", "DeepSeek", declared, new Map());
+  assert.deepEqual(unknown.input_modalities, ["text", "image"]);
 });

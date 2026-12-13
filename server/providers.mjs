@@ -52,6 +52,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { declaredVision, seesImages } from "./modalities.mjs";
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DIR = path.join(HERE, "providers");
 
@@ -356,7 +358,7 @@ export function keyed(entry, env = process.env) {
  * for. A provider left with none is left out entirely, so the picker cannot show
  * a group with nothing in it, or one whose requests all fail.
  */
-export function catalogueForClient(env = process.env) {
+export function catalogueForClient(env = process.env, live = null) {
   return providers()
     .filter((entry) => keyed(entry, env))
     .map((entry) => ({
@@ -374,13 +376,95 @@ export function catalogueForClient(env = process.env) {
         ref: `${entry.id}/${card.id}`,
         context: card.context,
         maxOutput: card.maxOutput,
-        vision: card.vision,
+        /**
+         * Whether the model can be handed a picture. The endpoint's own card
+         * wins when it publishes one: the file is what we believe, the card is
+         * what we can know. `vision` in a provider file is the declared fallback
+         * for an upstream that says nothing (DeepSeek's `/models` carries no
+         * modalities), and it is *not* sent to a model whose card says text.
+         */
+        vision: declaredVision(card, live?.get(`${entry.id}/${card.id}`)),
         // Both rates travel: the app says "peak" or "off-peak" instead of
         // guessing which one applies now.
         pricing: card.pricing,
       })),
     }))
     .filter((entry) => entry.models.length > 0);
+}
+
+/**
+ * What each served model can do, read from its provider's own `/models`.
+ *
+ * The endpoints that serve these models publish this (see `modalities.mjs`), so
+ * the catalogue no longer has to take a JSON file's word for it — and a file
+ * that disagrees with the upstream is exactly how a picture used to be sent to
+ * a model that cannot read one. One request per keyed provider, cached for a
+ * while and never fatal: a provider that does not answer keeps its declared
+ * value.
+ *
+ * Answers `Map<"provider/model", boolean>` holding only what an endpoint
+ * actually said. A model missing from the map is one nobody told us about.
+ */
+const LIVE_TTL_MS = 30 * 60 * 1000;
+// Nothing answered: retry soon, but not on every request. A chat turn asks for
+// its cards, and four gateways per turn is not a way to find out the network is
+// down.
+const LIVE_RETRY_MS = 2 * 60 * 1000;
+let live = { at: 0, map: new Map() };
+let liveInFlight = null;
+
+export function liveCapabilities(env = process.env, options = {}) {
+  const now = options.now ?? Date.now();
+  const ttl = options.ttlMs ?? (live.map.size > 0 ? LIVE_TTL_MS : LIVE_RETRY_MS);
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  if (live.at > 0 && now - live.at < ttl) return Promise.resolve(live.map);
+  if (liveInFlight) return liveInFlight;
+  const map = new Map();
+  liveInFlight = (async () => {
+    for (const entry of providers()) {
+      if (!keyed(entry, env)) continue;
+      const key = entry.keyEnv ? String(env[entry.keyEnv] || "").trim() : "";
+      let body;
+      try {
+        const response = await fetchImpl(`${entry.baseUrl}${entry.modelsPath}`, {
+          headers: {
+            accept: "application/json",
+            ...(key ? { authorization: `Bearer ${key}` } : {}),
+            "user-agent": "Hook-Catalogue/1.0",
+          },
+          signal: AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined,
+        });
+        if (!response.ok) {
+          console.error(`hook: ${entry.name} answered ${response.status} for its model list`);
+          continue;
+        }
+        body = await response.json();
+      } catch (error) {
+        // A provider that is down, slow or has no `/models` is not a reason to
+        // lose the rest of the catalogue: those models keep what their file says.
+        console.error(`hook: could not read ${entry.name}'s model list: ${error.message}`);
+        continue;
+      }
+      const list = Array.isArray(body?.data) ? body.data : Array.isArray(body?.models) ? body.models : [];
+      for (const card of list) {
+        const id = typeof card === "string" ? card : card?.id;
+        if (typeof id !== "string" || !id.trim()) continue;
+        const vision = seesImages(card);
+        if (vision !== null) map.set(`${entry.id}/${id.trim()}`, vision);
+      }
+    }
+    live = { at: now, map };
+    return map;
+  })().finally(() => {
+    liveInFlight = null;
+  });
+  return liveInFlight;
+}
+
+/** Forget what the endpoints said (a test, or a hot reload). */
+export function forgetLiveCapabilities() {
+  live = { at: 0, map: new Map() };
+  liveInFlight = null;
 }
 
 /**

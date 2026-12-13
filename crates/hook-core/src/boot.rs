@@ -19,7 +19,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::mpsc;
@@ -100,11 +99,10 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
             let _ = auth.ensure_git_token().await;
         });
     }
-    // Written before each run instead of once here: a coding agent's model
-    // config carries its own run id and the current token. Capabilities come
-    // from the model card, not from the build: the endpoint says what the model
-    // can do, and a provider that cannot answer simply reports nothing.
-    let vision = Arc::new(AtomicBool::new(false));
+    // Whether each model can see pictures. Written from the provider's card
+    // before it is needed, never guessed here: the endpoint says what a model
+    // can do, and one that cannot answer simply records nothing.
+    let vision = Arc::new(crate::provider::VisionBook::default());
     // Both of these only exist so a coding agent can be started: the engine is
     // the `pi` bundle, and git is what a project pushes with. A product without
     // one (the phone, the browser's host) skips the lookup entirely, so it never
@@ -257,7 +255,6 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
         remote_chats: Arc::new(Mutex::new(HashSet::new())),
         mirror: Default::default(),
         vision: vision.clone(),
-        vision_off: Arc::new(Default::default()),
         context_role_off: Arc::new(Default::default()),
         imports: Arc::new(crate::import::Importer::new()),
         workspace,

@@ -460,13 +460,7 @@ async fn look(state: &AppState, chat_id: &str, args: &Value) -> crate::turn::Too
             return crate::turn::ToolOutcome::text(json!({ "error": error }).to_string())
         }
     };
-    let vision = state
-        .vision
-        .load(std::sync::atomic::Ordering::Relaxed)
-        && !state
-            .vision_off
-            .load(std::sync::atomic::Ordering::Relaxed);
-    if !vision {
+    if !state.sees_images(chat_id) {
         return crate::turn::ToolOutcome {
             text: json!({
                 "picture": id,

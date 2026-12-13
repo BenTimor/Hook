@@ -1084,7 +1084,13 @@ Changing one side of a boundary is the most common way to break this repo.
   server's. `syncRefusal()` and `policy_for()` are the two halves of one rule
   and must be changed together.
 - **Charging for a model (credits):** `server/providers/*.json` (the price, and
-  when it is peak) → `server/providers.mjs` (`priceFor`, `costMicros`,
+  when it is peak) → `server/modalities.mjs` (the one reader of what a `/models`
+  card says a model takes: `modalities.input`, `input_modalities`,
+  `architecture.*`, the boolean flags — and `image/png` counts, not only the
+  bare word) → `server/providers.mjs::liveCapabilities` (one request per keyed
+  provider, cached, warmed at boot, never fatal; an endpoint's answer overrules
+  the file's declared `vision`, and a provider that says nothing keeps it) →
+  `server/providers.mjs` (`priceFor`, `costMicros`,
   `minimumMicros`) → `server/credits.mjs` (the ledger, `creditRefusal`,
   `charge`, `GET /api/credits`) → `server/deepseek.mjs`: resolve the request's
   `model`, refuse before the fetch with `creditRefusal`, charge in the `finally`
@@ -1145,6 +1151,40 @@ Changing one side of a boundary is the most common way to break this repo.
   room against the input box, not the block, so the list clears the input when
   it opens upwards. A caller using `under` must leave room for the block's
   overhang below the composer.
+
+  **Whether a model can be handed a picture is that model's own answer, and it
+  comes from its card.** `provider::VisionBook` is `host|model` → vision, read
+  from `/models` at startup and whenever an endpoint or model changes
+  (`refresh_capabilities`: Hook's whole catalogue in one request, each personal
+  endpoint in one more). Hook's service sells a catalogue, so it is asked for
+  the card of one model (`/models?model=<ref>`) — matching the build's own model
+  name against the list never found a card, so no picture reached any catalogue
+  model; and one flag for the process meant a personal endpoint that saw images
+  silenced them for Hook's models and the reverse. A card that promises vision
+  while the endpoint refuses image parts is remembered per model
+  (`VisionBook::refuse`) and retried without them. `turn.rs::build_history`
+  turns each attachment into an `image_url` part for the models that say yes,
+  and a note (`[older image omitted]`) for one that says no — so a picture is
+  never silently dropped. The picker draws `model.vision` beside the price,
+  because "why can't it see my screenshot" is a question the list can answer
+  before the reply has to.
+
+  **Three answers, and silence is not a no.** A card that lists its modalities
+  (`["text"]`) is obeyed; a card that lists none is recorded as *nothing*
+  (`provider::stated_vision` → `None`), and `VisionBook::sees` answers **yes**
+  for a model nobody described. That is one rule in `hook-core`, not a phone
+  rule: the chat window, Workspace's dock, Hook Browser's dock and the phone all
+  send through `turn.rs` and read the same book, and a coding agent is told the
+  same answer through `models.json` / `HOOK_VISION`. A frontend only draws
+  `model.vision`; it never decides. Most endpoints that publish no modalities —
+  OpenAI's, Anthropic's, Gemini's and Together's `/models` are all id lists —
+  still serve models that read pictures, so withholding there meant a vision
+  model never received one. The cost is paid only when an endpoint hard-rejects
+  image parts: the same turn is retried without them and that model is refused
+  from then on. A server-side rule mirrors it for Hook's own catalogue:
+  `server/modalities.mjs` answers `null` for silence and
+  `providers.mjs::liveCapabilities` records only what an endpoint stated, so a
+  provider file's `vision` is the declared fallback and never a guess.
 - **A second (or twentieth) model provider:** `settings.rs` (`providers:
   Vec<CustomProvider>`, `MAX_PROVIDERS`, unique ids, `mirror_primary`) →
   `commands::{save_provider, delete_provider, provider_models}`

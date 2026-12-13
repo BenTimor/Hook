@@ -1,9 +1,11 @@
 import { json, Router } from "express";
 import { planOf } from "./plans.mjs";
 import { charge, creditRefusal, creditsEnabled } from "./credits.mjs";
+import { declaredVision } from "./modalities.mjs";
 import {
   costMicros,
   keyed,
+  liveCapabilities,
   minimumMicros,
   priced,
   providers as catalogueProviders,
@@ -194,7 +196,7 @@ function estimateTokens(body) {
  * own default model, which is what a build compiled before the catalogue asks
  * about.
  */
-function modelCard(env, ref, owner, card) {
+export function modelCard(env, ref, owner, card, live) {
   return {
     id: ref,
     object: "model",
@@ -202,9 +204,18 @@ function modelCard(env, ref, owner, card) {
     name: card?.name ?? "Hook",
     context_window: card?.context || Number(env.HOOK_CONTEXT_WINDOW) || 1_048_576,
     max_output_tokens: card?.maxOutput || Number(env.HOOK_MAX_OUTPUT_TOKENS) || 393_216,
-    // A model that cannot see images must say so, or Hook sends a picture the
-    // provider then refuses.
-    input_modalities: card ? (card.vision ? ["text", "image"] : ["text"]) : ["text", "image"],
+    /**
+     * A model that cannot see images must say so, or Hook sends a picture the
+     * provider then silently drops — which is what it did, and the model then
+     * answered that it could not see the picture it had been given. The
+     * endpoint's own card decides where it publishes one; the file is the
+     * declared fallback for an upstream that says nothing.
+     */
+    input_modalities: card
+      ? declaredVision(card, live?.get(ref))
+        ? ["text", "image"]
+        : ["text"]
+      : ["text", "image"],
   };
 }
 
@@ -236,6 +247,19 @@ function createLimiter(maxConcurrent = MAX_CONCURRENT, maxPerMinute = MAX_PER_MI
       return { ok: true, release: () => (bucket.active = Math.max(0, bucket.active - 1)) };
     },
   };
+}
+
+/**
+ * The card a request for the deployment's own model answers.
+ *
+ * `/models?model=hook` is what Hook asks to learn whether it may hand a picture
+ * to the model, and `hook` is served by the legacy route — the deployment's own
+ * model — not by whichever model happens to come first in the catalogue. Saying
+ * `cards[0]` there told a client the capabilities of a different model.
+ */
+export function defaultCard(cards, own, legacyModel) {
+  const ref = own?.ref ?? legacyModel;
+  return cards.find((card) => card.id === ref) ?? cards[0];
 }
 
 export function createProxyRouter({ env, db }) {
@@ -322,18 +346,20 @@ export function createProxyRouter({ env, db }) {
   }
 
   /** Every servable model as a `/models` card, in catalogue order. */
-  function catalogueCards() {
+  function catalogueCards(live) {
     const cards = [];
     for (const entry of catalogueProviders()) {
       // A provider this deployment has no key for is not offered anywhere, not
       // even as a card: the model picker and the proxy read the same list.
       if (!keyed(entry, env)) continue;
       for (const card of entry.models.filter(priced)) {
-        cards.push(modelCard(env, `${entry.id}/${card.id}`, entry.name, card));
+        cards.push(
+          modelCard(env, `${entry.id}/${card.id}`, entry.name, card, live),
+        );
       }
     }
     // Nothing priced: the deployment still serves its own default model.
-    if (cards.length === 0) cards.push(modelCard(env, modelId, "Hook", null));
+    if (cards.length === 0) cards.push(modelCard(env, modelId, "Hook", null, live));
     return cards;
   }
 
@@ -399,16 +425,26 @@ export function createProxyRouter({ env, db }) {
    * is more than one model, so the app asks for the one it means
    * (`?model=provider/model`) and gets that card; without a name, the list.
    */
-  router.get("/models", (req, res) => {
+  router.get("/models", async (req, res) => {
     const row = requireApiUser(db, req, res);
     if (!row) return;
-    const cards = catalogueCards();
+    // Cached and warmed at boot, so this is a lookup, not a request to four
+    // gateways. A deployment that could not reach one keeps its declared values.
+    const capabilities = await liveCapabilities(env).catch(() => null);
+    const cards = catalogueCards(capabilities);
     const wanted = typeof req.query.model === "string" ? req.query.model.trim() : "";
     if (!wanted) return res.json({ object: "list", data: cards });
     const ref = refForId(wanted) ?? (catalogueUpstream(wanted, env) ? wanted : null);
+    // A request that names the deployment's own model (or `""`) is served by
+    // the legacy route, so *that* model's card is the answer — not the first
+    // card in the catalogue, which is a different model on a deployment that
+    // sells several. Hook asks for this card to learn whether it may send a
+    // picture, and the wrong card there withholds one from a model that reads
+    // them (or sends one to a model that does not).
+    const fallback = defaultCard(cards, own, legacy.model);
     const match =
       (ref && cards.find((card) => card.id === ref)) ||
-      (wanted === modelId || wanted === legacy.model ? cards[0] : null);
+      (wanted === modelId || wanted === legacy.model ? fallback : null);
     res.json({ object: "list", data: match ? [match] : [] });
   });
 

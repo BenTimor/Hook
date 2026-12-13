@@ -419,9 +419,10 @@ pub struct AgentManager {
     sessions_dir: PathBuf,
     coding: CodingConfig,
     cfg: Arc<HarnessConfig>,
-    /// Whether the model card says images are supported. Read when writing
-    /// `models.json`, so the engine advertises what the model can actually do.
-    vision: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the model card says images are supported, per endpoint and model.
+    /// Read when writing `models.json`, so the engine advertises what the model
+    /// this run uses can actually do.
+    vision: Arc<crate::provider::VisionBook>,
     engine: Result<PiRuntime, String>,
     settings: Arc<SettingsStore>,
     projects: Arc<ProjectsStore>,
@@ -454,7 +455,7 @@ impl AgentManager {
     pub fn new(
         data_dir: &Path,
         cfg: Arc<HarnessConfig>,
-        vision: Arc<std::sync::atomic::AtomicBool>,
+        vision: Arc<crate::provider::VisionBook>,
         engine: Result<PiRuntime, String>,
         settings: Arc<SettingsStore>,
         projects: Arc<ProjectsStore>,
@@ -1138,6 +1139,11 @@ impl AgentManager {
             Some(account_token.clone()),
             chosen.as_deref(),
         )?;
+        // Whether the model this run will use can see a picture. The answer
+        // belongs to that model: another run on another endpoint may differ.
+        let sees_images = self
+            .vision
+            .sees(&crate::provider::ModelKey::of(&target.cfg));
         let guard = crate::guard::ensure(&self.data_dir)?;
 
         let session_id = resume_session
@@ -1154,7 +1160,7 @@ impl AgentManager {
         crate::runtime::write_agent_home(
             &engine,
             &target.cfg,
-            self.vision.load(std::sync::atomic::Ordering::Relaxed),
+            sees_images,
             target.byok,
         )?;
         let title = title
@@ -1286,11 +1292,7 @@ impl AgentManager {
             // deliver one, so the agent never says it looked at what it did not.
             .env(
                 "HOOK_VISION",
-                if self.vision.load(std::sync::atomic::Ordering::Relaxed) {
-                    "1"
-                } else {
-                    "0"
-                },
+                if sees_images { "1" } else { "0" },
             )
             // Whether this folder is one of the account's projects, so the
             // guard only advertises the git tools where they can work.
@@ -2823,7 +2825,7 @@ mod tests {
         AgentManager::new(
             &base,
             Arc::new(test_config()),
-            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            Arc::new(crate::provider::VisionBook::default()),
             test_engine(&base),
             settings,
             projects,
@@ -2840,7 +2842,7 @@ mod tests {
         let mgr = AgentManager::new(
             &base,
             Arc::new(test_config()),
-            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            Arc::new(crate::provider::VisionBook::default()),
             test_engine(&base),
             settings,
             projects,
@@ -3189,7 +3191,7 @@ name = "test-model"
         let mgr = AgentManager::new(
             &base,
             Arc::new(test_config()),
-            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            Arc::new(crate::provider::VisionBook::default()),
             test_engine(&base),
             settings,
             projects,
@@ -3314,7 +3316,7 @@ name = "test-model"
         let mgr = AgentManager::new(
             &base,
             Arc::new(test_config()),
-            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            Arc::new(crate::provider::VisionBook::default()),
             test_engine(&base),
             settings,
             projects,
@@ -3356,7 +3358,7 @@ name = "test-model"
         let mgr = AgentManager::new(
             &base,
             Arc::new(test_config()),
-            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            Arc::new(crate::provider::VisionBook::default()),
             test_engine(&base),
             settings,
             projects,
@@ -3449,7 +3451,7 @@ name = "test-model"
         let mgr = AgentManager::new(
             &base,
             Arc::new(test_config()),
-            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            Arc::new(crate::provider::VisionBook::default()),
             test_engine(&base),
             settings,
             projects,
@@ -3864,7 +3866,7 @@ name = "test-model"
         let mgr = AgentManager::new(
             &base,
             Arc::new(test_config()),
-            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            Arc::new(crate::provider::VisionBook::default()),
             test_engine(&base),
             settings,
             projects,

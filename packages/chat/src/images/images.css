@@ -22,6 +22,11 @@
   background: rgba(var(--ink-rgb), 0.04);
   line-height: 0;
   cursor: zoom-in;
+  /* The box has to be visible before the bytes are: an attachment that is still
+     loading, or one this surface cannot read, must not look like a message with
+     nothing in it. */
+  min-width: 121px;
+  min-height: 88px;
   transition: transform 160ms var(--ease), box-shadow 160ms var(--ease);
 }
 

@@ -819,13 +819,10 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
             || chat.messages.iter().any(|m| m.reasoning_field.is_some()))
             && cfg.provider.tools;
         // Pictures only go to models that can see them, and only until an
-        // endpoint has told us it cannot after all.
-        let vision = state
-            .vision
-            .load(std::sync::atomic::Ordering::Relaxed)
-            && !state
-                .vision_off
-                .load(std::sync::atomic::Ordering::Relaxed);
+        // endpoint has told us it cannot after all. The answer is this model's
+        // own: another conversation may be answering with something else.
+        let vision_key = provider::ModelKey::of(&cfg);
+        let vision = state.vision.sees(&vision_key);
         // Which pictures the model gets to see: the newest ones, so a long
         // conversation keeps its recent context instead of its oldest.
         let send_images = if vision {
@@ -833,6 +830,12 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
         } else {
             HashSet::new()
         };
+        trace(&format!(
+            "{}|{} sees images: {vision}, sending {}",
+            vision_key.host,
+            vision_key.model,
+            send_images.len()
+        ));
         let read_image = |attachment: &Attachment| -> Option<String> {
             if !send_images.contains(&attachment.id) {
                 return None;
@@ -1151,9 +1154,7 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
                     // The model card promised vision and the endpoint
                     // disagrees. Drop the images, remember it, and try again.
                     eprintln!("hook: endpoint rejected image input, retrying without images — {err}");
-                    state
-                        .vision_off
-                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    state.vision.refuse(vision_key.clone());
                     let _ = change_chat(&state, &chat_id, &mut chat, |stored| {
                         stored.messages.retain(|m| m.id != assistant_id);
                         stored.meta.updated_at = now_ms();
@@ -2232,13 +2233,7 @@ fn look_at_picture(state: &AppState, chat_id: &str, args: &serde_json::Value) ->
     };
     // A model that cannot see pictures would answer from the file name alone.
     // Say so, and let the user look at the picture in the chat instead.
-    let vision = state
-        .vision
-        .load(std::sync::atomic::Ordering::Relaxed)
-        && !state
-            .vision_off
-            .load(std::sync::atomic::Ordering::Relaxed);
-    if !vision {
+    if !state.sees_images(chat_id) {
         return ToolOutcome {
             text: json!({
                 "picture": path,

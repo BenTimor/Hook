@@ -91,6 +91,31 @@ It is the same code, not a second implementation:
   (which the mobile store used to ignore), and `hook://sync` reloads again when
   the background pull applies the desktop's conversations. No restart needed,
   and a chat streaming on this device is never replaced by the account's copy.
+- **The model picker takes no keyboard on a touch screen.** `ModelPicker` is
+  the shared one, and on a desktop it focuses its search field the way a
+  keyboard-driven list should. A phone has no keyboard to drive it with: the
+  field would raise the IME over the very list it was opened to show, so the
+  picker asks `(pointer: fine)` first and leaves a touch screen alone. Closing
+  it also blurs the field *before* the panel leaves the DOM: Android's WebView
+  keeps its input connection on a field that is gone, and the composer beside it
+  could then never open the keyboard again — the app looked dead until it was
+  restarted. Pick a model, type again; that is the whole rule.
+- **A picture on this phone is a picture in the chat, and the model sees it.**
+  An attachment is the same `Attachment` a desktop writes and the same
+  `MessageImages` strip draws; the phone supplies `read_image` for the bytes.
+  Whether the model may be handed it is its own `/models` card
+  (`provider::VisionBook`): a conversation on a model whose card lists
+  `["text"]` gets a note instead of image parts, one whose card lists an image
+  type gets the picture, and one whose endpoint says nothing at all also gets
+  the picture — silence from `/models` is not a claim of blindness, and a
+  refusal on the way back is remembered and retried without it. The picker says
+  which models are known to see images, beside the price.
+- **The first reads can arrive before the backend does.** The window loads its
+  page while `boot::start` is still reading the data folder, and Tauri then
+  refuses every command with "state not managed". `useMobileChat.init` retries
+  that one error for a few seconds: a cold phone start is a moment of "One
+  moment", not a signed-out screen with an error nobody can act on. A debug
+  build loses the race every time; a release build usually wins it.
 - **The preview is a sheet.** `workspace_preview` already returns the board,
   task or document as JSON, and `packages/chat/src/preview` draws it. The
   desktop puts that in a 440px column; a phone has nowhere to put a column, so

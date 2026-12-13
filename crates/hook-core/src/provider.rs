@@ -533,31 +533,135 @@ fn truncate_for_error(raw: &str) -> String {
     crate::store::truncate(&clean, 320)
 }
 
-/// What the endpoint says the model can do, read from `GET /models` at
-/// startup. Capabilities are a property of the model, not of a build flag:
-/// the config carries none.
+/// What the endpoint says the model can do, read from its `/models` card.
+/// Capabilities are a property of the model, not of a build flag: the config
+/// carries none.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Capabilities {
-    /// The endpoint answered and our model was in the list.
+    /// The endpoint answered and the model's card was in the list.
     pub known: bool,
     /// The model accepts image parts.
     pub vision: bool,
 }
 
-/// Ask the provider what our model can do. Never fails: a provider without a
-/// usable `/models` simply reports nothing, and pictures are then described in
-/// text instead of being sent as image parts.
-pub async fn fetch_capabilities(cfg: &HarnessConfig, token: &str, byok: bool) -> Capabilities {
-    if token.trim().is_empty() {
-        return Capabilities::default();
+/// One model at one endpoint: what a capability answer belongs to.
+///
+/// The host is part of it because the same model name behind two gateways is
+/// two different answers, and the model is part of it because a conversation on
+/// a vision model and one on a text-only model are served by the same process.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ModelKey {
+    pub host: String,
+    pub model: String,
+}
+
+impl ModelKey {
+    /// The key for the model a resolved request would use.
+    pub fn of(cfg: &HarnessConfig) -> Self {
+        Self {
+            host: cfg.provider.host(),
+            model: cfg.model.name.clone(),
+        }
     }
-    let Ok(client) = reqwest::Client::builder()
+
+    /// The key for one card of an endpoint, which is a model a chat may name
+    /// later even if no request has used it yet.
+    pub fn at(host: &str, model: &str) -> Self {
+        Self {
+            host: host.to_string(),
+            model: model.to_string(),
+        }
+    }
+}
+
+/// Whether each model can see pictures, remembered per endpoint and model.
+///
+/// This used to be one flag for the whole process, and that was the bug: a
+/// reply on a vision model and one on a text-only model share this process, and
+/// Hook may be talking to its own catalogue and to a personal endpoint at the
+/// same time. Whichever endpoint was read last answered for every conversation,
+/// so a picture was withheld from a model that could see it — or, after saving a
+/// personal endpoint, sent to one that could not.
+///
+/// Three answers, not two: yes, no, and *nobody said*. The last one sends, because
+/// a silence from `/models` is not a claim that the model is blind.
+#[derive(Debug, Default)]
+pub struct VisionBook {
+    inner: std::sync::Mutex<Book>,
+}
+
+#[derive(Debug, Default)]
+struct Book {
+    /// What the card said.
+    known: std::collections::HashMap<ModelKey, bool>,
+    /// The endpoint refused image parts anyway. A card can promise more than the
+    /// endpoint delivers, and an endpoint that refuses once will keep refusing.
+    refused: std::collections::HashSet<ModelKey>,
+}
+
+impl VisionBook {
+    /// Remember what a card said. A card that says the model sees pictures also
+    /// clears an earlier refusal: an endpoint that refused a picture for its own
+    /// reasons, or that changed since, gets another try.
+    pub fn record(&self, key: ModelKey, vision: bool) {
+        let mut book = self.lock();
+        book.known.insert(key.clone(), vision);
+        if vision {
+            book.refused.remove(&key);
+        }
+    }
+
+    /// The endpoint refused a picture its card said the model could read.
+    pub fn refuse(&self, key: ModelKey) {
+        self.lock().refused.insert(key);
+    }
+
+    /// Whether this model can be handed a picture.
+    ///
+    /// A card that says "text" is a no and is obeyed. A card that says nothing is
+    /// not a no: most endpoints that publish nothing still serve models that read
+    /// pictures, and withholding them means a vision model behind such an endpoint
+    /// never receives one — which is what OpenAI's, Anthropic's and Gemini's
+    /// `/models` look like from here. Unknown therefore sends, and the turn
+    /// repairs itself if the endpoint disagrees: a refusal is remembered per model
+    /// (`refuse`) and the same turn is retried without the pictures.
+    pub fn sees(&self, key: &ModelKey) -> bool {
+        let book = self.lock();
+        !book.refused.contains(key) && book.known.get(key).copied().unwrap_or(true)
+    }
+
+    /// What every card of one endpoint says, read in one request.
+    pub fn record_cards(&self, host: &str, cards: Vec<(String, bool)>) {
+        let mut book = self.lock();
+        for (id, vision) in cards {
+            let key = ModelKey::at(host, &id);
+            book.known.insert(key.clone(), vision);
+            if vision {
+                book.refused.remove(&key);
+            }
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Book> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Ask one endpoint for its `/models` cards. Never fails: a provider without a
+/// usable `/models` answers `None`, and what is already known stays in place.
+async fn fetch_cards(
+    cfg: &HarnessConfig,
+    token: &str,
+    byok: bool,
+) -> Option<Vec<(String, bool)>> {
+    if token.trim().is_empty() {
+        return None;
+    }
+    let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(6))
         .timeout(Duration::from_secs(12))
         .build()
-    else {
-        return Capabilities::default();
-    };
+        .ok()?;
     let mut request = client
         .get(cfg.provider.models_endpoint())
         .header(reqwest::header::ACCEPT, "application/json")
@@ -570,60 +674,212 @@ pub async fn fetch_capabilities(cfg: &HarnessConfig, token: &str, byok: bool) ->
             request = request.header(name, value);
         }
     }
-    let Ok(response) = request.send().await else {
-        return Capabilities::default();
-    };
+    let response = request.send().await.ok()?;
     if !response.status().is_success() {
-        return Capabilities::default();
+        return None;
     }
-    let Ok(body) = response.json::<serde_json::Value>().await else {
-        return Capabilities::default();
+    let body = response.json::<serde_json::Value>().await.ok()?;
+    let list = body
+        .get("data")
+        .or_else(|| body.get("models"))?
+        .as_array()?;
+    Some(
+        list.iter()
+            .filter_map(|card| {
+                // A card that says nothing is not a claim of blindness, so it is
+                // not recorded as one. See `VisionBook::sees`.
+                let vision = stated_vision(card)?;
+                Some((card.get("id")?.as_str()?.to_string(), vision))
+            })
+            .collect(),
+    )
+}
+
+/// Ask the provider what the resolved model can do.
+///
+/// Hook's own service sells a catalogue, so it is asked for the card of this one
+/// model (`?model=`); a personal endpoint has no such route and its list is
+/// matched here. Never fails: a provider without a usable `/models` simply
+/// reports nothing, and pictures are then described in text instead of being
+/// sent as image parts.
+pub async fn fetch_capabilities(cfg: &HarnessConfig, token: &str, byok: bool) -> Capabilities {
+    if !byok {
+        // The catalogue route answers one card, and answering *that* model is
+        // the whole point: the build's own model name is not a card id there,
+        // which is why matching it in the list found nothing.
+        if let Some(cards) = fetch_cards_at(cfg, token, byok, Some(&cfg.model.name)).await {
+            if let Some((_, vision)) = cards.first() {
+                return Capabilities {
+                    known: true,
+                    vision: *vision,
+                };
+            }
+        }
+    }
+    let cards = match fetch_cards(cfg, token, byok).await {
+        Some(cards) => cards,
+        None => return Capabilities::default(),
     };
-    match find_model(&body, &cfg.model.name) {
-        Some(card) => Capabilities {
+    match find_card(&cards, &cfg.model.name) {
+        Some(vision) => Capabilities {
             known: true,
-            vision: supports_vision(card),
+            vision,
         },
         None => Capabilities::default(),
     }
 }
 
-/// The model's card from a `/models` listing. Most providers use `data`;
-/// a few use `models`.
-fn find_model<'a>(body: &'a serde_json::Value, name: &str) -> Option<&'a serde_json::Value> {
-    let list = body.get("data").or_else(|| body.get("models"))?.as_array()?;
-    let matches = |v: &&serde_json::Value| {
-        v.get("id")
-            .and_then(|id| id.as_str())
-            .map(|id| id.eq_ignore_ascii_case(name))
-            .unwrap_or(false)
-    };
-    if let Some(card) = list.iter().find(matches) {
-        return Some(card);
+/// The card list for one named model, when the endpoint can answer that.
+async fn fetch_cards_at(
+    cfg: &HarnessConfig,
+    token: &str,
+    byok: bool,
+    model: Option<&str>,
+) -> Option<Vec<(String, bool)>> {
+    let name = model.map(str::trim).filter(|value| !value.is_empty())?;
+    let mut request = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(12))
+        .build()
+        .ok()?
+        .get(format!(
+            "{}?model={}",
+            cfg.provider.models_endpoint(),
+            encode_query(name)
+        ))
+        .header(reqwest::header::ACCEPT, "application/json")
+        .bearer_auth(token);
+    if !byok {
+        request = request
+            .header("X-Hook-Client", "hook-desktop")
+            .header("X-Hook-Surface", "chat");
+        for (name, value) in &cfg.provider.headers {
+            request = request.header(name, value);
+        }
+    }
+    let response = request.send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let body = response.json::<serde_json::Value>().await.ok()?;
+    let list = body
+        .get("data")
+        .or_else(|| body.get("models"))?
+        .as_array()?;
+    let cards: Vec<(String, bool)> = list
+        .iter()
+        .filter_map(|card| {
+            let vision = stated_vision(card)?;
+            Some((card.get("id")?.as_str()?.to_string(), vision))
+        })
+        .collect();
+    if cards.is_empty() {
+        None
+    } else {
+        Some(cards)
+    }
+}
+
+/// One character of a query value that must be escaped. A model ref is letters,
+/// digits, `-`, `.`, `_` and one `/`, so this only ever catches a surprise.
+fn encode_query(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '.' | '_' | '~' | '/') {
+            out.push(ch);
+        } else {
+            let mut buf = [0u8; 4];
+            for byte in ch.encode_utf8(&mut buf).as_bytes() {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
+    out
+}
+
+/// Which card in an endpoint's list belongs to our model: the one named like it,
+/// or — when the endpoint serves exactly one model — that one.
+fn find_card(cards: &[(String, bool)], name: &str) -> Option<bool> {
+    if let Some((_, vision)) = cards.iter().find(|(id, _)| id.eq_ignore_ascii_case(name)) {
+        return Some(*vision);
     }
     // One model listed and none of them named like ours: it is still the only
     // thing the endpoint serves.
-    if list.len() == 1 {
-        return list.first();
+    if cards.len() == 1 {
+        return cards.first().map(|(_, vision)| *vision);
     }
     None
+}
+
+/// A value that names image input: `"image"`, or a mime type the way OpenCode's
+/// gateways list it (`"image/png"`). Matching only the bare word reported every
+/// OpenCode model as text-only, so a picture was withheld from a model that
+/// reads them.
+fn names_image(entry: &serde_json::Value) -> bool {
+    entry
+        .as_str()
+        .map(|value| {
+            let value = value.trim();
+            value.eq_ignore_ascii_case("image")
+                || value
+                    .get(..6)
+                    .map(|head| head.eq_ignore_ascii_case("image/"))
+                    .unwrap_or(false)
+        })
+        .unwrap_or(false)
 }
 
 fn lists_image(value: &serde_json::Value) -> bool {
     value
         .as_array()
-        .map(|items| {
-            items.iter().any(|m| {
-                m.as_str()
-                    .map(|s| s.eq_ignore_ascii_case("image"))
-                    .unwrap_or(false)
-            })
-        })
+        .map(|items| items.iter().any(names_image))
         .unwrap_or(false)
 }
 
 fn is_true(value: &serde_json::Value) -> bool {
     value.as_bool().unwrap_or(false)
+}
+
+/// Whether the card lists the input modalities it accepts at all.
+fn lists_modalities(card: &serde_json::Value) -> bool {
+    [
+        &card["input_modalities"],
+        &card["modalities"]["input"],
+        &card["capabilities"]["input"],
+        &card["capabilities"]["input_modalities"],
+        &card["architecture"]["input_modalities"],
+    ]
+    .iter()
+    .any(|list| list.as_array().map(|items| !items.is_empty()).unwrap_or(false))
+        || card["architecture"]["modality"]
+            .as_str()
+            .map(|text| !text.trim().is_empty())
+            .unwrap_or(false)
+}
+
+/// The card's boolean capability flag, when it states one.
+fn vision_flag(card: &serde_json::Value) -> Option<bool> {
+    for container in [Some(card), card.get("capabilities")].into_iter().flatten() {
+        for name in ["vision", "image_input", "supports_vision"] {
+            if let Some(value) = container.get(name).and_then(|flag| flag.as_bool()) {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+/// What a card says about pictures, or `None` when it says nothing at all.
+///
+/// Three answers, not two, and the third one matters: most of the endpoints that
+/// say nothing — OpenAI's, Anthropic's and Gemini's `/models` among them — still
+/// serve models that read pictures. Recording that silence as "text only" is how
+/// a vision model behind such an endpoint would never receive one.
+pub fn stated_vision(card: &serde_json::Value) -> Option<bool> {
+    if lists_modalities(card) {
+        return Some(supports_vision(card));
+    }
+    vision_flag(card)
 }
 
 /// Best effort across the shapes providers actually use:
@@ -918,17 +1174,220 @@ mod tests {
         assert!(!supports_vision(&serde_json::json!({"id": "x"})));
     }
 
+    /// OpenCode's gateways list the mime types a model accepts, not the word
+    /// "image": `["text", "image/png", "image/jpeg"]`. Reading only the bare word
+    /// made every one of their models look text-only.
+    /// The three answers, seen from a card: yes, no, and *nobody said*. The last
+    /// one must never be recorded as "text only" — that is what stopped a vision
+    /// model behind OpenAI's or Anthropic's `/models` from receiving a picture.
+    #[test]
+    fn a_card_that_says_nothing_is_not_a_card_that_says_no() {
+        assert_eq!(stated_vision(&serde_json::json!({"id": "gpt-4o"})), None);
+        assert_eq!(
+            stated_vision(&serde_json::json!({"id": "x", "object": "model", "owned_by": "openai"})),
+            None
+        );
+        assert_eq!(
+            stated_vision(&serde_json::json!({"id": "x", "input_modalities": ["text"]})),
+            Some(false)
+        );
+        assert_eq!(
+            stated_vision(&serde_json::json!({"id": "x", "input_modalities": ["text", "image"]})),
+            Some(true)
+        );
+        assert_eq!(
+            stated_vision(&serde_json::json!({"id": "x", "capabilities": {"vision": false}})),
+            Some(false)
+        );
+        assert_eq!(
+            stated_vision(&serde_json::json!({"id": "x", "architecture": {"modality": "text->text"}})),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn mime_types_count_as_image_input() {
+        assert!(supports_vision(&serde_json::json!({
+            "id": "deepseek-v4.1-flash",
+            "modalities": {"input": ["text", "image/jpeg", "image/png"], "output": ["text"]},
+        })));
+        assert!(!supports_vision(&serde_json::json!({
+            "id": "deepseek-v4-pro",
+            "modalities": {"input": ["text"], "output": ["text"]},
+        })));
+        // `image` alone, and a mixed case, still count.
+        assert!(supports_vision(&serde_json::json!({
+            "id": "x",
+            "modalities": {"input": ["IMAGE/GIF"]},
+        })));
+    }
+
     #[test]
     fn the_card_is_matched_by_name_even_with_different_case() {
-        let body = serde_json::json!({
-            "data": [
-                {"id": "other-model", "input_modalities": ["text"]},
-                {"id": "DeepSeek-Flash", "input_modalities": ["text", "image"]},
-            ]
+        let cards = vec![
+            ("other-model".to_string(), false),
+            ("DeepSeek-Flash".to_string(), true),
+        ];
+        assert_eq!(find_card(&cards, "deepseek-flash"), Some(true));
+        assert_eq!(find_card(&cards, "missing"), None);
+    }
+
+    #[test]
+    fn one_card_answers_for_an_endpoint_that_lists_nothing_else() {
+        // A gateway that serves one model and names it something else is still
+        // answering for ours; two cards and no name match is not an answer.
+        let single = vec![("their-name".to_string(), true)];
+        assert_eq!(find_card(&single, "our-name"), Some(true));
+        assert_eq!(find_card(&[], "our-name"), None);
+    }
+
+    #[test]
+    fn vision_is_one_answer_per_endpoint_and_model() {
+        // The bug this replaces: one flag for the process, so a personal
+        // endpoint that could see pictures made Hook's text model look like it
+        // could too, and the other way round.
+        let book = VisionBook::default();
+        let hook = ModelKey::at("hookcode.io", "deepseek/deepseek-v4.1-flash");
+        let own = ModelKey::at("127.0.0.1", "fake-text");
+
+        book.record(hook.clone(), true);
+        book.record(own.clone(), false);
+        assert!(book.sees(&hook));
+        assert!(!book.sees(&own));
+    }
+
+    /// Three answers, not two. A card that says "text" is obeyed; a card that says
+    /// nothing is not a claim of blindness. OpenAI's, Anthropic's and Gemini's
+    /// `/models` publish no modalities at all, and refusing there meant a vision
+    /// model behind one of them never received a picture.
+    #[test]
+    fn a_silent_card_does_not_make_a_model_blind() {
+        let book = VisionBook::default();
+        let unknown = ModelKey::at("api.openai.com", "gpt-4o");
+        assert!(book.sees(&unknown), "nobody said, so try it");
+
+        // A neighbour's answer is not this model's answer — but silence still is.
+        book.record_cards("api.openai.com", vec![("gpt-4.1".to_string(), false)]);
+        assert!(!book.sees(&ModelKey::at("api.openai.com", "gpt-4.1")));
+        assert!(book.sees(&unknown));
+
+        // And a refusal is still a hard no, whoever is silent.
+        book.refuse(unknown.clone());
+        assert!(!book.sees(&unknown));
+    }
+
+    #[test]
+    fn a_refused_picture_sticks_until_a_card_says_otherwise() {
+        let book = VisionBook::default();
+        let key = ModelKey::at("hookcode.io", "deepseek/deepseek-v4-pro");
+        book.record(key.clone(), true);
+        assert!(book.sees(&key));
+
+        // The endpoint rejected image parts despite the card.
+        book.refuse(key.clone());
+        assert!(!book.sees(&key));
+
+        // A card that still promises vision is what gives it another try.
+        book.record(key.clone(), true);
+        assert!(book.sees(&key));
+    }
+
+    /// A `/models` endpoint with a catalogue behind it: the list holds every
+    /// model, and `?model=` holds the one asked for. Hand-written so the test
+    /// needs no HTTP framework, and because the query string is the thing under
+    /// test — the bug was asking for the list and then matching the build's own
+    /// model name against it, which no catalogue id ever equals.
+    fn models_server(requests: usize) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::{BufRead, BufReader, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(requests) {
+                let Ok(mut stream) = stream else { continue };
+                let Ok(snapshot) = stream.try_clone() else { continue };
+                let mut reader = BufReader::new(snapshot);
+                let mut request = String::new();
+                let _ = reader.read_line(&mut request);
+                // Drain the headers; a GET has no body.
+                loop {
+                    let mut header = String::new();
+                    match reader.read_line(&mut header) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) if header == "\r\n" => break,
+                        Ok(_) => continue,
+                    }
+                }
+                let body = if request.contains("model=opencode/glm-5") {
+                    serde_json::json!({"object":"list","data":[
+                        {"id":"opencode/glm-5","input_modalities":["text"]}
+                    ]})
+                } else if request.contains("model=") {
+                    // Whatever was asked for by the default name is the model a
+                    // request that names nothing is served by.
+                    serde_json::json!({"object":"list","data":[
+                        {"id":"deepseek/deepseek-v4-pro","input_modalities":["text","image"]}
+                    ]})
+                } else {
+                    serde_json::json!({"object":"list","data":[
+                        {"id":"deepseek/deepseek-v4-pro","input_modalities":["text","image"]},
+                        {"id":"opencode/glm-5","input_modalities":["text"]}
+                    ]})
+                }
+                .to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.flush();
+            }
         });
-        let card = find_model(&body, "deepseek-flash").expect("card");
-        assert!(supports_vision(card));
-        assert!(find_model(&body, "missing").is_none());
+        (format!("http://127.0.0.1:{port}/v1"), server)
+    }
+
+    #[tokio::test]
+    async fn the_card_is_asked_for_by_the_model_that_will_be_used() {
+        // The regression: with a catalogue the build's own model name is not a
+        // card id, so the answer came back unknown and every picture was
+        // withheld from every model — including the ones that read them.
+        let (base_url, server) = models_server(3);
+        let mut cfg = mock_config();
+        cfg.provider.base_url = base_url;
+
+        cfg.model.name = "hook".into();
+        let caps = fetch_capabilities(&cfg, "test-token", false).await;
+        assert!(caps.known, "the service answered for its own model");
+        assert!(caps.vision, "the deployment's own model can see pictures");
+
+        cfg.model.name = "opencode/glm-5".into();
+        let caps = fetch_capabilities(&cfg, "test-token", false).await;
+        assert!(caps.known, "the same catalogue, one model named");
+        assert!(!caps.vision, "a text-only model in the same catalogue");
+
+        let cards = fetch_cards(&cfg, "test-token", false)
+            .await
+            .expect("the whole catalogue");
+        assert_eq!(cards.len(), 2);
+        server.join().expect("server thread");
+    }
+
+    #[test]
+    fn a_card_list_is_recorded_for_the_endpoint_it_came_from() {
+        let book = VisionBook::default();
+        book.record_cards(
+            "hookcode.io",
+            vec![
+                ("deepseek/deepseek-v4.1-flash".to_string(), true),
+                ("opencode/glm-5".to_string(), false),
+            ],
+        );
+        assert!(book.sees(&ModelKey::at("hookcode.io", "deepseek/deepseek-v4.1-flash")));
+        assert!(!book.sees(&ModelKey::at("hookcode.io", "opencode/glm-5")));
+        // Same model name, different gateway: that gateway said nothing, which is
+        // its own answer — try it there.
+        assert!(book.sees(&ModelKey::at("api.deepseek.com", "deepseek/deepseek-v4.1-flash")));
     }
 
     #[test]
@@ -1163,32 +1622,57 @@ mod tests {
 }
 
 pub async fn refresh_capabilities(state: &Arc<AppState>) {
-    // The card belongs to whichever endpoint this product talks to: Hook's own
-    // model, or the one the user entered. A provider without `/models` simply
-    // reports nothing.
-    let Ok(target) = crate::provider::ProviderTarget::resolve(
-        &state.cfg,
-        state.settings.custom_provider().as_ref(),
-        state.auth.token(),
-    ) else {
-        state.vision.store(false, std::sync::atomic::Ordering::Relaxed);
-        return;
-    };
-    let caps = crate::provider::fetch_capabilities(&target.cfg, &target.token, target.byok).await;
-    if !caps.known {
-        eprintln!("hook: no model card at the provider; capabilities unknown");
-        return;
+    // Capabilities belong to a model, not to the process, so every model this
+    // product can reach is recorded here — not just the one a request would
+    // name today. Each endpoint answers for all of its own models in one
+    // request, which is what makes that affordable.
+    let token = state.auth.token();
+
+    // Hook's own catalogue. Without `?model=` the service lists every model it
+    // sells, so a conversation that names any of them finds its own answer.
+    if token.as_deref().map(|t| !t.trim().is_empty()).unwrap_or(false) {
+        let token = token.clone().unwrap_or_default();
+        if let Ok(hook) = ProviderTarget::resolve_for(&state.cfg, &[], Some(token.clone()), None) {
+            let host = hook.cfg.provider.host();
+            match fetch_cards(&hook.cfg, &hook.token, hook.byok).await {
+                Some(cards) => {
+                    eprintln!(
+                        "hook: {host} lists {} models: {}",
+                        cards.len(),
+                        cards
+                            .iter()
+                            .map(|(id, vision)| format!("{id}={}", if *vision { "images" } else { "text" }))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    );
+                    state.vision.record_cards(&host, cards);
+                }
+                None => eprintln!("hook: {host} did not answer /models"),
+            }
+            // The name a request carries when it names no model at all: the
+            // service's own model, which is what it answers the card of.
+            let caps = fetch_capabilities(&hook.cfg, &hook.token, hook.byok).await;
+            if caps.known {
+                state.vision.record(ModelKey::of(&hook.cfg), caps.vision);
+            }
+        }
     }
-    eprintln!(
-        "hook: model {} capabilities from /models: vision={}",
-        target.cfg.model.name, caps.vision
-    );
-    state
-        .vision
-        .store(caps.vision, std::sync::atomic::Ordering::Relaxed);
-    if caps.vision {
-        state
-            .vision_off
-            .store(false, std::sync::atomic::Ordering::Relaxed);
+
+    // Every personal endpoint, because a conversation that names one talks to
+    // it and nothing else tells Hook what that one can see.
+    for provider in state.settings.providers() {
+        let wanted = provider.ref_for(&provider.model);
+        let Ok(target) = ProviderTarget::resolve_for(
+            &state.cfg,
+            std::slice::from_ref(&provider),
+            None,
+            Some(&wanted),
+        ) else {
+            continue;
+        };
+        let host = target.cfg.provider.host();
+        if let Some(cards) = fetch_cards(&target.cfg, &target.token, target.byok).await {
+            state.vision.record_cards(&host, cards);
+        }
     }
 }

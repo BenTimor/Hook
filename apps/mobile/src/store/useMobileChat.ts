@@ -125,6 +125,23 @@ interface MobileState {
 /** Orders overlapping list reads; higher is newer. */
 let chatRead = 0;
 
+/**
+ * A startup read, retried while the backend has not registered its state yet.
+ *
+ * Every other error is the caller's to handle; this one means "not ready", and
+ * it is the only one worth waiting for.
+ */
+async function ready<T>(read: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await read();
+    } catch (error) {
+      if (attempt >= 60 || !/state not managed/i.test(String(error))) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  }
+}
+
 export const useMobileChat = create<MobileState>((set, get) => ({
   ready: false,
   error: null,
@@ -149,13 +166,20 @@ export const useMobileChat = create<MobileState>((set, get) => ({
 
   async init() {
     try {
+      // The window can load its page before the backend has registered its
+      // state: `boot::start` reads the data folder first, and Tauri answers
+      // every command with "state not managed" until `app.manage` has run. A
+      // phone starts cold, with its storage asleep, and loses that race far
+      // more often than a desktop does — a debug build loses it every time.
+      // Waiting is what turns it into a moment of "One moment" instead of a
+      // signed-out screen with an error nobody can act on.
       const [auth, settings, preview, sync, devices, commands] = await Promise.all([
-        mobile.authStatus(),
-        mobile.getSettings(),
-        mobile.previewState(),
-        mobile.syncStatus(),
-        mobile.devices(),
-        mobile.slashCommands(),
+        ready(() => mobile.authStatus()),
+        ready(() => mobile.getSettings()),
+        ready(() => mobile.previewState()),
+        ready(() => mobile.syncStatus()),
+        ready(() => mobile.devices()),
+        ready(() => mobile.slashCommands()),
       ]);
       applyTheme(settings.theme);
       set({
