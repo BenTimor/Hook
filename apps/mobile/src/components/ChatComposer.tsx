@@ -128,7 +128,11 @@ export function ChatComposer({
         onAttach={pictures ? (anchor) => { if (!pickerPending.current) setAttachAnchor(anchor); } : undefined}
         attachMenuOpen={Boolean(attachAnchor)}
         placeholder={coding ? "Message the coding agent…" : "Ask Hook anything..."}
-        hint={null}
+        hint={
+          catalogue && groups.length === 0 ? (
+            <>Add your own provider in Settings → Models to use Hook.</>
+          ) : null
+        }
         // A phone has no Shift key, so Enter is a new line and only the send
         // button sends.
         enterSends={false}

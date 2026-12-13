@@ -216,11 +216,16 @@ async function setup(t) {
   return { port, origin, request, connect };
 }
 
-test("a free account and a sync-off account cannot see or join the relay", async (t) => {
+test("only the sync switch keeps an account off the relay", async (t) => {
   const { request, connect } = await setup(t);
-  assert.equal((await request("/devices", { token: FREE_TOKEN })).status, 403);
+  // A free-plan account is an ordinary account: it sees its machines and can
+  // join the relay like any other.
+  assert.equal((await request("/devices", { token: FREE_TOKEN })).status, 200);
+  const free = await connect(FREE_TOKEN, "device-free");
+  free.close();
+
+  // The switch is what refuses, and it refuses every account the same way.
   assert.equal((await request("/devices", { token: SYNC_OFF_TOKEN })).status, 403);
-  assert.equal(await connect(FREE_TOKEN, "device-free", { expectStatus: true }), 403);
   assert.equal(await connect(SYNC_OFF_TOKEN, "device-off", { expectStatus: true }), 403);
 });
 

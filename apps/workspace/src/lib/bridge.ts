@@ -40,17 +40,10 @@ export interface AuthView {
   userCode?: string | null;
   verificationUrl?: string | null;
   message?: string | null;
-  /** `free`, `plus` or `pro`. Null on the browser preview. */
+  /** A label from the account service. Nothing gates on it. */
   plan?: string | null;
   /** The account-wide cloud-sync switch. */
   cloudSync?: boolean | null;
-  /** The free plan's rolling message window. Null on a paid plan. */
-  quota?: {
-    limit: number;
-    used: number;
-    remaining: number;
-    resetAt: string | null;
-  } | null;
   /** This computer runs without an account (see `Settings::local_only`). */
   local?: boolean;
 }
@@ -74,7 +67,7 @@ export interface SettingsView {
 export interface SyncView {
   enabled: boolean;
   available: boolean;
-  reason: "free" | "off" | null;
+  reason: "off" | null;
   state: "off" | "idle" | "syncing" | "error";
   cursor: number;
   pending: number;
@@ -1131,7 +1124,7 @@ export const api = {
       ? invoke<AuthView>("auth_logout")
       : Promise.resolve({ signedIn: false, state: "signed_out" }),
 
-  /** The account as it now stands; the dialog asks on open for the quota. */
+  /** The account as it now stands. */
   authRefresh: (): Promise<AuthView> =>
     isTauri()
       ? invoke<AuthView>("auth_refresh")
@@ -1140,9 +1133,8 @@ export const api = {
           state: "signed_in",
           email: "you@example.com",
           name: "You",
-          plan: "pro",
+          plan: "free",
           cloudSync: demoCloudSync,
-          quota: null,
         }),
 
   getSettings: (): Promise<SettingsView> =>

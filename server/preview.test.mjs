@@ -239,8 +239,10 @@ test("a ticket serves one file from the machine over the relay", async (t) => {
   assert.match(page.type, /text\/html/);
 });
 
-test("a free account, a controller and an offline machine get no ticket", async (t) => {
+test("a ticket needs a machine that is connected, not a plan", async (t) => {
   const { request, connect } = await setup(t);
+  // A free-plan account is not refused for its label. It is refused because
+  // the machine it named is not one of its devices.
   assert.equal(
     (
       await request("/remote/preview/ticket", {
@@ -249,7 +251,7 @@ test("a free account, a controller and an offline machine get no ticket", async 
         body: { deviceId: "preview-free", chatId: "c", file: "index.html" },
       })
     ).status,
-    403,
+    404,
   );
   // A machine that has registered but is not connected cannot serve a page.
   const host = await connect(HOST_TOKEN, "preview-host");

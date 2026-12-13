@@ -1107,21 +1107,11 @@ impl AgentManager {
         }
 
         let engine = self.engine.clone().map_err(|e| e)?;
-        // A free account has no coding agents unless it brought its own model
-        // endpoint. Checked before anything is spawned, so a stale window cannot
-        // start one either.
-        if self.auth.is_free() && self.settings.custom_provider().is_none() {
-            return Err(
-                "Coding agents are part of a paid plan. Add your own model provider in Settings to use one."
-                    .into(),
-            );
-        }
         // A folder still works without this, but its account repository is cloud
-        // data like a conversation: free accounts and an off switch mean no git
-        // remote, no sync tools and no credential. `git::ACCOUNT_SYNC` is the
-        // deployment-wide answer while the service hosts no repositories.
+        // data like a conversation: an off switch means no git remote, no sync
+        // tools and no credential. `git::ACCOUNT_SYNC` is the deployment-wide
+        // answer while the service hosts no repositories.
         let git_allowed = crate::git::ACCOUNT_SYNC
-            && !self.auth.is_free()
             && self.auth.cloud_sync() != Some(false);
         // Which folder this is, before the policy decides what the account may
         // use git for: a Hook project stays Hook's, and any other repository is

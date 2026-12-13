@@ -10,11 +10,21 @@
  * No key, no upstream URL and no secret crosses this route. The app sends a
  * `provider/model` ref back to the proxy; the proxy is what knows where that
  * goes and which key it uses.
+ *
+ * ## An empty balance is an empty list
+ *
+ * Hook's models are paid for from the account's balance (`server/credits.mjs`),
+ * so an account with none is not shown a list it cannot use. The route answers
+ * with the shape it always answers with — an empty `providers` — plus
+ * `creditsRequired`, which is how the window knows to say "add a provider or
+ * credits" instead of "no models". A model with no price is already refused
+ * here; this is the same rule one step earlier.
  */
 
 import { Router } from "express";
 import { apiUser } from "./tokens.mjs";
 import { PRICE_UNIT, catalogueForClient } from "./providers.mjs";
+import { balanceMicros } from "./credits.mjs";
 
 export function createCatalogueRouter({ db }) {
   const router = Router();
@@ -33,6 +43,14 @@ export function createCatalogueRouter({ db }) {
     // Prices change when a file changes, and a stale catalogue is a wrong
     // price on screen.
     res.set({ "Cache-Control": "no-store" });
+    if (balanceMicros(db, result.row.google_subject) <= 0)
+      return res.json({
+        currency: "USD",
+        unit: PRICE_UNIT,
+        default: null,
+        providers: [],
+        creditsRequired: true,
+      });
     const providers = catalogueForClient();
     res.json({
       currency: "USD",

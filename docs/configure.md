@@ -84,8 +84,8 @@ max_per_call = 4 # ceiling on `count` in one call; the service clamps again
 `[compact]` is the one place the request prefix is rewritten on purpose: a long
 conversation would otherwise be replayed in full on every turn. It fires on the
 first round of a turn, only when the estimate crosses the share, and it is a
-model call of its own that repeats the user's message id — the free plan still
-counts that message once. The share is an estimate of the window; when an
+model call of its own that repeats the user's message id, so the turn counts as
+one message in `usage_events`. The share is an estimate of the window; when an
 endpoint answers "too long" anyway (a model smaller than the configured window),
 that turn compacts once and retries. See [Advanced mode](hook.md#advanced-mode) for how the cut is
 drawn.
@@ -134,9 +134,11 @@ The shape is the model's own choice, from the ratios the endpoint lists
 (`1:1`, `16:9`, `9:16`, `21:9` …), and the request validates it: an unrecognised
 ratio is dropped instead of forwarded.
 
-The service decides what a picture costs the account: a free plan gets a small
-daily window (`FREE_IMAGE_LIMIT`, counted in pictures), a paid one has none, and
-a runaway loop meets a per-account rate limit. `docs/plans.md` has the rule.
+The service decides what a picture costs the account — which, today, is nothing
+because pictures are **not made at all**: `PICTURES_ENABLED` in
+`server/images.mjs` is off and the route answers `403 image_unavailable` before
+it looks at the key, so the endpoint is never asked. What it will cost when it
+launches is `docs/plans.md`'s decision.
 
 ---
 

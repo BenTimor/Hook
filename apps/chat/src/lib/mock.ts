@@ -509,15 +509,11 @@ function plain(input: string): string {
 /** Data URLs for pictures staged in the browser preview. */
 const previewImages = new Map<string, string>();
 
-/** Design-time plan and account switches: `?plan=free`, `?sync=off`, `?used=99`.
- * The default is a paid account so nothing already previewed disappears. */
+/** Design-time account switches: `?sync=off`, `?credits=0`, `?byok=1`.
+ * A credits balance of zero designs the state a new account sees: Hook's own
+ * models are hidden until there is something to pay for them with. */
 const mockParams = new URLSearchParams(window.location.search);
-let MOCK_PLAN: string = mockParams.get("plan") === "free" ? "free" : "pro";
 let MOCK_CLOUD_SYNC = mockParams.get("sync") !== "off";
-const MOCK_USED = Math.min(
-  100,
-  Math.max(0, Number.parseInt(mockParams.get("used") ?? "12", 10) || 0),
-);
 /** A personal endpoint saved in this tab, for designing the Settings section. */
 let MOCK_PROVIDER: CustomProvider | null =
   mockParams.get("byok") === "1"
@@ -542,12 +538,8 @@ const mockAuth: AuthView = {
   userCode: null,
   verificationUrl: null,
   message: null,
-  plan: MOCK_PLAN,
+  plan: "free",
   cloudSync: MOCK_CLOUD_SYNC,
-  quota:
-    MOCK_PLAN === "free"
-      ? { limit: 100, used: MOCK_USED, remaining: Math.max(0, 100 - MOCK_USED), resetAt: null }
-      : null,
   local: false,
 };
 
@@ -1130,7 +1122,7 @@ export const mock = {
       projectsDir: "C:/Users/you/Documents/Hook",
       advancedMode: MOCK_ADVANCED,
       theme: MOCK_THEME,
-      plan: MOCK_PLAN,
+      plan: "free",
       cloudSync: MOCK_CLOUD_SYNC,
       customProvider: MOCK_PROVIDER,
       providers: MOCK_PROVIDER ? [MOCK_PROVIDER] : [],
@@ -1196,9 +1188,6 @@ export const mock = {
   },
 
   async setCloudSync(enabled: boolean): Promise<SettingsView> {
-    if (MOCK_PLAN === "free" && enabled) {
-      throw new Error("Cloud sync is part of a paid plan.");
-    }
     MOCK_CLOUD_SYNC = enabled;
     return mock.getSettings();
   },
@@ -1243,6 +1232,15 @@ export const mock = {
   },
 
   async modelCatalogue(): Promise<ModelCatalogue> {
+    // The mirror of the server's rule: no balance, no list to spend it on.
+    if (MOCK_CREDITS <= 0) {
+      return {
+        currency: "USD",
+        default: null,
+        providers: [],
+        creditsRequired: true,
+      };
+    }
     return {
       currency: "USD",
       default: "deepseek/deepseek-flash",
@@ -1721,12 +1719,11 @@ export const mock = {
   },
 
   async syncStatus(): Promise<SyncView> {
-    const available = MOCK_PLAN !== "free";
-    const enabled = available && MOCK_CLOUD_SYNC;
+    const enabled = MOCK_CLOUD_SYNC;
     return {
       enabled,
-      available,
-      reason: !available ? "free" : !MOCK_CLOUD_SYNC ? "off" : null,
+      available: true,
+      reason: !enabled ? "off" : null,
       state: enabled ? "idle" : "off",
       cursor: enabled ? 128 : 0,
       pending: 0,

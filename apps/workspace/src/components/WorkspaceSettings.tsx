@@ -129,8 +129,6 @@ export function WorkspaceSettings({
     };
   }, [open]);
 
-  const free = settings?.plan === "free";
-
   const signOut = async () => {
     setBusy("logout");
     setError(null);
@@ -304,10 +302,8 @@ export function WorkspaceSettings({
             must speak the chat-completions API including tool calling. The key is
             saved in this product's folder on this computer, sent only to the
             endpoint you enter, and never uploaded or synced. Hook and HookChat
-            keep their own.
-            {free
-              ? " On the free plan this also lifts the 100-message limit and lets the desktop app start coding agents; Hook does not meter requests that go to your provider."
-              : ""}
+            keep their own. A provider is also what lets you use Hook with no
+            credits: nothing goes through Hook's own models.
           </p>
           <label className="ws-settings-field">
             <span>Endpoint</span>
@@ -467,50 +463,40 @@ export function WorkspaceSettings({
         <section className="ws-settings-block">
           <div className="ws-settings-label">
             <span>Cloud sync</span>
-            {free || !sync?.enabled ? (
+            {!sync?.enabled ? (
               <CloudOff strokeWidth={1.8} />
             ) : (
               <Cloud strokeWidth={1.8} />
             )}
           </div>
-          {free ? (
-            <p className="ws-settings-help">
-              Cloud sync is part of a paid plan. Conversations started in Hook
-              Workspace stay on this computer, and Hook marks them as not in the
-              cloud.
-            </p>
-          ) : (
-            <>
-              <label className="settings-toggle-row">
-                <span className="settings-toggle-copy">
-                  Sync my chats to the cloud
-                </span>
-                <Switch
-                  label="Sync my chats to the cloud"
-                  checked={!syncOff}
-                  disabled={busy !== null}
-                  onChange={(enabled) => {
-                    setBusy("sync");
-                    setError(null);
-                    void api
-                      .setCloudSync(enabled)
-                      .then(async (next) => {
-                        setSettings(next);
-                        setSync(await api.syncStatus());
-                      })
-                      .catch((caught) => setError(textOf(caught)))
-                      .finally(() => setBusy(null));
-                  }}
-                />
-              </label>
-              <p className="ws-settings-help">
-                The switch belongs to the account, so it applies to Hook and
-                HookChat too. When it is off, new conversations stay on this
-                computer.
-                {sync?.state === "syncing" ? " Saving your latest changes..." : ""}
-              </p>
-            </>
-          )}
+          <label className="settings-toggle-row">
+            <span className="settings-toggle-copy">
+              Sync my chats to the cloud
+            </span>
+            <Switch
+              label="Sync my chats to the cloud"
+              checked={!syncOff}
+              disabled={busy !== null}
+              onChange={(enabled) => {
+                setBusy("sync");
+                setError(null);
+                void api
+                  .setCloudSync(enabled)
+                  .then(async (next) => {
+                    setSettings(next);
+                    setSync(await api.syncStatus());
+                  })
+                  .catch((caught) => setError(textOf(caught)))
+                  .finally(() => setBusy(null));
+              }}
+            />
+          </label>
+          <p className="ws-settings-help">
+            The switch belongs to the account, so it applies to Hook and
+            HookChat too. When it is off, new conversations stay on this
+            computer.
+            {sync?.state === "syncing" ? " Saving your latest changes..." : ""}
+          </p>
         </section>
       ),
     },

@@ -1,11 +1,5 @@
 import { json, Router } from "express";
-import {
-  FREE_IMAGE_LIMIT,
-  imageQuotaUsed,
-  imageRefusal,
-  isFreePlan,
-  planOf,
-} from "./plans.mjs";
+import { planOf } from "./plans.mjs";
 import { apiError, requireApiUser } from "./tokens.mjs";
 
 /**
@@ -22,10 +16,25 @@ import { apiError, requireApiUser } from "./tokens.mjs";
  * a signed URL expires in a day, and the picture is meant to outlive the turn
  * that made it.
  *
- * Two things keep the key from being spent by a loop or by a new account:
- * `imageRefusal` gives a free plan a small daily window, and the limiter below
- * caps how much one account can have in flight at once.
+ * Two things keep the key from being spent by a loop or by a new account: the
+ * limiter below caps how much one account can have in flight at once, and
+ * `PICTURES_ENABLED` is the switch that decides whether the route answers at
+ * all.
+ *
+ * ## Off for now
+ *
+ * Pictures are not launched. The route answers `403 image_unavailable` with a
+ * sentence that says so before it looks at anything else: a key that happened
+ * to be configured on a server must not be the difference between a feature
+ * being on and off, because that is how a half-launched feature appears for
+ * some people and not others. Turning it on is this one constant, and the
+ * implementation below is kept intact for that day.
  */
+
+/** Pictures are not offered yet. See "Off for now" above. */
+const PICTURES_ENABLED = false;
+const COMING_SOON =
+  "Making pictures inside Hook isn't available yet — it's coming soon. Everything else works as usual.";
 
 const DEFAULT_MODEL = "meta/muse-image";
 /** Pictures one request may ask for, and the endpoint's own ceiling. */
@@ -173,22 +182,11 @@ export function createImageRouter({ env, db }) {
     }
   }
 
-  router.get("/quota", (req, res) => {
-    const row = requireApiUser(db, req, res);
-    if (!row) return;
-    res.json(
-      isFreePlan(row)
-        ? {
-            limit: FREE_IMAGE_LIMIT,
-            used: imageQuotaUsed(db, row.google_subject),
-          }
-        : { limit: null, used: null },
-    );
-  });
-
   router.post("/", async (req, res) => {
     const row = requireApiUser(db, req, res);
     if (!row) return;
+    if (!PICTURES_ENABLED)
+      return apiError(res, 403, COMING_SOON, "image_unavailable");
     if (!apiKey)
       return apiError(
         res,
@@ -196,9 +194,6 @@ export function createImageRouter({ env, db }) {
         "Making pictures is not set up on this server yet.",
         "image_unavailable",
       );
-
-    const refusal = imageRefusal(db, row);
-    if (refusal) return apiError(res, 403, refusal.message, refusal.code);
 
     const body = req.body && typeof req.body === "object" ? req.body : {};
     const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";

@@ -289,8 +289,8 @@ test("approved users can sign in a device, use the proxy, see usage, download an
       assert.equal(mePayload.user.subject, "approved-1");
       assert.equal(mePayload.user.plan, "pro");
       assert.equal(mePayload.user.cloudSync, true);
-      // A paid account has no message quota to draw.
-      assert.equal(mePayload.quota, null);
+      // No account has a message quota to draw: there is no free window.
+      assert.equal(mePayload.quota, undefined);
     });
 
     await t.test("the waitlist itself grants no plan", () => {
@@ -600,7 +600,9 @@ test("approved users can sign in a device, use the proxy, see usage, download an
       assert.equal(usage.status, 200);
     });
 
-    await t.test("a free account is metered, has no coding agents and cannot sync", async () => {
+    await t.test("a free-plan account is served like any other", async () => {
+      // The plan is a label. Nothing is metered by it: the proxy counts
+      // nothing here, and 100 previous messages do not stop the next one.
       const seed = db.prepare(
         `INSERT INTO usage_events (google_subject, surface, status, message_id, plan)
          VALUES ('free-1', 'chat', 200, ?, 'free')`,
@@ -612,23 +614,22 @@ test("approved users can sign in a device, use the proxy, see usage, download an
         token: freeToken,
         body: { messages: [{ role: "user", content: "hi" }] },
       });
-      assert.equal(metered.status, 429);
-      assert.equal((await metered.json()).error.code, "message_limit");
+      assert.equal(metered.status, 200);
+      await metered.text();
 
-      // Checked before the quota, because a free account has no coding agents
-      // at all, not even 100 messages' worth.
+      // A coding surface is a model request like any other: the model has to
+      // be paid for, and that is the balance's job, not the label's.
       const coding = await request("/v1/chat/completions", {
         method: "POST",
         token: freeToken,
         body: { messages: [{ role: "user", content: "hi" }] },
         headers: { "x-hook-surface": "coding" },
       });
-      assert.equal(coding.status, 403);
-      assert.equal((await coding.json()).error.code, "coding_not_included");
+      assert.equal(coding.status, 200);
+      await coding.text();
 
       const sync = await request("/sync/status", { token: freeToken });
-      assert.equal(sync.status, 403);
-      assert.equal((await sync.json()).error.code, "sync_not_included");
+      assert.equal(sync.status, 200);
 
       // Search is not a conversation and is not metered.
       const search = await request("/v1/search", {
@@ -640,38 +641,16 @@ test("approved users can sign in a device, use the proxy, see usage, download an
 
       const view = await (await request("/auth/me", { token: freeToken })).json();
       assert.equal(view.user.plan, "free");
-      assert.equal(view.quota.limit, 100);
-      assert.equal(view.quota.used, 100);
-      assert.equal(view.quota.remaining, 0);
-      assert.ok(view.quota.resetAt);
+      assert.equal(view.quota, undefined);
 
-      // A free account may not turn sync on.
+      // A free-plan account may turn sync off and back on like any other.
       const refused = await request("/auth/preferences", {
         method: "POST",
         token: freeToken,
         body: { cloudSync: true },
       });
-      assert.equal(refused.status, 403);
-      assert.equal((await refused.json()).error.code, "sync_not_included");
-
-      // The window rolls: the very same rows, aged past a day, stop counting.
-      db.prepare(
-        `UPDATE usage_events
-            SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-25 hours')
-          WHERE google_subject = 'free-1'`,
-      ).run();
-      const freed = await request("/v1/chat/completions", {
-        method: "POST",
-        token: freeToken,
-        body: { messages: [{ role: "user", content: "again" }] },
-      });
-      assert.equal(freed.status, 200);
-      await freed.text();
-      const afterWindow = await (
-        await request("/auth/me", { token: freeToken })
-      ).json();
-      assert.equal(afterWindow.quota.used, 0);
-      assert.equal(afterWindow.quota.remaining, 100);
+      assert.equal(refused.status, 200);
+      assert.equal((await refused.json()).user.cloudSync, true);
     });
 
     await t.test("a paid account can switch cloud sync off for every product", async () => {

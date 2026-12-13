@@ -274,9 +274,8 @@ let seq = 10;
 let advancedMode = false;
 let theme: Theme = cachedTheme();
 
-/** Design-time account state. `?plan=free`, `?sync=off` preview the other side. */
+/** Design-time account state. `?sync=off` previews the switch turned off. */
 const demoParams = new URLSearchParams(window.location.search);
-const demoPlan: string = demoParams.get("plan") === "free" ? "free" : "pro";
 let demoCloudSync = demoParams.get("sync") !== "off";
 let demoProviders: CustomProvider[] =
   demoParams.get("byok") === "1"
@@ -291,13 +290,9 @@ let demoProviders: CustomProvider[] =
     : [];
 let demoModel: string | null = demoParams.get("model") ?? null;
 
-const demoAccount = (): Pick<AuthView, "plan" | "cloudSync" | "quota"> => ({
-  plan: demoPlan,
+const demoAccount = (): Pick<AuthView, "plan" | "cloudSync"> => ({
+  plan: "free",
   cloudSync: demoCloudSync,
-  quota:
-    demoPlan === "free"
-      ? { limit: 100, used: 12, remaining: 88, resetAt: null }
-      : null,
 });
 
 function listMeta(): ChatMeta[] {
@@ -593,7 +588,7 @@ export const demo = {
       projectsDir: "",
       advancedMode,
       theme,
-      plan: demoPlan,
+      plan: "free",
       cloudSync: demoCloudSync,
       customProvider: demoProviders[0] ?? null,
       providers: demoProviders,
@@ -677,9 +672,6 @@ export const demo = {
   },
 
   async setCloudSync(enabled: boolean): Promise<SettingsView> {
-    if (demoPlan === "free" && enabled) {
-      throw new Error("Cloud sync is part of a paid plan.");
-    }
     demoCloudSync = enabled;
     return this.getSettings();
   },
@@ -728,12 +720,11 @@ export const demo = {
   },
 
   async syncStatus(): Promise<SyncView> {
-    const available = demoPlan !== "free";
-    const enabled = available && demoCloudSync;
+    const enabled = demoCloudSync;
     return {
       enabled,
-      available,
-      reason: !available ? "free" : !demoCloudSync ? "off" : null,
+      available: true,
+      reason: !enabled ? "off" : null,
       state: enabled ? "idle" : "off",
       cursor: enabled ? 42 : 0,
       pending: 0,

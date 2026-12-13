@@ -26,10 +26,6 @@ const KINDS = new Set([
   "byok_models_loaded",
   // The user chose a chat model. The model name itself is never sent.
   "model_chosen",
-  // A free account was stopped by the 24-hour message limit.
-  "quota_blocked",
-  // A free account tried a coding agent without a personal endpoint.
-  "coding_blocked_free",
   // The account-level cloud-sync switch.
   "sync_enabled",
   "sync_disabled",

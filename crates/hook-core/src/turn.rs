@@ -691,14 +691,13 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
                 list.extend(crate::memory::definitions());
             }
         }
-        // Only advertise tools this product can actually honour. A free account
-        // without its own model endpoint cannot start a coding agent, so the
-        // agent tools are absent rather than failing once called; the engine
-        // refuses independently. A controller (Workspace, the phone) has the
-        // tools without a local engine: they travel to a Hook host.
-        let coding_available = (state.capabilities.coding_agents
-            || state.capabilities.remote_agents)
-            && (!state.auth.is_free() || state.settings.custom_provider().is_some());
+        // Only advertise tools this product can actually honour. A product with
+        // no local engine and no relay (the phone's shape, say) does not offer
+        // them at all, rather than failing once called. A controller
+        // (Workspace, the phone) has the tools without a local engine: they
+        // travel to a Hook host.
+        let coding_available =
+            state.capabilities.coding_agents || state.capabilities.remote_agents;
         if let Some(list) = set.as_array_mut() {
             if !coding_available {
                 list.retain(|tool| {

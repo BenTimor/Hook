@@ -155,11 +155,9 @@ export function ChatRow({ chat, active, streaming }: Props) {
         <button
           className="row-sync"
           title={
-            sync?.reason === "free"
-              ? "Not in the cloud — cloud sync is part of a paid plan. Click to see plans."
-              : sync?.reason === "off"
-                ? "Not in the cloud — cloud sync is off. Click to turn it on in Settings → Advanced."
-                : "Not in the cloud — this build has no account sync."
+            sync?.reason === "off"
+              ? "Not in the cloud — cloud sync is off. Click to turn it on in Settings → Advanced."
+              : "Not in the cloud — this build has no account sync."
           }
           aria-label="This chat is not synced to the cloud"
           onClick={(event) => {

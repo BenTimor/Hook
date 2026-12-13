@@ -564,30 +564,27 @@ test("memory rejects an entry that is not shaped like one", async (t) => {
   assert.equal(pulled.body.changes.length, 0);
 });
 
-test("a free account never syncs, but can still delete what is stored", async (t) => {
+test("a free-plan account syncs like any other", async (t) => {
   const { request } = await setup(t);
   const status = await request("/sync/status", { token: FREE_TOKEN });
-  assert.equal(status.status, 403);
-  assert.equal(status.body.error.code, "sync_not_included");
+  assert.equal(status.status, 200);
 
   const push = await request("/sync/chats", {
     method: "POST",
     token: FREE_TOKEN,
     body: { chats: [chat("free-chat")] },
   });
-  assert.equal(push.status, 403);
-  assert.equal(push.body.error.code, "sync_not_included");
+  assert.equal(push.status, 200);
 
   const stub = await request("/sync/remote-chats", {
     method: "POST",
     token: FREE_TOKEN,
     body: { chats: [{ id: "free-stub", title: "Nope", updatedAt: 1 }] },
   });
-  assert.equal(stub.status, 403);
-  assert.equal(stub.body.error.code, "sync_not_included");
+  assert.equal(stub.status, 200);
 
-  // Deleting data is always allowed: an account that went free must be able to
-  // take its old cloud copy with it.
+  // Deleting is always allowed: whatever an account's label says, it can take
+  // its own cloud copy with it.
   const removed = await request("/sync/account", { method: "DELETE", token: FREE_TOKEN });
   assert.equal(removed.status, 200);
 });

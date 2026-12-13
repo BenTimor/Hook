@@ -65,13 +65,6 @@ function historyGroups(chats: ChatMeta[]): Group[] {
   return groups.filter((group) => group.chats.length > 0);
 }
 
-function planName(plan: string | null | undefined): string {
-  if (plan === "free") return "Free";
-  if (plan === "plus") return "Hook Plus";
-  if (plan === "pro") return "Hook Pro";
-  return "Preview";
-}
-
 type Press = {
   timer: number;
   x: number;
@@ -132,7 +125,6 @@ export function ChatDrawer({
   const advanced = useMobileChat((s) => Boolean(s.settings?.advancedMode));
   const activeId = useMobileChat((s) => s.activeId);
   const auth = useMobileChat((s) => s.auth);
-  const settings = useMobileChat((s) => s.settings);
   const renameChat = useMobileChat((s) => s.renameChat);
   const togglePinned = useMobileChat((s) => s.togglePinned);
   const removeChat = useMobileChat((s) => s.removeChat);
@@ -352,7 +344,6 @@ export function ChatDrawer({
 
   const accountName = auth?.name ?? auth?.email ?? "Hook account";
   const initial = accountName.trim().slice(0, 1).toUpperCase();
-  const plan = planName(settings?.plan ?? auth?.plan);
 
   return (
     <>
@@ -433,7 +424,7 @@ export function ChatDrawer({
           </span>
           <span className="drawer-account-copy">
             <strong>{accountName}</strong>
-            <em>{plan} · Manage account</em>
+            <em>Manage account</em>
           </span>
           <Settings strokeWidth={1.8} />
         </button>

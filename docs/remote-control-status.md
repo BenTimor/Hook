@@ -36,10 +36,10 @@ previews. It is a handoff, not user documentation; the user-facing copy lives in
   visible. The host owns the folder, the engine and the session. Only a stub
   travels through the account; another device fetches the transcript over the
   relay and keeps a local, non-uploading cache.
-- **Remote control is paid only and requires cloud sync ON.** The relay, the
-  device endpoints and preview tickets all use the same gate. A free account
-  with its own model endpoint can still run agents locally; it cannot reach
-  another machine.
+- **Remote control needs a signed-in account and cloud sync ON.** The relay, the
+  device endpoints and preview tickets all use the same gate — the switch, not a
+  plan. An account with the switch off can still run agents locally; it cannot
+  reach another machine.
 - **Previews are tunnelled through the account service**, on
   `<ticket>.preview.hookcode.io`. The host dials out; no inbound port, no
   forwarded port. The subdomain gives the page its own origin and makes
@@ -65,7 +65,8 @@ The contract is `docs/relay-protocol.md`.
     - `DELETE /api/devices/:id` — forget the machine and revoke its app/git tokens
     - in-memory `presence` (online / host-online) merged into the rows at read
       time
-  - `server/plans.mjs`: `remoteRefusal()` — paid plan, cloud sync on.
+  - `server/plans.mjs`: `remoteRefusal()` — the account-wide sync switch. Plan
+    labels are not read here; every account may use its machines.
 - **Relay**
   - `server/relay.mjs`: WebSocket at `/api/relay`.
   - Roles: **host** (Hook / headless) and **controller** (Workspace / phone).

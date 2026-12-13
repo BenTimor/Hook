@@ -17,11 +17,12 @@
  * - `GET /api/provider` returns metadata only. The keys have their own route so
  *   a response body that ends up in a log, a proxy trace or a bug report cannot
  *   contain one. Every response is `no-store`;
- * - the routes are refused for a free account (`sync_not_included`) and for an
- *   account whose sync switch is off (`sync_disabled`), the same rule
- *   `server/sync.mjs` applies to conversations. Turning sync off therefore
+ * - the routes are refused for an account whose sync switch is off
+ *   (`sync_disabled`), the same rule `server/sync.mjs` applies to
+ *   conversations. Turning sync off therefore
  *   keeps the keys on the device that typed them, and the desktop stops pushing
- *   them.
+ *   them. No plan gates them: a key is the account's own credential, and
+ *   syncing it is what makes a second machine useful.
  *
  * Last write wins per provider on the device's clock, like memory and chats:
  * the app sends the timestamp it recorded when the user saved or cleared that

@@ -193,15 +193,19 @@ function ProjectList({
  * Credits: what this account can spend on Hook's models.
  *
  * There are no plans. The balance is shown in dollars because that is what a
- * person is spending; the ledger behind it is micro-USD (`server/credits.mjs`)
- * and the unusual case — a short balance — is the sentence under it.
+ * person is spending; the ledger behind it is micro-USD (`server/credits.mjs`).
+ * Buying credits is not open yet — there is no purchase screen — so the button
+ * says so instead of sending someone to a page that cannot take their money.
  */
 function CreditsSection() {
   const credits = useChatStore((s) => s.credits);
   const auth = useChatStore((s) => s.auth);
   const loadModels = useChatStore((s) => s.loadModels);
+  const [note, setNote] = useState(false);
 
   if (!auth?.signedIn) return null;
+
+  const empty = (credits?.balance ?? 0) <= 0;
 
   return (
     <section className="credits-card">
@@ -221,17 +225,18 @@ function CreditsSection() {
       </strong>
       <span className="credits-caption">For Hook's own models</span>
 
-      {credits && credits.enforced && credits.balance <= 0 ? (
-        <p className="sheet-help bad">
-          The balance is empty, so Hook's models refuse requests.
-        </p>
-      ) : null}
+      <p className="sheet-help">
+        {empty
+          ? "Hook's models are paid for from this balance, so they stay hidden while it is empty. Add your own provider in Settings → Models to use Hook today."
+          : "Spent per request, at the model's published price."}
+      </p>
 
       <div className="credits-actions">
         <button
           className="btn btn-primary"
-          onClick={() => void openExternal("https://hookcode.io/")}
-          title="Where credits are bought"
+          aria-disabled="true"
+          title="Buying credits is coming soon."
+          onClick={() => setNote(true)}
         >
           Add credits
         </button>
@@ -240,6 +245,13 @@ function CreditsSection() {
           Refresh balance
         </button>
       </div>
+
+      {note ? (
+        <p className="sheet-help" role="status">
+          Buying credits is coming soon. For now, add your own model provider
+          and use Hook with your own key.
+        </p>
+      ) : null}
     </section>
   );
 }
@@ -249,7 +261,7 @@ function ModelSection() {
   const settings = useChatStore((s) => s.settings);
   const saveProvider = useChatStore((s) => s.saveProvider);
   const deleteProvider = useChatStore((s) => s.deleteProvider);
-  const shared = Boolean(settings?.plan) && settings?.plan !== "free" && settings?.cloudSync;
+  const shared = Boolean(settings?.cloudSync);
   return (
     <ModelProviders
       providers={settings?.providers ?? []}
@@ -271,29 +283,30 @@ function ModelSection() {
  * Cloud sync: the account's switch and its live state.
  *
  * The switch is stored on the account, not in this product, so turning it off
- * here turns it off in Hook Workspace and on the phone too. A free account has
- * no switch at all — there is nothing to turn on.
+ * here turns it off in Hook Workspace and on the phone too. Every account has
+ * the switch; it is a choice about the account's own data, not a thing that is
+ * sold.
  */
 function SyncControl() {
   const settings = useChatStore((s) => s.settings);
   const sync = useChatStore((s) => s.sync);
   const setCloudSync = useChatStore((s) => s.setCloudSync);
   const refreshSync = useChatStore((s) => s.refreshSync);
-  const free = settings?.plan === "free";
+  const local = useChatStore((s) => s.auth?.local);
 
   useEffect(() => {
-    if (free) return;
+    if (local) return;
     void refreshSync();
     const timer = window.setInterval(() => void refreshSync(), 5000);
     return () => window.clearInterval(timer);
-  }, [free, refreshSync]);
+  }, [local, refreshSync]);
 
-  if (free) {
+  if (local) {
     return (
       <p className="sheet-help">
-        Cloud sync is part of a paid plan. Your conversations, projects,
-        memories and pictures stay on this computer, and the sidebar marks every
-        chat that is not in the cloud.
+        This computer runs without an account, so there is nothing to sync. Sign
+        in to put your conversations, projects, memories and pictures on your
+        other devices.
       </p>
     );
   }
@@ -446,8 +459,8 @@ export function SettingsSheet() {
     },
     {
       id: "account",
-      label: "Account & Plan",
-      description: "Your account, plan and prepaid balance.",
+      label: "Account & Credits",
+      description: "Your account and prepaid balance.",
       group: "Personal",
       icon: <UserRound strokeWidth={1.8} />,
       content: (

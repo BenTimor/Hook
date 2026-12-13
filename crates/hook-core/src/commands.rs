@@ -776,12 +776,6 @@ pub async fn send_message(
         if text.is_empty() && images.is_empty() {
             return Err("The coding agent needs a message.".into());
         }
-        // A free account has no coding agents unless it brought its own model
-        // endpoint. The engine refuses too; this is the sentence the user reads.
-        if state.auth.is_free() && state.settings.custom_provider().is_none() {
-            crate::analytics::track(state.inner(), "coding_blocked_free");
-            return Err(coding_needs_plan().into());
-        }
         // A cached copy's owner is the one that owns the engine: ask it to
         // append the message and let its records come back over the relay. A
         // picture cannot take that trip - the relay carries the message, not
@@ -818,8 +812,6 @@ pub async fn send_message(
         return Ok(chat.meta.id);
     }
 
-    free_chat_allowed(state.inner())?;
-
     if state.turns.is_busy(&chat.meta.id) {
         return Err("A reply is already streaming in this chat.".into());
     }
@@ -843,11 +835,8 @@ pub async fn send_message(
 /// same code path the window uses.
 
 /// Cancel a chat's stream, without the coding/remote branches `stop_stream`
-/// needs: the channel only serves ordinary chats.
-
-fn coding_needs_plan() -> &'static str {
-    "Coding agents are part of a paid plan. Add your own model provider in Settings to use one."
-}
+/// The sentence a coding chat needs, if any, is the proxy's own: an account
+/// with neither a provider nor credits is refused when the model is called.
 
 /// Remove the last reply from a chat, together with the tool traffic that
 /// belonged to it. Returns false when there is nothing to remove.
@@ -872,25 +861,6 @@ fn drop_last_reply(chat: &mut crate::store::Chat) -> bool {
     true
 }
 
-/// The free plan's 24-hour message limit, checked before the turn starts so the
-/// user reads a sentence instead of a 429. The server enforces the same rule
-/// from its own usage log; this never widens it.
-fn free_chat_allowed(state: &AppState) -> Result<(), String> {
-    if !state.auth.is_free() || state.settings.custom_provider().is_some() {
-        return Ok(());
-    }
-    if let Some(quota) = state.auth.quota() {
-        if quota.exhausted() {
-            crate::analytics::track(state, "quota_blocked");
-            return Err(format!(
-                "You have used all {} free messages in the last 24 hours. Add your own model provider in Settings, or upgrade to keep going.",
-                quota.limit
-            ));
-        }
-    }
-    Ok(())
-}
-
 #[tauri::command]
 pub fn regenerate(state: State<'_, Arc<AppState>>, chat_id: String) -> Result<(), String> {
     let chat = state.store.load(&chat_id)?;
@@ -900,8 +870,6 @@ pub fn regenerate(state: State<'_, Arc<AppState>>, chat_id: String) -> Result<()
     if state.turns.is_busy(&chat_id) {
         return Err("A reply is already streaming in this chat.".into());
     }
-    free_chat_allowed(state.inner())?;
-
     // The drop and the save are one step: the chat is loaded again here, so a
     // rename or a pin written in between survives.
     let mut failure = None;
@@ -939,8 +907,6 @@ pub fn edit_message(
     if state.turns.is_busy(&chat_id) {
         return Err("A reply is already streaming in this chat.".into());
     }
-    free_chat_allowed(state.inner())?;
-
     let mut failure = None;
     state.store.update(&chat_id, |stored| {
         let Some(index) = stored.messages.iter().position(|m| m.id == message_id) else {
@@ -1181,9 +1147,6 @@ pub async fn decline_question(
 fn remote_ready(state: &AppState) -> Result<(), String> {
     if !state.auth.required() || state.auth.token().is_none() {
         return Err("Sign in to use another machine.".into());
-    }
-    if state.auth.is_free() {
-        return Err("Remote machines are part of a paid plan.".into());
     }
     if state.auth.cloud_sync() == Some(false) {
         return Err("Turn on cloud sync to use another machine.".into());

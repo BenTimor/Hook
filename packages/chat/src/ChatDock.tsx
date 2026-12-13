@@ -714,7 +714,11 @@ export function ChatDock({
             layout={models && transport.chooseModel ? "stacked" : "inline"}
             modelControl={models && transport.chooseModel ? <ModelPicker
               value={chosenModel}
-              fallbackLabel={chosenModel ?? defaultChoice?.name ?? "Choose a model"}
+              fallbackLabel={
+                models.groups.length === 0
+                  ? "Add a provider"
+                  : chosenModel ?? defaultChoice?.name ?? "Choose a model"
+              }
               groups={models.groups}
               disabled={choosingModel || chatLoading}
               onPick={(model) => void chooseModel(model)}

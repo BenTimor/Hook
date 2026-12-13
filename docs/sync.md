@@ -50,7 +50,7 @@ Several independent mechanisms are at work:
   overwriting each other.
 - **The live relay.** `/api/relay` is a WebSocket, not a store: presence, remote
   commands and the live copy of a turn on another machine. It is gated by the
-  same paid + sync-on rule, so a free account or a switched-off account cannot
+  sync switch, so an account that turned sync off cannot
   reach another device through it. A missed frame costs nothing; the viewer
   reloads the chat through the normal sync path.
 

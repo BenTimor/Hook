@@ -88,12 +88,11 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
     if capabilities.coding_agents {
         let auth = auth.clone();
         crate::rt::spawn(async move {
-            // Repositories are account data: a free account never syncs, and a
-            // paid account with the switch off does not either. No sync, no git
-            // credential to mint. The account service hosts no project
-            // repositories at all while `git::ACCOUNT_SYNC` is off.
+            // Repositories are account data: an account with the switch off
+            // does not sync them either. No sync, no git credential to mint.
+            // The account service hosts no project repositories at all while
+            // `git::ACCOUNT_SYNC` is off.
             if !crate::git::ACCOUNT_SYNC
-                || auth.is_free()
                 || auth.cloud_sync() == Some(false)
             {
                 return;

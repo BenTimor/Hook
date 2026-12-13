@@ -145,7 +145,7 @@ interface ChatStore {
   setAdvancedMode: (enabled: boolean) => Promise<void>;
   /** This product's palette; it applies at once and is then saved. */
   setTheme: (theme: "light" | "dark") => Promise<void>;
-  /** Turn the account-wide cloud sync on or off (paid plans only). */
+  /** Turn the account-wide cloud sync on or off. Every account may. */
   setCloudSync: (enabled: boolean) => Promise<void>;
   /** Re-read whether data is moving; Settings polls it while open. */
   refreshSync: () => Promise<void>;
@@ -642,7 +642,6 @@ export const useChatStore = create<ChatStore>((set, get) => {
               message,
               plan: null,
               cloudSync: null,
-              quota: null,
               local: false,
             },
             authError: message,
@@ -894,12 +893,6 @@ export const useChatStore = create<ChatStore>((set, get) => {
       const images = coding && chat?.remote ? [] : get().draftImages;
       if (!trimmed && images.length === 0) return;
       if (activeId && get().streams[activeId] && !coding) return;
-      // A command is not a message the account counts; the backend runs it and
-      // the compaction it starts repeats the last message id on the wire.
-      const isCommand = get().commands.some(
-        (command) =>
-          trimmed === `/${command.name}` || trimmed.startsWith(`/${command.name} `),
-      );
       set({ draft: "", draftImages: [], pendingNewChat: !activeId });
       try {
         const id = await api.sendMessage(
@@ -908,21 +901,6 @@ export const useChatStore = create<ChatStore>((set, get) => {
           images.map(({ dataUrl, width, height }) => ({ dataUrl, width, height })),
         );
         if (!activeId) set({ activeId: id, inspectAgentId: null });
-        // The account service counts this message now; keep the number in
-        // Settings honest until the next account check.
-        const auth = get().auth;
-        if (!isCommand && auth?.quota && auth.quota.used < auth.quota.limit) {
-          set({
-            auth: {
-              ...auth,
-              quota: {
-                ...auth.quota,
-                used: auth.quota.used + 1,
-                remaining: Math.max(0, auth.quota.remaining - 1),
-              },
-            },
-          });
-        }
       } catch (error) {
         set({ draft: trimmed, draftImages: images, pendingNewChat: false });
         toast.error(textOf(error));

@@ -358,8 +358,8 @@ the browser, not by the host.
 - **Does the browser host sync by default?** With its own folder, yes, or its
   chats never meet the account — but a local-only browser is a coherent
   privacy stance and the sync switch already exists per account. As built, it
-  follows the account: a free account never reaches the network, and the
-  account-wide switch turns it off for every product at once.
+  follows the account: the account-wide switch turns sync off for every product
+  at once, and a window with no account never reaches the network.
 - ~~**What does the browser do when a chat host is also running?**~~ Step 1's
   answer: it uses whichever channel answers and launches nothing, so an app in
   the tray serves the browser until it quits. The browser's own host and the

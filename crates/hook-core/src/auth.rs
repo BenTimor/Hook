@@ -164,23 +164,6 @@ pub struct StoredSession {
     pub advanced_mode: Option<bool>,
 }
 
-/// The free plan's 24-hour message window, as the account service reports it.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Quota {
-    pub limit: i64,
-    pub used: i64,
-    pub remaining: i64,
-    /// When the oldest counted message falls out of the window.
-    pub reset_at: Option<String>,
-}
-
-impl Quota {
-    pub fn exhausted(&self) -> bool {
-        self.limit > 0 && self.used >= self.limit
-    }
-}
-
 /// What the window needs to draw the login screen or the account section.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -197,8 +180,6 @@ pub struct AuthView {
     pub plan: Option<String>,
     /// The account's cloud-sync switch. `None` before the first account check.
     pub cloud_sync: Option<bool>,
-    /// The free plan's message window. `None` for a paid account.
-    pub quota: Option<Quota>,
     /// This computer runs without an account: the user chose to skip signing
     /// in, so the window opens without one and nothing reaches hookcode.io.
     /// `signed_in` stays false — there is no account — and every surface that
@@ -219,7 +200,6 @@ impl AuthView {
             message,
             plan: None,
             cloud_sync: None,
-            quota: None,
             local: false,
         }
     }
@@ -277,9 +257,6 @@ pub struct AuthStore {
     /// `Settings::local_only`). Seeded from settings at startup and changed by
     /// the one command that flips it, so `view()` has a single answer.
     local: AtomicBool,
-    /// The free plan's message window as of the last account check. Ephemeral:
-    /// the server is the authority and recomputes it on every `/me`.
-    quota: Mutex<Option<Quota>>,
     pending: Mutex<Option<Pending>>,
     generation: AtomicU64,
     client: reqwest::Client,
@@ -310,8 +287,6 @@ struct DevicePoll {
     status: String,
     token: Option<String>,
     user: Option<ApiUser>,
-    #[serde(default)]
-    quota: Option<Quota>,
 }
 
 #[derive(Deserialize)]
@@ -335,23 +310,17 @@ struct ApiUser {
 struct GoogleSession {
     token: String,
     user: ApiUser,
-    #[serde(default)]
-    quota: Option<Quota>,
 }
 
 #[derive(Deserialize)]
 struct MeResponse {
     user: ApiUser,
-    #[serde(default)]
-    quota: Option<Quota>,
 }
 
 /// The answer to changing an account preference: the account as it now stands.
 #[derive(Deserialize)]
 struct PreferencesResponse {
     user: ApiUser,
-    #[serde(default)]
-    quota: Option<Quota>,
 }
 
 #[derive(Deserialize)]
@@ -439,7 +408,6 @@ impl AuthStore {
             required,
             session: Mutex::new(session),
             local: AtomicBool::new(false),
-            quota: Mutex::new(None),
             pending: Mutex::new(None),
             generation: AtomicU64::new(0),
             client: reqwest::Client::builder()
@@ -534,18 +502,15 @@ impl AuthStore {
     /// The account's entitlement as last reported by the service. `None` means
     /// "not known" (a local preview, or a build that has not reached the server
     /// yet); only a server-confirmed `free` restricts anything locally.
+    /// A label, never a door. Nothing branches on the plan any more: what an
+    /// account may spend on Hook's models is its credits balance, and every
+    /// other feature is available to every signed-in account.
     pub fn plan(&self) -> Option<String> {
         lock(&self.session)
             .as_ref()
             .and_then(|s| s.plan.clone())
             .map(|plan| plan.trim().to_ascii_lowercase())
             .filter(|plan| !plan.is_empty())
-    }
-
-    /// A free account: no cloud sync, 100 messages per rolling day through
-    /// Hook's model service, no coding agents without a personal provider.
-    pub fn is_free(&self) -> bool {
-        self.plan().as_deref() == Some("free")
     }
 
     /// The account's own cloud-sync switch. `None` is "not checked yet".
@@ -588,15 +553,11 @@ impl AuthStore {
             .json()
             .await
             .map_err(|e| format!("Unexpected account response: {e}"))?;
-        self.remember_account(&body.user, body.quota);
+        self.remember_account(&body.user);
         Ok(())
     }
 
-    pub fn quota(&self) -> Option<Quota> {
-        lock(&self.quota).clone()
-    }
-
-    fn remember_account(&self, user: &ApiUser, quota: Option<Quota>) {
+    fn remember_account(&self, user: &ApiUser) {
         let Some(mut session) = self.session() else {
             return;
         };
@@ -616,12 +577,11 @@ impl AuthStore {
             eprintln!("hook: could not save the account state: {error}");
             return;
         }
-        *lock(&self.quota) = quota;
     }
 
     /// Turn the account's cloud-sync switch on or off. It is account state, not
     /// product state: setting it here changes it for Workspace and the phone as
-    /// well, and the server refuses the call for a free account.
+    /// well. Every account may set it either way.
     pub async fn set_cloud_sync(&self, enabled: bool) -> Result<AuthView, String> {
         if !self.required {
             return Ok(self.view());
@@ -645,7 +605,7 @@ impl AuthStore {
             .json()
             .await
             .map_err(|e| format!("Unexpected account response: {e}"))?;
-        self.remember_account(&body.user, body.quota);
+        self.remember_account(&body.user);
         Ok(self.view())
     }
 
@@ -665,7 +625,6 @@ impl AuthStore {
                     message: None,
                     plan: None,
                     cloud_sync: None,
-                    quota: None,
                     local: false,
                 };
             }
@@ -684,7 +643,6 @@ impl AuthStore {
                 message: None,
                 plan: session.plan,
                 cloud_sync: session.cloud_sync,
-                quota: self.quota(),
                 local: false,
             },
             None if self.local() => AuthView::local_only(),
@@ -841,7 +799,6 @@ impl AuthStore {
                         cloud_sync: user.cloud_sync,
                         advanced_mode: user.advanced_mode,
                     };
-                    *lock(&self.quota) = polled.quota;
                     if let Err(error) = self.save_session(&session) {
                         return LoginOutcome::Failed(error);
                     }
@@ -943,7 +900,6 @@ impl AuthStore {
             .await
             .map_err(|e| format!("Unexpected sign-in response: {e}"))?;
         self.cancel();
-        *lock(&self.quota) = session.quota;
         self.save_session(&StoredSession {
             token: session.token,
             email: session.user.email,
@@ -996,7 +952,6 @@ impl AuthStore {
             return;
         }
         *lock(&self.session) = None;
-        *lock(&self.quota) = None;
         let _ = fs::remove_file(&self.path);
         // Signing out is an account decision, not a product decision: drop the
         // session from the shared file so every Hook product asks again.
@@ -1034,7 +989,7 @@ impl AuthStore {
         };
         if response.status().is_success() {
             if let Ok(me) = response.json::<MeResponse>().await {
-                self.remember_account(&me.user, me.quota);
+                self.remember_account(&me.user);
             }
             return RefreshOutcome::Valid;
         }

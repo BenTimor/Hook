@@ -36,11 +36,6 @@ export function Sidebar() {
   const open = useChatStore((s) => s.sidebarOpen);
   const searchToken = useChatStore((s) => s.searchToken);
   const advanced = useChatStore((s) => Boolean(s.settings?.advancedMode));
-  // Coding agents need a paid plan, or this account's own model endpoint. The
-  // backend refuses either way; hiding the door is the honest UI.
-  const settings = useChatStore((s) => s.settings);
-  const codingAllowed =
-    settings?.plan !== "free" || Boolean(settings?.customProvider);
   const toggleSidebar = useChatStore((s) => s.toggleSidebar);
   const openSettings = useChatStore((s) => s.openSettings);
 
@@ -130,7 +125,7 @@ export function Sidebar() {
             New chat
             <span className="kbd">{modKey}N</span>
           </button>
-          {advanced && codingAllowed && (
+          {advanced && (
             <DropdownMenu.Root>
               <DropdownMenu.Trigger asChild>
                 <button
@@ -159,15 +154,13 @@ export function Sidebar() {
                     <SquareTerminal strokeWidth={1.8} />
                     Coding agent…
                   </DropdownMenu.Item>
-                  {settings?.plan !== "free" && (
-                    <DropdownMenu.Item
-                      className="menu-item"
-                      onSelect={() => setRemoteOpen(true)}
-                    >
-                      <Laptop strokeWidth={1.8} />
-                      Coding agent on another machine…
-                    </DropdownMenu.Item>
-                  )}
+                  <DropdownMenu.Item
+                    className="menu-item"
+                    onSelect={() => setRemoteOpen(true)}
+                  >
+                    <Laptop strokeWidth={1.8} />
+                    Coding agent on another machine…
+                  </DropdownMenu.Item>
                 </DropdownMenu.Content>
               </DropdownMenu.Portal>
             </DropdownMenu.Root>

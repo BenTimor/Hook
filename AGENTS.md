@@ -361,10 +361,11 @@ bash.
   last writer put the others' work back. `Store::create` is for a chat that has
   no file yet, and nothing holds the lock across an `await` or re-enters the
   store from inside a change.
-  `sync.rs` also owns the policy: a free account and an
-  account whose switch is off never reach the network, and the loop re-checks
+  `sync.rs` also owns the policy: an account whose switch is off never reaches
+  the network, and the loop re-checks
   `/api/auth/me` so a change made in another product arrives without a restart
-  (plan, sync switch and advanced mode alike).
+  (sync switch and advanced mode alike). The plan is a label: nothing
+  about syncing depends on it.
   `ChatMeta.kind = "coding"` marks a chat the user has with a coding agent
   directly: it carries `projectPath` and `sessionId`, and its content is never
   uploaded. Its **stub** (id, title, owning device, state, count) travels via
@@ -733,7 +734,7 @@ bash.
   product shares: grouped categories on the left, one page on the right, and the
   chosen page remembered in `localStorage`. A host supplies the pages and a
   `storageKey`; account, sync and model behaviour stay in the product. Hook's
-  pages are General, Account & Plan, Models, Memory, Data & Sync, Devices &
+  pages are General, Account & Credits, Models, Memory, Data & Sync, Devices &
   Projects and About; Workspace has the subset it owns, and the phone presents
   the same page names as an index.
 - `waitlist/LandingPage.tsx` — the one-screen landing hero, with a public
@@ -1061,17 +1062,24 @@ Changing one side of a boundary is the most common way to break this repo.
   `tokio::spawn` from a context with no reactor panics with "there is no reactor
   running" and aborts the window, because a panic in a command thread cannot
   unwind.
-- **Free-plan / entitlement change:** `server/plans.mjs` (the rule and the 24-hour
-  window) → `server/deepseek.mjs` (refusals, `plan`/`message_id` on
-  `usage_events`) → `server/sync.mjs` and `server/provider.mjs` (the gates) →
-  `auth.rs` (`plan`, `cloud_sync`, `quota` on the session and `AuthView`) →
-  `sync.rs` (`policy_for`, the minute `/me` poll, `SyncView.available`/`reason`) →
-  `provider.rs` (`ProviderTarget`) → `settings.rs` (the personal provider) →
-  `commands.rs` + `generate_handler!` → `bridge.ts` / `types.ts` / `mock.ts` →
-  `SettingsSheet` (all three products) and `ChatRow`'s cloud mark. The server
-  enforces; the window only explains, and a local check must never be looser
-  than the server's. `syncRefusal()` and `policy_for()` are the two halves of
-  one rule and must be changed together.
+- **Entitlement change:** there is one entitlement and it is **credits**
+  (`server/credits.mjs`), not a plan. `server/plans.mjs` is only the
+  account-wide sync switch now; the old free-plan gates (sync, remote control,
+  the relay, coding agents, the 24-hour message window, the daily picture
+  window) are gone, and `plan` is a label recorded on `usage_events` and
+  `client_events` that nothing branches on. Do not reintroduce a gate on it: if
+  something must be paid for, it goes through `creditRefusal`, and if it must be
+  counted, it is a ledger row.
+  The pieces a change here touches: `server/plans.mjs` (`syncRefusal`,
+  `remoteRefusal`) → `server/{sync,provider,git,devices,relay,preview-tunnel}.mjs`
+  (the callers) → `auth.rs` (`plan`, `cloud_sync`) → `sync.rs` (`policy_for`,
+  the minute `/me` poll, `SyncView.available`/`reason`) → `provider.rs`
+  (`ProviderTarget`) → `settings.rs` (the personal provider) → `commands.rs` +
+  `generate_handler!` → `bridge.ts` / `types.ts` / `mock.ts` → `SettingsSheet`
+  (all three products) and `ChatRow`'s cloud mark. The server enforces; the
+  window only explains, and a local check must never be looser than the
+  server's. `syncRefusal()` and `policy_for()` are the two halves of one rule
+  and must be changed together.
 - **Charging for a model (credits):** `server/providers/*.json` (the price, and
   when it is peak) → `server/providers.mjs` (`priceFor`, `costMicros`,
   `minimumMicros`) → `server/credits.mjs` (the ledger, `creditRefusal`,
@@ -1084,8 +1092,9 @@ Changing one side of a boundary is the most common way to break this repo.
   minimum a request may start with. Enforcement is off until `HOOK_CREDITS=enforce`
   (`HOOK_CREDITS=enforce ./scripts/deploy-waitlist.sh`, which recreates the
   container because the proxy reads it at boot), so deploying the code never stops
-  a deployment that has not handed out credits. Pictures are the one thing it does
-  not meter (`server/images.mjs`, ten a day on a free account).
+  a deployment that has not handed out credits. Pictures are not metered because
+  they are not made: `PICTURES_ENABLED` in `server/images.mjs` is off, and the
+  route answers `403 image_unavailable` before it looks at the key.
   **A deployment can sell several providers, one credential each.** Every
   `server/providers/*.json` names its vendor's key (`DEEPSEEK_API_KEY`,
   `OPENCODE_GO_API_KEY`, `OPENCODE_API_KEY`), and `providers.mjs::keyed` is what
@@ -1737,7 +1746,8 @@ Changing one side of a boundary is the most common way to break this repo.
   It reaches another product only through `server/provider.mjs`: AES-256-GCM with
   the account subject as additional data, the key derived from
   `HOOK_PROVIDER_SECRET`, `no-store`, metadata and secret on separate routes, and
-  a paid plan with cloud sync required. Never log it, never include it in
+  cloud sync required. Every signed-in account may sync its endpoints, whatever
+  its label says. Never log it, never include it in
   `/api/sync/changes`, `/api/auth/me`, an analytics event, an error message or a
   support report, and never fall back to storing it in the clear when the
   deployment has no secret. A clear is a tombstone whose fields are emptied, so a
@@ -1752,10 +1762,10 @@ Changing one side of a boundary is the most common way to break this repo.
   `cache_hit_tokens` in `usage_events` (written by `server/deepseek.mjs`) is how
   to check that a change did not break this.
 - **Sync is account-scoped, and off means off.** Chats/pictures push and pull in
-  the background while a paid account has the account-wide switch on; a free
-  account never syncs, and the server refuses both cases (`sync_not_included` /
-  `sync_disabled`) on the sync routes: no plan means nothing leaves the machine.
-  A project's **files** are not in that set any more — `/api/git` answers
+  the background while the account has the account-wide switch on. The server
+  refuses an account with the switch off (`sync_disabled`) on the sync routes,
+  and only that switch: no plan gates it. A project's **files** are not in that
+  set any more — `/api/git` answers
   `git_sync_disabled` until `HOOK_GIT_SYNC=1` — so "sync" now means
   conversations, memory, pictures and project metadata. The switch is account state,
   not a product setting: do not move it into `settings.json`. The server merges,
@@ -1775,10 +1785,10 @@ Changing one side of a boundary is the most common way to break this repo.
 - **A direct coding agent is the signed-in user.** It gets the chat agent's own
   tools through `bridge.rs`, whose token is minted per chat and only grants the
   names in that agent's `tools.json`; the endpoint is loopback-only. Creating
-  one needs advanced mode *and* either a paid plan or a personal model endpoint;
-  the backend refuses without them (not just the UI), and no direct agent may
-  start or steer another one. A free account's endpoint is what makes the
-  exception real: it is also what keeps that agent off Hook's metered proxy.
+  one needs advanced mode; the backend refuses without it (not just the UI), and
+  no direct agent may start or steer another one. The model it calls is the
+  account's own provider, or credits the proxy charges for — a personal endpoint
+  is also what keeps that agent off Hook's metered proxy.
 - **Workspace permissions are server-side.** Viewer/editor/manager/owner is
   checked on every request; the UI's gating is cosmetic. The chat agent acts as
   the signed-in user and gets the same checks.

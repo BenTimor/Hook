@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { json, Router } from "express";
 import { gitSyncEnabled } from "./git.mjs";
-import { planOf, quotaView } from "./plans.mjs";
+import { planOf } from "./plans.mjs";
 import { apiUser, bearerToken, deviceId, hashToken } from "./tokens.mjs";
 
 const DEVICE_TTL_MS = 10 * 60 * 1000;
@@ -36,8 +36,8 @@ function publicUser(row) {
     email: row.email,
     name: row.name ?? null,
     approved: row.waitlist_status === "approved",
-    // The entitlement every product reads. `free` restricts sync, the daily
-    // message count and coding agents; any other value is a paid plan.
+    // A label, not an entitlement: every account is served the same way, and
+    // what it may spend on Hook's models is the credits balance, not this.
     plan: planOf(row),
     // One switch per account, not per product: turning it off in Hook turns it
     // off in Workspace and on the phone too.
@@ -178,7 +178,6 @@ export function createAuthRouter({ db, auth, presence, env = {} }) {
     res.json({
       token: mintAppToken(row.google_subject, "Hook mobile", req),
       user: publicUser(row),
-      quota: quotaView(db, row),
     });
   });
 
@@ -256,7 +255,6 @@ export function createAuthRouter({ db, auth, presence, env = {} }) {
       status: "approved",
       token,
       user: publicUser(user),
-      quota: quotaView(db, user),
     });
   });
 
@@ -311,7 +309,6 @@ export function createAuthRouter({ db, auth, presence, env = {} }) {
     res.json({
       authenticated: true,
       user: publicUser(result.row),
-      quota: quotaView(db, result.row),
     });
   });
 
@@ -323,8 +320,9 @@ export function createAuthRouter({ db, auth, presence, env = {} }) {
    * content: nothing about a conversation travels with it.
    *
    * `cloudSync` is different. It decides whether conversations, projects,
-   * pictures and memories may leave this account's computers, so it belongs to
-   * a paid plan; a free account is refused rather than silently ignored.
+   * pictures and memories may leave this account's computers. Every signed-in
+   * account may set it either way; it is a choice about their own data, and
+   * the products honour it, not a thing that is sold.
    */
   router.post("/preferences", (req, res) => {
     if (!db) return res.status(503).json({ error: "unavailable" });
@@ -347,14 +345,6 @@ export function createAuthRouter({ db, auth, presence, env = {} }) {
         typeof body.advancedMode !== "boolean")
     )
       return res.status(400).json({ error: "invalid_preferences" });
-    if (body.cloudSync !== undefined && planOf(result.row) === "free")
-      return res.status(403).json({
-        error: {
-          message: "Cloud sync is part of a paid plan.",
-          type: "invalid_request_error",
-          code: "sync_not_included",
-        },
-      });
     if (body.cloudSync !== undefined) {
       db.prepare(
         "UPDATE waitlist_signups SET cloud_sync = ? WHERE google_subject = ?",
@@ -372,7 +362,7 @@ export function createAuthRouter({ db, auth, presence, env = {} }) {
       ).run(body.advancedMode ? 1 : 0, result.row.google_subject);
     }
     const row = findSignup.get(result.row.google_subject);
-    res.json({ user: publicUser(row), quota: quotaView(db, row) });
+    res.json({ user: publicUser(row) });
   });
 
   /**

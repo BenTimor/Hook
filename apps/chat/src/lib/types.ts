@@ -242,10 +242,10 @@ export interface ContentReport {
 export interface SyncView {
   /** The engine is actually syncing. */
   enabled: boolean;
-  /** The account's plan allows cloud sync at all. */
+  /** The account has a sync engine and a token. */
   available: boolean;
-  /** Why sync is off: the free plan, or the account's switch. */
-  reason: "free" | "off" | null;
+  /** Why sync is off: the account's switch, or no account at all. */
+  reason: "off" | null;
   state: "off" | "idle" | "syncing" | "error";
   cursor: number;
   pending: number;
@@ -308,12 +308,10 @@ export interface AuthView {
   userCode: string | null;
   verificationUrl: string | null;
   message: string | null;
-  /** `free`, `plus` or `pro`. Null on a local preview build. */
+  /** A label from the account service. Nothing gates on it. */
   plan: string | null;
   /** The account-wide cloud-sync switch. Null until the first account check. */
   cloudSync: boolean | null;
-  /** The free plan's rolling message window. Null on a paid plan. */
-  quota: Quota | null;
   /**
    * This computer runs without an account: no sync, no relay, and nothing sent
    * to hookcode.io. `signedIn` stays false — there is nobody to sign in — and
@@ -323,15 +321,7 @@ export interface AuthView {
   local: boolean;
 }
 
-/** The free plan's 24-hour message allowance. */
-export interface Quota {
-  limit: number;
-  used: number;
-  remaining: number;
-  /** ISO time when the oldest counted message leaves the window. */
-  resetAt: string | null;
-}
-
+/** A code project: a folder on this computer, not a Workspace project. */
 export interface Project {
   /** Stable account id; the folder name and path are local to this machine. */
   id: string;
@@ -398,6 +388,12 @@ export interface ModelCatalogue {
   currency: "USD";
   default: string | null;
   providers: CatalogueProvider[];
+  /**
+   * The account has no credits, so Hook's own models are withheld: an option
+   * that cannot be paid for is a trap, not a choice. `providers` is empty in
+   * that case, and the composer tells the reader to add their own.
+   */
+  creditsRequired?: boolean;
 }
 
 /** Prepaid credits, shown in USD. */

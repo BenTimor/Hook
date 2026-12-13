@@ -6,7 +6,8 @@ The Settings dialog, appearance (light/dark), advanced mode (thinking, tool call
 
 Settings (gear in the sidebar footer) is a two-pane dialog: grouped pages on the
 left, one subject on the right. The pages are **General** (Appearance and
-Advanced mode), **Account & Plan** (the account, plan and credits), **Models**
+Advanced mode), **Account & Credits** (the account and its prepaid balance),
+**Models**
 (Hook's models and your own endpoints), **Memory**, **Data & Sync** (cloud sync
 and Import history), **Devices & Projects** (the account's computers and the
 projects folder) and **About** (version, updates and the license). The page you
@@ -38,8 +39,7 @@ reads it from `/api/auth/me` and writes it through `POST /api/auth/preferences`
 (`advancedMode`); a local `settings.json` value is what a signed-out or
 local-preview build falls back to, and it is seeded to the account the first time
 a window that already had the switch on signs in. It is a boolean, not content,
-so a free account may set it — the paid-plan rule guards the cloud-sync switch,
-not the display preference.
+so every account may set it; nothing about the display is sold.
 
 - **In a conversation**, a turn keeps the order it happened in: each message the
   model wrote, with one fold of thinking and tool calls between the messages.

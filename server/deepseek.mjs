@@ -1,10 +1,5 @@
 import { json, Router } from "express";
-import {
-  FREE_MESSAGE_LIMIT,
-  isFreePlan,
-  planOf,
-  quotaUsed,
-} from "./plans.mjs";
+import { planOf } from "./plans.mjs";
 import { charge, creditRefusal, creditsEnabled } from "./credits.mjs";
 import {
   costMicros,
@@ -568,31 +563,9 @@ export function createProxyRouter({ env, db }) {
     const refusal = creditRefusal(db, row.google_subject, minimum);
     if (refusal) return apiError(res, 402, refusal.message, refusal.code);
 
-    // With metering on, credits are the only limit: the old free-plan gates
-    // would refuse a request this account has already paid for. They still
-    // apply on a deployment where credits are off, so nothing gets looser
-    // there.
-    const surface = headerId(req, "x-hook-surface", 32) || "api";
-    if (!creditsEnabled()) {
-      // A free account has no coding agents: its own endpoint is the only way
-      // to run one, and hook-core refuses to start one before this is reached.
-      if (isFreePlan(row) && surface === "coding")
-        return apiError(
-          res,
-          403,
-          "Coding agents need a model of your own or credits. Add your own model provider in Settings to use one.",
-          "coding_not_included",
-        );
-      // The free limit counts user messages, not model requests: one turn with
-      // tools makes several calls and must cost one of the hundred.
-      if (isFreePlan(row) && quotaUsed(db, row.google_subject) >= FREE_MESSAGE_LIMIT)
-        return apiError(
-          res,
-          429,
-          `You have used all ${FREE_MESSAGE_LIMIT} free messages in the last 24 hours. Add credits or your own model provider to keep going.`,
-          "message_limit",
-        );
-    }
+    // Credits are the only limit. There is no plan tier any more: an account
+    // either brought its own provider or has a balance, and `creditRefusal`
+    // above has already refused a request the balance cannot cover.
 
     const slot = limiter.acquire(row.google_subject);
     if (!slot.ok) return apiError(res, 429, slot.message, "rate_limited");

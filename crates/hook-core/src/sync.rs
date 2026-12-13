@@ -140,15 +140,12 @@ pub struct SyncView {
 ///
 /// The switch is account state, not product state: it is read from the account
 /// and changed through `/api/auth/preferences`, so flipping it in Hook also
-/// stops Workspace and the phone. A free account never syncs.
+/// stops Workspace and the phone. Every signed-in account may sync.
 fn policy_for(auth: &AuthStore) -> (bool, bool, Option<&'static str>) {
-    // No session, no sync: signing out would otherwise leave the last plan's
-    // answer on screen until the next sign-in.
+    // No session, no sync: signing out would otherwise leave the last answer
+    // on screen until the next sign-in.
     if !auth.required() || auth.token().is_none() {
         return (false, false, None);
-    }
-    if auth.is_free() {
-        return (false, false, Some("free"));
     }
     if auth.cloud_sync() == Some(false) {
         return (true, false, Some("off"));
@@ -1886,16 +1883,17 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_and_the_switch_decide_whether_sync_runs() {
+    fn the_switch_is_what_decides_whether_sync_runs() {
         let fixture = fixture("http://127.0.0.1:1");
-        // An account file from before plans existed is not a downgrade: only a
-        // server-confirmed free plan switches sync off by itself.
+        // An account file from before the switch existed is not a refusal.
         assert_eq!(policy_for(&fixture.auth), (true, true, None));
 
+        // The plan is a label, never a door: an account that carried `free`
+        // syncs exactly like one that carried `pro`.
         let mut session = fixture.auth.session().expect("a session");
         session.plan = Some("free".into());
         fixture.auth.save_session(&session).unwrap();
-        assert_eq!(policy_for(&fixture.auth), (false, false, Some("free")));
+        assert_eq!(policy_for(&fixture.auth), (true, true, None));
 
         session.plan = Some("pro".into());
         session.cloud_sync = Some(false);

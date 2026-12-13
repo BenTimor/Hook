@@ -233,24 +233,24 @@ test("every endpoint an account has is kept, each with its own stamp", async (t)
   assert.equal(tombstone.base_url, "");
 });
 
-test("the endpoint is refused for a free account and for sync turned off", async (t) => {
+test("the endpoint follows the sync switch, whatever the plan label says", async (t) => {
   const { request } = await setup(t);
-  for (const token of [FREE_TOKEN, OTHER_TOKEN]) {
-    const read = await request("/provider", { token });
-    assert.equal(read.status, 403);
-    assert.equal(
-      read.body.error.code,
-      token === FREE_TOKEN ? "sync_not_included" : "sync_disabled",
-    );
-    const write = await request("/provider", {
-      method: "PUT",
-      token,
-      body: save("groq", 1000),
-    });
-    assert.equal(write.status, 403);
-    const secret = await request("/provider/secret", { token });
-    assert.equal(secret.status, 403);
-  }
+  // A free-plan account may read and write its endpoint: the key is its own
+  // credential and syncing it is what makes a second machine useful.
+  assert.equal((await request("/provider", { token: FREE_TOKEN })).status, 200);
+
+  // Only the switch can refuse it, and it refuses for every account.
+  const read = await request("/provider", { token: OTHER_TOKEN });
+  assert.equal(read.status, 403);
+  assert.equal(read.body.error.code, "sync_disabled");
+  const write = await request("/provider", {
+    method: "PUT",
+    token: OTHER_TOKEN,
+    body: save("groq", 1000),
+  });
+  assert.equal(write.status, 403);
+  const secret = await request("/provider/secret", { token: OTHER_TOKEN });
+  assert.equal(secret.status, 403);
 });
 
 test("an older push loses, and a clear reaches every device", async (t) => {
@@ -373,11 +373,11 @@ test("an endpoint from before the list existed is carried over", async (t) => {
   reopened.close();
 });
 
-test("advanced mode is an account preference, cloud sync stays paid", async (t) => {
+test("advanced mode and cloud sync are both account preferences", async (t) => {
   const { request } = await setup(t);
 
-  // A free account may turn the display preference on: it is a boolean, not
-  // content, and the phone must be able to follow the desktop.
+  // A display preference is a boolean, not content: the phone must be able to
+  // follow the desktop.
   const free = await request("/auth/preferences", {
     method: "POST",
     token: FREE_TOKEN,
@@ -398,25 +398,27 @@ test("advanced mode is an account preference, cloud sync stays paid", async (t) 
   });
   assert.equal(off.body.user.advancedMode, false);
 
-  // The sync switch still belongs to a paid plan.
+  // The sync switch is a choice about the account's own data, not a thing that
+  // is sold: every account may turn it off, and the endpoint route follows it.
   const paidOnly = await request("/auth/preferences", {
     method: "POST",
     token: FREE_TOKEN,
     body: { cloudSync: false },
   });
-  assert.equal(paidOnly.status, 403);
-  assert.equal(paidOnly.body.error.code, "sync_not_included");
+  assert.equal(paidOnly.status, 200);
+  assert.equal(paidOnly.body.user.cloudSync, false);
 
-  // A paid account may flip the switch, and the endpoint route follows it.
-  const paid = await request("/auth/preferences", {
-    method: "POST",
-    body: { cloudSync: false },
-  });
-  assert.equal(paid.status, 200);
-  assert.equal(paid.body.user.cloudSync, false);
-  const provider = await request("/provider");
+  const provider = await request("/provider", { token: FREE_TOKEN });
   assert.equal(provider.status, 403);
   assert.equal(provider.body.error.code, "sync_disabled");
+
+  // And a paid account may flip it back on.
+  const paid = await request("/auth/preferences", {
+    method: "POST",
+    body: { cloudSync: true },
+  });
+  assert.equal(paid.status, 200);
+  assert.equal(paid.body.user.cloudSync, true);
 
   // The body is validated rather than half-applied.
   for (const body of [{}, { advancedMode: "yes" }, { unknown: true }]) {

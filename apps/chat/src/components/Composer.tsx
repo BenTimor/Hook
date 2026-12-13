@@ -2,7 +2,6 @@ import { useChatStore } from "../store/useChatStore";
 import { Composer as SharedComposer, ModelPicker, modelGroupsFrom, modelPrice } from "@hook/chat";
 import { useSteering } from "../lib/agents";
 import { isCodingChat } from "../lib/utils";
-import { FreeLimitNotice } from "./FreeLimitNotice";
 
 /**
  * The chat app's input: store wiring only. Everything you can see or do to the
@@ -48,7 +47,6 @@ export function Composer() {
 
   return (
     <>
-      <FreeLimitNotice />
       <SharedComposer
         value={draft}
         onChange={setDraft}
@@ -72,7 +70,12 @@ export function Composer() {
               : "Ask anything…"
         }
         hint={
-          steering ? (
+          catalogue && groups.length === 0 ? (
+            <>
+              Add your own provider in Settings → Models to use Hook. Hook's own
+              models are paid for from credits, and this balance is empty.
+            </>
+          ) : steering ? (
             <>Enter to send · your message steers the working agent</>
           ) : undefined
         }

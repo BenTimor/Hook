@@ -5,6 +5,13 @@ either **brings its own provider and key** — and pays that provider directly,
 with Hook never seeing the request — or **spends prepaid credits** on the models
 Hook serves itself. Both can be true at once, for different chats.
 
+Nothing else is sold. Cloud sync, remote control, the relay, coding agents and
+syncing a personal endpoint between machines belong to **every signed-in
+account**; the only thing that turns them off is the account's own switch. The
+`plan` column survives on `waitlist_signups` as a **label** — `planOf()` still
+answers, `usage_events` and `client_events` still record it — and nothing
+branches on it. `server/plans.mjs` is what is left: the sync switch.
+
 And an account is optional. A computer that never signs in runs Hook on its own:
 no sync, no relay, and no request to hookcode.io at all.
 
@@ -93,9 +100,12 @@ exactly one way to use Hook's models, which is its own provider:
 ./scripts/waitlist-admin.sh --credits-add someone@example.com 25    # +$25
 ```
 
-What is still not metered: **pictures**. A free account makes ten a day, and
-this deployment pays the image endpoint for them (`server/images.mjs`). Turning
-credits on does not touch that route.
+What is not metered: **pictures**, because they are not made at all. The route
+answers every account with `403 image_unavailable` and a sentence saying the
+feature is coming soon, before it looks at the key or the body
+(`PICTURES_ENABLED` in `server/images.mjs`). Nothing reaches the image endpoint,
+so nothing is spent. The implementation behind that constant keeps its own
+rules, ready for the day it flips.
 
 ### What the balance is shown as
 
@@ -124,15 +134,19 @@ names nothing at all is refused with `model_unavailable`. Both are 400s, and the
 window never offers them: the picker is drawn from the same catalogue the proxy
 accepts, and a model without a price is not in it.
 
-With `HOOK_CREDITS=enforce` the old free-plan gates in the proxy are skipped —
-credits are the limit, and a request this account has paid for must not be
-refused for being a coding agent or the hundredth message of the day.
+**An empty balance is an empty catalogue.** `GET /api/providers` answers with no
+Hook providers and `creditsRequired: true` when the balance is zero, whether or
+not metering is enforced: the picker then shows only the account's own
+endpoints, and the composer says to add one. There is no plan tier left to skip
+in the proxy — credits are the only limit, and a request this account has paid
+for is never refused for what it is.
 
 ### What is not built yet
 
-- **Buying credits.** There is no purchase flow; an admin adds them. The route
-  and the ledger are already shaped for one (`grant` is the only writer a
-  payment needs).
+- **Buying credits.** There is no purchase flow and no in-app purchase; an
+  admin adds them. The Credits card in Settings shows the balance and the
+  **Add credits** button says buying is coming soon rather than opening a page
+  that cannot take money. `grant` is the only writer a payment needs.
 - **Adding a provider on the phone.** The phone lists, picks and deletes every
   endpoint the account has; it does not have the add form. The login screen says
   exactly that: sign in and the providers from the computer arrive.

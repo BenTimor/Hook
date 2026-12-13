@@ -7,11 +7,12 @@ The chat agent starts a `pi` subprocess, follows it and reports back — plus th
 The chat agent can create projects, brief a coding agent, and report back in the
 conversation while you keep chatting.
 
-A coding agent needs a paid plan, or a model endpoint of your own (see **Plans,
-limits and your own model**). A free account without one gets a refusal from the
-backend, no agent tools in the chat agent's toolset, and `coding_not_included`
-from the proxy if a stale client tries anyway. With a personal endpoint the
-engine is pointed at that endpoint and model instead of Hook's proxy.
+A coding agent needs a model to call: a model endpoint of your own, or credits
+for Hook's models (see **Plans,
+limits and your own model**). A free-plan account with neither gets a refusal
+from the proxy; the local check is advanced mode, not a plan. With a personal
+endpoint the engine is pointed at that endpoint and model instead of Hook's
+proxy.
 
 - **Projects** live in one folder (default `~/Documents/Hook`), configured in
   Settings → **Devices & Projects**. Every chat can use every project. Each project carries a short
@@ -273,7 +274,7 @@ marks the run `interrupted`, so nothing keeps running behind your back.
 ## Talking to a coding agent directly
 
 The chat agent is not the only way to start a coding agent. With **Advanced**
-on — and on a paid plan, or with your own model endpoint — the sidebar's **New
+on, the sidebar's **New
 chat** button has a menu with **Coding agent…**: it asks for a folder and opens a
 conversation with `pi` in it. There is no chat agent in
 that conversation — what the engine says is what you read.

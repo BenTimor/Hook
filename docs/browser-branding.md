@@ -345,8 +345,9 @@ someone later wants the code gone, those six are the list.
 non-commercial use only**, and its terms say it in the first clause: "unless you have
 a separate agreement with Google, you may not use the Safe Browsing API for commercial
 purposes" (<https://developers.google.com/safe-browsing/terms>). The usage page points
-commercial users at **Web Risk**, priced per request. Hook has paid plans, so Hook is
-commercial. Three clauses then shape the product:
+commercial users at **Web Risk**, priced per request. Hook is a commercial product, so
+it is the Web Risk side of that line, not the Safe Browsing one. Three clauses then
+shape the product:
 
 - clause 2: telling users they are protected obliges a conspicuous notice, **on every
   warning**, that the reliability and accuracy cannot be guaranteed, attributed to

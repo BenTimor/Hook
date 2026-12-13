@@ -45,9 +45,9 @@ agent themselves.
   crosses the relay is the slice of the page the model asked for, never a whole
   page, and a read is a view of the page at that moment — it cannot click, type
   or change anything.
-- **Requirements.** Remote control is part of a paid plan and requires cloud
-  sync on. A free account can still use its own model endpoint for local agents;
-  it cannot reach another machine.
+- **Requirements.** Remote control needs a signed-in account and cloud sync
+  on. Every account has both; there is no plan to buy. An account with the
+  switch off can still run local agents and cannot reach another machine.
 - **Direct coding chats** (the user talking to `pi` themselves) can live on
   another machine too. The New chat menu offers **Coding agent on another
   machine…**; choose a host and one of its projects, create a new project

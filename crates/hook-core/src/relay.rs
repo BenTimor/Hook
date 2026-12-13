@@ -326,17 +326,6 @@ impl RelayClient {
                 self.sleep(Duration::from_secs(15)).await;
                 continue;
             }
-            if state.auth.is_free() {
-                self.set_state(
-                    "refused",
-                    Some(
-                        "Running work on your other machines is part of a paid plan."
-                            .to_string(),
-                    ),
-                );
-                self.sleep(Duration::from_secs(30)).await;
-                continue;
-            }
             if state.auth.cloud_sync() == Some(false) {
                 self.set_state(
                     "refused",
@@ -460,11 +449,10 @@ impl RelayClient {
                     }
                 }
                 _ = policy.tick() => {
-                    // A plan change or the account-wide sync switch is
-                    // re-checked while connected; the server closes the socket
-                    // on the switch, and this catches a plan change too.
+                    // The account-wide sync switch is re-checked while
+                    // connected; the server closes the socket on the switch,
+                    // and this catches a sign-out too.
                     if state.auth.token().is_none()
-                        || state.auth.is_free()
                         || state.auth.cloud_sync() == Some(false)
                     {
                         break "This account can no longer use remote control.".to_string();

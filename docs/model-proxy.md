@@ -34,10 +34,11 @@ Every request is tagged with headers from the client:
 | `X-Hook-Message-Id` | The user message this request belongs to; repeated by every call of one turn |
 | `X-Hook-Client` / `X-Hook-App-Version` | Client build |
 
-A `free` account is refused before the upstream request: `coding_not_included`
-for a coding surface, and `message_limit` once 100 distinct message ids have been
-seen in the last 24 hours. `usage_events` also records the plan in force, so a
-later plan change does not rewrite history. A request to a personal endpoint
+A request is refused before the upstream call only when the balance cannot cover
+it — `insufficient_credits`, and `model_not_priced` for a ref the catalogue does
+not sell. There is no plan tier left to refuse: `usage_events` records the
+account's plan as a **label** so history stays readable, and nothing branches on
+it. A request to a personal endpoint
 carries none of these headers and never reaches this service.
 
 `usage_events` stores input/output tokens, `prompt_cache_hit_tokens`,

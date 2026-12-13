@@ -68,18 +68,11 @@ pub fn is_coding(chat: &Chat) -> bool {
 pub fn create(state: &Arc<AppState>, folder: &str) -> Result<ChatMeta, String> {
     // Advanced mode is the door to everything the coding engine does; the
     // command refuses even if a stale window still shows the option. A remote
-    // create skips this: the controller's paid, sync-enabled account and the
-    // host's accept-remote-work switch are the door on that side.
+    // create skips this: the host's accept-remote-work switch is the door on
+    // that side. Every account may run an agent — the model it calls is the
+    // account's own provider, or credits the proxy charges for.
     if !state.advanced_mode() {
         return Err("Coding agents are part of advanced mode.".into());
-    }
-    // A free account has no coding agents unless it brought its own endpoint.
-    if state.auth.is_free() && state.settings.custom_provider().is_none() {
-        crate::analytics::track(state, "coding_blocked_free");
-        return Err(
-            "Coding agents are part of a paid plan. Add your own model provider in Settings to use one."
-                .into(),
-        );
     }
     create_at(state, folder)
 }
@@ -87,13 +80,6 @@ pub fn create(state: &Arc<AppState>, folder: &str) -> Result<ChatMeta, String> {
 /// Create a direct coding chat for a controller. The host owns the folder, the
 /// engine and the session; the caller only names a project it can already see.
 pub fn create_on_host(state: &Arc<AppState>, folder: &str) -> Result<ChatMeta, String> {
-    if state.auth.is_free() && state.settings.custom_provider().is_none() {
-        crate::analytics::track(state, "coding_blocked_free");
-        return Err(
-            "Coding agents are part of a paid plan. Add your own model provider in Settings to use one."
-                .into(),
-        );
-    }
     create_at(state, folder)
 }
 

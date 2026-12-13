@@ -105,22 +105,12 @@ export interface AuthView {
   plan: string | null;
   /** The account-wide cloud-sync switch. */
   cloudSync: boolean | null;
-  /** The free plan's rolling message window. Null on a paid plan. */
-  quota: Quota | null;
   /**
    * This phone runs without an account: nothing is synced and nothing reaches
    * hookcode.io. `signedIn` stays false and every screen reads this instead of
    * sending the person back to a sign-in screen they skipped.
    */
   local: boolean;
-}
-
-/** The free plan's 24-hour message allowance. */
-export interface Quota {
-  limit: number;
-  used: number;
-  remaining: number;
-  resetAt: string | null;
 }
 
 /** A model endpoint the user brought themselves, for this product only. */
@@ -156,6 +146,8 @@ export interface ModelCatalogue {
     pricing: { capturedAt: string | null; source: string | null; note: string | null };
     models: CatalogueModel[];
   }[];
+  /** No credits, so Hook's own models are withheld. See the desktop's copy. */
+  creditsRequired?: boolean;
 }
 
 /** Prepaid credits, in USD. The ledger behind them is micro-USD. */

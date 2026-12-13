@@ -25,13 +25,6 @@ function textOf(error: unknown): string {
   return "Something went wrong.";
 }
 
-function planName(plan: string | null | undefined): string {
-  if (plan === "free") return "Free";
-  if (plan === "plus") return "Hook Plus";
-  if (plan === "pro") return "Hook Pro";
-  return "Preview";
-}
-
 /** Android Back dismisses the model dialog before the Settings page. */
 function PhoneModelFallbackDialog(props: ComponentProps<typeof ModelFallbackDialog>) {
   useBackHandler(BACK_LAYER.dialog, props.open, props.onClose);
@@ -114,11 +107,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
     void refreshAuth();
   }, [refreshSync, refreshAuth]);
 
-  const free = settings?.plan === "free";
-  const quota = auth?.quota;
-  const used = quota?.used ?? 0;
-  const limit = quota?.limit ?? 100;
-  const percent = Math.min(100, Math.round((used / Math.max(1, limit)) * 100));
+  const credits = useMobileChat((s) => s.credits);
 
   const pages: {
     id: SettingsPageId;
@@ -208,39 +197,16 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
         <>
           <div className="settings-block">
             <div className="settings-label">
-              <span>Plan</span>
-              <span className="settings-tag">{planName(settings?.plan)}</span>
+              <span>Credits</span>
+              <span className="settings-tag">
+                {credits ? `$${credits.balance.toFixed(2)}` : "…"}
+              </span>
             </div>
-            {free && settings?.customProvider ? (
-              <p className="settings-help">
-                Your own model provider is in use, so Hook's 100-message limit
-                does not apply on this phone. Cloud sync is still part of a paid
-                plan.
-              </p>
-            ) : free ? (
-              <>
-                <div className="phone-quota-head">
-                  <strong>
-                    {used} of {limit}
-                  </strong>
-                  <span>messages in the last 24 hours</span>
-                </div>
-                <div className="phone-quota" aria-hidden="true">
-                  <span data-full={used >= limit} style={{ width: `${percent}%` }} />
-                </div>
-                <p className="settings-help">
-                  The free plan keeps your conversations on this phone and does
-                  not include coding agents. Hook's model service counts
-                  messages; add your own endpoint on Models to use it without
-                  that limit.
-                </p>
-              </>
-            ) : (
-              <p className="settings-help">
-                Cloud sync and coding agents are included. Hook's model service
-                has no daily message limit on this plan.
-              </p>
-            )}
+            <p className="settings-help">
+              {(credits?.balance ?? 0) <= 0
+                ? "Hook's models are paid for from this balance, so they stay hidden while it is empty. Add your own provider on Models to use Hook."
+                : "For Hook's own models, spent per request at the model's posted price."}
+            </p>
           </div>
 
           <button
@@ -266,40 +232,31 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
         <div className="settings-block">
           <div className="settings-label">
             <span>Cloud sync</span>
-            {free ? <CloudOff strokeWidth={1.8} /> : null}
+            {settings?.cloudSync === false ? <CloudOff strokeWidth={1.8} /> : null}
           </div>
-          {free ? (
-            <p className="settings-help">
-              Cloud sync is part of a paid plan. Your chats stay on this phone;
-              the list marks each one that is not in the cloud.
-            </p>
-          ) : (
-            <>
-              <label className="setting-row">
-                <span className="setting-copy">
-                  <strong>Sync my chats to the cloud</strong>
-                  <em>
-                    {settings?.cloudSync === false
-                      ? "Off - new changes stay on this phone."
-                      : sync?.message ??
-                        (sync?.state === "syncing"
-                          ? "Syncing..."
-                          : `${sync?.cursor ?? 0} changes up to date`)}
-                  </em>
-                </span>
-                <input
-                  type="checkbox"
-                  className="switch"
-                  checked={settings?.cloudSync !== false}
-                  onChange={(event) => void setCloudSync(event.target.checked)}
-                />
-              </label>
-              <p className="settings-help">
-                The switch belongs to the account, so turning it off here also
-                turns it off on your computers.
-              </p>
-            </>
-          )}
+          <label className="setting-row">
+            <span className="setting-copy">
+              <strong>Sync my chats to the cloud</strong>
+              <em>
+                {settings?.cloudSync === false
+                  ? "Off - new changes stay on this phone."
+                  : sync?.message ??
+                    (sync?.state === "syncing"
+                      ? "Syncing..."
+                      : `${sync?.cursor ?? 0} changes up to date`)}
+              </em>
+            </span>
+            <input
+              type="checkbox"
+              className="switch"
+              checked={settings?.cloudSync !== false}
+              onChange={(event) => void setCloudSync(event.target.checked)}
+            />
+          </label>
+          <p className="settings-help">
+            The switch belongs to the account, so turning it off here also
+            turns it off on your computers.
+          </p>
         </div>
       );
     }

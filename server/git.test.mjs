@@ -198,15 +198,15 @@ test("deleting a branch on the account's repository is refused", async (t) => {
   await assert.rejects(git(work, ["push", "origin", "--delete", "main"]));
 });
 
-test("a free account cannot push a project to the account", async (t) => {
+test("a free-plan account can push a project like any other", async (t) => {
+  // The plan is a label. Nothing about a repository is sold any more, so the
+  // only thing that can refuse this is the sync switch.
   const { origin, freeGitToken } = await setup(t);
   const response = await fetch(
     `${origin}/api/git/pj_free.git/info/refs?service=git-receive-pack`,
     { headers: { authorization: `Bearer ${freeGitToken}` } },
   );
-  assert.equal(response.status, 403);
-  const body = await response.json();
-  assert.equal(body.error.code, "sync_not_included");
+  assert.notEqual(response.status, 403);
 });
 
 test("the service hosts no repositories unless HOOK_GIT_SYNC=1", async (t) => {

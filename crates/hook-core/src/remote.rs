@@ -343,8 +343,6 @@ fn start(state: &Arc<AppState>, params: StartParams) -> Result<Value, RpcFailure
     .map_err(|error| {
         let code = if error.contains("slots are busy") {
             "busy"
-        } else if error.contains("paid plan") {
-            "remote_not_included"
         } else {
             "start_failed"
         };
