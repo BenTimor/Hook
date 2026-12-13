@@ -25,8 +25,8 @@ const googleAccounts = new Map([
     { sub: "approved-1", email: "approved@example.test", email_verified: true },
   ],
   [
-    googleToken("waiting"),
-    { sub: "waiting-1", email: "waiting@example.test", email_verified: true },
+    googleToken("revoked"),
+    { sub: "revoked-1", email: "revoked@example.test", email_verified: true },
   ],
   [
     googleToken("unverified"),
@@ -192,14 +192,16 @@ test("approved users can sign in a device, use the proxy, see usage, download an
     `INSERT INTO api_tokens (token_hash, google_subject, label, scope, device_id)
      VALUES (?, 'free-1', 'test', 'app', 'device-free')`,
   ).run(hashToken(freeToken));
+  // An account an admin turned off. Signing up approves an account, so a
+  // revocation is the one status that keeps someone out.
   db.prepare(
     `INSERT INTO waitlist_signups
        (google_subject, email, name, waitlist_status)
-     VALUES (?, ?, ?, 'waitlisted')`,
-  ).run("waiting-1", "waiting@example.test", "Waiting Person");
+     VALUES (?, ?, ?, 'revoked')`,
+  ).run("revoked-1", "revoked@example.test", "Revoked Person");
 
   const approvedCookie = receiptFor("approved-1");
-  const waitingCookie = receiptFor("waiting-1");
+  const revokedCookie = receiptFor("revoked-1");
 
   async function request(path, { method = "GET", body, cookie, token, headers = {} } = {}) {
     return fetch(`${origin}/api${path}`, {
@@ -221,11 +223,11 @@ test("approved users can sign in a device, use the proxy, see usage, download an
   }
 
   try {
-    await t.test("an unapproved account cannot approve a device", async () => {
+    await t.test("a revoked account cannot approve a device", async () => {
       const device = await startDevice();
       const response = await request("/auth/device/approve", {
         method: "POST",
-        cookie: waitingCookie,
+        cookie: revokedCookie,
         headers: { origin },
         body: { userCode: device.userCode },
       });
@@ -293,13 +295,12 @@ test("approved users can sign in a device, use the proxy, see usage, download an
       assert.equal(mePayload.quota, undefined);
     });
 
-    await t.test("the waitlist itself grants no plan", () => {
-      // A row that is only on the waitlist stores no entitlement, even though
-      // `planOf()` would answer `free` defensively for an approved row.
-      const waiting = db
-        .prepare("SELECT plan FROM waitlist_signups WHERE google_subject = 'waiting-1'")
+    await t.test("a revoked account has no plan", () => {
+      // Revoking is not a downgrade: the row keeps no entitlement at all.
+      const revoked = db
+        .prepare("SELECT plan FROM waitlist_signups WHERE google_subject = 'revoked-1'")
         .get();
-      assert.equal(waiting.plan, null);
+      assert.equal(revoked.plan, null);
     });
 
     await t.test("a phone asks which Google client to use, without a session", async () => {
@@ -331,13 +332,13 @@ test("approved users can sign in a device, use the proxy, see usage, download an
       assert.equal(row.scope, "app");
     });
 
-    await t.test("native sign-in refuses anything but a verified approved account", async () => {
-      const waiting = await request("/auth/google", {
+    await t.test("native sign-in refuses a revoked account, a stranger and an unverified address", async () => {
+      const revoked = await request("/auth/google", {
         method: "POST",
-        body: { idToken: googleToken("waiting") },
+        body: { idToken: googleToken("revoked") },
       });
-      assert.equal(waiting.status, 403);
-      assert.equal((await waiting.json()).error, "not_approved");
+      assert.equal(revoked.status, 403);
+      assert.equal((await revoked.json()).error, "not_approved");
 
       const stranger = await request("/auth/google", {
         method: "POST",
@@ -730,11 +731,11 @@ test("approved users can sign in a device, use the proxy, see usage, download an
         url: "ms-windows-store://pdp/?productid=9NX9J93HP25M",
       });
 
-      const waiting = await request("/waitlist/status", {
-        cookie: waitingCookie,
+      const revokedStatus = await request("/waitlist/status", {
+        cookie: revokedCookie,
       });
-      assert.equal(waiting.status, 200);
-      assert.equal((await waiting.json()).store, undefined);
+      assert.equal(revokedStatus.status, 200);
+      assert.equal((await revokedStatus.json()).store, undefined);
 
       // No route serves an installer any more: the Store owns the bytes.
       for (const path of ["/download/windows", "/download/info"]) {
@@ -857,19 +858,19 @@ test("approved users can sign in a device, use the proxy, see usage, download an
       assert.equal(untitled.status, 400);
     });
 
-    await t.test("reports are rejected without an approved account or a valid reason", async () => {
+    await t.test("reports are rejected without an account that may post or a valid reason", async () => {
       const anonymous = await request("/reports", {
         method: "POST",
         body: { reason: "harmful", content: "reply" },
       });
       assert.equal(anonymous.status, 401);
 
-      const waiting = await request("/reports", {
+      const revoked = await request("/reports", {
         method: "POST",
-        cookie: waitingCookie,
+        cookie: revokedCookie,
         body: { reason: "harmful", content: "reply" },
       });
-      assert.equal(waiting.status, 403);
+      assert.equal(revoked.status, 403);
 
       const invalid = await request("/reports", {
         method: "POST",

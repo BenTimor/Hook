@@ -60,7 +60,7 @@ export type SignInCardProps = {
   /** Reopen the page the flow opened. `undefined` hides the button. */
   onOpenPage?: () => void;
   onCancel?: () => void;
-  /** The second way in: a code instead of the account sheet, or the waitlist. */
+  /** The second way in: a code instead of the account sheet. */
   alternate?: { label: string; onClick: () => void };
   /** A host's own line under everything, which no other host can write. */
   note?: ReactNode;
@@ -148,7 +148,7 @@ export function SignInCard({
           {copy !== null && (
             <p className="signin-copy">
               {copy ??
-                "Hook is invite-only for now. Use the same Google account you joined the waiting list with — once you’re approved, chat and coding agents unlock together."}
+                "Sign in to put your chats, settings and model providers on all your devices, and to use Hook's own models with credits. Hook also works without an account: everything stays on this computer."}
             </p>
           )}
           {highlights && highlights.length > 0 && (

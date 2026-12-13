@@ -20,7 +20,7 @@ type StatusResponse = {
 type Phase =
   | "checking"
   | "signed-out"
-  | "waiting"
+  | "blocked"
   | "ready"
   | "approving"
   | "done"
@@ -82,7 +82,7 @@ export function AuthorizePage() {
             ? "signed-out"
             : status.profile.approved
               ? "ready"
-              : "waiting",
+              : "blocked",
         );
       })
       .catch(() => {
@@ -120,7 +120,7 @@ export function AuthorizePage() {
       const result = await response.json();
       if (result.authenticated && result.profile) {
         setProfile(result.profile);
-        setPhase(result.profile.approved ? "ready" : "waiting");
+        setPhase(result.profile.approved ? "ready" : "blocked");
         setBusy(false);
       } else {
         location.assign(result.url);
@@ -167,9 +167,9 @@ export function AuthorizePage() {
       }
       if (error === "not_approved") {
         setMessage(
-          "Hook is invite-only for now. Your account is still on the waiting list.",
+          "This account can’t sign in to Hook. If you think that’s a mistake, email support@hookcode.io.",
         );
-        setPhase("waiting");
+        setPhase("blocked");
       } else if (error === "expired") {
         setMessage(
           "That code expired. Go back to Hook and choose Sign in to get a new one.",
@@ -229,7 +229,7 @@ export function AuthorizePage() {
               <p className="step-label">One moment</p>
               <h1>Checking your account…</h1>
               <p className="screen-description">
-                We’re matching this browser to your Hook waiting-list account.
+                We’re matching this browser to your Hook account.
               </p>
               <span className="spinner authorize-spinner" aria-hidden="true" />
             </>
@@ -240,8 +240,8 @@ export function AuthorizePage() {
               <p className="step-label">Approve this device</p>
               <h1>Sign in to connect Hook</h1>
               <p className="screen-description">
-                Use the same Google account you joined the waiting list with.
-                Once you’re approved, you can finish signing in on the desktop.
+                Use the same Google account you use for Hook. Signing in here
+                finishes the sign-in on the desktop.
               </p>
               <button
                 className="primary-button authorize-action"
@@ -255,14 +255,14 @@ export function AuthorizePage() {
             </>
           )}
 
-          {phase === "waiting" && (
+          {phase === "blocked" && (
             <>
-              <p className="step-label">Not yet</p>
-              <h1>You’re still on the list.</h1>
+              <p className="step-label">Account disabled</p>
+              <h1>This account can’t sign in.</h1>
               <p className="screen-description">
-                Hook is invite-only for now. We’ll email{" "}
-                <strong>{profile?.email}</strong> as soon as your account is
-                approved — then come back to this page and try again.
+                An admin turned off access for <strong>{profile?.email}</strong>
+                , so it can’t approve a device. Email support@hookcode.io if
+                that’s a mistake.
               </p>
               <a className="text-button authorize-action" href="/">
                 <ArrowLeft size={16} aria-hidden="true" />

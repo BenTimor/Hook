@@ -12,7 +12,7 @@ export interface Profile extends Preferences {
   email: string;
   joinedAt: string;
   status: string;
-  /** True only while the waiting list entry is approved for app + API access. */
+  /** True unless an admin revoked the account (scripts/waitlist-admin.sh). */
   approved: boolean;
   approvedAt: string | null;
   selectedPrice: {

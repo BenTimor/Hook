@@ -64,10 +64,12 @@ function publicProfile(row) {
             period: row.plan_period,
           },
     joinedAt: row.joined_at,
+    // `approved` is what every door checks, and signing up grants it. The
+    // column keeps its old name; the only value that keeps an account out now
+    // is `revoked`, which an admin sets with scripts/waitlist-admin.sh.
     status: row.waitlist_status,
     approved: row.waitlist_status === "approved",
-    // The plan the admin assigned on approval, or null while this person is
-    // still on the waitlist. Approving without choosing one makes it `free`.
+    // The plan label, not an entitlement: every new account starts on `free`.
     plan: row.plan ?? null,
     cloudSync: Number(row.cloud_sync) !== 0,
     approvedAt: row.approved_at ?? null,
@@ -161,8 +163,14 @@ export function createWaitlistApi(env, { verifyGoogle } = {}) {
   const receiptCookie = `${prefix}hook_joined`;
   const router = Router();
   const db = configured ? openWaitlist(env.WAITLIST_DB_PATH) : null;
+  // Signing up is the way in: a new account is approved and on the free plan in
+  // the same statement, so nobody waits for an admin. The conflict branch
+  // leaves the status alone, so a revocation survives that account's next
+  // sign-in.
   const upsertIdentity = db?.prepare(`
-    INSERT INTO waitlist_signups (google_subject, email, name) VALUES (?, ?, ?)
+    INSERT INTO waitlist_signups
+      (google_subject, email, name, waitlist_status, approved_at, plan)
+    VALUES (?, ?, ?, 'approved', ${NOW}, 'free')
     ON CONFLICT(google_subject) DO UPDATE SET
       email = excluded.email, name = COALESCE(excluded.name, waitlist_signups.name)
   `);
@@ -277,7 +285,7 @@ export function createWaitlistApi(env, { verifyGoogle } = {}) {
     res.json({
       joined: Boolean(row) || receipt?.joined === true,
       profile: row ? publicProfile(row) : null,
-      // Approved accounts install Hook from the Microsoft Store: the button
+      // A signed-in account installs Hook from the Microsoft Store: the button
       // opens the whitelisted listing, and the Store (not this server) decides
       // who may install from it. The direct installer is not linked here.
       ...(row?.waitlist_status === "approved"
@@ -593,7 +601,10 @@ function openWaitlist(dbPath = "waitlist-data/signups.sqlite") {
       name: "TEXT",
       interests: "TEXT NOT NULL DEFAULT '[]'",
       plan_preference: "TEXT",
-      waitlist_status: "TEXT NOT NULL DEFAULT 'waitlisted'",
+      // A fresh row is approved; the waitlist is closed (signing up creates an
+      // approved free account). `revoked` is the one value that keeps an
+      // account out.
+      waitlist_status: "TEXT NOT NULL DEFAULT 'approved'",
       onboarding_step: "TEXT NOT NULL DEFAULT 'interests'",
       onboarding_started_at: "TEXT",
       onboarding_updated_at: "TEXT",
@@ -603,9 +614,9 @@ function openWaitlist(dbPath = "waitlist-data/signups.sqlite") {
       plan_period: "TEXT",
       approved_at: "TEXT",
       revoked_at: "TEXT",
-      // The entitlement, not the waitlist preference: `free`, `plus` or `pro`,
-      // and null until the account is approved. Approval assigns `free` unless
-      // the admin picked a paid plan; the waitlist itself grants nothing.
+      // The plan label, not an entitlement: `free`, `plus` or `pro`. A new
+      // account is created on `free`, and an admin may move it with
+      // scripts/waitlist-admin.sh --plan.
       plan: "TEXT",
       // The account-level switch every product reads. Free accounts never sync,
       // whatever this says.
@@ -627,15 +638,16 @@ function openWaitlist(dbPath = "waitlist-data/signups.sqlite") {
         "UPDATE waitlist_signups SET onboarding_step = 'completed' WHERE plan_preference IS NOT NULL",
       );
     }
-    // The first run that has plans at all. Approval is what assigns one: every
-    // account approved before this change starts free, and a waitlisted row
-    // keeps a null plan so the admin views cannot count people who have not been
-    // let in yet.
-    if (!columns.has("plan")) {
-      db.exec(
-        "UPDATE waitlist_signups SET plan = 'free' WHERE waitlist_status = 'approved' AND plan IS NULL",
-      );
-    }
+    // The waitlist is closed: an account is approved the moment it is created,
+    // and a legacy row still waiting when this build first ran is let in here on
+    // the `free` plan. The same pass backfills `approved_at` and `plan` for a row
+    // that predates both columns. `revoked` is untouched, so the admin's off
+    // switch keeps working.
+    db.exec(`UPDATE waitlist_signups SET
+      waitlist_status = 'approved',
+      approved_at = COALESCE(approved_at, ${NOW}),
+      plan = COALESCE(plan, 'free')
+      WHERE waitlist_status IN ('approved', 'waitlisted')`);
     db.exec(`CREATE TABLE IF NOT EXISTS onboarding_events (
       google_subject TEXT NOT NULL REFERENCES waitlist_signups(google_subject) ON DELETE CASCADE,
       event_id TEXT NOT NULL, client_id TEXT NOT NULL, sequence INTEGER NOT NULL,

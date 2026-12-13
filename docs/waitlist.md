@@ -21,6 +21,13 @@ saves the verified email, and returns the visitor to the page they started on.
 The same flow handles new and returning accounts, including accounts that
 previously stopped partway through the optional onboarding screens.
 
+Signing up **creates an approved account on the free plan** — there is no
+waitlist to join and no approval step, so the desktop app, the phone and the
+model proxy work straight away. `scripts/waitlist-admin.sh --revoke` is the off
+switch, and `--approve` is the way back for an account it cut off. The API and
+the table keep the old `waitlist_status` name; `approved` now means “not
+revoked”.
+
 `VITE_WAITLIST_ONBOARDING=true` in `.env.waitlist.local` restores the optional
 interests and confirmation flow at dev server startup or build time. It is
 off by default. The API still accepts queued progress from older clients.

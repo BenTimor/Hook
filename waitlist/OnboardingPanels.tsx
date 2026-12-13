@@ -99,10 +99,11 @@ export function ConfirmationScreen({ onHome }: { onHome: () => void }) {
           <Check size={14} aria-hidden="true" />
         </span>
       </motion.div>
-      <p className="step-label">You’re on the list</p>
+      <p className="step-label">You’re in</p>
       <h1 tabIndex={-1}>Thanks for joining Hook.</h1>
       <p className="screen-description">
-        We’ll email you when your account is ready. In the meantime, you can run Hook locally with your own model provider.
+        Your account is ready: sign in on your computer with the same Google
+        account, or run Hook locally with your own model provider.
       </p>
       <button className="text-button" onClick={onHome}>
         <ArrowLeft size={16} aria-hidden="true" />
@@ -113,9 +114,9 @@ export function ConfirmationScreen({ onHome }: { onHome: () => void }) {
 }
 
 /**
- * The screen an approved member sees instead of the waiting-list flow. Hook is
+ * The screen a signed-in member sees instead of the public hero. Hook is
  * installed from the Microsoft Store here: the website never hands out an
- * installer, and the Store listing opens only for whitelisted accounts.
+ * installer, and the Store listing opens for any signed-in account.
  */
 export function ApprovedScreen({
   profile,
@@ -142,7 +143,7 @@ export function ApprovedScreen({
           <Check size={14} aria-hidden="true" />
         </span>
       </motion.div>
-      <p className="step-label">You’re approved</p>
+      <p className="step-label">Signed in</p>
       <h1 tabIndex={-1}>Welcome in, {name}.</h1>
       <p className="screen-description">
         Get Hook from the Microsoft Store, then sign in with{" "}

@@ -761,7 +761,10 @@ bash.
   FAQ. `waitlist/prerender.tsx` uses those facts to render the site, JSON-LD,
   sitemap and llms.txt at build time. `public/robots.txt` carries crawler policy.
   `waitlist/content.json` holds the shared onboarding copy and interest definitions.
-- `server/platform.mjs` — mounts waitlist, device login, the release index, sync,
+- `server/platform.mjs` — mounts signup (the `waitlist_signups` row and its
+  `/api/waitlist` routes keep that name; signing up creates an approved `free`
+  account, so there is no waitlist and `revoked` is the only status that keeps
+  someone out), device login, the release index, sync,
   git, events, devices, the preview ticket route and the model proxy under
   `/api`. It mounts no download route: Windows builds come from the Store. `/git`
   is mounted but answers `git_sync_disabled` until `HOOK_GIT_SYNC=1`
@@ -1743,7 +1746,7 @@ Changing one side of a boundary is the most common way to break this repo.
   harness config, with the legacy `store_id` only as HookChat's fallback) →
   the Store branches in `UpdatePrompt`, the update store and `SettingsSheet`
   → `release.config.json` `store` fields (`productId` → `server/releases.mjs`
-  `storeListing` → `/api/waitlist/status` → the approved screen in
+  `storeListing` → `/api/waitlist/status` → the signed-in screen in
   `waitlist/OnboardingPanels.tsx`, which links the Store and never an
   installer) → `docs/microsoft-store.md` (**Updating a Store install**, **The
   taskbar icon**, **Store listing draft**).

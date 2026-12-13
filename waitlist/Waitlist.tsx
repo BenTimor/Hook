@@ -221,7 +221,7 @@ function OnboardingWaitlist() {
           {approved ? (
             <span className="availability" data-approved="true">
               <span aria-hidden="true" />
-              Approved
+              Signed in
             </span>
           ) : publicLanding ? (
             <div className="landing-header-actions">

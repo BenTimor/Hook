@@ -17,13 +17,14 @@
 #   ./scripts/waitlist-admin.sh --credits someone@example.com
 #   ./scripts/waitlist-admin.sh --credits-add someone@example.com 25
 #
-# The waitlist is unchanged: nobody can sign in until --approve. Approving an
-# account without choosing a plan makes it `free`; a waitlisted row has no plan
-# at all. Plans are `free`, `plus` or `pro`. There are no plans any more: every
-# account syncs, reaches its other machines and starts coding agents whatever
-# this column says, and it is only recorded. The one thing it still decides is
-# whether pictures are launched (`PICTURES_PLANS` in server/images.mjs): `free`
-# is told "coming soon", `plus` and `pro` can make them.
+# There is no waitlist: signing up creates an approved `free` account, so the
+# desktop app and the API work straight away. `--revoke` is the off switch and
+# `--approve` is the way back for an account it cut off. Plans are `free`, `plus`
+# or `pro`, and there are no plans any more: every account syncs, reaches its
+# other machines and starts coding agents whatever this column says, and it is
+# only recorded. The one thing it still decides is whether pictures are launched
+# (`PICTURES_PLANS` in server/images.mjs): `free` is told "coming soon", `plus`
+# and `pro` can make them.
 #
 # `--sync` sets the account-level cloud-sync switch (on|off).
 #
@@ -190,15 +191,13 @@ if (command === "--approve") {
   console.log(`plan for ${account.email} (${account.google_subject}): ${extra}`);
   if (account.waitlist_status !== "approved") {
     console.log(
-      `note: ${account.email} is still on the waitlist (${account.waitlist_status}); the app cannot sign in until --approve.`,
+      `note: ${account.email} is ${account.waitlist_status}; the app cannot sign in until --approve.`,
     );
   }
   console.log(
     extra === "free"
-      ? "No cloud sync, 100 messages per rolling 24 hours, no coding agents unless the user sets their own model provider."
-      : "Cloud sync is available; the account's switch is " +
-        (Number(account.cloud_sync) === 0 ? "off." : "on.") +
-        " The app learns the new plan on its next account check.",
+      ? "A label only: every account syncs, drives its other computers and starts coding agents. Pictures are still rolling out to `free` (PICTURES_PLANS in server/images.mjs)."
+      : "A label only: every account syncs, drives its other computers and starts coding agents. This one can make pictures.",
   );
 } else if (command === "--sync") {
   const account = requireAccount();
@@ -272,7 +271,7 @@ if (command === "--approve") {
     throw error;
   }
 } else if (command === "--plans") {
-  // Only approved accounts have a plan; everyone else is still outside.
+  // A revoked account has no access, so it is counted apart from the plan table.
   const rows = db
     .prepare(
       `SELECT COALESCE(plan, 'free') AS plan,
@@ -288,14 +287,13 @@ if (command === "--approve") {
     ["PLAN", "ACCOUNTS", "CLOUD SYNC OFF"],
     rows.map((row) => [row.plan, num(row.accounts), num(row.sync_off)]),
   );
-  const waiting = db
+  const blocked = db
     .prepare(
       "SELECT COUNT(*) AS total FROM waitlist_signups WHERE waitlist_status != 'approved'",
     )
     .get().total;
   console.log(
-    `
-${num(waiting)} account(s) are not approved and have no plan yet.`,
+    `\n${num(blocked)} account(s) are revoked and have no access.`,
   );
 } else if (command === "--credits" || command === "--credits-add") {
   const account = requireAccount();

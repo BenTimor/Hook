@@ -116,6 +116,16 @@ test("waitlist onboarding preserves existing signups and authenticates preferenc
           response.headers.get("location"),
           "/?signup=authenticated&lead=1",
         );
+        const account = db
+          .prepare(
+            "SELECT * FROM waitlist_signups WHERE google_subject = 'partial'",
+          )
+          .get();
+        // Signing up is the way in: approved and on the free plan, with no
+        // admin step in between.
+        assert.equal(account.waitlist_status, "approved");
+        assert.equal(account.plan, "free");
+        assert.ok(account.approved_at);
         const status = async () =>
           (await (await request("/status", { cookie: receipt })).json())
             .profile;
@@ -272,7 +282,10 @@ test("waitlist onboarding preserves existing signups and authenticates preferenc
           )
           .get();
         assert.equal(original.interests, "[]");
-        assert.equal(original.waitlist_status, "waitlisted");
+        // A row that predates the closed waitlist is let in by the migration.
+        assert.equal(original.waitlist_status, "approved");
+        assert.equal(original.plan, "free");
+        assert.ok(original.approved_at);
         const preferences = {
           interests: ["websites", "apps"],
           planPreference: "pro",
@@ -469,10 +482,11 @@ test("waitlist onboarding preserves existing signups and authenticates preferenc
   }
 });
 
-test("the waitlist grants no plan; approval is what assigns one", async () => {
+test("closing the waitlist lets a waiting row in and leaves a revoked one out", async () => {
   const directory = mkdtempSync(join(tmpdir(), "hook-plan-test-"));
   const dbPath = join(directory, "signups.sqlite");
-  // A database written before plans existed, with one account already approved.
+  // A database written before plans existed: one account already approved, one
+  // that was still waiting, and one an admin had revoked.
   const seed = new DatabaseSync(dbPath);
   seed.exec(`CREATE TABLE waitlist_signups (
     google_subject TEXT PRIMARY KEY NOT NULL,
@@ -484,7 +498,9 @@ test("the waitlist grants no plan; approval is what assigns one", async () => {
   INSERT INTO waitlist_signups (google_subject, email, waitlist_status, approved_at)
     VALUES ('old-approved', 'old@example.test', 'approved', '2026-01-01T00:00:00Z');
   INSERT INTO waitlist_signups (google_subject, email, waitlist_status)
-    VALUES ('still-waiting', 'new@example.test', 'waitlisted');`);
+    VALUES ('still-waiting', 'new@example.test', 'waitlisted');
+  INSERT INTO waitlist_signups (google_subject, email, waitlist_status)
+    VALUES ('kicked', 'kicked@example.test', 'revoked');`);
   seed.close();
 
   const api = createWaitlistApi({
@@ -497,17 +513,25 @@ test("the waitlist grants no plan; approval is what assigns one", async () => {
   let db;
   try {
     db = new DatabaseSync(dbPath);
-    // The migration puts every already-approved account on `free`; approving a
-    // new account does the same (scripts/waitlist-admin.sh --approve).
+    // The old plan upgrade puts every already-approved account on `free`.
     const approved = db
       .prepare("SELECT plan FROM waitlist_signups WHERE google_subject = 'old-approved'")
       .get();
     assert.equal(approved.plan, "free");
-    // Waiting is not an entitlement: no plan, no sign-in.
+    // A row still waiting when this build arrived is approved on `free`: there
+    // is no waitlist left to be on.
     const waiting = db
-      .prepare("SELECT plan FROM waitlist_signups WHERE google_subject = 'still-waiting'")
+      .prepare("SELECT * FROM waitlist_signups WHERE google_subject = 'still-waiting'")
       .get();
-    assert.equal(waiting.plan, null);
+    assert.equal(waiting.waitlist_status, "approved");
+    assert.equal(waiting.plan, "free");
+    assert.ok(waiting.approved_at);
+    // The admin's off switch survives the promotion.
+    const kicked = db
+      .prepare("SELECT * FROM waitlist_signups WHERE google_subject = 'kicked'")
+      .get();
+    assert.equal(kicked.waitlist_status, "revoked");
+    assert.equal(kicked.plan, null);
   } finally {
     db?.close();
     api.close();

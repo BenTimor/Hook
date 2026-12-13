@@ -168,31 +168,31 @@ Who's on the list:
 It runs a read-only query inside the container, so nothing has to be installed on
 the VPS or your machine.
 
-## Approving people
+## Accounts and access
 
-Approval is a status change on the same waitlist row. The admin script runs inside
-the container, from anywhere, and prints what changed:
+Signing up on the website creates an approved account on the `free` plan: there is
+no waitlist and no approval step, so the desktop app, the phone and the model
+proxy work straight away. The admin script runs inside the container, from
+anywhere, and prints what changed:
 
 ```bash
 ./scripts/waitlist-admin.sh --list
-./scripts/waitlist-admin.sh --approve someone@example.com
 ./scripts/waitlist-admin.sh --revoke someone@example.com
+./scripts/waitlist-admin.sh --approve someone@example.com
 ./scripts/waitlist-admin.sh --delete someone@example.com
 ```
 
-`--approve` lets the account sign in to the desktop app and use the model proxy.
-It also puts the account on a plan: `free` unless one was chosen, either
-beforehand with `--plan` or later. A waitlisted row has no plan. `--revoke` sets
-the account back to `revoked`, invalidates its API tokens, and
-the proxy refuses its next request. Approval does not resurrect a token that was
-already revoked by signing out; the user signs in again. `--delete` removes the
-waitlist row, tokens, device-login attempts, onboarding events and usage
-metadata. The app checks the account on launch and whenever the proxy answers
-`401`/`403`, so a revoked session drops back to the login screen instead of
-failing silently.
+`--revoke` is the off switch: it sets the row to `revoked`, invalidates its API
+tokens, and the proxy refuses its next request. `--approve` is the way back — it
+returns the account to `approved` with the plan it already had (`free` unless one
+was chosen with `--plan`). Approval does not resurrect a token that was already
+revoked by signing out; the user signs in again. `--delete` removes the account
+row, tokens, device-login attempts, onboarding events and usage metadata. The app
+checks the account on launch and whenever the proxy answers `401`/`403`, so a
+revoked session drops back to the login screen instead of failing silently.
 
-An approved account sees a **Get Hook from Microsoft Store** button instead of
-the waiting-list flow. It opens the whitelisted Store listing
+A signed-in account sees a **Get Hook from Microsoft Store** button instead of
+the public hero. It opens the whitelisted Store listing
 (`ms-windows-store://pdp/?productid=…`, built from `store.productId` in
 `release.config.json`) in the Store app, and the Store installs and later
 updates Hook. The website never links an installer, and the server has no route

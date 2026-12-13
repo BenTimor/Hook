@@ -61,8 +61,8 @@ function publicUser(row) {
  *      with Google and approves the device;
  *   3. the app polls /device/poll and receives the opaque API token once.
  *
- * The token is stored hashed and approval is checked again by every proxied
- * request, so unapproving an account takes effect on its next call.
+ * The token is stored hashed and the account's status is checked again by every
+ * proxied request, so revoking an account takes effect on its next call.
  */
 export function createAuthRouter({ db, auth, presence, env = {} }) {
   const router = Router();
@@ -144,7 +144,7 @@ export function createAuthRouter({ db, auth, presence, env = {} }) {
   /**
    * Native sign-in. The phone's own account sheet answers a Google ID token;
    * this checks who it belongs to and hands back the same app token the device
-   * flow issues, under the same approval rule. No browser, no code to type.
+   * flow issues, under the same account rule. No browser, no code to type.
    *
    * The token's audience is the web client id, and only an app signed with the
    * registered package name and certificate can obtain one — so "verified by
@@ -170,6 +170,8 @@ export function createAuthRouter({ db, auth, presence, env = {} }) {
       return res.status(401).json({ error: "unverified" });
 
     const row = findSignup.get(account.sub);
+    // Signing up is what approves an account (the waitlist is closed), so this
+    // only refuses one an admin revoked with scripts/waitlist-admin.sh.
     if (!row || row.waitlist_status !== "approved")
       return res.status(403).json({ error: "not_approved" });
 
@@ -263,6 +265,7 @@ export function createAuthRouter({ db, auth, presence, env = {} }) {
     if (!requireOrigin(req, res)) return;
     const profile = auth.profileFor(req);
     if (!profile) return res.status(401).json({ error: "signin_required" });
+    // A revoked account cannot approve a device either.
     if (profile.waitlist_status !== "approved")
       return res.status(403).json({ error: "not_approved" });
 

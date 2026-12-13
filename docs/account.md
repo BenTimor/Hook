@@ -77,8 +77,8 @@ server and needs no custom URL scheme or local callback listener:
 1. the app calls `POST /api/auth/device/start` and gets a secret device code plus
    a short code like `ABCD-EFGH`;
 2. it opens `https://hookcode.io/authorize?code=ABCD-EFGH` in the system browser;
-3. the user signs in with Google and approves the device — only an approved
-   waitlist account can do this;
+3. the user signs in with Google and approves the device — signing up creates an
+   approved account, so only a revoked one is refused;
 4. the app polls `POST /api/auth/device/poll` and receives an opaque `hk_…` token
    once. Only its SHA-256 hash is stored in SQLite.
 
@@ -94,7 +94,7 @@ A phone signs in with its **own account sheet** instead. `GET /api/auth/config`
 answers the web client id (public, and it is in every page of the site), Android
 Credential Manager shows the Google accounts on the device, and
 `POST /api/auth/google` checks the ID token it returns against the same
-`waitlist_signups` approval the device flow uses before minting the same kind of
+`waitlist_signups` row the device flow uses before minting the same kind of
 `hk_…` token. Nothing leaves the app for the browser, and the app asks the
 server for the client id rather than carrying one build's. The device flow stays
 in the phone as "Use a code instead", and it is still the only path on desktop.

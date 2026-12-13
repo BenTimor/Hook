@@ -56,11 +56,12 @@ export function deviceId(req) {
 }
 
 /**
- * Resolve a bearer token to an approved waitlist account.
+ * Resolve a bearer token to an account that may use the API.
  *
  * Returns `{ row }` on success, or `{ status, code, message }` describing why
- * the request must be refused. Approval is part of the query, not a cached
- * claim, so revoking someone from the admin script stops their next request.
+ * the request must be refused. The account's status is part of the query, not a
+ * cached claim, so revoking someone from the admin script stops their next
+ * request.
  */
 export function apiUser(db, req, scope = "app") {
   const token = requestToken(req);
@@ -105,7 +106,7 @@ export function apiUser(db, req, scope = "app") {
   return { row };
 }
 
-/** The approved account behind a git request. Git tokens cannot be used anywhere else. */
+/** The account behind a git request. Git tokens cannot be used anywhere else. */
 export function gitUser(db, req) {
   return apiUser(db, req, "git");
 }
@@ -138,8 +139,8 @@ export function apiError(res, status, message, code = "proxy_error") {
 }
 
 /**
- * The approved account behind a request: the website's waitlist session cookie
- * or the desktop app's bearer token. Returns `{ row }` or an error shape.
+ * The account behind a request: the website's account session cookie or the
+ * desktop app's bearer token. Returns `{ row }` or an error shape.
  */
 export function approvedRequest({ req, db, auth }) {
   const profile = auth?.profileFor?.(req);
@@ -149,7 +150,7 @@ export function approvedRequest({ req, db, auth }) {
       : {
           status: 403,
           code: "not_approved",
-          message: "Hook is not enabled for this account yet.",
+          message: "Hook is not enabled for this account.",
         };
   }
   return apiUser(db, req);

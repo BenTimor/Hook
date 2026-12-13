@@ -20,7 +20,7 @@ holds each product's floor: the chat app's `minimumVersion` (oldest build allowe
 to keep working), its Microsoft Store channel's `store.productId`,
 `store.latest` / `store.minimumVersion`, and the same block under
 `products.workspace` for Hook Workspace. `store.productId` is the listing the
-landing page's approved screen opens (`ms-windows-store://pdp/?productid=…`), so
+landing page's signed-in screen opens (`ms-windows-store://pdp/?productid=…`), so
 the site never links an installer. Raising a floor forces older installs to
 update on their next check, without rebuilding the app, and `store.latest` is set
 only after a Store submission is certified. It is shipped by `deploy-waitlist.sh`
@@ -261,7 +261,7 @@ Who signed up — from the dev machine, no sqlite3 or Node needed locally:
 ./scripts/waitlist-people.sh --count     # just the number
 
 ./scripts/waitlist-admin.sh --list                     # status + usage roll-up
-./scripts/waitlist-admin.sh --approve someone@x.com    # unlock the app + proxy
+./scripts/waitlist-admin.sh --approve someone@x.com    # way back after --revoke
 ./scripts/waitlist-admin.sh --revoke someone@x.com     # take access away now
 ./scripts/waitlist-admin.sh --delete someone@x.com     # remove the row + usage
 ./scripts/waitlist-admin.sh --usage-chats              # per-conversation tokens
