@@ -1,6 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
-import { guidePaths, pages } from "./publicContent";
+import { guidePaths, pages, workspacePath } from "./publicContent";
+
+export function ProductLinks({ workspaceCurrent = false }: { workspaceCurrent?: boolean }) {
+  return (
+    <nav className="product-links" aria-label="Products">
+      <a className="workspace-link" href={workspacePath} aria-current={workspaceCurrent ? "page" : undefined}>
+        Workspace
+      </a>
+      <span className="browser-coming-soon">Browser <span>Soon</span></span>
+    </nav>
+  );
+}
 
 export function SiteLinks() {
   return (

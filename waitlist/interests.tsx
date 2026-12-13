@@ -1,4 +1,3 @@
-import "./preview.css";
 import {
   BookOpen,
   FileText,

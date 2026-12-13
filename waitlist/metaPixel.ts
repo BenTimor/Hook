@@ -60,7 +60,7 @@ export function initMetaPixel() {
 }
 
 /**
- * The API redirects a brand-new signup to `/?signup=authenticated&lead=1`.
+ * The API adds `lead=1` to the destination of a brand-new signup.
  * Fire the standard Lead event once, then drop the flag so a reload or a
  * back-navigation cannot count the same signup twice. Returning sign-ins never
  * receive the flag and are not counted as leads.

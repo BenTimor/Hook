@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 
 const base = process.argv[2] ?? "http://localhost:4173";
 const origin = "https://hookcode.io";
+const releaseConfig = JSON.parse(await readFile(new URL("../release.config.json", import.meta.url), "utf8"));
+const workspaceId = releaseConfig.products.workspace.store.productId;
 const pages = new Map([
-  ["/", "Open-source AI chat and coding agents for developers."],
+  ["/", "Bring your own API key (BYOK)."],
+  ["/workspace", "Track tasks on boards, write shared docs, map milestones"],
   ["/getting-started", "Add provider"],
   ["/pricing", "Any usage charges come from that provider."],
   ["/faq", "How is Hook different from an AI browser extension?"],
@@ -42,6 +46,10 @@ for (const [path, phrase] of pages) {
 
 const home = schema(received.get("/"));
 for (const type of ["Organization", "WebSite", "SoftwareApplication"]) assert.ok(home[type], type);
+const workspace = received.get("/workspace");
+assert.ok(received.get("/").includes('href="/workspace"'));
+assert.ok(workspace.includes(`href="ms-windows-store://pdp/?productid=${workspaceId}"`));
+assert.equal(schema(workspace).SoftwareApplication.downloadUrl, `https://apps.microsoft.com/detail/${workspaceId}`);
 const guide = schema(received.get("/getting-started"));
 assert.ok(guide.BreadcrumbList);
 for (const step of guide.HowTo.step) assert.ok(received.get("/getting-started").includes(step.text), step.name);
@@ -80,14 +88,16 @@ assert.doesNotMatch(llms + sitemap, /\/authorize|\/api\//);
 assert.match(await get("/authorize", "text/html"), /name="robots" content="noindex"/);
 assert.equal((await fetch(new URL("/page-that-does-not-exist", base))).status, 404);
 
-const assets = new Set([...received.get("/").matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map(([, url]) => url));
+const assets = new Set([received.get("/"), workspace].flatMap((html) =>
+  [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map(([, url]) => url),
+));
 assert.ok(assets.size > 0);
 await Promise.all([...assets].map(async (url) => {
   const response = await fetch(new URL(url, base), { method: "HEAD" });
   assert.equal(response.status, 200, url);
 }));
 await Promise.all(readers.map(async (reader) => {
-  for (const path of ["/", "/pricing", "/faq"])
+  for (const path of ["/", "/workspace", "/pricing", "/faq"])
     assert.equal(await get(path, "text/html", reader), received.get(path), `${path} for ${reader}`);
 }));
 console.log(`Verified ${pages.size} public pages, six crawler identities, structured data, discovery files, and routing at ${base}.`);

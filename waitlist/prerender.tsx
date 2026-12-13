@@ -1,7 +1,8 @@
 import { renderToStaticMarkup, renderToString } from "react-dom/server";
 import { GuidePage } from "./GuidePage";
 import { Waitlist } from "./Waitlist";
-import { guidePaths, origin, pages, product, questions, repository, setupSteps, type GuidePath } from "./publicContent";
+import { WorkspacePage } from "./WorkspacePage";
+import { guidePaths, origin, pages, product, questions, repository, setupSteps, workspace, workspacePath, type GuidePath } from "./publicContent";
 
 const schema = "https://schema.org";
 const organizationId = `${origin}/#organization`;
@@ -59,6 +60,26 @@ export function renderHome(template: string, prerender = true) {
   const html = template.replace("<!-- public-metadata -->", () => metadata(product.title, product.description, "/") + structuredData);
   if (!prerender) return html;
   return html.replace('<div id="root"></div>', () => `<div id="root">${renderToString(<Waitlist />)}</div>`);
+}
+
+export function renderWorkspace(template: string) {
+  const data = jsonLd([
+    organization,
+    {
+      "@type": "SoftwareApplication",
+      "@id": `${origin}${workspacePath}#app`,
+      name: workspace.name,
+      description: workspace.description,
+      url: origin + workspacePath,
+      downloadUrl: workspace.storeWeb,
+      applicationCategory: "BusinessApplication",
+      operatingSystem: "Windows",
+      publisher: { "@id": organizationId },
+    },
+  ]);
+  return template
+    .replace("<!-- public-metadata -->", () => metadata(workspace.name, workspace.description, workspacePath) + data)
+    .replace('<div id="root"></div>', () => `<div id="root">${renderToString(<WorkspacePage />)}</div>`);
 }
 
 export function renderGuide(path: GuidePath) {
@@ -119,6 +140,7 @@ export function renderLlms() {
     product.desktopAccess, product.providerBilling, product.payments, "",
     "## Product", "",
     `- [Home](${origin}/): Overview of Hook, desktop access and working across devices.`,
+    `- [${workspace.name}](${origin}${workspacePath}): ${workspace.description} Download the Windows app from Microsoft Store.`,
     ...guidePaths.map((path) => `- [${pages[path].title}](${origin}${path}): ${pages[path].description}`),
     "", "## Source and policies", "",
     `- [Source code](${repository}): Inspect the source, read the license or follow the build instructions.`,

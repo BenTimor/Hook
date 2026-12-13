@@ -11,8 +11,6 @@ import {
 
 import { HookMark } from "@hook/ui";
 import type { Profile } from "./onboarding";
-import "./styles.css";
-import "./onboarding.css";
 
 type StatusResponse = {
   joined: boolean;

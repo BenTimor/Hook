@@ -16,24 +16,19 @@ To enable signup locally:
    Generate `WAITLIST_SESSION_SECRET` with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`.
 4. Restart `pnpm waitlist:dev`.
 
-To preview onboarding without Google or saving any details, set
-`WAITLIST_DEV_MODE=true` in `.env.waitlist.local` and restart `pnpm waitlist:dev`.
-The header's Google sign-in button then opens interests directly. Choices stay in memory only; refreshing
-resets the preview. This mode does not read existing signup cookies, open the
-database, send progress requests, or save choices to browser storage. It works on
-localhost/loopback in the Vite dev server only and is disabled in production
-builds, even if the flag is set. Set it to `false` and restart to test real signup.
+“Sign in / Sign up” in the header on Home and Workspace opens Google sign-in,
+saves the verified email, and returns the visitor to the page they started on.
+The same flow handles new and returning accounts, including accounts that
+previously stopped partway through the optional onboarding screens.
 
-“Sign in / Sign up” in the upper-right header opens Google sign-in and saves
-the verified email. On narrow screens it reads “Sign in” beside the Google mark;
-the same flow handles new and returning accounts. Visitors can
-choose interests or skip straight to confirmation. New signups complete without
-a plan or price. Returning visitors who stopped at the former pricing screen
-resume at their saved interests. The API still accepts older clients' queued
-plan choices. Each interest change saves independently. Pending changes are
-kept locally and retried for the same signed-in account, with an unload delivery
-attempt when the visitor leaves. Returning visitors resume their saved step;
-older receipts require sign-in to associate new preferences with an identity.
+`VITE_WAITLIST_ONBOARDING=true` in `.env.waitlist.local` restores the optional
+interests and confirmation flow at dev server startup or build time. It is
+off by default. The API still accepts queued progress from older clients.
+
+For a local preview without Google or persistence, set `WAITLIST_DEV_MODE=true`
+and restart `pnpm waitlist:dev`. Sign-in is simulated in memory. If the onboarding
+flag is enabled, the button opens the interests screen and choices stay in
+memory. The preview resets on refresh and works only on loopback in Vite dev.
 
 The public page in `waitlist/LandingPage.tsx` has a Download link directly to
 the Microsoft Store web listing, with no sign-in or API request required. The
@@ -64,9 +59,18 @@ it. The models shown are examples for users connecting their own provider.
 
 ## Public pages and crawler checks
 
-- `pnpm waitlist:build` generates static HTML for the homepage and the three
-  public guides. React attaches the homepage signup and animation behavior
-  after load. The existing privacy and terms pages stay static.
+- `pnpm waitlist:build` generates static HTML for the homepage, `/workspace`,
+  and the three public guides. React attaches the homepage signup and animation
+  behavior and the Workspace carousel after load. The carousel rotates through
+  Boards, Docs, Roadmaps, Brainstorm, and an Ask Hook sequence captured from the
+  Workspace browser preview with an example reply. The active tab's progress
+  bar drives rotation and holds on hover or keyboard focus. With reduced
+  motion, visitors can choose a slide and the Ask Hook example is a still.
+  The Workspace
+  download button opens the Microsoft Store app on Windows, with an adjacent
+  link to the web listing. Both use the Workspace id in `release.config.json`.
+  The HTML template links `waitlist/site.css` in its head so the first paint
+  gets the site styles even before the app script runs.
 - Edit public product facts, setup steps, and FAQs in `waitlist/publicContent.ts`.
   The page copy, JSON-LD, `llms.txt`, and sitemap are generated from those facts.
   Release pricing changes only after the offers are available. The current
@@ -108,10 +112,9 @@ The production homepage and device approval page load the Meta Pixel
 (`1156718026779225`) for ad measurement.
 `waitlist/metaPixel.ts` owns the loader and activates it only in production builds,
 so `pnpm waitlist:dev` never sends events to Meta. Every page load sends `PageView`.
-The Google callback redirects a genuinely new signup to
-`/?signup=authenticated&lead=1` (or back to the `/authorize` page it came from),
-which sends the standard `Lead` event once; a returning sign-in is not counted
-again. The CSP in
+The Google callback adds `lead=1` to the return URL for a genuinely new signup.
+The destination sends the standard `Lead` event once. Returning sign-ins omit
+the flag. The CSP in
 `server/waitlist.mjs` and `infra/hookcode.caddy` allows the pixel's script and beacon
 domains, and `public/privacy.html` documents the pixel and its cookies.
 

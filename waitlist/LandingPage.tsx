@@ -16,7 +16,10 @@ export function LandingPage({ visible, error }: {
             Start it here.
             <em>Finish it anywhere.</em>
           </h1>
-          <p className="landing-description">{product.intro}</p>
+          <p className="landing-description">
+            <strong>{product.byokLead}</strong>{" "}
+            {product.intro}
+          </p>
           <div className="landing-actions">
             <a
               className="account-start"

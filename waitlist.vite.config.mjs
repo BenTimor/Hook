@@ -15,7 +15,7 @@ function publicSite(developmentPreview) {
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
         const path = new URL(req.url, "http://localhost").pathname.replace(/\/$/, "") || "/";
-        const templatePage = path === "/" || path === "/authorize";
+        const templatePage = ["/", "/authorize", "/workspace"].includes(path);
         if (!templatePage && !guides.has(path) && path !== "/llms.txt" && path !== "/sitemap.xml")
           return next();
         if (req.method !== "GET" && req.method !== "HEAD") return next();
@@ -29,7 +29,9 @@ function publicSite(developmentPreview) {
           let html = "";
           if (templatePage) {
             const template = await server.transformIndexHtml(req.url, await readFile(templateFile, "utf8"));
-            html = path === "/" ? site.renderHome(template, !developmentPreview) : site.renderAuthorize(template);
+            if (path === "/") html = site.renderHome(template, !developmentPreview);
+            else if (path === "/workspace") html = site.renderWorkspace(template);
+            else html = site.renderAuthorize(template);
           } else {
             html = site.renderGuide(path);
           }
@@ -45,7 +47,7 @@ function publicSite(developmentPreview) {
       server.middlewares.use((req, _res, next) => {
         const url = new URL(req.url, "http://localhost");
         const path = url.pathname.replace(/\/$/, "");
-        if (guides.has(path) || ["/authorize", "/privacy", "/terms"].includes(path))
+        if (guides.has(path) || ["/authorize", "/workspace", "/privacy", "/terms"].includes(path))
           req.url = `${path}.html${url.search}`;
         next();
       });
@@ -60,6 +62,7 @@ export default defineConfig(({ command }) => {
   };
   const developmentPreview =
     command === "serve" && env.WAITLIST_DEV_MODE === "true";
+  const publicEnv = loadEnv("waitlist", repo, "VITE_");
   return {
     root,
     appType: "mpa",
@@ -104,9 +107,11 @@ export default defineConfig(({ command }) => {
     define: {
       "import.meta.env.VITE_WAITLIST_DEV_MODE":
         JSON.stringify(developmentPreview),
+      "import.meta.env.VITE_WAITLIST_ONBOARDING": JSON.stringify(
+        publicEnv.VITE_WAITLIST_ONBOARDING === "true",
+      ),
       "import.meta.env.VITE_WAITLIST_UNLIMITED_USAGE": JSON.stringify(
-        loadEnv("waitlist", repo, "VITE_").VITE_WAITLIST_UNLIMITED_USAGE ??
-          "false",
+        publicEnv.VITE_WAITLIST_UNLIMITED_USAGE ?? "false",
       ),
     },
     build: { outDir: "../dist-waitlist", emptyOutDir: true },

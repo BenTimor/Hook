@@ -24,6 +24,7 @@ try {
   const template = await readFile(index, "utf8");
   await Promise.all([
     writeFile(index, site.renderHome(template)),
+    writeFile(join(output, "workspace.html"), site.renderWorkspace(template)),
     writeFile(join(output, "authorize.html"), site.renderAuthorize(template)),
     writeFile(join(output, "llms.txt"), site.renderLlms()),
     writeFile(join(output, "sitemap.xml"), site.renderSitemap()),

@@ -741,6 +741,9 @@ bash.
   Download link to Microsoft Store (the listing id comes from
   `release.config.json`). `waitlist/Waitlist.tsx` puts Google sign-in/sign-up
   in the header beside Info, separate from downloading.
+  The Workspace link opens `/workspace` (`waitlist/WorkspacePage.tsx`), its
+  one-screen product page with screenshots from `msix/workspace/store/screenshots/`
+  and a Microsoft Store link built from the Workspace product id.
   `waitlist/SyncScene.tsx` draws the desktop-and-phone scene: a monitor and a
   phone standing square to the reader, both showing a real screenshot of the
   app (`waitlist/scene/*.jpg`, cut from `docs/assets/`). A message leaves the

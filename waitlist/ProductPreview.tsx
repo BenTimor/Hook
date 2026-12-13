@@ -3,7 +3,6 @@ import type { CSSProperties } from "react";
 import { ArrowUp, Check, CircleCheck, Pause, Play } from "lucide-react";
 import { HookMark } from "@hook/ui";
 import { AppResult, StudyResult, VideoResult, WebsiteResult } from "./PreviewResults";
-import "./preview.css";
 
 const SCENES = [
   {
