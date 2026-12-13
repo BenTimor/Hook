@@ -19,10 +19,11 @@
 #
 # The waitlist is unchanged: nobody can sign in until --approve. Approving an
 # account without choosing a plan makes it `free`; a waitlisted row has no plan
-# at all. Plans are `free`, `plus` or `pro`. A free account does not sync
-# conversations to the cloud, is limited to 100 messages per rolling 24 hours
-# through Hook's model service, and cannot start coding agents. A personal model
-# provider set in the app bypasses the last two.
+# at all. Plans are `free`, `plus` or `pro`. There are no plans any more: every
+# account syncs, reaches its other machines and starts coding agents whatever
+# this column says, and it is only recorded. The one thing it still decides is
+# whether pictures are launched (`PICTURES_PLANS` in server/images.mjs): `free`
+# is told "coming soon", `plus` and `pro` can make them.
 #
 # `--sync` sets the account-level cloud-sync switch (on|off).
 #
@@ -45,7 +46,7 @@
 #
 set -euo pipefail
 
-HOST="${DEPLOY_HOST:-root@167.233.58.139}"
+HOST="${DEPLOY_HOST:-root@162.55.185.23}"
 CONTAINER="${DEPLOY_CONTAINER:-hook-waitlist}"
 COMMAND="${1:---list}"
 ARG="${2:-}"
