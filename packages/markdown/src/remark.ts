@@ -19,11 +19,65 @@ import { META_NAME } from "./meta.ts";
  * The metadata line `::meta{direction=rtl}` is the other: it is the document's
  * own setting, not a paragraph, so it leaves the tree without a trace.
  */
-export function documentDirectives() {
+export function documentDirectives(options: { gaps?: boolean } = {}) {
   return (tree: MdastNode, file: { value?: unknown }) => {
     const source = typeof file?.value === "string" ? file.value : "";
+    // The top `::meta` line is the document's setting, drawn with no height: a
+    // block under it has nothing above it, so the gap count starts after it.
+    const first = tree.children?.[0];
+    const head = first?.name === META_NAME && first.type === "leafDirective"
+      ? first.position?.end.line ?? 0
+      : 0;
     rewrite(tree, source, 0);
+    // Only a print sheet needs the gaps: on screen a blank line is simply the
+    // space between two paragraphs, as it has always been.
+    if (options.gaps) markBlockGaps(tree, head);
   };
+}
+
+/**
+ * The empty lines between top-level blocks, carried on the blocks themselves.
+ *
+ * The formatted editor gives every source line its own line box, so what a
+ * reader sees between two paragraphs is the blank line between them — and the
+ * page cuts the editor measures count those lines. The read view turns a blank
+ * line into nothing, so a page drawn from it came out tighter than the editor
+ * showed. Counting the gaps from the source (never guessing one height for
+ * every pair) lets the print stylesheet put the same space back, and a page
+ * holds exactly the lines the editor measured (`index.css`,
+ * `.ws-print[data-pages] [data-gap]`).
+ *
+ * Capped at three: an empty run longer than that is a gap, not a measurement,
+ * and a stylesheet with one rule per count should stay a short list.
+ */
+function markBlockGaps(tree: MdastNode, head: number) {
+  let previousEnd = head;
+  let previous: MdastNode | null = null;
+  for (const node of tree.children ?? []) {
+    const start = node.position?.start.line;
+    const end = node.position?.end.line;
+    if (typeof start === "number") {
+      const gap = Math.min(3, Math.max(0, start - previousEnd - 1));
+      if (gap > 0) {
+        // A display formula leaves no block of its own: `rehype-katex` builds
+        // the `<span>`, and an inline box keeps no vertical margin. Its blank
+        // line goes on the block above it instead, where it still takes effect.
+        if (node.type === "math" && previous) {
+          previous.data = {
+            ...previous.data,
+            hProperties: { ...previous.data?.hProperties, "data-gap-after": String(gap) },
+          };
+        } else {
+          node.data = {
+            ...node.data,
+            hProperties: { ...node.data?.hProperties, "data-gap": String(gap) },
+          };
+        }
+      }
+    }
+    if (typeof end === "number") previousEnd = end;
+    previous = node;
+  }
 }
 
 /**

@@ -52,17 +52,34 @@ export interface DocumentMarkdownProps {
    * than a page that took a moment longer.
    */
   imageLoading?: "lazy" | "eager";
+  /**
+   * Carry the source's blank lines into the marks the print sheet reads
+   * (`index.css`, `.ws-print[data-pages] [data-gap]`). A page whose cuts came
+   * from the formatted editor needs them: there a blank line is a line box the
+   * editor measured its cuts with, not the paragraph gap the read view invents.
+   * `DocumentPage`'s print copy is the caller; the chat panel and the phone
+   * paginate from an estimate that never saw those cuts.
+   */
+  pageGaps?: boolean;
 }
 
-const remarkPlugins = [
-  remarkGfm,
-  remarkDirective,
-  remarkMath,
-  mathProse as never,
-  mathFractions as never,
-  documentDirectives as never,
-  documentBreaks as never,
-];
+/**
+ * The read view's pipeline. `documentDirectives` has one option and it is only
+ * for the print copy, so the gap marks are a second array rather than a flag
+ * the surface has to remember to clear.
+ */
+function pluginsFor(pageGaps: boolean) {
+  const directives = pageGaps ? () => documentDirectives({ gaps: true }) : documentDirectives;
+  return [
+    remarkGfm,
+    remarkDirective,
+    remarkMath,
+    mathProse as never,
+    mathFractions as never,
+    directives as never,
+    documentBreaks as never,
+  ];
+}
 
 /** MathML: no stylesheet, no fonts, nothing to inline. */
 const rehypePlugins = MATH_REHYPE as never;
@@ -73,9 +90,11 @@ export const DocumentMarkdown = memo(function DocumentMarkdown({
   linkMode = "ctrl",
   className,
   imageLoading = "lazy",
+  pageGaps = false,
 }: DocumentMarkdownProps) {
   const direction = useMemo(() => readDocumentMeta(markdown).direction, [markdown]);
   const source = useMemo(() => normalizeDisplayMath(markdown), [markdown]);
+  const remarkPlugins = useMemo(() => pluginsFor(pageGaps), [pageGaps]);
   const components = useMemo<Components>(
     () => ({
       a({ href, children }) {

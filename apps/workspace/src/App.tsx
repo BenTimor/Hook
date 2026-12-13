@@ -1008,8 +1008,7 @@ function DocumentPage({
                 data-group={page.group}
                 key={page.number}
               >
-                <DocumentMarkdown markdown={page.markdown} imageLoading="eager" />
-                <footer className="ws-print-page-footer">Page {page.number}</footer>
+                <DocumentMarkdown markdown={page.markdown} imageLoading="eager" pageGaps />
               </section>
             ))}
           </div>,

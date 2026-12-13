@@ -30,7 +30,10 @@ export interface MdastNode {
   url?: string;
   alt?: string | null;
   children?: MdastNode[];
-  position?: { start: { offset?: number; line?: number }; end: { offset?: number } };
+  position?: {
+    start: { offset?: number; line?: number };
+    end: { offset?: number; line?: number };
+  };
   /* unist's `Data` has no index signature, so this is the only shape that accepts it */
   data?: any;
 }

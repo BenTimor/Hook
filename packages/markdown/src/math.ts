@@ -122,6 +122,36 @@ function aloneOnLine(source: string, at: number): boolean {
   return before.trim() === "" && after.trim() === "";
 }
 
+/** Whether a line is `from`..`to` nothing but whitespace. */
+function blank(source: string, from: number, to: number): boolean {
+  return source.slice(from, to).trim() === "";
+}
+
+/**
+ * Whether the fence at `at` already starts a line with a blank line above it.
+ *
+ * The newlines this function inserts exist to keep a fence out of a paragraph.
+ * A formula that is already written on a line of its own, with the blank line
+ * around it that documents use, needs none — and adding them would move every
+ * line below it, which the print copy turns into vertical space.
+ */
+function roomBefore(source: string, at: number): boolean {
+  const start = source.lastIndexOf("\n", at - 1) + 1;
+  if (!blank(source, start, at)) return false;
+  if (start === 0) return true;
+  const above = source.lastIndexOf("\n", start - 2) + 1;
+  return blank(source, above, start - 1);
+}
+
+/** The same, for the closing fence: the rest of its line and the next one. */
+function roomAfter(source: string, at: number): boolean {
+  const end = source.indexOf("\n", at);
+  if (!blank(source, at, end < 0 ? source.length : end)) return false;
+  if (end < 0) return true;
+  const next = source.indexOf("\n", end + 1);
+  return blank(source, end + 1, next < 0 ? source.length : next);
+}
+
 /**
  * Make `$$...$$` a fenced block wherever it appears.
  *
@@ -137,6 +167,8 @@ function aloneOnLine(source: string, at: number): boolean {
  * This runs before the Markdown parser and puts both fences on their own
  * lines, so the formula is exactly what was written. Code fences and inline
  * code are masked and never touched, and an escaped `\$` is left to Markdown.
+ * Nothing else moves: the blank lines around a formula are left as written,
+ * because a page holds a count of lines and an inserted one is space on paper.
  */
 export function normalizeDisplayMath(source: string): string {
   const masked = maskCode(source);
@@ -158,7 +190,7 @@ export function normalizeDisplayMath(source: string): string {
       edits.push({
         start: at,
         end: close + 2,
-        text: `\n\n$$\n${body}\n$$\n\n`,
+        text: `${roomBefore(source, at) ? "" : "\n\n"}$$\n${body}\n$$${roomAfter(source, close + 2) ? "" : "\n\n"}`,
       });
     }
     at = close + 2;

@@ -854,8 +854,8 @@ Changing one side of a boundary is the most common way to break this repo.
   makes the primary button read **Quick Export**. `packages/markdown/src/export.ts`
   owns the parser, the file name and the split into `.ws-print-page` sections,
   so Workspace, the chat panel and the phone cannot disagree. An empty field
-  exports every page; a range selects a subset, and a selected page keeps its
-  original footer number. A range is refused with the real page count and never
+  exports every page; a range selects a subset, and no sheet carries a page
+  number of its own. A range is refused with the real page count and never
   silently clamped. A PDF is always paginated: the document's own paper, or A4
   for a continuous document, without changing the document itself.
   What prints is never the editor: CodeMirror only holds the lines it is
@@ -866,10 +866,18 @@ Changing one side of a boundary is the most common way to break this repo.
   in print, or the sheet ends at the fold.
   A PDF is **always paginated**: the document's own paper, or A4 for a document
   still written as one continuous column. `pdf.ts::paperSheet` names the paper,
-  `withPaper` puts the matching `@page` rule in for the dialog, and the writer
-  is handed `heightIn: null`; each selected page is a `.ws-print-page` with the
-  sheet's height and its own footer, so the sheets are the screen's and a subset
-  keeps the original numbers. The page itself is never changed.
+  `withPaper` puts the matching `@page` rule in for the dialog, and each selected
+  page is a `.ws-print-page` at least as tall as the sheet (`min-height`, never
+  `overflow: hidden`: an export a few pixels out must show the extra line, not
+  lose it). The page itself is never changed, and no sheet carries a page
+  number. A page the editor laid out prints with the editor's own line rhythm:
+  `DocumentMarkdown pageGaps` marks the source's blank lines (`remark.ts`) and
+  the print stylesheet spaces blocks by them, with no margin the editor never
+  measured, so a sheet holds exactly the lines the editor's cuts counted.
+  `flow-root` belongs on the `.hook-doc`, not on the named `.ws-print-page`: a
+  block with a named page and its own formatting context gets a break in front
+  of it, which prints an empty sheet before every document. The chat panel and
+  the phone paginate an estimate and keep the compact rhythm it was tuned for.
   The height crosses that boundary in **inches** — the
   unit the print settings speak, because the measurement is the only part that
   knows about pixels — and the writer refuses anything outside 1–200 inches.

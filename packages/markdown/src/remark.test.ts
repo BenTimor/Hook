@@ -22,7 +22,7 @@ import { documentBreaks, documentDirectives } from "./remark.ts";
  * to react-markdown, rendered to HTML. No DOM is needed, and the assertions are
  * about the tree a document becomes, which is what "it renders properly" means.
  */
-async function render(markdown: string): Promise<string> {
+async function render(markdown: string, pageGaps = false): Promise<string> {
   let pipeline = unified()
     .use(remarkParse)
     .use(remarkGfm)
@@ -30,7 +30,7 @@ async function render(markdown: string): Promise<string> {
     .use(remarkMath)
     .use(mathProse)
     .use(mathFractions)
-    .use(documentDirectives)
+    .use(pageGaps ? () => documentDirectives({ gaps: true }) : documentDirectives)
     .use(documentBreaks)
     .use(remarkRehype);
   // `use` wants the plugin and its options separately, and the shared constant
@@ -118,6 +118,23 @@ test("a continuation line inside a list item keeps its line", async () => {
 test("a blank line is still a paragraph, and a hard break is not doubled", async () => {
   assert.equal(await render("a\n\nb"), "<p>a</p>\n<p>b</p>");
   assert.equal(await render("a  \nb"), "<p>a<br>\nb</p>");
+});
+
+test("a print sheet carries the empty lines the editor measured its pages with", async () => {
+  // The read view draws a blank line as nothing; the print copy needs the same
+  // line box the editor counted, or its page fills with words the editor put on
+  // the next one.
+  assert.equal(await render("a\n\nb", true), '<p>a</p>\n<p data-gap="1">b</p>');
+  assert.equal(
+    await render("a\n\n\n\nb", true),
+    '<p>a</p>\n<p data-gap="3">b</p>',
+  );
+  // A display formula is rehype-katex's inline span: it keeps no box to carry a
+  // margin, so the gap above it goes on the block before it.
+  assert.equal(
+    await render("a\n\n$$x$$\n\nb", true),
+    '<p data-gap-after="1">a</p>\n<span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>x</mi></mrow><annotation encoding="application/x-tex">x</annotation></semantics></math></span>\n<p data-gap="1">b</p>',
+  );
 });
 
 test("a line break inside a directive label draws, and code is untouched", async () => {

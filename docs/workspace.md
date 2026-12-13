@@ -297,7 +297,7 @@ rows written before this rule are adopted when the service starts.
   empty field exports every page, a range (`1`, `1,3`, `1-3, 7, 9-12`) picks
   pages. Ranges are inclusive, spaces are ignored, duplicates collapse, and a
   page past the end is refused with the real count. Only the chosen pages print,
-  in document order, with the original page number under each one, and a subset
+  in document order; a sheet carries no page number of its own, and a subset
   says so in the file name (`report-p1-3.pdf`). **A PDF is always paginated:** it
   uses the document's own paper, or A4 when the document is being written as one
   continuous column. The document itself is not changed; only its export copy is

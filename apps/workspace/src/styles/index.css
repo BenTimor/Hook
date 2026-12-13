@@ -3544,17 +3544,6 @@
 }
 
 
-/* One selected page of a paginated document. The page's own words came from
-   the editor's measured breaks, so this wrapper only makes that page the sheet
-   it was on screen — and keeps its original number under it when a subset is
-   exported. */
-.ws-print-page {
-  position: relative;
-}
-.ws-print-page-footer {
-  display: none;
-}
-
 /* The sheet's own rules, in both media on purpose: the print media draws them
    on paper, and `[data-measure]` lays the same element out off screen so the
    export can read its height (`pdf.ts::pageHeightIn`). A rule that only existed
@@ -3631,47 +3620,55 @@
   .ws-print[data-pages] {
     max-width: none;
   }
+  /* One selected page of a paginated document. The page's own words came from
+     the editor's measured breaks, so this wrapper only makes that page the
+     sheet it was on screen — as tall as the paper, no taller. */
   .ws-print[data-pages] .ws-print-page {
-    position: relative;
-    height: calc(var(--page-height, 297mm) - 36mm);
-    overflow: hidden;
+    min-height: calc(var(--page-height, 297mm) - 36mm - 1px);
     break-after: page;
   }
+  /* The page keeps its own gaps inside it: a first block's blank line is
+     content on this sheet, not a margin that escapes and pushes the sheet
+     below the one above. On the `.hook-doc` rather than the page itself — a
+     block with a named page and its own formatting context gets a break in
+     front of it, which printed an empty sheet before every document. */
+  .ws-print[data-pages] .hook-doc {
+    display: flow-root;
+  }
   .ws-print[data-pages] .ws-print-page[data-layout="landscape"] {
-    height: calc(210mm - 36mm);
+    min-height: calc(210mm - 36mm - 1px);
   }
   .ws-print[data-pages="letter"] .ws-print-page {
-    height: calc(279.4mm - 36mm);
+    min-height: calc(279.4mm - 36mm - 1px);
   }
   .ws-print[data-pages="letter"] .ws-print-page[data-layout="landscape"] {
-    height: calc(215.9mm - 36mm);
+    min-height: calc(215.9mm - 36mm - 1px);
   }
   .ws-print[data-pages] .ws-print-page:last-child {
     break-after: auto;
   }
-  .ws-print-page-footer {
-    position: absolute;
-    inset-inline: 0;
-    bottom: 0;
-    display: block;
-    padding-top: 4px;
-    background: #fff;
-    color: #746f66;
-    font-size: 10px;
-    line-height: 1.2;
-    text-align: center;
-  }
-  /* The editor measured the cuts on lines, not on the read view's paragraph
-     spacing. With every automatic start now an explicit `::pagebreak`, this
-     copy only has to fit inside those cuts: the spacing a page adds is removed
-     so a margin cannot push one more line onto a sheet the editor did not
-     print. */
-  .ws-print[data-pages] .hook-doc > :is(p, ul, ol, blockquote, pre, table, h1, h2, h3, h4, h5, h6) {
+  /* The editor measured the cuts on lines and drew one line box per source
+     line, blank lines included. The read view turns a blank line into nothing,
+     so a page the editor laid out puts the same space back on the block that
+     followed it (`remark.ts` marks how many), and no block keeps a margin the
+     editor never measured. Without this its PDF came out tighter than the page
+     on screen: paragraphs ran together. A sheet the chat panel or the phone
+     paginated by estimate carries no gaps and keeps the plain line rhythm. */
+  .ws-print[data-pages] .hook-doc > :is(p, ul, ol, blockquote, pre, table, hr, h1, h2, h3, h4, h5, h6) {
     margin-block: 0;
   }
   .ws-print[data-pages] .hook-doc li {
     margin-block: 0;
   }
+  /* One blank line is the editor's 15px body line at its 1.7 line height. The
+     block above carries the same gap (`data-gap-after`) for the one case a
+     block leaves no box of its own: a display formula. */
+  .ws-print[data-pages] .hook-doc > [data-gap="1"] { margin-block-start: 25.5px; }
+  .ws-print[data-pages] .hook-doc > [data-gap="2"] { margin-block-start: 51px; }
+  .ws-print[data-pages] .hook-doc > [data-gap="3"] { margin-block-start: 76.5px; }
+  .ws-print[data-pages] .hook-doc > [data-gap-after="1"] { margin-block-end: 25.5px; }
+  .ws-print[data-pages] .hook-doc > [data-gap-after="2"] { margin-block-end: 51px; }
+  .ws-print[data-pages] .hook-doc > [data-gap-after="3"] { margin-block-end: 76.5px; }
   /* The editor already decided where every break is; the read view must not
      add one of its own by avoiding a split inside a table or after a heading. */
   .ws-print[data-pages] .hook-doc pre,

@@ -100,8 +100,8 @@ function bytesBase64(bytes: Uint8Array): string {
  *
  * WebView2's writer takes one page size per print, so each run of sheets is
  * written into its own PDF and the pages are copied, in order, into one
- * document. Footer numbers were already the document's own, so the seam between
- * two parts is invisible to a reader.
+ * document, in document order; nothing on a sheet names its number, so the seam
+ * between two parts is invisible to a reader.
  */
 export async function mergePdfParts(parts: readonly string[]): Promise<string> {
   if (parts.length === 1) return parts[0];

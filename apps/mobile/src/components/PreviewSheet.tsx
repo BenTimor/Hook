@@ -255,7 +255,6 @@ export function PreviewSheet({
                   key={page.number}
                 >
                   <DocumentMarkdown markdown={page.markdown} imageLoading="eager" />
-                  <footer className="ws-print-page-footer">Page {page.number}</footer>
                 </section>
               ))}
             </div>,

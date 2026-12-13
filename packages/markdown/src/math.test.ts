@@ -58,7 +58,9 @@ test("display math fences move to their own lines", () => {
     normalizeDisplayMath(String.raw`$$\Phi = BA
 \qquad\Rightarrow\qquad
 U = \frac12$$`),
-    ["", "", "$$", String.raw`\Phi = BA`, String.raw`\qquad\Rightarrow\qquad`, String.raw`U = \frac12`, "$$", "", ""].join(
+    // Nothing around it: the fences only need to move, not to be wrapped in
+    // blank lines that were not written.
+    ["$$", String.raw`\Phi = BA`, String.raw`\qquad\Rightarrow\qquad`, String.raw`U = \frac12`, "$$"].join(
       "\n",
     ),
   );
@@ -67,6 +69,12 @@ U = \frac12$$`),
 test("an already fenced display formula is left alone", () => {
   const source = "$$\n\\Phi = BA\n$$";
   assert.equal(normalizeDisplayMath(source), source);
+});
+
+test("a formula on its own line keeps the blank lines around it", () => {
+  // No line may be added that the writer did not write: a page holds the lines
+  // the editor measured, and an inserted blank line is vertical space on paper.
+  assert.equal(normalizeDisplayMath("a\n\n$$x$$\n\nb"), "a\n\n$$\nx\n$$\n\nb");
 });
 
 test("display delimiters inside code are not touched", () => {
