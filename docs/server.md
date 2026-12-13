@@ -9,6 +9,15 @@ box (`root@162.55.185.23`). It was moved there from a shared MoonRock VPS on
 2026-12-10; that box still holds the old copy, stopped, as a rollback for a few
 days.
 
+Five scripts reach production, and each carries this address as its own
+`DEPLOY_HOST` default — `deploy-waitlist.sh`, `release.sh`, `waitlist-admin.sh`,
+`waitlist-people.sh` and `ai-reports.sh`. They are standalone on purpose (no
+shared file to source, so each works from anywhere), which is exactly why a move
+has to change all of them: after 2026-12-10 three of them still pointed at the
+MoonRock IP, and MoonRock *answers* — so `--list` failed on a missing container
+rather than on an unreachable host. `grep -rn "DEPLOY_HOST:-" scripts/`
+lists them.
+
 ```
                     ┌── Caddy (hook-web-caddy-1, :80/:443, auto TLS)
                     │      hookcode.io

@@ -19,7 +19,7 @@
 # swapped last, so downloads keep working against the previous version.
 #
 # Environment (the same key the website deploy uses):
-#   DEPLOY_HOST     default root@167.233.58.139
+#   DEPLOY_HOST     default root@162.55.185.23
 #   DEPLOY_KEY      default ~/.ssh/hetzner_root
 #   RELEASES_DIR    default /opt/hook-web/data/releases
 #
@@ -27,7 +27,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-HOST="${DEPLOY_HOST:-root@167.233.58.139}"
+HOST="${DEPLOY_HOST:-root@162.55.185.23}"
 RELEASES_DIR="${RELEASES_DIR:-/opt/hook-web/data/releases}"
 SSH_KEY="${DEPLOY_KEY:-$HOME/.ssh/hetzner_root}"
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)

@@ -14,7 +14,7 @@
 #
 set -euo pipefail
 
-HOST="${DEPLOY_HOST:-root@167.233.58.139}"
+HOST="${DEPLOY_HOST:-root@162.55.185.23}"
 CONTAINER="${DEPLOY_CONTAINER:-hook-waitlist}"
 FORMAT="${1:-table}"
 
