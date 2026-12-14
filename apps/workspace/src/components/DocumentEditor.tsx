@@ -14,12 +14,14 @@ import {
   formatAssist,
   insertPageBreak,
   insertPageBreaks,
+  imageWidthTitle,
   isPageBreakLine,
   linkAt,
   pageBreakLayout,
   pageBreakLine,
   livePreview,
   pageMetrics,
+  parseImageWidth,
   parsePageSelection,
   readDocumentMeta,
   renderMath,
@@ -130,10 +132,11 @@ function transferredImages(transfer: DataTransfer | null | undefined): File[] {
     .filter((file): file is File => file !== null);
 }
 
-function imageMarkdown(source: string, description: string): string {
+function imageMarkdown(source: string, description: string, width?: number | null): string {
   const alt = (description || "Image").replace(/[\r\n]/g, " ").replace(/[\\\[\]]/g, "\\$&");
   const destination = source.replace(/\(/g, "%28").replace(/\)/g, "%29");
-  return `![${alt}](${destination})`;
+  const title = width ? ` "${imageWidthTitle(width)}"` : "";
+  return `![${alt}](${destination}${title})`;
 }
 
 function imageSizeError() {
@@ -1249,48 +1252,170 @@ class BlockWidget extends WidgetType {
 const blocks = new WeakMap<HTMLElement, { root: Root; observer: ResizeObserver }>();
 
 class DocumentImageWidget extends WidgetType {
-  /** `picture` is set for a reference; `source` for an address or an old data URL. */
-  constructor(readonly source: string, readonly alt: string, readonly picture: string | null = null) { super(); }
-  eq(other: DocumentImageWidget) {
-    return this.source === other.source && this.alt === other.alt && this.picture === other.picture;
+  /**
+   * `picture` is set for a reference; `source` for an address or an old data
+   * URL. `address` is the destination as written, which is what a resize has to
+   * put back; `size` is the share of the column its title asks for, if any;
+   * `from`/`to` are the image's range, so the drag can rewrite it.
+   */
+  constructor(
+    readonly address: string,
+    readonly alt: string,
+    readonly source: string,
+    readonly picture: string | null,
+    readonly size: number | null,
+    readonly from: number,
+    readonly to: number,
+  ) {
+    super();
   }
-  toDOM() {
+
+  eq(other: DocumentImageWidget) {
+    return (
+      this.address === other.address &&
+      this.alt === other.alt &&
+      this.source === other.source &&
+      this.picture === other.picture &&
+      this.size === other.size &&
+      this.from === other.from &&
+      this.to === other.to
+    );
+  }
+
+  toDOM(view: EditorView) {
     const wrapper = document.createElement("span");
     wrapper.className = "ws-document-image";
+    if (this.size) {
+      wrapper.dataset.width = String(this.size);
+      wrapper.style.width = `${this.size}%`;
+    }
+
     const image = document.createElement("img");
     image.alt = this.alt;
     image.decoding = "async";
     image.referrerPolicy = "no-referrer";
+    if (this.size) {
+      image.style.width = "100%";
+      image.style.height = "auto";
+      image.style.maxHeight = "none";
+    }
+
+    const handle = this.resizeHandle(view, wrapper, image);
+    const show = (child: Node) => wrapper.replaceChildren(child, handle);
+    const showText = (text: string) => {
+      const span = document.createElement("span");
+      span.className = "ws-document-image-missing";
+      span.textContent = text;
+      show(span);
+    };
     image.addEventListener("error", () => {
-      wrapper.textContent = this.alt ? `Image unavailable: ${this.alt}` : "Image unavailable";
+      showText(this.alt ? `Image unavailable: ${this.alt}` : "Image unavailable");
     });
-    if (!this.picture) {
+
+    const picture = this.picture;
+    if (!picture) {
+      show(image);
       image.src = this.source;
-      wrapper.append(image);
       return wrapper;
     }
     // A picture by id: draw it from the cache, and fill this widget in when it
     // arrives. The widget owns its element, so nothing has to redraw the
     // document to show it.
-    const draw = (source: string | undefined) => {
-      if (!source) {
-        wrapper.textContent = this.alt ? `Image unavailable: ${this.alt}` : "Image unavailable";
-        return;
-      }
-      wrapper.textContent = "";
-      image.src = source;
-      wrapper.append(image);
-    };
-    const known = cachedPicture(this.picture);
+    const known = cachedPicture(picture);
     if (known) {
-      draw(known);
+      image.src = known;
+      show(image);
       return wrapper;
     }
-    wrapper.textContent = this.alt || "Loading picture…";
-    void ensurePictures([this.picture]).then(() => {
-      if (wrapper.isConnected) draw(cachedPicture(this.picture as string));
+    showText(this.alt || "Loading picture…");
+    void ensurePictures([picture]).then(() => {
+      if (!wrapper.isConnected) return;
+      const source = cachedPicture(picture);
+      if (source) {
+        image.src = source;
+        show(image);
+      } else {
+        showText(this.alt ? `Image unavailable: ${this.alt}` : "Image unavailable");
+      }
     });
     return wrapper;
+  }
+
+  /**
+   * The corner a person drags, Word-style. The image scales with the pointer as
+   * it moves; on release the new share of the column is written into the
+   * Markdown title (`images.ts`), so the size travels with the document.
+   */
+  private resizeHandle(view: EditorView, wrapper: HTMLElement, image: HTMLImageElement): HTMLElement {
+    const handle = document.createElement("span");
+    handle.className = "ws-image-resize";
+    handle.setAttribute("aria-hidden", "true");
+    handle.title = "Drag to resize";
+    if (view.state.readOnly) {
+      handle.style.display = "none";
+      return handle;
+    }
+    handle.addEventListener("pointerdown", (event) => {
+      if (view.state.readOnly) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const pointerId = event.pointerId;
+      try {
+        handle.setPointerCapture(pointerId);
+      } catch {
+        // Pointer capture is a convenience; the drag still works without it.
+      }
+      wrapper.dataset.resizing = "true";
+      const line = wrapper.closest(".cm-line");
+      const style = line ? getComputedStyle(line) : null;
+      const rect = wrapper.getBoundingClientRect();
+      // Which edge stays put as the picture grows: its start side, so a picture
+      // in a right-to-left document grows to the left.
+      const rtl = (style?.direction ?? getComputedStyle(wrapper).direction) === "rtl";
+      const anchor = rtl ? rect.right : rect.left;
+      // The column the image is a share of: the line's content box, which is
+      // the page's text column in pages view and the pane's in Scroll.
+      const basis = line && style
+        ? line.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+        : wrapper.parentElement?.clientWidth ?? rect.width;
+      if (basis <= 0) return;
+
+      const apply = (percent: number) => {
+        wrapper.dataset.width = String(percent);
+        wrapper.style.width = `${percent}%`;
+        image.style.width = "100%";
+        image.style.height = "auto";
+        image.style.maxHeight = "none";
+      };
+      const move = (pointer: PointerEvent) => {
+        const width = Math.max(24, rtl ? anchor - pointer.clientX : pointer.clientX - anchor);
+        apply(Math.max(5, Math.min(100, Math.round((width / basis) * 100))));
+      };
+      const finish = (pointer: PointerEvent) => {
+        handle.removeEventListener("pointermove", move);
+        handle.removeEventListener("pointerup", finish);
+        handle.removeEventListener("pointercancel", finish);
+        try {
+          handle.releasePointerCapture(pointer.pointerId);
+        } catch {
+          // Nothing to release.
+        }
+        delete wrapper.dataset.resizing;
+        const percent = Number(wrapper.dataset.width);
+        if (!percent || percent === (this.size ?? 0)) return;
+        // The document may have moved under a reused widget; only rewrite the
+        // range if it still holds this image.
+        const current = view.state.doc.sliceString(this.from, this.to);
+        if (!current.includes(this.address)) return;
+        view.dispatch({
+          changes: { from: this.from, to: this.to, insert: imageMarkdown(this.address, this.alt, percent) },
+        });
+      };
+      handle.addEventListener("pointermove", move);
+      handle.addEventListener("pointerup", finish);
+      handle.addEventListener("pointercancel", finish);
+    });
+    return handle;
   }
 }
 
@@ -1338,13 +1463,27 @@ class CalloutTitleWidget extends WidgetType {
   }
 }
 
-function imageWidget({ src, alt }: { src: string; alt: string }) {
+function imageWidget({
+  src,
+  alt,
+  title,
+  from,
+  to,
+}: {
+  src: string;
+  alt: string;
+  title: string;
+  from: number;
+  to: number;
+}) {
+  const size = parseImageWidth(title);
   // A picture Hook holds is addressed by id; anything else is an address or a
-  // data URL an older document embedded.
+  // data URL an older document embedded. The raw address is kept so a resize can
+  // write the same image back with only its width changed.
   const id = pictureRef(src);
-  if (id) return new DocumentImageWidget("", alt, id);
+  if (id) return new DocumentImageWidget(src, alt, "", id, size, from, to);
   const source = documentImageSource(src);
-  return source ? new DocumentImageWidget(source, alt) : null;
+  return source ? new DocumentImageWidget(src, alt, source, null, size, from, to) : null;
 }
 
 const linkHover = hoverTooltip((editor, position) => {

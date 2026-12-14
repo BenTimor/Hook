@@ -146,7 +146,16 @@ test("a link keeps its label, not its address", () => {
 test("an image is replaced rather than drawn", () => {
   const [image] = parseInline("![alt](https://x.dev/a.png)");
   assert.equal(image.kind, "replace");
-  assert.deepEqual(image.image, { src: "https://x.dev/a.png", alt: "alt" });
+  assert.deepEqual(image.image, { src: "https://x.dev/a.png", alt: "alt", title: "" });
+});
+
+test("an image's title is kept, because the dialect spends it on the width", () => {
+  const [image] = parseInline('![alt](hook:picture/pic_0123456789abcdef01234567 "w=60")');
+  assert.deepEqual(image.image, {
+    src: "hook:picture/pic_0123456789abcdef01234567",
+    alt: "alt",
+    title: "w=60",
+  });
 });
 
 test("escapes and code spans stay literal", () => {

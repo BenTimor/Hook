@@ -556,6 +556,19 @@ text and nothing else.
 The alt text is the caption, so write one: it is what a reader sees while the
 picture loads, or instead of it.
 
+**An image's title is its width.** Dragging the picture's corner in the
+formatted editor writes a `w=` into the title, and the same title sizes it in a
+preview, on the phone and in the PDF:
+
+```
+![A red panda in a spacesuit](hook:picture/pic_1a2b3c4d5e6f708192a3b4c5 "w=60")
+```
+
+`w=` is a whole number from 1 to 100 and means a share of the text column, not a
+pixel count, so the picture keeps its proportions on a page, in a narrow panel
+and on a phone. No title — or a title that is not `w=…` — draws the picture at
+its natural size, up to the column's width.
+
 ## The document around the Markdown
 
 These are properties of the document, not words in the text. Set them with the

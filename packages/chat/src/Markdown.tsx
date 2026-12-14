@@ -11,6 +11,7 @@ import {
   mathFractions,
   mathProse,
   normalizeDisplayMath,
+  parseImageWidth,
   pictureRef,
   remarkDirective,
   remarkMath,
@@ -98,10 +99,18 @@ function MarkdownImpl({ content, streaming = false }: Props) {
       // A reply can show any picture Hook holds by id — one from this
       // conversation, one from a document, one an agent just made. The id is
       // the address; the product's picture loader is where the bytes come from.
-      img({ alt, src }: ComponentPropsWithoutRef<"img">) {
+      img({ alt, src, title }: ComponentPropsWithoutRef<"img">) {
+        const width = parseImageWidth(title);
         const id = typeof src === "string" ? pictureRef(src) : null;
-        if (id) return <PictureImage id={id} alt={alt} className="md-picture" />;
-        return <img src={src} alt={alt ?? ""} referrerPolicy="no-referrer" />;
+        if (id) return <PictureImage id={id} alt={alt} className="md-picture" width={width} />;
+        return (
+          <img
+            src={src}
+            alt={alt ?? ""}
+            referrerPolicy="no-referrer"
+            style={width ? { width: `${width}%`, height: "auto" } : undefined}
+          />
+        );
       },
       // A chart, a sketch or a diagram in a reply draws exactly as it does on a
       // page: the same element, the same renderer, the same body.

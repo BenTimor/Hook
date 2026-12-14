@@ -54,7 +54,7 @@ export type { MarkdownPage, PageSelection } from "./export.ts";
  */
 export { copyableMarkdown } from "./copy.ts";
 
-export { documentImageSource } from "./images.ts";
+export { documentImageSource, imageWidthTitle, parseImageWidth } from "./images.ts";
 
 /**
  * Pictures by id: `hook:picture/pic_…` in a document, resolved to a data URL by

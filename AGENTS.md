@@ -1516,6 +1516,12 @@ Changing one side of a boundary is the most common way to break this repo.
      unchanged, or the `<img>` gets an empty `src` before the component sees it.
   6. `docs/pictures.md` and the Images section of `docs/document-markdown.md`
      (the reference the model reads through the `document_markdown` tool).
+  7. **An image's size is its title.** `images.ts` (`parseImageWidth`,
+     `imageWidthTitle`) is the grammar for `![alt](src "w=60")`, a share of the
+     text column. The formatted editor's image widget draws a corner handle and
+     writes that title on release (`DocumentEditor.tsx`); the read view, a chat
+     reply, the phone and the PDF read it back (`DocumentMarkdown.tsx`,
+     `PictureImage.tsx`, `Markdown.tsx`). No title means natural size.
   A `data:` picture in an older document is still drawn; nothing new writes one,
   because a document is 512 KB and a picture must not live inside it.
 - **New guard behavior:** `crates/hook-core/resources/hook-guard.mjs`, plus

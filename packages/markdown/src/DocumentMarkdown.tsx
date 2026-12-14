@@ -12,7 +12,7 @@ import {
 } from "./math.ts";
 import { documentBreaks, documentDirectives } from "./remark.ts";
 import { BlockElement } from "./BlockElement.tsx";
-import { documentImageSource } from "./images.ts";
+import { documentImageSource, parseImageWidth } from "./images.ts";
 import { documentImageUrl, pictureRef } from "./pictures.ts";
 import { PictureImage } from "./PictureImage.tsx";
 import { readDocumentMeta } from "./meta.ts";
@@ -125,11 +125,25 @@ export const DocumentMarkdown = memo(function DocumentMarkdown({
           </a>
         );
       },
-      img({ alt, src }) {
+      img({ alt, src, title }) {
+        // The title is the image's width in this dialect (`images.ts`), not a
+        // tooltip: a picture sized by dragging its corner keeps that size on
+        // every surface that draws the page.
+        const width = parseImageWidth(title);
         // A picture Hook holds: the id is the whole address, and the bytes come
         // from the picture store — this machine's, or the document's project.
         const id = typeof src === "string" ? pictureRef(src) : null;
-        if (id) return <PictureImage id={id} alt={alt} className="hook-doc-image" loading={imageLoading} />;
+        if (id) {
+          return (
+            <PictureImage
+              id={id}
+              alt={alt}
+              className="hook-doc-image"
+              loading={imageLoading}
+              width={width}
+            />
+          );
+        }
         const source = typeof src === "string" ? documentImageSource(src) : undefined;
         if (!source) return <span>{alt || "Image"}</span>;
         return (
@@ -139,6 +153,7 @@ export const DocumentMarkdown = memo(function DocumentMarkdown({
             alt={alt ?? ""}
             loading={imageLoading}
             referrerPolicy="no-referrer"
+            style={width ? { width: `${width}%`, height: "auto" } : undefined}
           />
         );
       },

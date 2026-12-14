@@ -59,7 +59,15 @@ export interface LiveOptions {
    */
   block?: (block: DataBlock) => WidgetType | null;
   /** A widget for an embedded or linked image; without one the markdown shows. */
-  image?: (image: { src: string; alt: string }) => WidgetType | null;
+  image?: (image: {
+    src: string;
+    alt: string;
+    /** The Markdown title, which the dialect spends on the width (`images.ts`). */
+    title: string;
+    /** The image's range in the document, so the widget can rewrite its width. */
+    from: number;
+    to: number;
+  }) => WidgetType | null;
   /**
    * A widget for a formula. The maths is drawn while the caret is elsewhere and
    * the TeX shows while it is inside, so a formula can still be edited by hand
@@ -578,7 +586,7 @@ export function decorationsFor(
           }
           continue;
         }
-        const widget = construct.image && options.image ? options.image(construct.image) : null;
+        const widget = construct.image && options.image ? options.image({ ...construct.image, from, to }) : null;
         if (widget) add(from, to, Decoration.replace({ widget }), true);
         continue;
       }

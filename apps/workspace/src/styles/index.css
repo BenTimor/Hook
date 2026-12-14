@@ -3094,8 +3094,32 @@
 .ws-image-form { display: grid; gap: 12px; }
 .ws-image-form input[type="file"] { width: 100%; }
 .ws-image-error { margin: 0; padding: 8px 16px; color: var(--ink-2); }
-.ws-document-image { display: inline-block; max-width: 100%; vertical-align: top; }
+.ws-document-image { position: relative; display: inline-block; max-width: 100%; vertical-align: top; }
 .ws-document-image img { display: block; max-width: 100%; max-height: 480px; height: auto; object-fit: contain; border-radius: 8px; }
+.ws-document-image-missing { display: inline-block; padding: 4px 6px; color: var(--ink-3); font-size: 13px; }
+/* The corner a picture is dragged by, Word-style. It sits on the picture's
+   bottom-right edge and only shows while the pointer is on the picture or the
+   drag is running, so a document does not read as a field of handles. */
+.ws-image-resize {
+  position: absolute;
+  inset-block-end: -6px;
+  inset-inline-end: -6px;
+  width: 14px;
+  height: 14px;
+  box-sizing: border-box;
+  border: 2px solid var(--ivory);
+  border-radius: 4px;
+  background: var(--accent);
+  box-shadow: 0 1px 3px rgba(var(--shade-rgb), 0.3);
+  cursor: nwse-resize;
+  opacity: 0;
+  touch-action: none;
+  transition: opacity 0.12s ease;
+}
+.ws-document-image:hover .ws-image-resize,
+.ws-document-image[data-resizing="true"] .ws-image-resize {
+  opacity: 1;
+}
 .ws-quick-preview-image { max-width: 100%; max-height: 75px; object-fit: contain; }
 .ws-editor-readonly { margin-left: auto; color: var(--ink-3); font-size: 12px; white-space: nowrap; }
 

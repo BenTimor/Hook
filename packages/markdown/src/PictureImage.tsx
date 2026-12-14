@@ -13,9 +13,14 @@ export interface PictureImageProps {
   alt?: string;
   className?: string;
   loading?: "lazy" | "eager";
+  /** Share of the text column, from the image's title (`images.ts`). */
+  width?: number | null;
 }
 
-export function PictureImage({ id, alt, className, loading }: PictureImageProps) {
+export function PictureImage({ id, alt, className, loading, width }: PictureImageProps) {
+  // A sized picture keeps its own proportions: the width is a share of the
+  // column, and a height cap (a reply's 420px) must not letterbox it.
+  const style = width ? { width: `${width}%`, height: "auto", maxHeight: "none" } : undefined;
   const source = usePictureSource(id);
   if (!source) {
     return (
@@ -25,6 +30,7 @@ export function PictureImage({ id, alt, className, loading }: PictureImageProps)
         role="img"
         aria-label={alt || "Picture"}
         title={pictureMissing(id) ? "This picture could not be loaded." : "Loading picture…"}
+        style={width ? { width: `${width}%` } : undefined}
       >
         {alt || "Picture"}
       </span>
@@ -37,6 +43,7 @@ export function PictureImage({ id, alt, className, loading }: PictureImageProps)
       alt={alt ?? ""}
       loading={loading}
       referrerPolicy="no-referrer"
+      style={style}
     />
   );
 }

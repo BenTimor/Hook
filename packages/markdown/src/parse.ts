@@ -29,6 +29,7 @@ export interface MdastNode {
   attributes?: Record<string, string>;
   url?: string;
   alt?: string | null;
+  title?: string | null;
   children?: MdastNode[];
   position?: {
     start: { offset?: number; line?: number };
@@ -54,7 +55,7 @@ export interface Construct {
   /** A web address carried by a link label. */
   href?: string;
   /** An image's source and description. */
-  image?: { src: string; alt: string };
+  image?: { src: string; alt: string; title: string };
   /** A formula's TeX, and whether it was written to stand on its own line. */
   math?: { tex: string; display: boolean };
 }
@@ -134,7 +135,7 @@ function visit(node: MdastNode, out: Construct[], text: string) {
         openTo: from,
         closeFrom: to,
         kind: "replace",
-        image: { src: node.url ?? "", alt: node.alt ?? "" },
+        image: { src: node.url ?? "", alt: node.alt ?? "", title: node.title ?? "" },
       });
       return;
     case "inlineMath":
