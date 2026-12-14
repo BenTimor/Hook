@@ -70,7 +70,17 @@ Never commit the `.jks`, `keystore.properties` or the password.
 | --- | --- |
 | Upload key SHA-1 | `29:75:50:7A:9E:B5:C3:C7:31:8F:88:AF:15:D5:D8:60:16:31:91:F5` |
 | Upload key SHA-256 | `C7:29:48:4A:8B:5E:AF:BA:7B:5D:F0:C6:B5:CF:20:B0:E0:76:91:A4:A3:17:E4:CB:87:2E:B2:28:5A:5D:83:31` |
+| Play app signing SHA-1 | `45:10:D5:4A:91:ED:2A:2A:65:AA:B0:3C:72:68:06:B9:8C:C3:CE:E6` |
+| Play app signing SHA-256 | `3F:46:A9:49:D7:11:C3:36:D4:3A:4F:1A:98:94:35:E8:A3:D4:50:42:5F:3F:3D:09:59:B9:43:6F:71:12:1F:90` |
 | Valid until | 2054-04-30 |
+
+The Play app signing fingerprint is the one Google re-signs the installed
+`app.hook.mobile` with (read off a build installed from Play with
+`apksigner verify --print-certs`). The **upload key** in the table is only what
+the `.aab` you upload is signed with, and Google Sign-In never sees it on a
+phone install. Both must be listed on the Android OAuth client for
+`app.hook.mobile` in the project that holds the web client — the upload key for
+a locally built release, the Play key for anything that came through Play.
 
 Verify a rebuilt bundle with:
 
@@ -110,7 +120,8 @@ certificate must exist in the same Google Cloud project as the web client.
 1. Upload the first bundle to Internal testing and finish **Play App Signing**
    enrollment. Play generates the app signing certificate.
 2. In Play Console open **Setup → App signing → App signing key certificate** and
-   copy its **SHA-1** (not the upload certificate's SHA-1).
+   copy its **SHA-1** (not the upload certificate's SHA-1). The value for this
+   release is in the table above.
 3. Open Google Cloud Console → **APIs & Services → Credentials** in the project
    that holds the web client used by `GOOGLE_CLIENT_ID` on the server.
 4. Find the **Android** OAuth client whose package name is `app.hook.mobile`.

@@ -854,5 +854,13 @@ function upsert(chats: ChatMeta[], meta: ChatMeta): ChatMeta[] {
 function message(error: unknown): string {
   if (typeof error === "string") return error;
   if (error instanceof Error) return error.message;
+  // An Android plugin rejects with its `{ message, code }` result object, not a
+  // string, and hiding that behind a generic sentence is how a real reason (a
+  // build whose signing certificate Google does not know, say) reads as
+  // "nothing happened".
+  if (error && typeof error === "object" && "message" in error) {
+    const text = (error as { message?: unknown }).message;
+    if (typeof text === "string" && text.trim()) return text;
+  }
   return "Something went wrong.";
 }
