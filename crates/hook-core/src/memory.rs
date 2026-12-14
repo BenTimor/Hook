@@ -487,6 +487,27 @@ impl MemoryStore {
         self.save(&mut inner)
     }
 
+    /// Remove this account's memory file outright.
+    ///
+    /// `clear` leaves tombstones so a sync can propagate a deletion to the other
+    /// devices. An account that is being deleted has no devices left to tell,
+    /// and its text should not stay on disk.
+    pub fn wipe(&self) -> Result<(), String> {
+        let mut inner = lock(&self.inner);
+        if !inner.account.is_empty() {
+            let path = self.dir.join(format!("{}.json", inner.account));
+            if let Err(error) = fs::remove_file(&path) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    return Err(format!("remove memory: {error}"));
+                }
+            }
+        }
+        inner.doc = Doc::default();
+        inner.dirty.clear();
+        inner.stamp = None;
+        Ok(())
+    }
+
     /// Find entries for the agent. Lexical, because a desktop app cannot ship an
     /// embedding model and the store is small enough that it does not need one.
     pub fn search(&self, query: &str, limit: usize) -> Vec<Entry> {

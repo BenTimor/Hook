@@ -1,0 +1,31 @@
+// Add these pieces to apps/mobile/src-tauri/gen/android/app/build.gradle.kts
+// after `android init` has generated it. `gen/` is gitignored; this file is the
+// committed copy of the release signing setup.
+//
+// 1. `import java.util.Properties` is already at the top of the generated file.
+// 2. Add the `keystoreProperties` block beside `tauriProperties`.
+// 3. Add `signingConfigs` inside `android { }`, before `buildTypes`.
+// 4. Add the `signingConfig` line inside `getByName("release")`.
+
+// ── beside tauriProperties ─────────────────────────────────────────────────
+val keystoreProperties = Properties().apply {
+    val propFile = rootProject.file("keystore.properties")
+    if (propFile.exists()) {
+        propFile.inputStream().use { load(it) }
+    }
+}
+
+// ── inside android { }, before buildTypes ──────────────────────────────────
+    signingConfigs {
+        create("release") {
+            if (keystoreProperties.containsKey("storeFile")) {
+                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
+// ── inside getByName("release") ────────────────────────────────────────────
+            signingConfig = signingConfigs.getByName("release")

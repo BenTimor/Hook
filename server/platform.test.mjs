@@ -34,7 +34,12 @@ const googleAccounts = new Map([
   ],
   [
     googleToken("stranger"),
-    { sub: "nobody-1", email: "nobody@example.test", email_verified: true },
+    {
+      sub: "nobody-1",
+      email: "nobody@example.test",
+      email_verified: true,
+      name: "Nobody Yet",
+    },
   ],
 ]);
 
@@ -332,19 +337,70 @@ test("approved users can sign in a device, use the proxy, see usage, download an
       assert.equal(row.scope, "app");
     });
 
-    await t.test("native sign-in refuses a revoked account, a stranger and an unverified address", async () => {
+    await t.test("native sign-in creates an approved free account on first sight", async () => {
+      const response = await request("/auth/google", {
+        method: "POST",
+        body: { idToken: googleToken("stranger") },
+      });
+      assert.equal(response.status, 200);
+      const payload = await response.json();
+      assert.match(payload.token, /^hk_[A-Za-z0-9_-]{40,}$/);
+      assert.equal(payload.user.subject, "nobody-1");
+      assert.equal(payload.user.email, "nobody@example.test");
+      assert.equal(payload.user.name, "Nobody Yet");
+      assert.equal(payload.user.plan, "free");
+      assert.equal(payload.user.cloudSync, true);
+
+      const row = db
+        .prepare("SELECT * FROM waitlist_signups WHERE google_subject = 'nobody-1'")
+        .get();
+      assert.equal(row.waitlist_status, "approved");
+      assert.equal(row.plan, "free");
+      assert.ok(row.approved_at);
+      assert.equal(
+        db
+          .prepare(
+            "SELECT COUNT(*) AS total FROM waitlist_signups WHERE google_subject = 'nobody-1'",
+          )
+          .get().total,
+        1,
+      );
+
+      const me = await request("/auth/me", { token: payload.token });
+      assert.equal(me.status, 200);
+      assert.equal((await me.json()).user.email, "nobody@example.test");
+
+      // Signing in again updates the same row instead of creating a second one.
+      const again = await request("/auth/google", {
+        method: "POST",
+        body: { idToken: googleToken("stranger") },
+      });
+      assert.equal(again.status, 200);
+      assert.equal(
+        db
+          .prepare(
+            "SELECT COUNT(*) AS total FROM waitlist_signups WHERE google_subject = 'nobody-1'",
+          )
+          .get().total,
+        1,
+      );
+    });
+
+    await t.test("native sign-in refuses a revoked account and an unverified address", async () => {
       const revoked = await request("/auth/google", {
         method: "POST",
         body: { idToken: googleToken("revoked") },
       });
       assert.equal(revoked.status, 403);
       assert.equal((await revoked.json()).error, "not_approved");
-
-      const stranger = await request("/auth/google", {
-        method: "POST",
-        body: { idToken: googleToken("stranger") },
-      });
-      assert.equal(stranger.status, 403);
+      assert.equal(
+        db
+          .prepare(
+            "SELECT waitlist_status FROM waitlist_signups WHERE google_subject = 'revoked-1'",
+          )
+          .get().waitlist_status,
+        "revoked",
+      );
 
       // Google said the address was not verified: no account, whatever the row.
       const unverified = await request("/auth/google", {

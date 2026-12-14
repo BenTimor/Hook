@@ -763,8 +763,9 @@ bash.
   `waitlist/content.json` holds the shared onboarding copy and interest definitions.
 - `server/platform.mjs` — mounts signup (the `waitlist_signups` row and its
   `/api/waitlist` routes keep that name; signing up creates an approved `free`
-  account, so there is no waitlist and `revoked` is the only status that keeps
-  someone out), device login, the release index, sync,
+  account, and a first native Google sign-in does too, so there is no waitlist
+  and `revoked` is the only status that keeps someone out), device login, the
+  release index, sync,
   git, events, devices, the preview ticket route and the model proxy under
   `/api`. It mounts no download route: Windows builds come from the Store. `/git`
   is mounted but answers `git_sync_disabled` until `HOOK_GIT_SYNC=1`
@@ -807,6 +808,11 @@ bash.
   `%APPDATA%pp.hook` account file and the two installer channels). The display
   name and the package filename come from `storeName` in `scripts/products.mjs`,
   not from the manifest, so a rename is one line there plus its templates.
+- `play/mobile/` — the Google Play release of the phone product: the signed
+  AAB procedure, the upload key (kept outside the repo), listing copy, Data
+  safety and content-rating answers, reviewer notes, and the 512 icon, 1024×500
+  feature graphic and phone screenshots. `README.md` there is the whole story;
+  `scripts/release.sh` does not build the phone product.
 - `scripts/products.mjs` — what a product is and what its source hash covers.
 - `scripts/build-msix.mjs`, `scripts/make-portable.mjs` — take `--product <id>`.
 - `scripts/fetch-git.mjs`, `scripts/fetch-pi-runtime.mjs` — take an app dir.
@@ -901,7 +907,9 @@ Changing one side of a boundary is the most common way to break this repo.
 - **Native sign-in:** `plugins/google-signin` (Kotlin Credential Manager +
   `register_android_plugin` in its `lib.rs`) → `apps/mobile/src/lib/api.ts` →
   `POST /api/auth/config` and `POST /api/auth/google` in `server/auth.mjs` → the
-  same `api_tokens` row the device flow writes. The Android OAuth client
+  same `api_tokens` row the device flow writes. A verified Google subject with no
+  `waitlist_signups` row gets an approved free one there; a revoked row stays
+  refused. The Android OAuth client
   (package `app.hook.mobile` + the SHA-1 of the signing key) must exist in the
   same GCP project as the web client, or Google refuses to show the sheet; the
   server hands the client id to the app so nothing is baked into a build.
@@ -1235,6 +1243,20 @@ Changing one side of a boundary is the most common way to break this repo.
   flag. `AuthStore::account_available` is what hides the account-only tools
   (pictures) — add a tool that needs the account and it must ask that, not
   `cfg.auth.required`.
+- **Deleting an account:** `server/auth.mjs` (`DELETE /api/auth/account`) →
+  `server/sync.mjs::purgeAccountData` (`deleteAccount: true`) removes the
+  account row (which cascades tokens, devices, chats, memory, providers,
+  reports, client events and credits), `usage_events`, the Workspace projects
+  the account owns and its memberships/comments/assignments elsewhere, then the
+  media, git and workspace-picture files; `presence.closeSubject` closes its
+  relay sockets. `auth.rs::delete_account` is the gate (a failed call keeps the
+  session), `commands::auth_delete_account` wipes the local store, memory,
+  provider keys, model and project notes, and returns the signed-out view →
+  `generate_handler!` → `apps/mobile/src/lib/api.ts` →
+  `useMobileChat.deleteAccount` → the typed-DELETE dialog in
+  `SettingsSheet.tsx` → `public/privacy.html` (Removing your data). Keep
+  `DELETE /api/sync/account` as the non-destructive data reset; the two are not
+  interchangeable.
 - **New analytics event:** a kind in `KINDS` (`crates/hook-core/src/analytics.rs`)
   *and* in `server/events.mjs` (the server rejects anything else), then
   `analytics::track(state, kind)` at the call site. Only the kind, plan, product
@@ -1941,6 +1963,8 @@ reference lives in `docs/`. Read the document instead of guessing:
 - AI reporting for users and reviewers → `docs/reporting.md`
 - Microsoft Store setup/submission, MSIX, Store update cadence →
   `docs/microsoft-store.md`
+- Google Play release of the phone product → `play/mobile/README.md` (listing,
+  screenshots, signing and the Play Console checklist)
 - Local data layout (`%APPDATA%\app.hook*`, `~/Library/Application Support/app.hook*`)
   → `docs/data-layout.md`
 - What syncs, merges and is refused → `docs/sync.md`

@@ -97,8 +97,13 @@ Quotas: 250 MB of conversation JSON, 250 MB of chat pictures, 5,000 chats,
 `server/git.mjs`. A project folder that disappears takes its project off the
 account with it (a tombstone, not a missing row); sign-out leaves the account's
 data in place. `DELETE /api/sync/account` (app token)
-removes the account's chats, pictures, memories and repositories, and it keeps
-working for an account that has gone free or turned sync off.
+removes the account's chats, pictures, memories, repositories and the Workspace
+content it owns, plus its memberships, comments and assignments in other
+people's projects; it keeps the account row and its tokens, and it keeps working
+for an account that has gone free or turned sync off. Deleting the **account**
+is `DELETE /api/auth/account`, which uses the same purge and then removes the
+account row (with its tokens, devices, reports, usage and credits) — see
+[One account](account.md).
 
 The policy itself is `syncRefusal()` in `server/plans.mjs`, applied by a gate on
 every sync route except the account deletion, and mirrored client-side by

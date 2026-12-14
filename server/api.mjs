@@ -64,7 +64,7 @@ function publicProfile(row) {
             period: row.plan_period,
           },
     joinedAt: row.joined_at,
-    // `approved` is what every door checks, and signing up grants it. The
+    // `approved` is what every door checks, and signing in grants it. The
     // column keeps its old name; the only value that keeps an account out now
     // is `revoked`, which an admin sets with scripts/waitlist-admin.sh.
     status: row.waitlist_status,
@@ -163,10 +163,10 @@ export function createWaitlistApi(env, { verifyGoogle } = {}) {
   const receiptCookie = `${prefix}hook_joined`;
   const router = Router();
   const db = configured ? openWaitlist(env.WAITLIST_DB_PATH) : null;
-  // Signing up is the way in: a new account is approved and on the free plan in
-  // the same statement, so nobody waits for an admin. The conflict branch
-  // leaves the status alone, so a revocation survives that account's next
-  // sign-in.
+  // A new identity is an approved free account in the same statement, so nobody
+  // waits for an admin and every product can create one on first sign-in. The
+  // conflict branch leaves the status alone, so a revocation survives that
+  // account's next sign-in.
   const upsertIdentity = db?.prepare(`
     INSERT INTO waitlist_signups
       (google_subject, email, name, waitlist_status, approved_at, plan)
@@ -601,7 +601,7 @@ function openWaitlist(dbPath = "waitlist-data/signups.sqlite") {
       name: "TEXT",
       interests: "TEXT NOT NULL DEFAULT '[]'",
       plan_preference: "TEXT",
-      // A fresh row is approved; the waitlist is closed (signing up creates an
+      // A fresh row is approved; the waitlist is closed (signing in creates an
       // approved free account). `revoked` is the one value that keeps an
       // account out.
       waitlist_status: "TEXT NOT NULL DEFAULT 'approved'",

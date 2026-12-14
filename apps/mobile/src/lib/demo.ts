@@ -358,6 +358,14 @@ export const demo = {
     return this.authStatus();
   },
 
+  async authDeleteAccount(): Promise<AuthView> {
+    chats = [];
+    demoProviders = [];
+    demoModel = null;
+    advancedMode = false;
+    return this.authLogout();
+  },
+
   async authLogout(): Promise<AuthView> {
     return {
       signedIn: false,

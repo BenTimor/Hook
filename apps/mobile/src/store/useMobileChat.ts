@@ -114,6 +114,8 @@ interface MobileState {
   signInWithGoogle: () => Promise<void>;
   cancelSignIn: () => Promise<void>;
   signOut: () => Promise<void>;
+  /** Delete the account and this phone's copy of its data. */
+  deleteAccount: () => Promise<void>;
   /** This phone's own answer: run without an account, or go back to sign-in. */
   useLocally: (local: boolean) => Promise<void>;
   handleAuth: (view: AuthView) => void;
@@ -602,6 +604,25 @@ export const useMobileChat = create<MobileState>((set, get) => ({
       get().handleAuth(await mobile.authLogout());
     } catch (error) {
       set({ error: message(error) });
+    }
+  },
+
+  async deleteAccount() {
+    try {
+      // The backend deletes the account, wipes this phone's chats, pictures,
+      // memory, providers and account file, and emits the signed-out view.
+      get().handleAuth(await mobile.deleteAccount());
+      const settings = await mobile.getSettings().catch(() => null);
+      set({
+        draft: "",
+        draftImages: [],
+        preview: null,
+        previewOpen: false,
+        ...(settings ? { settings } : {}),
+      });
+    } catch (error) {
+      set({ error: message(error) });
+      throw error;
     }
   },
 

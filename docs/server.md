@@ -170,9 +170,11 @@ the VPS or your machine.
 
 ## Accounts and access
 
-Signing up on the website creates an approved account on the `free` plan: there is
-no waitlist and no approval step, so the desktop app, the phone and the model
-proxy work straight away. The admin script runs inside the container, from
+Signing in creates an approved account on the `free` plan: there is no waitlist
+and no approval step. The website's Google callback and the phone's native
+`POST /api/auth/google` both create the row on first sight; the desktop device
+flow uses the website, so it gets the same account. The app and the model proxy
+work straight away. The admin script runs inside the container, from
 anywhere, and prints what changed:
 
 ```bash

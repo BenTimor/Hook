@@ -128,9 +128,16 @@ It is the same code, not a second implementation:
   The desktop asks for a code, opens the browser, and polls. A phone calls
   `GET /api/auth/config` for the web client id, opens Android's Credential
   Manager sheet (`plugins/google-signin`), and posts the ID token to
-  `POST /api/auth/google`, which mints the same app token under the same approval
-  rule. There is no deep link and no second account flow. The token belongs in
+  `POST /api/auth/google`, which creates the approved free account if this is its
+  first sign-in (a revoked account is still refused) and mints the same app
+  token. There is no deep link and no second account flow. The token belongs in
   the OS keystore, not in a file the way `account.json` works on Windows.
+- **Deleting the account is in Settings → Account & Plan.** The sheet asks for
+  a typed **DELETE**, calls `DELETE /api/auth/account`, then wipes this phone's
+  chats, pictures, memory, provider keys and account file and returns to the
+  sign-in screen. The server removes the account row and the data that belongs
+  to it; see [One account, several products](account.md#one-account-several-products).
+  Sign-out stays non-destructive.
 - **The sign-in screen is a two-tone hero.** Its forest-green band runs behind
   the native status bar, so the phone asks iOS for light status-bar content
   while that screen is mounted. `useMobileAppearance` owns the native style;
@@ -154,11 +161,28 @@ It is the same code, not a second implementation:
   `scripts/products.mjs` marks it `kind: "mobile"` so nothing assumes an NSIS
   bundle exists.
 - **The name on the device is `productName`.** `apps/mobile/src-tauri/tauri.conf.json`
-  says `HookChat`, so `tauri android init` writes it into
+  says `Hook`, so `tauri android init` writes it into
   `gen/android/app/src/main/res/values/strings.xml` (`app_name`) and
-  `tauri ios init` names the bundle `HookChat.app`; the window and the UI inside
-  it stay Hook. `gen/` is generated, so a rename follows from re-running `init`
-  — or from editing that `app_name` in a project that is already initialized.
+  `tauri ios init` names the bundle `Hook.app`. `gen/` is generated, so a rename
+  follows from re-running `init` — or from editing that `app_name` in a project
+  that is already initialized.
+
+## Publishing to Google Play
+
+The Play listing, screenshots and the upload-key procedure live in
+[`play/mobile`](../play/mobile/README.md). The short version:
+
+```bash
+pnpm --dir apps/mobile exec tauri android build --aab
+# → apps/mobile/src-tauri/gen/android/app/build/outputs/bundle/universalRelease/app-universal-release.aab
+```
+
+The bundle is signed with the upload key, not with a Play signing key. Enroll in
+Play App Signing on the first upload and add the **Play app signing certificate's
+SHA-1** to the Android OAuth client for `app.hook.mobile` in the same Google Cloud
+project as the web client, or Google Sign-In will fail on Play-installed builds.
+The upload key itself is kept outside the repository; back it up before the first
+upload. `scripts/release.sh` deliberately does not build the phone product.
 
 ## A physical iPhone with a free Personal Team
 
@@ -189,7 +213,7 @@ dev-server flow when the phone has to work away from the Mac:
 pnpm --dir apps/mobile exec tauri ios build --debug --target aarch64
 xcrun devicectl list devices
 xcrun devicectl device install app --device <UDID> \
-  ~/Library/Developer/Xcode/DerivedData/hook-mobile-*/Build/Products/debug-iphoneos/HookChat.app
+  ~/Library/Developer/Xcode/DerivedData/hook-mobile-*/Build/Products/debug-iphoneos/Hook.app
 xcrun devicectl device process launch --device <UDID> app.hook.mobile
 ```
 
@@ -200,7 +224,7 @@ on the same network and the Mac must keep running.
 
 A free provisioning profile expires after 7 days. Run the same `tauri ios build`
 again (it renews the profile through Xcode's automatic signing), reinstall the
-new `HookChat.app`, and launch it. If iOS says the developer is untrusted after
+new `Hook.app`, and launch it. If iOS says the developer is untrusted after
 a reinstall, approve it under **Settings → General → VPN & Device Management**.
 Nothing here publishes to TestFlight or the App Store.
 

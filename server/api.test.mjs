@@ -121,7 +121,7 @@ test("waitlist onboarding preserves existing signups and authenticates preferenc
             "SELECT * FROM waitlist_signups WHERE google_subject = 'partial'",
           )
           .get();
-        // Signing up is the way in: approved and on the free plan, with no
+        // Signing in is the way in: approved and on the free plan, with no
         // admin step in between.
         assert.equal(account.waitlist_status, "approved");
         assert.equal(account.plan, "free");

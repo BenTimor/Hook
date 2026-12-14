@@ -54,6 +54,7 @@ obvious fix is sometimes wrong.
 | --- | --- |
 | [Updates and releasing](releasing.md) | How a copy learns about a new version; how an installer is built and published |
 | [Microsoft Store (MSIX)](microsoft-store.md) | Partner Center, the package, the taskbar icon, Store updates, policy 11.16 |
+| [Google Play](../play/mobile/README.md) | The phone bundle, upload key, listing copy, screenshots, Data safety and the Play Console checklist |
 
 ## Quality and legal
 

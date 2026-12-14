@@ -39,6 +39,7 @@ import { Router, json, raw } from "express";
 import { apiUser, deviceId } from "./tokens.mjs";
 import { syncRefusal } from "./plans.mjs";
 import { ensureRepo, forgetUser, gitRoot, userKey } from "./git.mjs";
+import { createPictures } from "./pictures.mjs";
 
 const PAGE = 100;
 const CHANGES_BYTE_BUDGET = 4 * 1024 * 1024;
@@ -128,6 +129,179 @@ function currentSeq(db, subject) {
     .prepare("SELECT next_seq FROM sync_state WHERE google_subject = ?")
     .get(subject);
   return row?.next_seq ?? 0;
+}
+
+/**
+ * Remove everything an account owns.
+ *
+ * `deleteAccount` also removes the account row itself, its tokens, devices,
+ * usage rows, reports and credit ledger; without it the account survives and
+ * only the saved workspace is cleared (the older `DELETE /sync/account`
+ * contract). Workspace tables have no foreign key to `waitlist_signups`, so
+ * they are removed explicitly; files live outside SQLite and are removed after
+ * the transaction commits.
+ */
+export function purgeAccountData({ env = {}, db, subject, deleteAccount = false }) {
+  const root = syncRoot(env);
+  const pictures = createPictures({ db, env });
+  const owned = db
+    .prepare("SELECT id FROM ws_projects WHERE owner_subject = ?")
+    .all(subject)
+    .map((row) => row.id);
+  let pictureRows = [];
+  const account = db
+    .prepare("SELECT lower(email) AS email FROM waitlist_signups WHERE google_subject = ?")
+    .get(subject);
+  const email = account?.email ?? "";
+  const ownedWhere = owned.length
+    ? `project_id IN (${owned.map(() => "?").join(", ")})`
+    : "0";
+
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    // Read the picture index under the write lock, so a picture uploaded while
+    // the deletion is starting is either removed here or not yet visible.
+    pictureRows = owned.length
+      ? db
+          .prepare(
+            `SELECT id, mime FROM ws_pictures WHERE project_id IN (${owned
+              .map(() => "?")
+              .join(", ")})`,
+          )
+          .all(...owned)
+      : [];
+    db.prepare("DELETE FROM sync_chats WHERE google_subject = ?").run(subject);
+    db.prepare("DELETE FROM sync_projects WHERE google_subject = ?").run(subject);
+    db.prepare("DELETE FROM sync_memory WHERE google_subject = ?").run(subject);
+    db.prepare("DELETE FROM sync_remote_chats WHERE google_subject = ?").run(subject);
+    db.prepare("DELETE FROM sync_media WHERE google_subject = ?").run(subject);
+    db.prepare("DELETE FROM account_providers WHERE google_subject = ?").run(subject);
+    db.prepare("DELETE FROM account_provider WHERE google_subject = ?").run(subject);
+
+    // Every child table of a project this account owns. `ws_seq` is global and
+    // deliberately not touched. `ws_pictures` has no foreign key either.
+    for (const table of [
+      "comments",
+      "tasks",
+      "documents",
+      "boards",
+      "folders",
+      "roadmaps",
+      "milestones",
+      "brainstorms",
+      "brainstorm_ideas",
+      "pictures",
+      "board_prefs",
+    ]) {
+      if (owned.length) {
+        db.prepare(`DELETE FROM ws_${table} WHERE ${ownedWhere}`).run(...owned);
+      }
+    }
+    if (owned.length) {
+      db.prepare(`DELETE FROM ws_invites WHERE ${ownedWhere}`).run(...owned);
+      db.prepare(`DELETE FROM ws_members WHERE ${ownedWhere}`).run(...owned);
+    }
+    db.prepare("DELETE FROM ws_projects WHERE owner_subject = ?").run(subject);
+
+    // Their own lens and account-wide preferences, and the projects they only
+    // belonged to. Other people's projects keep their boards and documents.
+    db.prepare("DELETE FROM ws_board_prefs WHERE subject = ?").run(subject);
+    db.prepare("DELETE FROM ws_user_prefs WHERE subject = ?").run(subject);
+    db.prepare("DELETE FROM ws_members WHERE subject = ?").run(subject);
+    db.prepare(
+      "DELETE FROM ws_invites WHERE invited_by = ? OR lower(email) = ?",
+    ).run(subject, email);
+    db.prepare("DELETE FROM ws_comments WHERE author = ?").run(subject);
+    db.prepare("UPDATE ws_documents SET updated_by = NULL WHERE updated_by = ?").run(subject);
+    db.prepare("UPDATE ws_tasks SET created_by = '' WHERE created_by = ?").run(subject);
+    db.prepare("UPDATE ws_pictures SET subject = '' WHERE subject = ?").run(subject);
+
+    // Remove the account from assignee lists in projects that survive. The list
+    // may hold a subject (`ws-editor`) or the address of someone invited.
+    const assigneeClauses = ["assignees LIKE ?", "assignee = ?"];
+    const assigneeValues = [`%${subject}%`, subject];
+    if (email) {
+      assigneeClauses.push("lower(assignee) = ?");
+      assigneeValues.push(email);
+    }
+    const tasks = db
+      .prepare(
+        `SELECT id, assignee, assignees FROM ws_tasks WHERE ${assigneeClauses.join(" OR ")}`,
+      )
+      .all(...assigneeValues);
+    for (const task of tasks) {
+      let list = [];
+      try {
+        const parsed = JSON.parse(task.assignees);
+        if (Array.isArray(parsed)) list = parsed;
+      } catch {
+        // A damaged list is replaced by the surviving values.
+      }
+      const next = list.filter((entry) => {
+        if (typeof entry !== "string") return false;
+        if (entry === subject) return false;
+        return !(email && entry.toLowerCase() === email);
+      });
+      const legacy =
+        task.assignee === subject ||
+        (email && (task.assignee ?? "").toLowerCase() === email)
+          ? (next[0] ?? null)
+          : task.assignee;
+      if (next.length !== list.length || legacy !== task.assignee) {
+        db.prepare(
+          "UPDATE ws_tasks SET assignees = ?, assignee = ? WHERE id = ?",
+        ).run(JSON.stringify(next), legacy, task.id);
+      }
+    }
+
+    if (deleteAccount) {
+      // `usage_events` is the one account table without a foreign key; it is
+      // kept for analytics after a normal sync reset but goes with the account.
+      db.prepare("DELETE FROM usage_events WHERE google_subject = ?").run(subject);
+      // Everything else that references `waitlist_signups` cascades from here:
+      // tokens, devices, messages, reports, client events, providers, credits.
+      db.prepare("DELETE FROM waitlist_signups WHERE google_subject = ?").run(subject);
+    } else {
+      db.prepare("UPDATE sync_state SET next_seq = 0 WHERE google_subject = ?").run(subject);
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+
+  // Files are not in the transaction. A failure here leaves the account gone
+  // (or its workspace reset); it is logged rather than turning a completed
+  // deletion into an error the client would retry.
+  try {
+    rmSync(join(root, "media", userKey(subject)), { recursive: true, force: true });
+  } catch (error) {
+    console.error("hook: could not remove account media.", error.message);
+  }
+  try {
+    rmSync(join(gitRoot(env), userKey(subject)), { recursive: true, force: true });
+  } catch (error) {
+    console.error("hook: could not remove account repositories.", error.message);
+  }
+  forgetUser(env, subject);
+
+  // A picture is content-addressed and may also be used in someone else's
+  // project: delete the file only after the last row naming it is gone.
+  const seen = new Set();
+  for (const row of pictureRows) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    const remaining = db
+      .prepare("SELECT COUNT(*) AS total FROM ws_pictures WHERE id = ?")
+      .get(row.id).total;
+    if (remaining === 0) {
+      try {
+        rmSync(pictures.fileOf(row.id, row.mime), { force: true });
+      } catch (error) {
+        console.error("hook: could not remove a workspace picture.", error.message);
+      }
+    }
+  }
 }
 
 function truncate(value, max) {
@@ -1203,42 +1377,12 @@ export function createSyncRouter({ env, db }) {
     const result = apiUser(db, req);
     if (!result.row) return authError(res, result);
     const subject = result.row.google_subject;
-    db.exec("BEGIN IMMEDIATE");
     try {
-      db.prepare("DELETE FROM sync_chats WHERE google_subject = ?").run(subject);
-      db.prepare("DELETE FROM sync_projects WHERE google_subject = ?").run(subject);
-      db.prepare("DELETE FROM sync_memory WHERE google_subject = ?").run(subject);
-      db.prepare("DELETE FROM sync_remote_chats WHERE google_subject = ?").run(subject);
-      db.prepare("DELETE FROM sync_media WHERE google_subject = ?").run(subject);
-      // The personal endpoints are account data too: deleting the account's
-      // cloud copy must take the encrypted keys with it, not leave credentials
-      // behind.
-      db.prepare("DELETE FROM account_providers WHERE google_subject = ?").run(subject);
-      db.prepare("DELETE FROM account_provider WHERE google_subject = ?").run(subject);
-      db.prepare("UPDATE sync_state SET next_seq = 0 WHERE google_subject = ?").run(subject);
-      // Hook Workspace belongs to the same account. The projects this account
-      // owns go with everything inside them; in projects owned by someone else
-      // only the membership, the invitations it sent and its own invites go,
-      // because other people's boards and documents must not move.
-      const owned = "SELECT id FROM ws_projects WHERE owner_subject = ?";
-      for (const table of ["comments", "tasks", "documents", "boards", "folders", "board_prefs"]) {
-        db.prepare(`DELETE FROM ws_${table} WHERE project_id IN (${owned})`).run(subject);
-      }
-      db.prepare(`DELETE FROM ws_invites WHERE project_id IN (${owned})`).run(subject);
-      db.prepare(`DELETE FROM ws_members WHERE project_id IN (${owned})`).run(subject);
-      db.prepare(`DELETE FROM ws_projects WHERE owner_subject = ?`).run(subject);
-      db.prepare("DELETE FROM ws_board_prefs WHERE subject = ?").run(subject);
-      db.prepare("DELETE FROM ws_user_prefs WHERE subject = ?").run(subject);
-      db.prepare("DELETE FROM ws_members WHERE subject = ?").run(subject);
-      db.prepare("DELETE FROM ws_invites WHERE invited_by = ? OR email IN (SELECT lower(email) FROM waitlist_signups WHERE google_subject = ?)").run(subject, subject);
-      db.exec("COMMIT");
+      purgeAccountData({ env, db, subject, deleteAccount: false });
     } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
+      console.error("hook: could not clear the account's workspace.", error.message);
+      return res.status(500).json({ error: "failed" });
     }
-    rmSync(join(root, "media", userKey(subject)), { recursive: true, force: true });
-    rmSync(join(gitRoot(env), userKey(subject)), { recursive: true, force: true });
-    forgetUser(env, subject);
     res.json({ ok: true });
   });
 

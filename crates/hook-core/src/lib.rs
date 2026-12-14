@@ -311,6 +311,7 @@ pub fn builder(
             commands::auth_google,
             commands::auth_refresh,
             commands::auth_logout,
+            commands::auth_delete_account,
             commands::auth_use_locally,
             commands::open_url,
             commands::agents_overview,

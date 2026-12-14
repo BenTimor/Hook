@@ -903,6 +903,24 @@ impl Store {
         Ok(())
     }
 
+    /// Remove every conversation, picture and trash entry on this machine.
+    ///
+    /// A signed-out computer keeps its local copy, but an account that is
+    /// deleted takes its copy with it. The folders are recreated empty so the
+    /// next sign-in starts from a clean store.
+    pub fn clear_all(&self) -> Result<(), String> {
+        for name in ["chats", "trash", "images", "pictures"] {
+            let dir = self.root.join(name);
+            if dir.exists() {
+                fs::remove_dir_all(&dir).map_err(|e| format!("remove {name}: {e}"))?;
+            }
+            fs::create_dir_all(&dir).map_err(|e| format!("recreate {name}: {e}"))?;
+        }
+        *self.guard() = Some(Vec::new());
+        *self.dirty.lock().unwrap_or_else(|e| e.into_inner()) = Dirty::default();
+        Ok(())
+    }
+
     /// Store encoded bytes as a picture that belongs to `chat_id`.
     ///
     /// The bytes are not stored per chat: every picture lives once, in

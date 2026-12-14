@@ -9,11 +9,12 @@ import {
   Laptop,
   LogOut,
   SlidersHorizontal,
+  Trash2,
   UserRound,
   X,
 } from "lucide-react";
 import { MachinesSection, ModelProviders } from "@hook/chat";
-import { ModelFallbackDialog, ThemeChoice, type Theme } from "@hook/ui";
+import { Dialog, ModelFallbackDialog, ThemeChoice, type Theme } from "@hook/ui";
 
 import { mobile } from "../lib/api";
 import { BACK_LAYER, useBackHandler } from "../lib/back";
@@ -93,11 +94,19 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
   const removeDevice = useMobileChat((s) => s.removeDevice);
   const refreshAuth = useMobileChat((s) => s.refreshAuth);
   const signOut = useMobileChat((s) => s.signOut);
+  const deleteAccount = useMobileChat((s) => s.deleteAccount);
   const [version, setVersion] = useState("");
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteText, setDeleteText] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   useBackHandler(BACK_LAYER.sheet, true, () => {
     if (page) setPage(null);
     else onClose();
+  });
+  useBackHandler(BACK_LAYER.dialog, deleteOpen, () => {
+    if (!deleting) setDeleteOpen(false);
   });
 
   useEffect(() => {
@@ -219,6 +228,90 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
             <LogOut strokeWidth={1.8} />
             Sign out
           </button>
+
+          {auth?.signedIn && (
+            <div className="settings-block">
+              <div className="settings-label">
+                <span>Delete account</span>
+                <Trash2 strokeWidth={1.8} />
+              </div>
+              <p className="settings-help">
+                Permanently delete your Hook account, your chats, memory,
+                pictures, Workspace projects, provider keys and credits.
+              </p>
+              <button
+                className="btn btn-danger"
+                onClick={() => {
+                  setDeleteText("");
+                  setDeleteError(null);
+                  setDeleteOpen(true);
+                }}
+              >
+                <Trash2 strokeWidth={1.8} />
+                Delete account
+              </button>
+            </div>
+          )}
+
+          <Dialog
+            open={deleteOpen}
+            title="Delete your Hook account?"
+            description="This cannot be undone. Your account, chats, memory, pictures, Workspace projects, provider keys and any remaining credits are deleted. Other people's projects you joined stay with them; your comments and assignments are removed."
+            onClose={() => {
+              if (!deleting) setDeleteOpen(false);
+            }}
+            footer={
+              <>
+                <button
+                  className="btn btn-ghost"
+                  disabled={deleting}
+                  onClick={() => setDeleteOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  className="btn btn-danger"
+                  disabled={deleting || deleteText.trim().toUpperCase() !== "DELETE"}
+                  onClick={() => {
+                    setDeleting(true);
+                    setDeleteError(null);
+                    void deleteAccount()
+                      .then(() => {
+                        setDeleteOpen(false);
+                        onClose();
+                      })
+                      .catch((error) => setDeleteError(textOf(error)))
+                      .finally(() => setDeleting(false));
+                  }}
+                >
+                  <Trash2 strokeWidth={1.8} />
+                  {deleting ? "Deleting…" : "Delete account"}
+                </button>
+              </>
+            }
+          >
+            <label className="dlg-field">
+              <span>Type DELETE to confirm</span>
+              <input
+                className="text-input"
+                value={deleteText}
+                onChange={(event) => setDeleteText(event.target.value)}
+                autoComplete="off"
+                autoCapitalize="characters"
+                spellCheck={false}
+                placeholder="DELETE"
+              />
+            </label>
+            <p className="dlg-hint">
+              The copy on this phone is deleted too. Signing in again creates a new
+              account.
+            </p>
+            {deleteError && (
+              <p className="settings-help" role="alert">
+                {deleteError}
+              </p>
+            )}
+          </Dialog>
         </>
       );
     }

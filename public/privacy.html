@@ -19,25 +19,25 @@
       </div>
 
       <h1>Privacy policy</h1>
-      <p class="updated">Last updated 16 November 2026</p>
+      <p class="updated">Last updated 13 December 2026</p>
 
       <p>
-        Hook is an early-access desktop app for working with AI. This policy covers
-        <strong>hookcode.io</strong> — the landing page, the early-access waitlist, desktop sign-in,
-        cloud sync, and the model relay. You can use the desktop app without a Hook account.
-        Conversations and project code are stored locally. An eligible account can sync supported
-        data when cloud sync is enabled.
+        Hook is an early-access app for working with AI on a computer and on a phone.
+        This policy covers <strong>hookcode.io</strong> — the landing page, the account,
+        sign-in, cloud sync and the model relay. You can use Hook without an account:
+        conversations and project code are then stored locally. An eligible account can
+        sync supported data when cloud sync is enabled.
       </p>
 
       <h2>What we collect</h2>
-      <p>If you join the waitlist, you sign in with Google and we store:</p>
+      <p>If you create a Hook account — the first sign-in from any Hook app creates one — you sign in with Google and we store:</p>
       <ul>
         <li>the verified email address on your Google Account;</li>
-        <li>a stable Google account identifier (the OpenID <code>sub</code> value), so that joining twice does not create two entries;</li>
+        <li>a stable Google account identifier (the OpenID <code>sub</code> value), so that signing in again does not create a second account;</li>
         <li>your name, if Google provides it;</li>
         <li>the interests you select, plus any plan preference and displayed price you submitted through the former signup flow;</li>
         <li>your onboarding selections and changes as you make them, even if you leave before finishing;</li>
-        <li>the date and time you joined, your current onboarding step, completion time if you finish, and your waitlist status.</li>
+        <li>the date and time you joined, your current onboarding step, completion time if you finish, and your account status.</li>
       </ul>
       <p>
         We do not receive your Google password, your contacts, your files, or any other data from your
@@ -45,18 +45,21 @@
         We record your onboarding choices directly to understand what people want from Hook. Apart from the Meta advertising pixel described below, we do not use third-party analytics scripts.
       </p>
 
-      <h2>The desktop app and model requests</h2>
+      <h2>The Hook apps and model requests</h2>
       <p>
-        Hook signs you in with Google through a short device code. The app stores an opaque access
-        token on your computer and sends it to Hook account services. Only a hash of that token is kept
-        on our server, and it stops working when you sign out, when your access is revoked, or when
-        you ask us to delete your account.
+        Hook signs you in with Google through a short device code on a computer, or through
+        Android's Credential Manager on a phone. The first time you sign in from a Hook app, we
+        create your account then; you do not need to visit the website first. The app stores an
+        opaque access token on your device — in the operating system's keystore on a phone — and
+        sends it to Hook account services. Only a hash of that token is kept on our server, and it
+        stops working when you sign out, when your access is revoked, or when you ask us to delete
+        your account.
       </p>
       <h2>Your saved workspace</h2>
       <p>
         When cloud sync is available on your account and enabled, Hook can sync eligible conversations,
         pictures, project data, and provider settings. Synced pictures are stored in our storage volume
-        and synced project code is kept in private Git repositories. A computer you use without an
+        and synced project code is kept in private Git repositories. A device you use without an
         account keeps this data local.
       </p>
       <p>
@@ -67,10 +70,11 @@
         version of each conversation rather than every edit.
       </p>
       <p>
-        Signing out stops sync on that computer but leaves the account's saved workspace in place.
+        Signing out stops sync on that device but leaves the account's saved workspace in place.
         Deleting a conversation or picture in Hook removes it from the account on the next sync; the
-        local undo trash is not uploaded. See <a href="#removing">Removing your data</a> to have the
-        whole saved workspace deleted.
+        local undo trash is not uploaded. A phone can show Workspace tasks and previews from the
+        account; it does not upload a project folder. See <a href="#removing">Removing your data</a>
+        to have the whole account and its saved workspace deleted.
       </p>
       <p>
         When you bring your own model endpoint, Hook sends model requests and any API key directly
@@ -103,7 +107,7 @@
 
       <h2>Reporting AI output</h2>
       <p>
-        Every model reply has a Report action. When you use it, Hook sends us the reported
+        Every model reply has a Report action on both the computer and the phone. When you use it, Hook sends us the reported
         reply, the reason you choose, any note you write, your account identifier, and the
         app version. If you tick “Include the whole conversation”, the messages in the
         current chat are included as well; that is your choice and is off by default. We use
@@ -118,7 +122,8 @@
 
       <h2>Advertising measurement</h2>
       <p>
-        We advertise Hook on Meta (Facebook and Instagram) and use the Meta Pixel (pixel ID
+        The Hook apps do not contain the Meta Pixel. On the website, we advertise Hook on Meta
+        (Facebook and Instagram) and use the Meta Pixel (pixel ID
         <code>1156718026779225</code>) to measure how those ads perform. The pixel tells Meta that a
         page was viewed or that someone signed up after seeing an ad, so we can see which ads bring
         people to Hook and stop spending on ones that do not.
@@ -169,8 +174,8 @@
 
       <h2>Where it lives</h2>
       <p>
-        The waitlist, account status, access tokens, saved conversations, project metadata, picture
-        index and usage metadata are stored in a single SQLite database on a server we operate;
+        Account status, access tokens, saved conversations, project metadata, picture index and
+        usage metadata are stored in a single SQLite database on a server we operate;
         pictures and project repositories are stored in folders beside it. Providers handle request
         content under their own privacy policies. Google's sign-in
         itself is covered by <a href="https://policies.google.com/privacy" rel="noreferrer">Google's
@@ -181,18 +186,25 @@
 
       <h2>How long we keep it</h2>
       <p>
-        Until early access ends or you ask us to remove it — whichever comes first. When the waitlist
-        is no longer needed, the database is deleted. Usage metadata is kept for the same period so
-        that long-term efficiency can be compared.
+        Until early access ends or you ask us to remove it — whichever comes first. When the
+        service no longer needs an account's data, it is deleted. Usage metadata is kept for the
+        same period so that long-term efficiency can be compared.
       </p>
 
       <h2 id="removing">Removing your data</h2>
       <p>
-        Email <a href="mailto:nsgi3111@gmail.com?subject=Remove%20me%20from%20the%20Hook%20waitlist">nsgi3111@gmail.com</a>
-        from the address you signed up with and we will delete your waitlist entry, revoke your app
-        token, remove your usage metadata, and delete your saved conversations, pictures and project
-        repositories. You can also sign out in Hook, which revokes that token immediately; sign-out
-        on its own does not delete the saved workspace, so ask us if you want it removed.
+        On a phone, open <strong>Settings → Account &amp; Plan → Delete account</strong>. That deletes
+        the account, its chats, memory, pictures, the Workspace projects it owns, provider keys,
+        usage metadata and reports, and the copy on that phone. Other people's projects you joined
+        stay with them; your comments and assignments are removed. Any remaining credits are lost.
+      </p>
+      <p>
+        You can also email
+        <a href="mailto:support@hookcode.io?subject=Delete%20my%20Hook%20account">support@hookcode.io</a>
+        from the address you signed up with and we will delete the account and the data described
+        above. Signing out is different: it revokes that device's token and stops sync, but it does
+        not delete the saved workspace. A computer that still holds local files keeps them until
+        they are deleted there or the app's data folder is removed.
       </p>
 
       <h2>Your rights</h2>
@@ -211,7 +223,7 @@
       </p>
 
       <footer>
-        Hook · <a href="/terms">Terms of service</a> · <a href="mailto:nsgi3111@gmail.com">nsgi3111@gmail.com</a>
+        Hook · <a href="/terms">Terms of service</a> · <a href="mailto:support@hookcode.io">support@hookcode.io</a>
       </footer>
     </main>
   </body>

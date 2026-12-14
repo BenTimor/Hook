@@ -1,0 +1,91 @@
+# Hook on Google Play — Data safety answers
+
+Use this as the answer sheet for **Play Console → App content → Data safety**.
+Play's form changes; if a category below is not offered, skip it rather than
+inventing an answer.
+
+## Form summary
+
+| Question | Answer |
+| --- | --- |
+| Does your app collect or share any of the required user data types? | **Yes** |
+| Is all of the user data collected by your app encrypted in transit? | **Yes** |
+| Do you provide a way for users to request that their data be deleted? | **Yes** |
+| Account deletion URL | `https://hookcode.io/privacy#removing` |
+| Does the app allow users to create an account from within the app? | **Yes** — the first Google sign-in creates an approved free account. There is no separate signup form; the same sign-in screen is the only step. |
+| Does the app let users sign in? | **Yes**, with Google. A person can also use the app locally without an account. |
+
+Play treats the first sign-in as account creation. The app provides the in-app
+deletion path (`Settings → Account & Plan → Delete account`) and the web
+resource (`https://hookcode.io/privacy#removing`); answer those questions as
+**Yes** and test both on the internal track.
+
+## Data types
+
+| Play category | Collected | Shared | Required or optional | Purpose | Why Hook has it |
+| --- | --- | --- | --- | --- | --- |
+| Personal info → Email address | Yes | No | Required for an account; the app works locally without one | Account management | Google Sign-In gives the verified address; the account is the same one the desktop uses. |
+| Personal info → Name | Yes (only if Google returns it) | No | Optional | Account management, personalization | Used for the greeting and the account row. |
+| Photos and videos → Photos | Yes (only when the person attaches one) | Yes — only if sent, to the model provider chosen for that request | Optional | App functionality | The composer's Camera/Photos actions use the system picker; no storage or camera permission is requested. A model that cannot see pictures receives a note instead. |
+| Messages → Other in-app messages | Yes | Yes — with the model provider chosen for that request | Required for AI chat | App functionality | The chat text, prompts, tool results and any Workspace context are sent so a model can answer. |
+| Files and docs → Documents or other files | Yes (only when a Workspace preview or task/document context is used) | Yes — with the model provider when the person asks the agent about it | Optional | App functionality | A document is displayed from the account; a Workspace tool can read account data for the agent. The phone does not upload a document from the device. |
+| App activity → Other actions in the app | Yes | No | Required | Analytics | Seven fixed event kinds: personal provider saved, removed, used for a turn, its model list loaded; a model chosen; Cloud Sync enabled/disabled. No message, path, endpoint, key or model name is sent. |
+| Device or other IDs → Device or other IDs | Yes | No | Required for an account | Account management, app functionality | The account's machine list stores a device id, name, platform and app version, so a phone can start work on a computer. |
+| App info and performance → Crash logs / diagnostics | No | No | — | — | `panic.log` stays in the app's data folder and is not uploaded. |
+| Location | No | No | — | — | The app does not request location. |
+| Contacts, calendar, SMS, call logs | No | No | — | — | No such permission or API. |
+| Health and fitness | No | No | — | — | Not a health app. |
+| Financial info | No | No | — | — | The app shows a prepaid credit balance, but does not collect payment details. Purchases are not offered in this build. |
+| Web browsing history | No | No | — | — | No in-app browser history is collected. Links open in the system browser. |
+| Audio / music files | No | No | — | — | Only photos are attached. |
+| In-app search history | No | No | — | — | Chat search is local and is not sent. |
+| Installed apps | No | No | — | — | Not collected. |
+
+### Sharing detail
+
+- **Model providers.** A request goes to the provider selected for that
+  conversation: the person's own OpenAI-compatible endpoint, or Hook's relay
+  when they spend credits. Hook's relay forwards to the upstream model provider
+  named by the catalogue. The request contains the prompt, recent messages,
+  tool definitions/results and, when the model accepts them, pictures. The
+  provider's privacy policy applies.
+- **Google.** Google processes the sign-in and returns the email, name and
+  stable subject. Hook does not send Google the chat.
+- **No sale, no advertising, no third-party analytics.** The only analytics
+  endpoint is Hook's own `/api/events`; it is described above.
+
+### Retention and deletion
+
+- Chats, pictures, memory, project metadata and Workspace content stay in the
+  account until the person deletes them or asks for the account to be deleted.
+- A signed-out, local-only phone keeps its data on the device. Uninstalling the
+  app removes the app's private storage; the person can also delete individual
+  chats in the drawer.
+- The privacy policy's **Removing your data** section
+  (`https://hookcode.io/privacy#removing`) lists both the in-app path and the
+  support address. The server then removes the account's chats, pictures,
+  project data, provider keys and Workspace data.
+- Reports of AI output are kept until reviewed and for as long as needed to
+  handle the issue; the privacy policy records what a report contains.
+
+### Before submitting
+
+1. The privacy policy source now covers the phone app and the deletion path.
+   It is not live until the site is deployed; deploy it before submitting so
+   the listing and this form point at the current page.
+2. The phone now has an in-app **Delete account** path (Settings → Account &
+   Plan), backed by `DELETE /api/auth/account`. It also has the web path in the
+   privacy policy. Test both on the internal track, and make sure the policy is
+   deployed before pointing the Data safety form at it.
+3. Do not declare "No data collected" or "No data shared". Both are false for a
+   signed-in chat turn.
+
+### Model usage metadata
+
+When a request goes through Hook's relay, the server records the account id,
+chat id, request time, model name, input/output/cached token counts, duration
+and HTTP status. It is used to run the service and charge the prepaid balance.
+The message content is not stored for that request. If Play's form asks where
+this fits, declare it under **App activity → Other actions in the app**
+(analytics and app functionality), not as financial information. The app also
+reads the prepaid balance, but this build has no payment or purchase flow.

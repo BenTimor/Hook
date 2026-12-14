@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1572,6 +1572,93 @@ test("deleting the account removes its projects and its memberships elsewhere", 
 
   const feed = await request("/changes?since=0", { token: OWNER });
   assert.equal(feed.body.changes.length, 0);
+});
+
+test("deleting an account removes the account, its tokens and its words in other projects", async (t) => {
+  const { request, directory, origin } = await setup(t);
+
+  // Someone else's project, where this account is an editor.
+  const theirs = await request("/projects", {
+    method: "POST",
+    token: OUTSIDER,
+    body: { name: "Someone else's project" },
+  });
+  const invite = await request(`/projects/${theirs.body.project.id}/invites`, {
+    method: "POST",
+    token: OUTSIDER,
+    body: { email: "owner@example.test", role: "editor" },
+  });
+  const inbox = await request("/invites");
+  await request(`/invites/${inbox.body.invites[0].id}/accept`, { method: "POST" });
+
+  const board = await request(`/projects/${theirs.body.project.id}/boards`, {
+    method: "POST",
+    token: OUTSIDER,
+    body: { name: "Triage" },
+  });
+  const task = await request(`/boards/${board.body.board.id}/tasks`, {
+    method: "POST",
+    token: OUTSIDER,
+    body: { title: "Review the launch", assignees: ["ws-owner"] },
+  });
+  assert.equal(task.status, 201);
+  const comment = await request(`/tasks/${task.body.task.id}/comments`, {
+    method: "POST",
+    body: { body: "I left a note on this one." },
+  });
+  assert.equal(comment.status, 201);
+
+  // This account also owns a project of its own, with a member and a picture.
+  const mine = await sharedProject(request);
+  const stored = await upload(origin, `/projects/${mine.id}/pictures`, OWNER, PNG);
+  assert.equal(stored.status, 201);
+  const pictureFile = join(directory, "pictures", `${stored.body.picture.id}.png`);
+  assert.equal(existsSync(pictureFile), true);
+
+  const deleted = await request("/api/auth/account", { method: "DELETE" });
+  assert.equal(deleted.status, 200);
+
+  // The token is gone with the account.
+  const me = await request("/api/auth/me");
+  assert.equal(me.status, 401);
+
+  // The owned project is gone; the other person keeps theirs.
+  const after = await request("/projects", { token: OUTSIDER });
+  assert.deepEqual(
+    after.body.projects.map((project) => project.name),
+    ["Someone else's project"],
+  );
+
+  // Their membership, comment and assignment are gone from the surviving task.
+  const members = await request(`/projects/${theirs.body.project.id}/members`, {
+    token: OUTSIDER,
+  });
+  assert.deepEqual(members.body.members.map((member) => member.email), [
+    "outsider@example.test",
+  ]);
+  const comments = await request(`/tasks/${task.body.task.id}/comments`, {
+    token: OUTSIDER,
+  });
+  assert.equal(comments.body.comments.length, 0);
+  const tasks = await request(`/boards/${board.body.board.id}/tasks`, {
+    token: OUTSIDER,
+  });
+  const updated = tasks.body.tasks.find((entry) => entry.id === task.body.task.id);
+  assert.deepEqual(updated.assignees, []);
+  assert.equal(updated.assignee, null);
+
+  const db = new DatabaseSync(join(directory, "signups.sqlite"));
+  assert.equal(
+    db.prepare("SELECT COUNT(*) AS total FROM waitlist_signups WHERE google_subject = ?").get("ws-owner").total,
+    0,
+  );
+  assert.equal(
+    db.prepare("SELECT COUNT(*) AS total FROM api_tokens WHERE google_subject = ?").get("ws-owner").total,
+    0,
+  );
+  assert.equal(db.prepare("SELECT COUNT(*) AS total FROM ws_pictures WHERE project_id = ?").get(mine.id).total, 0);
+  db.close();
+  assert.equal(existsSync(pictureFile), false, "the owned project's picture file is gone");
 });
 
 test("deleting a folder removes its roadmaps, milestones, brainstorms and ideas", async (t) => {

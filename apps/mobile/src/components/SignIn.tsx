@@ -11,8 +11,8 @@ import { SignInHero } from "./SignInHero";
  * Signing in on a phone.
  *
  * The default is the phone's own account sheet: tap, pick the Google account
- * already on the device, done. The ID token goes to the server, which decides
- * whether it belongs to an approved account — there is no browser and nothing
+ * already on the device, done. The ID token goes to the server, which finds or
+ * creates the approved account it belongs to — there is no browser and nothing
  * to come back to.
  *
  * Signing in is the answer to "I do not want to type keys on a phone": the
@@ -80,7 +80,7 @@ export function SignIn() {
         copy={
           pending
             ? "Open the page, sign in with Google, and check that the code matches. This screen finishes on its own."
-            : "Sign in and the chats, settings and model providers from your computer come with you — no key to type on a phone. Hook also works on this phone on its own."
+            : "Sign in and the chats, settings and model providers from your computer come with you — no key to type on a phone. New here? Continuing with Google creates your account. Hook also works on this phone on its own."
         }
         signInLabel={google ? "Continue with Google" : "Sign in"}
         signInIcon={google ? undefined : <ArrowUpRight size={17} strokeWidth={1.9} />}

@@ -45,7 +45,7 @@ export function LoginScreen({ maximized }: { maximized: boolean }) {
           copy={
             pending
               ? undefined
-              : "Signing in puts your chats, settings and model providers on all your devices, and unlocks Hook's own models and your credits. Hook works without it: a computer with no account keeps everything local and talks to no server of ours."
+              : "Signing in puts your chats, settings and model providers on all your devices, and unlocks Hook's own models and your credits. New here? Signing in creates your account. Hook works without it: a computer with no account keeps everything local and talks to no server of ours."
           }
           hint="This window finishes by itself as soon as you approve."
           onSignIn={() => void signIn()}
@@ -74,10 +74,6 @@ export function LoginScreen({ maximized }: { maximized: boolean }) {
               </div>
             )
           }
-          alternate={{
-            label: "Need an account? Join the list",
-            onClick: () => void openExternal("https://hookcode.io/"),
-          }}
         />
       </main>
 

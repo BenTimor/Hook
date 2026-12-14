@@ -602,6 +602,53 @@ pub async fn auth_logout(
     Ok(view)
 }
 
+/// Delete the signed-in account and every local trace of it.
+///
+/// The server call is the gate: if it fails, the person stays signed in with
+/// their data so they can retry. Once it succeeds the account is gone, so the
+/// local copy is best-effort — a file that cannot be removed is reported rather
+/// than leaving the window signed in to an account that no longer exists.
+#[tauri::command]
+pub async fn auth_delete_account(
+    state: State<'_, Arc<AppState>>,
+) -> Result<AuthView, String> {
+    let state = state.inner().clone();
+    let subject = state.auth.subject();
+    state.auth.delete_account().await?;
+    leave_local_only(&state);
+    crate::state::revoke_local(&state);
+    state.set_chat_context("");
+
+    let mut cleanup = Vec::new();
+    if let Err(error) = state.store.clear_all() {
+        cleanup.push(error);
+    }
+    if let Err(error) = state.memory.wipe() {
+        cleanup.push(error);
+    }
+    if let Some(subject) = subject.as_deref() {
+        if let Err(error) = state.settings.clear_custom_provider(Some(subject)) {
+            cleanup.push(error);
+        }
+    }
+    if let Err(error) = state.settings.set_model(None) {
+        cleanup.push(error);
+    }
+    if let Err(error) = state.projects.clear_notes() {
+        cleanup.push(error);
+    }
+
+    let mut view = state.auth.view();
+    if !cleanup.is_empty() {
+        view.message = Some(format!(
+            "Your account was deleted, but some local data could not be removed: {}",
+            cleanup.join("; ")
+        ));
+    }
+    crate::auth::emit(&state.events, &view);
+    Ok(view)
+}
+
 #[tauri::command]
 pub fn open_url(app: AppHandle, url: String) -> Result<(), String> {
     open_url_inner(&app, &url)

@@ -50,8 +50,9 @@ multi-select, checkbox, timeline and hidden properties) and a board's default
 view, several assignees on one task, comment editing and deletion by author or
 manager, an agent comment
 that carries the conversation it came from, a stale document write that is refused
-with the current copy, folder nesting and deletion that keeps its contents, and
-account deletion that removes owned projects but not other people's.
+with the current copy, folder nesting and deletion that keeps its contents, and account deletion that
+removes owned projects, memberships, comments and assignments while leaving
+other people's projects standing.
 `pnpm test:workspace` also covers cold-start document ordering from older feeds
 without creation times: opening any document keeps the same order, metadata
 loads are grouped by project, and failed loads leave the feed page unapplied.

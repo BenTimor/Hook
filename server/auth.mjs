@@ -3,6 +3,7 @@ import { json, Router } from "express";
 import { gitSyncEnabled } from "./git.mjs";
 import { planOf } from "./plans.mjs";
 import { apiUser, bearerToken, deviceId, hashToken } from "./tokens.mjs";
+import { purgeAccountData } from "./sync.mjs";
 
 const DEVICE_TTL_MS = 10 * 60 * 1000;
 const POLL_INTERVAL_SECONDS = 2;
@@ -102,6 +103,29 @@ export function createAuthRouter({ db, auth, presence, env = {} }) {
   const findSignup = db
     ? db.prepare("SELECT * FROM waitlist_signups WHERE google_subject = ?")
     : null;
+  // A verified Google identity is an account. The website's callback and this
+  // route both create one, so signing in from any product is signing up.
+  // `ON CONFLICT` deliberately leaves `waitlist_status` alone: a new row is
+  // approved and free, while a `revoked` row stays refused.
+  const insertSignup = db
+    ? db.prepare(`
+        INSERT INTO waitlist_signups
+          (google_subject, email, name, waitlist_status, approved_at, plan)
+        VALUES (?, ?, ?, 'approved', ?, 'free')
+        ON CONFLICT(google_subject) DO UPDATE SET
+          email = excluded.email, name = COALESCE(excluded.name, waitlist_signups.name)
+      `)
+    : null;
+
+  /**
+   * The account a verified identity belongs to, created on first sight.
+   * The row is read back after the insert so the caller always sees the status
+   * the database actually holds, including a revocation that predates it.
+   */
+  function ensureAccount({ subject, email, name }) {
+    insertSignup.run(subject, email, name ?? null, nowIso());
+    return findSignup.get(subject);
+  }
 
   /** The one way an app token is minted, whichever door the account came in by. */
   function mintAppToken(subject, label, req) {
@@ -169,9 +193,13 @@ export function createAuthRouter({ db, auth, presence, env = {} }) {
     if (!account?.sub || !account.email || account.email_verified !== true)
       return res.status(401).json({ error: "unverified" });
 
-    const row = findSignup.get(account.sub);
-    // Signing up is what approves an account (the waitlist is closed), so this
-    // only refuses one an admin revoked with scripts/waitlist-admin.sh.
+    const row = ensureAccount({
+      subject: account.sub,
+      email: account.email,
+      name: typeof account.name === "string" ? account.name : null,
+    });
+    // The waitlist is closed, so a new row is approved and on the free plan.
+    // This only refuses one an admin revoked with scripts/waitlist-admin.sh.
     if (!row || row.waitlist_status !== "approved")
       return res.status(403).json({ error: "not_approved" });
 
@@ -313,6 +341,38 @@ export function createAuthRouter({ db, auth, presence, env = {} }) {
       authenticated: true,
       user: publicUser(result.row),
     });
+  });
+
+  /**
+   * Delete the account and everything stored for it.
+   *
+   * This is the one destructive route: the account row, its tokens, devices,
+   * chats, memory, pictures, provider keys, Workspace projects and reports all
+   * go. A data-only reset remains `DELETE /api/sync/account`, which keeps the
+   * account and is used by tests and maintenance.
+   */
+  router.delete("/account", (req, res) => {
+    if (!db) return res.status(503).json({ error: "unavailable" });
+    const result = apiUser(db, req);
+    if (!result.row)
+      return res.status(result.status).json({
+        error: {
+          message: result.message,
+          type: "invalid_request_error",
+          code: result.code,
+        },
+      });
+    const subject = result.row.google_subject;
+    try {
+      purgeAccountData({ env, db, subject, deleteAccount: true });
+    } catch (error) {
+      console.error("hook: could not delete the account.", error.message);
+      return res.status(500).json({ error: "failed" });
+    }
+    // A relay socket is authenticated at connect time. Deleting its token is
+    // not enough; close every live connection this account holds.
+    presence?.closeSubject(subject, 4003, "This account was deleted.");
+    res.json({ ok: true });
   });
 
   /**

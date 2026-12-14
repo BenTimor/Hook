@@ -73,6 +73,11 @@ export const mobile = {
 
   authLogout: (): Promise<AuthView> =>
     isTauri() ? invoke<AuthView>("auth_logout") : demo.authLogout(),
+  /** Delete the account itself, not just this session. */
+  deleteAccount: (): Promise<AuthView> =>
+    isTauri()
+      ? invoke<AuthView>("auth_delete_account")
+      : demo.authDeleteAccount(),
 
   /** This phone's own answer: run without an account, or go back to sign-in. */
   authUseLocally: (local: boolean): Promise<AuthView> =>

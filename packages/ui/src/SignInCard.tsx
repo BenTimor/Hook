@@ -148,7 +148,7 @@ export function SignInCard({
           {copy !== null && (
             <p className="signin-copy">
               {copy ??
-                "Sign in to put your chats, settings and model providers on all your devices, and to use Hook's own models with credits. Hook also works without an account: everything stays on this computer."}
+                "Sign in to put your chats, settings and model providers on all your devices, and to use Hook's own models with credits. New here? Signing in creates your account. Hook also works without an account: everything stays on this computer."}
             </p>
           )}
           {highlights && highlights.length > 0 && (

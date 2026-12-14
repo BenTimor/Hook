@@ -1007,6 +1007,36 @@ impl AuthStore {
         RefreshOutcome::Unreachable(format!("hookcode.io returned {}", response.status()))
     }
 
+    /// Delete the account itself on hookcode.io, then forget the session.
+    ///
+    /// This is the one call that removes the account row, its tokens, devices,
+    /// chats, memory, pictures, provider keys, Workspace data and reports. A
+    /// network or server failure leaves the local session intact, so the person
+    /// can try again rather than being left signed out with an account that
+    /// still exists.
+    pub async fn delete_account(&self) -> Result<(), String> {
+        if !self.required {
+            return Err("This build has no account to delete.".into());
+        }
+        let Some(token) = self.token() else {
+            return Err("Sign in before deleting the account.".into());
+        };
+        let response = self
+            .client
+            .delete(format!("{}/api/auth/account", self.base_url))
+            .bearer_auth(token)
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(|e| format!("Could not reach hookcode.io: {e}"))?;
+        if !response.status().is_success() {
+            return Err(error_message(response, "Could not delete the account.").await);
+        }
+        self.cancel();
+        self.clear_session();
+        Ok(())
+    }
+
     /// Best-effort server-side revocation, then forget the token locally. A
     /// network failure must not trap the user in a signed-in state.
     pub async fn logout(&self) {

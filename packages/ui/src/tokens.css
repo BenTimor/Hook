@@ -61,6 +61,7 @@
   --accent-soft: #e3e7db;
   --sage: #526457;
   --danger: #c0392b;
+  --danger-rgb: 192, 57, 43;
   --ok: #526457;
   --selection: #cbd4c2;
   --on-accent: #fffdf9;
@@ -119,6 +120,7 @@
   --accent-soft: #2b2b2b;
   --sage: var(--accent);
   --danger: #f09a94;
+  --danger-rgb: 240, 154, 148;
   --danger-hover: #ffb4ad;
   --danger-soft: #3b2828;
   --danger-action: #ad443d;
@@ -1350,6 +1352,16 @@ textarea {
 .btn-primary:hover {
   background: var(--accent-hover);
   border-color: transparent;
+}
+
+.btn-danger {
+  color: var(--danger);
+  border-color: rgba(var(--danger-rgb), 0.28);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: rgba(var(--danger-rgb), 0.07);
+  border-color: rgba(var(--danger-rgb), 0.42);
 }
 
 /* The Light/Dark pair the desktop settings share. */
