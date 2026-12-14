@@ -22,24 +22,38 @@ resource (`https://hookcode.io/privacy#removing`); answer those questions as
 
 ## Data types
 
-| Play category | Collected | Shared | Required or optional | Purpose | Why Hook has it |
-| --- | --- | --- | --- | --- | --- |
-| Personal info → Email address | Yes | No | Required for an account; the app works locally without one | Account management | Google Sign-In gives the verified address; the account is the same one the desktop uses. |
-| Personal info → Name | Yes (only if Google returns it) | No | Optional | Account management, personalization | Used for the greeting and the account row. |
-| Photos and videos → Photos | Yes (only when the person attaches one) | Yes — only if sent, to the model provider chosen for that request | Optional | App functionality | The composer's Camera/Photos actions use the system picker; no storage or camera permission is requested. A model that cannot see pictures receives a note instead. |
-| Messages → Other in-app messages | Yes | Yes — with the model provider chosen for that request | Required for AI chat | App functionality | The chat text, prompts, tool results and any Workspace context are sent so a model can answer. |
-| Files and docs → Documents or other files | Yes (only when a Workspace preview or task/document context is used) | Yes — with the model provider when the person asks the agent about it | Optional | App functionality | A document is displayed from the account; a Workspace tool can read account data for the agent. The phone does not upload a document from the device. |
-| App activity → Other actions in the app | Yes | No | Required | Analytics | Seven fixed event kinds: personal provider saved, removed, used for a turn, its model list loaded; a model chosen; Cloud Sync enabled/disabled. No message, path, endpoint, key or model name is sent. |
-| Device or other IDs → Device or other IDs | Yes | No | Required for an account | Account management, app functionality | The account's machine list stores a device id, name, platform and app version, so a phone can start work on a computer. |
-| App info and performance → Crash logs / diagnostics | No | No | — | — | `panic.log` stays in the app's data folder and is not uploaded. |
-| Location | No | No | — | — | The app does not request location. |
-| Contacts, calendar, SMS, call logs | No | No | — | — | No such permission or API. |
-| Health and fitness | No | No | — | — | Not a health app. |
-| Financial info | No | No | — | — | The app shows a prepaid credit balance, but does not collect payment details. Purchases are not offered in this build. |
-| Web browsing history | No | No | — | — | No in-app browser history is collected. Links open in the system browser. |
-| Audio / music files | No | No | — | — | Only photos are attached. |
-| In-app search history | No | No | — | — | Chat search is local and is not sent. |
-| Installed apps | No | No | — | — | Not collected. |
+| Play category | Collected | Shared | Required or optional | Purpose | Why Hook has it | Processed ephemerally? |
+| --- | --- | --- | --- | --- | --- | --- |
+| Personal info → Email address | Yes | No | Optional — only collected when signing in; the app works locally without an account | Account management | Google Sign-In gives the verified address; the account is the same one the desktop uses. | No |
+| Personal info → Name | Yes (only if Google returns it) | No | Optional | Account management, personalization | Used for the greeting and the account row. | No |
+| Photos and videos → Photos | Yes (only when the person attaches one) | Yes — only if sent, to the model provider chosen for that request | Optional | App functionality | The composer's Camera/Photos actions use the system picker; no storage or camera permission is requested. A model that cannot see pictures receives a note instead. | No |
+| Messages → Other in-app messages | Yes | Yes — with the model provider chosen for that request | Required for AI chat | App functionality | The chat text, prompts, tool results and any Workspace context are sent so a model can answer. | No |
+| Files and docs → Documents or other files | Yes (only when a Workspace preview or task/document context is used) | Yes — with the model provider when the person asks the agent about it | Optional | App functionality | A document is displayed from the account; a Workspace tool can read account data for the agent. The phone does not upload a document from the device. | No |
+| App activity → Other actions in the app | Yes | No | Optional — only when signed in; no analytics without an account | Analytics | Seven fixed event kinds: personal provider saved, removed, used for a turn, its model list loaded; a model chosen; Cloud Sync enabled/disabled. No message, path, endpoint, key or model name is sent. | No |
+| Device or other IDs → Device or other IDs | Yes | No | Optional — only when signed in; the app works locally without an account | Account management, app functionality | The account's machine list stores a device id, name, platform and app version, so a phone can start work on a computer. | No |
+| App info and performance → Crash logs / diagnostics | No | No | — | — | `panic.log` stays in the app's data folder and is not uploaded. | — |
+| Location | No | No | — | — | The app does not request location. | — |
+| Contacts, calendar, SMS, call logs | No | No | — | — | No such permission or API. | — |
+| Health and fitness | No | No | — | — | Not a health app. | — |
+| Financial info | No | No | — | — | The app shows a prepaid credit balance, but does not collect payment details. Purchases are not offered in this build. | — |
+| Web browsing history | No | No | — | — | No in-app browser history is collected. Links open in the system browser. | — |
+| Audio / music files | No | No | — | — | Only photos are attached. | — |
+| In-app search history | No | No | — | — | Chat search is local and is not sent. | — |
+| Installed apps | No | No | — | — | Not collected. | — |
+
+**Ephemeral processing.** Every collected row is stored, so every answer is
+**No**. Account fields, chats, pictures, Workspace data, analytics events and
+device records stay in the account or on the device until they are deleted. A
+model provider may process a request transiently under its own policy, but
+Hook's copy in the conversation is stored, so **Messages** and **Photos** are
+not ephemeral either. Uncollected categories are marked `—`.
+
+**Required or optional.** Email address, name, device ID and app-activity
+analytics are only collected for a signed-in account; a person can use Hook
+locally without signing in, so declare them **optional** in Play Console. The
+message text is part of the chat's primary functionality and is **required**
+when a person uses chat. Photos and Workspace documents are **optional**
+because the person chooses whether to attach or use them.
 
 ### Sharing detail
 
