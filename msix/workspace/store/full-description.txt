@@ -18,7 +18,7 @@ The editor is a formatted Markdown editor: you write Markdown, and it draws head
 
 The same text gives you more than Markdown: colour, highlight, underline, keyboard keys, and callout boxes for notes, tips, warnings and dangers. Formulas draw as formulas, mid-sentence or across a block, and the TeX shows again only while you edit it. A document can hold a chart, a sketch or a diagram: the block keeps its data as text, draws it, and shows its source again while the cursor is inside it.
 
-A document can be a stack of pages: A4 or Letter, set on the document's own settings line, with a page break where you want one and a page that can be turned landscape on its own. The editor draws the seams, and Export as PDF cuts at them - every page, or a range you choose, with each selected page keeping the number it has on screen.
+A document can be a stack of pages: A4 or Letter, set on the document's own settings line, with a page break where you want one and a page that can be turned landscape on its own. The editor draws the seams, and Export as PDF cuts at them - every page, or a range you choose - and an exported page keeps the spacing you see as you write.
 
 Write right to left where your language needs it: a document's direction is in its text, a quoted passage in another language flips with one line, and lists, tables and quotes follow. Copy gives you the words without the markers.
 
@@ -40,9 +40,11 @@ THE CHAT BESIDE IT
 
 Ask Hook from the rail footer and a chat opens beside the work: the same account, the same models and the same memory as HookChat, and with cloud sync on the same conversations. The split resizes from 320 to 760 pixels and becomes a drawer on a narrow window; closing the panel keeps your draft, the conversation you had open and your place in it.
 
+Pick the model in the chat's own composer - Hook's, or an OpenAI-compatible endpoint of your own - and that conversation keeps it; a new conversation starts from this computer's default.
+
 The agent can make the thing you are looking at. Ask for a board, a task, a document, a roadmap or a brainstorm and it opens beside the conversation; a write the panel already shows is re-read, so an agent's edit is on screen without closing and reopening the document.
 
-Hook knows who it is asking for: your name and plan travel with the request, and inside a project your role does too, so "assigned to me" means you.
+Hook knows who it is asking for: your name travels with the request, and inside a project your role does too, so "assigned to me" means you.
 
 AGENTS ON YOUR OTHER COMPUTERS
 
@@ -64,11 +66,11 @@ Windows 10 version 2004 (build 19041) or later, or Windows 11.
 
 Microsoft Edge WebView2 Runtime (preinstalled on Windows 11 and on Windows 10 with Edge).
 
-A Hook account. HookWorkspace is in early access: sign in with the Google account that was approved, or join the waitlist at https://hookcode.io.
+A Hook account. Sign in or sign up with Google at https://hookcode.io - the same account HookChat uses.
 
 An internet connection: a project lives on your account, so it is on every computer you sign in to.
 
-HookWorkspace is free to download. Hook's own models are paid from a prepaid balance - add credits at hookcode.io, or add a model provider of your own in Settings. There is no subscription.
+HookWorkspace is free to download, and there is no subscription. Hook's own models are paid from a prepaid balance; buying credits is not open yet, so until then use a model provider of your own, added in Settings.
 
 Support: https://hookcode.io
 Privacy: https://hookcode.io/privacy

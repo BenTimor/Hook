@@ -18,7 +18,7 @@ Write and read in the direction your language uses: a reply in Hebrew or Arabic 
 
 Every conversation is named by the agent from what it turned out to be about, so your list reads like your work, not your first line.
 
-Hook knows who it is talking to: the agent is told the name and plan of the account it answers, and your role in the open HookWorkspace project, so "my board" and "assigned to me" mean you, not whoever owns most of the work.
+Hook knows who it is talking to: the agent is told the name of the account it answers, and your role in the open HookWorkspace project, so "my board" and "assigned to me" mean you, not whoever owns most of the work.
 
 Keep long conversations healthy: when one grows large, Hook folds the older turns into a summary before the model reads it, so replies keep arriving instead of failing on a full context. Your messages stay where they are; only what the model reads is shortened.
 
@@ -36,7 +36,7 @@ Turn on Advanced to see the model's thinking and every tool call with its argume
 
 Let Hook remember how you like to work: pinned notes travel in every conversation, the rest is looked up when it matters, and you can edit or forget it in Settings.
 
-Attach a screenshot or an image and ask about it when the model supports vision. Ask for a picture and it arrives in the conversation as a picture of its own, with Copy, Save, Save as and full screen. Ask for a change to a picture already there - "make it blue", "and the one above in that style" - and that picture is changed rather than described again. The agent can work from a picture in the chat or one already on this computer. A free account makes ten pictures a day.
+Attach a screenshot or an image and ask about it: Hook sends it to the model when that model can see pictures, and a coding agent can work from a picture in the chat or one already on this computer. Pictures you attach stay in the conversation, with Copy, Save, Save as and full screen.
 
 Bring your ChatGPT or Claude history: import the export those services give you, and it becomes ordinary Hook conversations you can search and continue. Re-importing picks up what is new without duplicating anything.
 
@@ -44,7 +44,7 @@ YOUR MACHINES
 
 Settings > Your machines lists every computer signed in to your account, with its name, platform, version and whether it is online or accepting remote work. The chat agent can start, steer and stop a run on any of them, and each run records its machine. HookChat on your phone and HookWorkspace can control runs too; the computer that runs the engine is always a Hook host.
 
-Previews from another computer open through a short-lived link, so nothing needs a forwarded port. Remote control needs a paid account and cloud sync; without them you can still run agents on this computer with your own model provider.
+Previews from another computer open through a short-lived link, so nothing needs a forwarded port. Remote control needs cloud sync; with it off you can still run agents on this computer with your own model provider.
 
 YOUR WORK, ON EVERY COMPUTER
 
@@ -74,11 +74,11 @@ Windows 10 version 2004 (build 19041) or later, or Windows 11.
 
 Microsoft Edge WebView2 Runtime (preinstalled on Windows 11 and on Windows 10 with Edge).
 
-A Hook account is optional. Without one, HookChat runs locally and uses the model provider you add, and your conversations stay on this computer. With an approved Hook account you also get Hook's own models, paid from prepaid credits, and an account copy of your conversations and pictures; HookChat is in early access, so sign in with the Google account that was approved, or join the waitlist at https://hookcode.io.
+A Hook account is optional. Without one, HookChat runs locally and uses the model provider you add, and your conversations stay on this computer. With a Hook account you also get Hook's own models, paid from prepaid credits, and an account copy of your conversations and pictures. Sign up or sign in with Google at https://hookcode.io.
 
 An internet connection for model requests, and for syncing your saved work when you are signed in.
 
-HookChat is free to download. Hook's own models are paid from a prepaid balance, and an account starts with an empty one: add credits at hookcode.io, or add a model provider of your own in Settings. There is no subscription.
+HookChat is free to download, and there is no subscription. Hook's own models are paid from a prepaid balance; buying credits is not open yet, so until then use a model provider of your own, added in Settings.
 
 Support: https://hookcode.io
 Privacy: https://hookcode.io/privacy

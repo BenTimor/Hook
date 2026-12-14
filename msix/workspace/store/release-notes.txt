@@ -1,3 +1,15 @@
+HookWorkspace 0.1.10
+
+An exported PDF now reads like the page on screen: the paragraph spacing the editor measured is kept, a sheet is a minimum height rather than a clipped one, and no sheet carries a page number of its own.
+
+A document saves exactly what you typed. A trailing space, a final newline and the space after an empty heading's # are no longer trimmed on save, and an older service cannot erase a just-typed space.
+
+Pick the model in Ask Hook's own composer - Hook's, or an endpoint of your own - and that conversation keeps it; a new conversation starts from this computer's default, and a change while a reply is arriving applies to the next turn.
+
+A new account works from the first minute: sign up with Google, and sync, your other machines and the shared project are available straight away - nothing depends on a plan any more.
+
+The message box is one frame: your draft above attachments, the model and Send.
+
 HookWorkspace 0.1.9
 
 The first HookWorkspace on the Microsoft Store. One window for a project: boards of tasks, Markdown documents, roadmaps, brainstorms and the people they are shared with, with Hook's chat beside them.

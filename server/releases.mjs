@@ -186,8 +186,8 @@ function readStore(config) {
  * The Microsoft Store listing a product installs from, or null when it has
  * none. The id is not a secret — the Store app needs it as a query parameter —
  * and the listing is whitelisted, so opening it is not what grants access:
- * Microsoft checks the account there. The website shows it to approved
- * accounts and never links an installer.
+ * Microsoft checks the account there. The website links it from the landing
+ * hero and never links an installer.
  */
 export function storeListing(env, product = "chat") {
   const config = productConfig(readConfig(env), product);

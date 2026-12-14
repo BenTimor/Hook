@@ -1,3 +1,15 @@
+HookChat 0.6.8
+
+A new account works from the first minute: sign up with Google, and sync, your other machines and coding agents are available straight away.
+
+Credits are the only thing that decides whether a model runs, and there are no plans. Sync, your other machines, coding agents and Workspace all work on any signed-in account; while the balance is empty Hook's models stay out of the picker instead of offering something that cannot be paid for, and your own endpoint works as before.
+
+A picture now reaches every model that can read one. Hook asks each endpoint what its models can do, remembers the answer per model rather than once for the whole app, and shows "sees images" in the picker only where the gateway agrees. A model whose card says nothing is still given the picture; one that refuses it gets the same turn retried without it, and the picture stays in the conversation instead of being dropped.
+
+Making a picture inside Hook is not open yet - it is coming soon.
+
+Smaller: the message box is one frame, your draft above attachments, the model and Send; and buying credits is not open yet, so Settings says so instead of opening a page that cannot take money.
+
 HookChat 0.6.7
 
 HookCode is HookChat now. Same app, same account, same conversations: the Store listing, the name in Start and the taskbar, and the phone's label are what changed, and your chats are where they were.
