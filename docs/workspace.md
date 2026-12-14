@@ -262,8 +262,10 @@ rows written before this rule are adopted when the service starts.
   paper's real millimetres.
   Turning a scrolling document widens its writing area as well as its paper.
   In pages mode the sheet uses the available editor pane, keeping its paper
-  proportions and margins as it fits. List markers and nesting stay inside
-  those margins in both left-to-right and right-to-left documents. Switching
+  proportions and margins as it fits. List markers, nesting, tables and
+  drawings stay inside those margins (a block is painted on the sheet, so it
+  never shows a strip of canvas around it) in both left-to-right and
+  right-to-left documents. Switching
   paper, orientation or back to scrolling recomputes the layout without
   retaining the previous sheet's text width or scale; changing one page is a
   single undo step.

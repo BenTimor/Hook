@@ -3432,6 +3432,17 @@
   padding-inline: calc(var(--page-margin-inline) * var(--page-scale));
   background: var(--ivory);
 }
+/* A table or a drawing is a block widget, not a line, so it would otherwise
+   miss what every line on the sheet gets: the paper behind it and the page's
+   side margins. Without this its transparent padding shows the canvas as a
+   gap above and below it - blank lines the document does not have - and the
+   table runs out to the page's edges instead of the text column. */
+.cm-editor[data-pages] .cm-table-preview,
+.cm-editor[data-pages] .cm-block-drawing {
+  box-sizing: border-box;
+  padding-inline: calc(var(--page-margin-inline) * var(--page-scale));
+  background: var(--ivory);
+}
 /* Formatting indents live INSIDE the paper margins. A list's !important
    padding must never replace the page's leading margin (especially in RTL). */
 .cm-editor[data-pages] .cm-list {
