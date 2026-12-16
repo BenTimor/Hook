@@ -22,9 +22,9 @@ Three things sit outside the code license:
   Workspace or HookChat, to the logo, or to `hookcode.io`. A fork must rebrand —
   see [TRADEMARK.md](../TRADEMARK.md). This is what actually makes resale
   unattractive, and it is deliberately separate from the license.
-- **Bundled third-party software.** MinGit (GPL-2.0-only), Node (MIT) and the pi
-  coding agent (MIT) ship inside an installer as separate programs. Their
-  licenses are their own — see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+- **Bundled third-party software.** MinGit (GPL-2.0-only) ships inside a Windows
+  installer as a separate program. Its
+  license is its own — see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 - **Contributions.** A signed CLA is needed before a non-trivial pull request
   can be merged, because dual licensing requires the project to hold sufficient
   rights over every contribution. You keep the copyright to your own work — see

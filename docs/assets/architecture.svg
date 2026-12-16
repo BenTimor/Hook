@@ -26,7 +26,7 @@
   <g>
     <rect class="box" x="30" y="48" width="245" height="84" rx="12"/>
     <text class="t name" x="48" y="78">Hook</text>
-    <text class="t sub" x="48" y="100">desktop chat + coding agents</text>
+    <text class="t sub" x="48" y="100">desktop chat + sub-agents</text>
     <text class="t tiny" x="48" y="118">apps/chat</text>
 
     <rect class="box" x="291" y="48" width="245" height="84" rx="12"/>

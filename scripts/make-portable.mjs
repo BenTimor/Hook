@@ -2,8 +2,9 @@
 /**
  * Package a product's portable build.
  *
- * Hook ships its coding engine as app resources, so a portable copy is a
- * folder, not a single file: the executable plus the runtime it launches. This
+ * Hook ships its bundled git as app resources, so a portable copy is a
+ * folder, not a single file: the executable plus the bundled git it may launch.
+ * This
  * script zips exactly what the executable looks for, so it works from a USB
  * stick or an unzipped folder without an installer.
  *
@@ -47,13 +48,11 @@ function resource(name) {
   }
   return found;
 }
-const runtime = resource("pi-runtime");
 const git = resource("git");
 
 await rm(stage, { recursive: true, force: true });
 await stage_mkdir();
 await cp(exe, join(stage, `${product.binary}.exe`));
-await cp(runtime, join(stage, "resources", "pi-runtime"), { recursive: true });
 await cp(git, join(stage, "resources", "git"), { recursive: true });
 
 // A note, because a folder with an exe in it deserves one.
@@ -64,8 +63,8 @@ await writeFile(
     "",
     `Run ${product.binary}.exe. Nothing is installed and no registry keys are written.`,
     "",
-    "Keep this folder together: the app reads the coding engine from",
-    `resources\\pi-runtime. Your data lives in %APPDATA%\\${product.identifier}.`,
+    "Keep this folder together: the app reads resources/git from the bundle.",
+    "Your data lives under %APPDATA%.",
     "",
   ].join("\r\n"),
 );

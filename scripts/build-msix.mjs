@@ -66,13 +66,9 @@ if (!identity.identityName?.trim() || !identity.publisher?.trim()) {
 
 const appDir = join(root, product.dir);
 const exe = join(targetDir, "release", `${product.binary}.exe`);
-const runtime = join(appDir, "src-tauri/resources/pi-runtime");
 const git = join(appDir, "src-tauri/resources/git");
 if (!existsSync(exe)) {
   throw new Error(`${product.binary}.exe is missing; run \`pnpm app:build\` (or \`pnpm app\`) first.`);
-}
-if (!existsSync(join(runtime, "node.exe"))) {
-  throw new Error("the coding engine is missing; run `pnpm engine` first.");
 }
 if (!existsSync(join(git, "cmd", "git.exe"))) {
   throw new Error("git is missing; run `pnpm git` first.");
@@ -84,10 +80,8 @@ await mkdir(join(stage, "Assets"), { recursive: true });
 
 const exeName = `${product.binary}.exe`;
 await cp(exe, join(stage, exeName));
-// 104 MB of Node + pi. runtime.rs finds it at <package>/resources/pi-runtime
-// (via resource_dir, the exe directory, or their `resources` children).
-await cp(runtime, join(stage, "resources", "pi-runtime"), { recursive: true });
-// MinGit: the coding agents pull and push their project with it.
+// MinGit: the engine's shell may launch it, and a project's own git is the
+// user's if it has one. The agent itself is in-process.
 await cp(git, join(stage, "resources", "git"), { recursive: true });
 
 // The manifest names four base images; Windows also requests their qualified

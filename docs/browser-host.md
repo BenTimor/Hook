@@ -94,7 +94,7 @@ host is now `crates/hook-host`, a plain Rust binary that links `hook-core` with
 The refactor that paid for it: **`AppState` was built around `AppHandle`**. Event
 emission (`emit_auth`, `emit_chat`, the sync and preview events) and
 `tauri::async_runtime::spawn` were used across `commands.rs`, `turn.rs`,
-`sync.rs` and `coding.rs`. Now:
+`sync.rs`, `remote.rs` and the sub-agent driver. Now:
 
 - `events::EventSink` is the trait — `emit_value(&self, event, payload)`, with
   `EmitExt` restoring the generic `emit` the call sites had, `events::TauriSink`

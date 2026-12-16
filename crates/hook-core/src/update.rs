@@ -345,8 +345,8 @@ pub fn open_store(cfg: &HarnessConfig, product: crate::Product) -> Result<(), St
 /// `0x80073D02`) and the Store only reports "try again". `uap17:UpdateWhileInUse`
 /// makes Windows defer such an update on Windows 11 24H2+, but older Windows has
 /// no such option, so the user's click closes Hook first either way. `on_exit`
-/// stops the coding agents and the preview server before the process goes away,
-/// which is what releases `resources/pi-runtime` and `resources/git`.
+/// stops the live sub-agents and the preview server before the process goes
+/// away, which is what releases `resources/git`.
 pub fn open_store_for_update(
     app: &AppHandle,
     cfg: &HarnessConfig,

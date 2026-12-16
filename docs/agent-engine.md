@@ -1,0 +1,531 @@
+# The agent engine
+
+> **Status: phases 0–5 are built.** The engine replaces `pi` and collapses the
+> chat agent and the coding agent into one loop; the desktop turn runs on it,
+> and sub-agents are ordinary child conversations with their own tree and
+> inspector. `pi`, its guard, bridge, supervisor, session driver and runtime are
+> gone. The browser Worker runtime is phase 6; the phases at the end say what is
+> done and what is not.
+
+## Built so far
+
+Phases 0–5 are in the tree.
+
+| Piece | Where |
+| --- | --- |
+| The loop, messages, model/runtime traits, events, cancellation | `crates/hook-engine` |
+| The `oxc` transform, the QuickJS sandbox, host calls, limits, source-mapped errors | `crates/hook-code` |
+| The universal API and its `.d.ts` | `crates/hook-core/src/api.rs` |
+| The desktop turn: provider adapter, host, persistence, compaction | `crates/hook-core/src/engine_turn.rs` |
+| `fs`, `shell`, `cwd` | `crates/hook-core/src/local_tools.rs` |
+| Machine targeting over the relay (`code.run`, 50 s) | `engine_turn.rs`, `remote.rs` |
+| Sub-agents: `agents.spawn/list/send/wait/stop`, child chats, completion notes and wakes | `crates/hook-core/src/subagents.rs` |
+| One universal system message | `turn.rs::system_prompt` + `api::declaration` |
+| The code box | `packages/chat/src/WorkSteps.tsx`, `chat.css` |
+| The agent tree and inspector, now fed by sub-agent conversations | `apps/chat/src/components/{AgentTree,AgentInspector}.tsx` |
+
+The engine is the only path. The old JSON-tool loop, `pi`, `agent.rs`,
+`coding.rs`, `bridge.rs`, `guard.rs` and `runtime.rs` are deleted; the legacy
+`ChatMeta` fields are read only by a boot migration that turns old direct chats
+into ordinary conversations.
+
+Not built: git and preview functions, and the browser Worker runtime.
+
+## The question
+
+> This describes the split the design replaced. Phase 5 removed the second
+> engine and all three `pi` drivers; the current code is `engine_turn.rs` and
+> `subagents.rs`.
+
+Hook had two engines and three drivers:
+
+- `crates/hook-core/src/turn.rs` — the chat agent: model → JSON tool calls →
+  tools → answer.
+- `crates/hook-core/src/agent.rs` — a supervisor for `pi` subprocesses, spoken
+  to over JSONL on stdin/stdout.
+- `crates/hook-core/src/coding.rs` — the conversation a person has with `pi`
+  directly, assembled from `pi`'s RPC records.
+- Plus `hook-guard.mjs`, `bridge.rs` and `runtime.rs`, which exist only to give
+  a foreign Node process access to Hook's own tools and data.
+
+The split costs more than it buys. A "coding conversation" is a second kind of
+chat in the store (`ChatMeta.kind`), a second entry in the New chat menu, a
+filter in the sidebar, a gate in advanced mode, a different composer, a
+different sync rule, a different delete path, a second machine vocabulary on
+the relay, and a loopback HTTP bridge with a token per chat. The agent the user
+is talking to cannot read the files the agent next door is editing, so the chat
+agent has to brief it and speak for it, and the user watches a checklist
+instead of a conversation.
+
+It is also what keeps `pi` in the product: a Node runtime, a guard extension
+that has to run inside someone else's loop, a process tree to reap, and a
+`models.json` written per start.
+
+One agent removes all of it. The same loop answers a question, reads a file,
+edits a project and calls a machine — because in code mode those are all
+functions.
+
+## Decisions
+
+| Decision | Choice |
+| --- | --- |
+| Agent model | **One agent.** No chat/coding split, no `ChatMeta.kind`, no second prompt. A conversation has a working directory per machine; that is state, not a kind. |
+| Tool surface | **One model tool: `execute_code`.** The model writes TypeScript; the functions it calls are Hook's tools. No JSON tool-call fallback. |
+| Language | **TypeScript**, type-stripped with `oxc` before it runs. |
+| Runtime | A `CodeRuntime` trait. Native and mobile: QuickJS (`rquickjs`, interpreter — iOS forbids JIT). Web: a Worker. Tests and CI: a scripted mock. |
+| Host boundary | The sandbox has no ambient filesystem, network or process. Every host access is an injected function behind one `call(name, args)`. Credentials stay in the host, never in the sandbox. The machine named on `execute_code` is the one that runs the script and answers its calls. |
+| Prompt | **One universal system message**: behaviour and the full API, identical on every host and in every product. Nothing about the device is in it. See **Prompt layering**. |
+| Machine | `execute_code` names the machine the whole script runs on, always explicitly, by a name from `machines.list()`. There is no "here": a word that means a different computer depending on who reads it is the ambiguity this design removes. |
+| `set_title` | Always available. It is a function in the API, callable whenever the model decides a rename is warranted. |
+| Working directory | Per conversation and per machine: the directory a script runs in there, kept in that machine's `settings.json`. `cwd.set` moves it for the machine the code is running on. |
+| Capabilities | What a machine can do is data, reported by `machines.list`, not a filter on the prompt or the API. A function a machine cannot serve returns a clear error. |
+| Errors | Shaped for the model as the tool result: type, message, line, last host call. The full execution record stays in memory for the caller. The user sees the box. |
+| Output | A default cap per execution; the model may raise it per call up to a configured hard cap. |
+| Timeout | Required on every `execute_code` call, as the bash tool's `timeout` is today. No ceiling on the machine running the script: Stop, or closing the app, ends a run that will not finish. A remote call is capped at 50 seconds by one relay RPC. |
+| Sync | Every conversation syncs. A user message records the device it was sent from, and a tool execution records the machine and directory it ran in, so a host switch is appended context and the transcript is honest about where each result came from. |
+| UI | The transcript stores the code and its output; `packages/chat` draws a box inside the turn's one work fold. The fold head counts code runs, and the newest turn opens itself when it has one; older turns stay folded. `EngineEvent::ToolStarted` freezes the live reasoning and narration behind that script, so the next thought lands after the code card; the stored message draws the same order after the turn. |
+| Security | The boundary is respected from the first commit; hardening is a later project and is not in scope here. |
+| Sub-agents | `agents.spawn({ task, cwd?, title? })` starts another conversation of the same engine where the script runs, with its own task and working directory. `agents.list/send/wait/stop` drive it; a completion appends a note and wakes the parent. |
+| `pi` | Deleted in phase 5 with `agent.rs`, `coding.rs`, `bridge.rs`, `guard.rs`, `runtime.rs`, `hook-guard.mjs` and `resources/pi-runtime`. |
+| Repository | Both generic crates live in this repo first. Extracting them to their own repository is phase 7, and is a move rather than a refactor. |
+
+## The shape
+
+```
+                ┌────────────────────────────────────────┐
+  one agent  =  │  model → execute_code → result → loop  │   hook-engine
+                └───────────────────┬────────────────────┘
+                                    │ machine + code + timeout
+                ┌───────────────────▼────────────────────┐
+                │  one universal API, the same on all    │   hook-core (policy)
+                │  fs · shell · cwd · workspace · memory  │
+                │  machines · browser · web · pictures   │
+                │  set_title · ask                       │
+                └───────────────────┬────────────────────┘
+                                    │ the named machine runs it
+                ┌───────────────────▼────────────────────┐
+                │  this device · another machine · browser │  hook-core (host impls)
+                └────────────────────────────────────────┘
+```
+
+Three crates, and the split is the whole point:
+
+| Crate | Contains | Must not contain |
+| --- | --- | --- |
+| `crates/hook-engine` | Message types, the model trait, the loop, events, cancellation | `std::fs`, `std::process`, `std::net`, `tokio`, `reqwest`, any Hook type |
+| `crates/hook-code` | The `CodeRuntime` trait, the QuickJS implementation, the TypeScript transform, output capture, limits, the execution record | Hook's tools, policy or any I/O |
+| `crates/hook-core` | The universal API, policy, host implementations, the prompt, the store, sync, the relay, the adapter to `StreamEvent` | A second agent |
+
+`hook-engine` takes one system message, history and a host, and returns the
+turned messages. It does not know what a chat file is, and it does not spawn.
+The host drives the future, so no spawner or timer abstraction is needed in v1.
+
+What does not change: the store and its atomic writes, the sync engine and its
+merge rules, compaction, memory frames, the relay, the account, and
+`StreamEvent` as the contract the window draws.
+
+## The loop
+
+```
+request = one system message   (instructions + the full API; identical everywhere)
+        + history
+
+loop:
+    completion = model.stream(request, tools = [execute_code])
+    if completion.tool_calls is empty:
+        return the answer
+    for each call in order:              (sequential; one call is the normal case)
+        result = runtime.run(call.machine, call.code, call.timeout, host)
+        append tool result
+    continue
+```
+
+The transcript stores what the model wrote and what came back — the code and
+its output — so reopening a conversation replays it without re-running
+anything. A tool result is the same message shape `engine_history` already
+replays: assistant message with one call, tool result with its id. The
+append-only rules in `turn.rs` do not change; there are simply fewer moving
+parts (one tool name, one accumulator slot).
+
+## The sandbox
+
+The one model-facing tool is deliberately plain:
+
+```json
+{
+  "machine": "string, required — a name from machines.list()",
+  "code": "string, TypeScript",
+  "timeout": "number, seconds, required — at least 1, no maximum",
+  "max_output_bytes": "number, optional",
+  "max_output_lines": "number, optional"
+}
+```
+
+The whole script runs on the machine it names, in that machine's runtime. The
+name comes from `machines.list()`, which includes this device by name; there is
+no implicit "here", so every call says where it runs. The result is tagged with
+the machine that answered.
+
+`runtime.run(machine, code, host, limits)`:
+
+1. **Transform.** `oxc` strips the types. A syntax error becomes a tool result
+   with the diagnostic and a line number; the model gets it and retries.
+2. **Fresh context.** One QuickJS context per execution. Nothing survives
+   between executions except what the host persisted.
+3. **Injected globals.** The universal API, plus `console`
+   (`log`, `info`, `warn`, `error`), `sleep`, and the standard JavaScript
+   built-ins. No `fetch`, no `require`, no `process`, no filesystem.
+4. **Async host calls.** A function call may await the network, the relay or a
+   person answering a question. The script runs on a worker and waits there; the
+   async runtime and the window are never blocked. This is the one requirement
+   that rules out evaluating the script on the UI thread.
+5. **Limits.** The call must name a `timeout` in seconds, exactly as the bash
+   tool does today: the model picks the smallest that comfortably covers the
+   work, and there is no ceiling on the machine running the script. A remote
+   call is carried by one relay RPC, so the transport caps it at 50 seconds
+   today. A call without a `timeout` is refused before any code runs, and the
+   instructions repeat the rule once, the way the bash guideline does today.
+   Output bytes and lines have a default and a per-call override; memory and the
+   host-call count are fixed caps.
+6. **Cancellation.** Stop sets the turn's token. The interrupt handler stops the
+   current execution; every host call checks the token before and after work.
+   A cancelled execution returns `Cancelled`, not a half-written answer.
+7. **Result.** `{ value, stdout, stderr, error }`. `console.log` and the returned
+   value are what the model sees; nothing else is. That is how intermediate data
+   stays out of the context window.
+
+The execution record is returned to the caller. Writing it to a file under
+`<product data>/logs/` — the code, both streams, every host call with its
+arguments and timing, the limits in force and the outcome — **is not built yet**.
+When it lands it is for maintainers: never sent to a model and never drawn in the
+window.
+
+## The host boundary
+
+Every function is one dispatch path:
+
+```
+call(name, args):
+    parse and validate args against the schema   → a clear error, not a panic
+    policy(name, args)                            → allow | deny(reason) | ask
+    locality(name)                                → local | account | remote
+    execute                                       → sync work on the blocking pool,
+                                                    network/relay awaited
+    shape the result or the error
+```
+
+`deny` returns a reason to the model as a failed tool call, which is what lets
+it adapt instead of aborting. The policy is where today's rules move:
+memory is only written from something the user said; a force-push, a branch
+delete or a mirror is refused; a destructive function can ask first; a function
+a machine cannot serve returns a clear error, because the API is the same
+everywhere.
+
+`ask` is the existing `question.rs`: writing the question as a message, parking
+the call, and throwing inside the sandbox if the turn is stopped.
+
+Every call also records **where it ran**: the machine's name, that machine's
+platform, and the directory the paths resolved against. It is stored as a field
+on the tool result and rendered into the history the model reads:
+
+```
+[ran on Ben's laptop · C:\Users\me\Documents\Hook]
+[ran on studio · /home/me/app]
+```
+
+Always the machine's name, never "this computer": the transcript syncs, and a
+relative word would be wrong on the device that reads it. The device a message
+was sent from is named on that message, so the model can compare. The window can
+draw "this computer" at display time by comparing ids; the stored text does not.
+
+The difference matters as soon as a conversation is continued somewhere else:
+the model wrote `read("src/main.rs")` in both cases, and only the tag says
+whether the file it saw is the one on this laptop.
+
+## The API
+
+The API is **universal**: every function exists in every build, and the generated
+`.d.ts` is part of the system message. It is identical on a phone, a laptop, the
+browser and a host, so the same conversation has one prefix wherever it is read.
+
+A function is a list entry:
+
+```
+path      "workspace.tasks.list"
+summary   one line
+params    JSON Schema (already written for every tool today)
+returns   JSON Schema or `unknown`
+```
+
+Namespaces group by the first segment. The generated `.d.ts` is terse — types
+collapse to the schema's shape, returns to `Promise<T>` — because its job is to
+be *callable*, not to be documentation prose. `set_title` and `ask` are
+top-level verbs; domains are namespaces.
+
+**What a machine can do is not a property of the API.** `fs.read` exists
+everywhere; on a phone with no filesystem it returns "this machine has no
+filesystem" when the code runs there. `machines.list()` reports each machine's
+platform and what it can host, so the agent can pick a capable one. This is what
+replaces `Capabilities` trimming the prompt and the tool list: a capability is
+data, not a different request.
+
+If the API ever grows past a few thousand tokens, the escape hatch is the one
+Anthropic uses: a one-line index in the system message and an `api.read(path)`
+function that returns the full signature. Those reads are ordinary tool results
+in the history, so they are append-only too. Do not build that until the
+measurement says it is needed.
+
+## Prompt layering
+
+There is one system message:
+
+```
+[0] system   instructions + API   a pure function of the build; identical on every host and product
+[1..]        history              user, assistant, tool results, memory frames, notes
+```
+
+Nothing about the device is in it. That is the rule that makes append-only work
+across hosts: the same conversation read on a laptop, a phone and the browser
+has the same prefix, so the provider's cache follows the person from device to
+device instead of starting over.
+
+The host reaches the model through the transcript, never through the prompt:
+
+- A user message stores the device it was sent from — "Sent from Hook on
+  iPhone · Ben's phone" — as a field, rendered into the text the model reads.
+  When the person moves from the PC to the phone, the next message says so;
+  nothing earlier changes.
+- A tool result stores the machine that ran it and the directory it ran in.
+- Everything else about the moment — the active tab, the open board — attaches
+  to the message that caused the turn. A wake carries its own note.
+
+This replaces the three-way split of instructions, a per-host API block and
+environment facts. It also
+means `Capabilities` never trims the prompt or the tool list — the only thing
+that changes between two requests in one conversation is the history itself.
+
+The old build trimmed the tool list per capability, so the phone, Workspace and
+Hook had different prefixes, and `system_prompt`'s `without_section` rewrote the
+prompt per product. Both are gone: the declaration is one build-wide string, and
+a capability is only a sentence a function returns when a machine cannot serve
+it.
+
+There is no "attach a folder" event in Hook and there will not be one. The
+device either has a filesystem or it does not; where it is working is the
+working directory on the machine the script names.
+
+## The working directory and local tools
+
+`cwd` is per conversation **and per machine**, kept in that machine's
+`settings.json` rather than in the synced chat — a path on this machine means
+nothing on another. Default: the configured projects folder. `cwd.set(path)`
+moves it on the machine the script is running on; `cwd.get()` reads that
+machine's directory. The tool result tag shows the directory each execution
+used.
+
+`fs` and `shell` behave like a coding agent in a terminal: relative paths
+resolve against `cwd`, absolute paths are accepted, and the sandbox is not the
+filesystem boundary — the *code* has no ambient authority, the host functions
+do. That is deliberate: the agent can work anywhere on the machine the script
+names, and policy decides what it may do with that reach.
+
+## What syncs
+
+Every conversation that runs on the engine syncs. The old split — a coding
+chat's content never leaves the machine — existed because `pi` owned the session
+file and the folder named a machine; with our own engine the chat is the session,
+so the reason went with `pi`. A direct `pi` chat written by an older build is
+migrated into an ordinary conversation at boot: its folder becomes its working
+directory, and its next message runs on the engine.
+
+What replaces it is provenance, not withholding: a user message stores the device
+it was sent from, a tool result stores the machine it ran on, and the history the
+model reads says both. A transcript opened on another computer is complete and
+honest about which parts happened where, and a switch from the PC to the phone
+and back is visible in order. The working directory stays device-local
+(`settings.json`) because a path on this machine means nothing on another; a
+conversation opened elsewhere falls back to the projects folder.
+
+## Sub-agents
+
+A sub-agent is another conversation of the same engine. The parent calls
+`agents.spawn({ task, cwd?, title? })` inside `execute_code`; the child is created
+on the machine that runs the script, with its own task, working directory and
+`ChatMeta.agent` — who spawned it, what it was asked to do, its state, and its
+summary. Its messages, title and model sync like any other conversation, so the
+sidebar tree and the read-only inspector draw it on every device.
+
+- `agents.spawn` returns immediately. Several children can run at once; the
+  process caps them at `[engine] max_subagents` (4) and nests them at most
+  `max_subagent_depth` (3) deep.
+- `agents.list()` shows this conversation's children and their states.
+  `agents.wait({ id, timeout? })` waits for one; `agents.send({ id, message })`
+  follows up with a finished child; `agents.stop({ id })` ends it. The child owns
+  its transcript, so a send is a new user turn, not a steering RPC.
+- When a child finishes, the host appends a hidden system note to the parent and
+  wakes the parent if it is idle. The note carries the child's final answer, not
+  its tool log. A parent that is already in a turn sees the note on its next
+  turn; one waiting in `agents.wait` gets the result directly and the queued wake
+  is dropped.
+- A child started by a script **relayed to another machine** has
+  `parent_owned = false`: it runs and syncs there, and its host never wakes the
+  parent's copy. The parent's own device remains the one that answers. A script
+  that needs the answer should `agents.wait` in that remote script.
+- `ask` and `set_title` belong to the conversation. A child's question is a
+  message in the child chat; its title is the child's. Both reach the person
+  through sync, and `question.answer` reaches the host that owns the parked turn.
+- The tree groups children under the conversation that started them. A child is
+  not a coding chat and has no `kind`: it is the same loop with a narrower
+  conversation. Deleting the parent deletes its children; stopping the board
+  stops the children of that conversation, locally or by `agent.stop` on the
+  host that owns them.
+
+## Remote and the browser
+
+A machine is an execution target, not a vocabulary:
+
+```ts
+// runs on studio; every call inside is studio's
+const tasks = await workspace.tasks.list({ board: "Roadmap" });
+```
+
+The call is `execute_code({ machine: "studio", code, timeout })`. The code travels
+over the relay, runs in studio's runtime, and its result comes back tagged with
+studio. The model never sees an RPC. This replaces `resolve_machine` and the
+per-function `machine` argument on every agent and browser tool.
+
+The relay gives one RPC 60 seconds; `code.run` caps the sandbox at 50 and the
+error says which limit ended the run. Streaming a long remote run back frame by
+frame is the next step, not a promise.
+
+`machines.list()` is how the agent learns the names, the platforms and what each
+machine can host; the list includes the device the person is writing from, so a
+script meant for it names it. A phone runs account-only code on itself by name and
+hands a script to a PC when the work needs a filesystem or a shell; a PC that is
+offline returns a clear error.
+
+`ask` and `set_title` belong to the conversation, not to the computer. When a
+script runs on a PC and the person is on a phone, the question is a message in
+the chat and the title is the chat's, so both reach the phone through sync; the
+answer travels back by `question.answer`.
+
+In Hook Browser the runtime is a Worker; from another device the browser's host
+is just another machine name. The same engine crate, a different `CodeRuntime`.
+That runtime is not built yet: `hook-code` compiles for wasm32 with a stub that
+says so.
+
+## What gets deleted
+
+This was the phase 5 target; the files are gone. The legacy `ChatMeta` fields
+are read only by the boot migration that turns old direct chats into ordinary
+conversations.
+
+| Gone | Replaced by |
+| --- | --- |
+| `turn.rs`'s JSON-tool loop | `hook-engine`'s loop, one call (`ToolCallAccumulator` still parses the provider's streamed calls for the adapter) |
+| `agent.rs` (supervisor, plans, batches, transcript) | `subagents.rs` and the child conversations |
+| `coding.rs` (records → messages, create, folder, recover) | the engine writes the messages; creating a chat and moving its `cwd` are ordinary chat operations |
+| `bridge.rs`, `tools.json`, per-chat bridge tokens | in-process host calls |
+| `guard.rs`, `hook-guard.mjs`, `tests/guard_policy.rs` | policy at `call`, prompt sections |
+| `runtime.rs`, `resources/pi-runtime`, Node | QuickJS inside `hook-code` |
+| `ChatMeta.kind`, `projectPath` as identity, `sessionId` | a working directory on an ordinary conversation; the fields are migration input only |
+| `resolve_machine` and the per-function `machine` argument | one `machine` on `execute_code` |
+| `Capabilities` trimming the prompt and the tool list | one universal API; a machine reports what it can do |
+| the relay's `coding.*` and the host/project picker | `machine` targeting, and sub-agents |
+
+## Migration
+
+Each phase ends with a check, not a demo.
+
+**Phase 0 — boundaries. Built.** `hook-engine` and `hook-code` hold the types
+and traits, a mock runtime and a scripted model. Both compile for
+`wasm32-unknown-unknown`; the CI job checks that, which is also what catches a
+native dependency growing in either.
+
+**Phase 1 — the sandbox. Built.** `rquickjs` behind the native target, the `oxc`
+transform, the host bridge, console capture, limits, cancellation and error
+shaping. The tests cover two host calls, a filtered 10,000-row array, a syntax
+error, a runtime error, a timeout, cancellation, the host-call cap and both
+output caps.
+
+**Phase 2 — the API. Built.** Local tools, Hook's tools and the Workspace and
+memory families are one namespaced list; the `.d.ts` is generated once per build
+and is the API section of the system message. `api::tests` checks every tool has
+a path, no function asks for a machine of its own, and the declaration is stable.
+
+**Phase 3 — wire the turn. Built.** `run_turn` hands the turn to `engine_turn`;
+events map to `StreamEvent`; a tool result records the machine and directory that
+answered; `ToolStarted` carries the call so `WorkSteps` draws the code box inside
+the turn's work fold while the script runs, and `ToolFinished` fills its output.
+The window freezes the live reasoning and narration into a step at each
+`ToolStarted`, so the live transcript has the same order as the stored one. The
+provider adapter is tested against a local SSE server with a real tool round.
+*Still open:* a manual pass
+with `pnpm mock` and the desktop window, and a Stop during a remote run leaves
+the remote script to its own 50-second limit.
+
+**Phase 4 — local tools and machines. Built, with two gaps.** `fs`, `shell` and
+`cwd` are in `local_tools.rs`; `code.run` lets a controller run a whole script on
+a named Hook host over the relay, with a 50-second transport budget. A
+conversation started on a PC can continue from a phone that names the PC, for a
+script that finishes inside that budget. Not built: git and preview functions,
+and the `reloaded-code-core` spike (the tools are written here). Moving direct
+`pi` chats to the engine was phase 5, and is done.
+
+**Phase 5 — sub-agents, then delete `pi`. Built.** `agents.spawn`, background
+runs, the tree and inspector fed by child chats, completion notes, wake and stop;
+the managed path and the files in the deletion table are gone. A boot migration
+turns old direct coding chats into ordinary conversations (their folder becomes
+the working directory) and drops remote caches without tombstoning the owner's
+chat. *Exit:* `cargo test` needs no Node, no `pi` binary or guard is shipped, and
+the documents that describe the old split are rewritten or marked historical.
+
+**Phase 6 — the browser. Not built.** The Worker runtime, addressed as a
+machine. *Exit:* `pnpm browser:check` runs a code execution through the channel.
+
+**Phase 7 — extract (optional). Not built.** Move `hook-engine` and
+`hook-code` to their own repository as a submodule. Nothing in them names Hook,
+so this is a move.
+
+## Testing
+
+- **The loop** is tested with a scripted model and a mock runtime: tool rounds,
+  cancellation, a failed script, a model that calls nothing, a model that calls
+  twice, and a machine the runtime cannot serve. The sink test also checks that
+  `ToolStarted` carries the call (id, name, arguments, machine) and that
+  `ToolFinished` carries the shaped output, which is what the live code box
+  reads.
+- **Sub-agents** share the engine tests; the tree, inspector and note/wake path
+  are exercised through their stored child conversations. A live two-machine
+  spawn is not covered end to end yet.
+- **The sandbox** is tested with fixed scripts: two host calls, a filtered
+  result, a syntax error, a runtime error, a timeout, cancellation, both output
+  caps and a source-mapped line.
+- **The provider adapter** is tested against a local SSE server: a tool call, a
+  real `MockRuntime` round and a final answer (`engine_turn::integration_tests`).
+- **The generator** is tested for stability, shape and path round-trips; a
+  changed signature is a visible diff, not a surprise in production.
+- **Prefix stability** is `the_prefix_grows_only_by_appending` in the engine
+  tests, and `the_prompt_is_one_universal_message` for the system message. A
+  byte-level snapshot of the provider request is still open.
+- **Token accounting** is still open: a small harness over three stored
+  conversations, comparing the old request with the code-mode one.
+- **wasm32** is a compile check in CI for both crates.
+- Nothing above touches the network; `pnpm mock` is for the one integration
+  test that needs a provider.
+
+## Open questions
+
+None blocking. The output caps in `[engine]` are 64 KB / 2,000 lines by default
+and 8 MB / 20,000 lines at most; change them if a real conversation needs it.
+The timeout has no ceiling by design, and there is no implicit "here": every
+`execute_code` names its machine.
+
+## Non-goals
+
+- Hardening the sandbox. The boundary is built correctly; the threat model
+  comes later.
+- A JSON tool-call fallback. The model floor is accepted.
+- A per-host prompt, a per-host API, or capabilities that trim the tool list.
+- A UI redesign. The box is the UI for now.
+- A separate repository before phase 7.

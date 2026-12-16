@@ -64,18 +64,30 @@ export type WorkStep = ReasoningStep | TextStep | ToolStep;
 export function WorkGroup({
   steps,
   live,
+  attention,
   className,
 }: {
   steps: WorkStep[];
   live?: boolean;
+  /** The newest turn: a script opens it even after the answer lands. */
+  attention?: boolean;
   className?: string;
 }) {
-  const [open, setOpen] = useState(Boolean(live));
+  const hasCode = steps.some(
+    (step) => step.kind === "tool" && step.name === "execute_code",
+  );
+  // A script is work the reader may want to audit, so the newest completed run
+  // that contains one starts open; an older one stays folded. It is still a
+  // fold: one click closes it, and a reader who closes it keeps it closed. A
+  // thinking-only run folds itself when the answer lands, as before.
+  const [open, setOpen] = useState(Boolean(live) || (hasCode && Boolean(attention)));
   const wasLive = useRef(Boolean(live));
   const manual = useRef(false);
   const tools = steps.filter(
     (step): step is ToolStep => step.kind === "tool",
-  ).length;
+  );
+  const codeRuns = tools.filter((step) => step.name === "execute_code").length;
+  const otherTools = tools.length - codeRuns;
   const thoughts = steps.some((step) => step.kind === "reasoning");
 
   useEffect(() => {
@@ -83,14 +95,17 @@ export function WorkGroup({
     const changed = nowLive !== wasLive.current;
     wasLive.current = nowLive;
     if (!changed || manual.current) return;
-    setOpen(nowLive);
-  }, [live]);
+    setOpen(nowLive || (hasCode && Boolean(attention)));
+  }, [live, hasCode, attention]);
 
   if (steps.length === 0) return null;
 
   const parts: string[] = [];
   if (thoughts) parts.push("thinking");
-  if (tools) parts.push(`${tools} tool call${tools === 1 ? "" : "s"}`);
+  if (codeRuns) parts.push(`${codeRuns} code run${codeRuns === 1 ? "" : "s"}`);
+  if (otherTools) {
+    parts.push(`${otherTools} tool call${otherTools === 1 ? "" : "s"}`);
+  }
   const summary = parts.length ? parts.join(" · ") : `${steps.length} steps`;
   // Closed, the fold says what is inside it: one line of the thinking, so it
   // reads as a summary rather than a lid.
@@ -239,6 +254,51 @@ export function ToolStepView({ step }: { step: ToolStep }) {
   const args = prettyArgs(step.args);
   const output = prettyOutput(step.output);
   const running = Boolean(step.running);
+  const record = argRecord(step.args);
+
+  // Code mode has one tool, and its arguments are a program. Showing that as a
+  // JSON blob loses the thing the reader wants to see, so it gets its own box
+  // inside the turn's work fold: the machine, the code, and what came back. The
+  // box is not a second fold, and it scrolls internally so a long file cannot
+  // push the answer off the screen.
+  if (step.name === "execute_code" && record) {
+    const code = typeof record.code === "string" ? record.code : args;
+    const machine = typeof record.machine === "string" ? record.machine : "";
+    const timeout =
+      typeof record.timeout === "number" ? `${record.timeout}s` : "";
+    return (
+      <div
+        className="code-call"
+        data-error={step.isError ? "true" : undefined}
+        data-running={running ? "true" : undefined}
+      >
+        <div className="code-call-head">
+          <Terminal strokeWidth={1.8} aria-hidden="true" />
+          <span className="code-call-title">
+            {running ? "Running code" : "Ran code"}
+            {machine ? ` on ${machine}` : ""}
+          </span>
+          <span className="code-call-meta">
+            TypeScript{timeout ? ` · ${timeout}` : ""}
+          </span>
+          {running && <span className="tool-call-spin" aria-label="Running" />}
+        </div>
+        <pre className="code-call-code" dir="ltr">
+          {code || "(no code)"}
+        </pre>
+        {output !== undefined || !running ? (
+          <div className="code-call-output">
+            <div className="code-call-label">
+              {step.isError ? "Error" : "Output"}
+            </div>
+            <pre dir="ltr">{output || "No output."}</pre>
+          </div>
+        ) : (
+          <div className="code-call-running">Waiting for the script…</div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div

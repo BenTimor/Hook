@@ -21,17 +21,8 @@ use crate::store::{now_ms, Chat, Message};
 /// relay's `coding.delete` end here: a host deletes the same way whichever
 /// device asked.
 pub(crate) fn delete_local_chat(state: &Arc<AppState>, chat_id: &str) -> Result<(), String> {
-    let meta = state.store.load(chat_id).ok().map(|chat| chat.meta);
-    if let Some(meta) = &meta {
-        if meta.is_owned_coding(&state.agents.device_id()) {
-            state.sync.forget_stub(chat_id);
-        }
-    }
-    for agent in state.agents.list() {
-        if agent.chat_id == chat_id && agent.is_live() {
-            let _ = state.agents.stop(&agent.id);
-        }
-    }
+    // The children are part of this conversation, not orphans in the list.
+    crate::subagents::delete_for_parent(state, chat_id);
     state.preview.stop_chat(chat_id);
     state.store.delete(chat_id)?;
     state.sync.wake();
@@ -125,13 +116,9 @@ pub(crate) fn send_chat_message(
         return Err("Message is empty".into());
     }
     let mut chat = state.store.load(chat_id)?;
-    if crate::coding::is_coding(&chat) {
-        return Err("This conversation belongs to a coding agent.".into());
-    }
-    if chat.meta.remote {
-        return Err("This conversation is owned by another machine.".into());
-    }
-    commit_and_start(state, &mut chat, Message::new("user", text, "complete"))?;
+    let mut message = Message::new("user", text, "complete");
+    message.origin = Some(crate::devices::origin(state));
+    commit_and_start(state, &mut chat, message)?;
     Ok(())
 }
 

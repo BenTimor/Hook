@@ -45,14 +45,15 @@ function textOf(error: unknown): string {
 }
 
 /**
- * One coding agent's transcript, opened from the sidebar tree. It is the same
+ * One sub-agent's transcript, opened from the sidebar tree. It is the same
  * renderer as the conversation's work block — thinking, narration, tool calls
- * and results — laid out in order and read-only on purpose. Steering a run is
- * a conversation with the chat agent, never a button here.
+ * and results — laid out in order and read-only on purpose. The child's own
+ * conversation is where its work continues.
  */
 export function AgentInspector() {
   const id = useChatStore((s) => s.inspectAgentId);
   const inspectAgent = useChatStore((s) => s.inspectAgent);
+  const select = useChatStore((s) => s.select);
   const summary = useChatStore((s) =>
     s.inspectAgentId
       ? s.agents.agents.find((agent) => agent.id === s.inspectAgentId)
@@ -127,12 +128,12 @@ export function AgentInspector() {
   if (!id) return null;
 
   const state = transcript?.state ?? summary?.state ?? "";
-  const title = transcript?.title ?? summary?.title ?? "Coding agent";
+  const title = transcript?.title ?? summary?.title ?? "Sub-agent";
   const project = transcript?.project ?? summary?.project ?? "";
   const items = transcript?.items ?? [];
 
   return (
-    <aside className="agent-inspector" aria-label="Coding agent transcript">
+    <aside className="agent-inspector" aria-label="Sub-agent transcript">
       <header className="agent-inspector-head">
         <span
           className="agent-inspector-dot"
@@ -143,6 +144,7 @@ export function AgentInspector() {
           <strong>{title}</strong>
           <span>
             {project}
+            {summary?.deviceName ? ` · ${summary.deviceName}` : ""}
             {state ? ` · ${stateLabel(state)}` : ""}
           </span>
         </div>
@@ -215,7 +217,13 @@ export function AgentInspector() {
       </div>
 
       <footer className="agent-inspector-foot">
-        Read-only. Ask the chat agent to steer, answer or stop this run.
+        <button
+          className="agent-inspector-open"
+          onClick={() => void select(id)}
+        >
+          Open conversation
+        </button>
+        <span>Read-only.</span>
       </footer>
     </aside>
   );

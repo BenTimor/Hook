@@ -1,6 +1,6 @@
 # How it is put together
 
-The crate map, the two kinds of conversation, streaming, cancellation, persistence and the window chrome.
+The crate map, the one agent and its sub-agents, streaming, cancellation, persistence and the window chrome.
 
 ![Architecture: four products on shared packages and one Rust core, talking to one account service](assets/architecture.svg)
 
@@ -9,18 +9,17 @@ crates/hook-core/src/          the backend every product links
   config.rs     include_str! the TOML, expose typed config
   provider.rs   OpenAI-compatible SSE client + streamed tool_calls
   store.rs      atomic JSON persistence, pin/delete/restore/search
-  turn.rs       the assistant turn: model → tools → tools → answer, plus wakes
+  api.rs        the universal API: paths, the generated .d.ts, tool dispatch
+  engine_turn.rs  the desktop half of the engine: provider adapter, host,
+                  store write-back, compaction, and the machine book
+  local_tools.rs  fs, shell and cwd — host functions, not sandbox powers
+  turn.rs       the universal system prompt, the turn driver, streaming,
+                cancellation and compaction's entry points
+  subagents.rs  the `agents.*` functions, child conversations, completion
+                notes and parent wakes; the tree and inspector read these chats
   compact.rs    folding a long conversation into a summary
   slash.rs      the composer's commands (a registry, the parser, the runner)
-  tools.rs      the tool schemas and their implementations
-  agent.rs      engine RPC supervisor: spawn, states, plans, progress batching,
-                wakes, stop-chat, read-only session transcripts
-  coding.rs     a chat the user has with one coding agent directly: pi records →
-                chat messages, steer/stop/answer, local-only sessions
-  bridge.rs     loopback endpoint that runs the chat agent's own tools for a
-                directly-driven agent (token per chat, advertised names only)
-  runtime.rs    locate the bundled engine, write its models.json
-  guard.rs      the guard extension, materialized from the binary
+  tools.rs      tool schemas and implementations; api.rs renames them
   update.rs     release index, update policy, checksum-checked installer
   settings.rs   projects folder, memory switch, light/dark palette,
                 advanced-mode fallback, the personal endpoint and its change
@@ -37,6 +36,11 @@ crates/hook-core/src/          the backend every product links
   rt.rs         the process's tokio handle; rt::spawn needs no reactor
   state.rs      AppState; session.rs the operations IPC/channel/relay share
   lib.rs        Product + Capabilities, the builder a window calls
+crates/hook-engine/            the one agent: messages, Model + RuntimeBook,
+                               the loop, events, cancellation (no Hook types,
+                               compiles for wasm32)
+crates/hook-code/              the sandbox: oxc, QuickJS, Host::call, limits,
+                               errors, source maps (no Hook tools, wasm32)
 crates/hook-host/              Hook Browser's host (no Tauri, no window):
                                the same backend, `%APPDATA%\app.hook.browser`
 apps/chat/                     the chat product (and Workspace, on macOS)
@@ -70,15 +74,14 @@ metadata and secret on separate routes).
 Details worth knowing:
 
 - **The renderer never sees the key.** All network calls happen in Rust.
-- **Two kinds of conversation.** A chat is either a model turn (`turn.rs`) or the
-  engine itself (`coding.rs`); `ChatMeta.kind` says which. Both write the same
-  `Message` list, which is why the thread, the work blocks, the task board and
-  the preview do not care — and why `packages/chat` never learns that `pi`
-  exists. A `coding` chat is local-only and hidden while Advanced is off.
+- **One agent.** Every turn runs on `engine_turn.rs` over
+  `hook-engine`/`hook-code`; there is no JSON loop, no `pi` and no second kind
+  of chat. A sub-agent is an ordinary child conversation run by the same engine
+  (`subagents.rs`), with a `ChatMeta.agent` for its parent, task and state.
 - **A conversation names itself.** It is `Untitled` until the agent's first reply
-  calls the `set_title` tool: the model writes a few words about what the
+  calls `set_title` inside its first `execute_code`: the model writes a few words about what the
   conversation is for, rather than Hook deriving one from the user's message
-  (and a direct coding agent's folder name saying nothing about the work). The
+  (and a sub-agent's task saying what the work is about). The
   rule is `Chat::set_agent_title` (clean it up and store it), the answer is
   `tools::title`, and both halves apply it through `Store::update`, on the chat
   as it is on disk — never on a copy loaded earlier, which is what used to

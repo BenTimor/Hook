@@ -1,0 +1,22 @@
+[package]
+name = "hook-engine"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77"
+publish = false
+license = "AGPL-3.0-only"
+description = "The one agent loop: a model, one script, a host, and the messages in between"
+
+# The engine is deliberately small. It owns the conversation shape, the model
+# boundary, the execute_code contract and the loop; it does not own a store, a
+# provider, a window or any Hook type. Compiling this crate for wasm32 is a CI
+# check, which is what keeps that true.
+[dependencies]
+hook-code = { path = "../hook-code" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+async-trait = "0.1"
+futures-util = "0.3"
+
+[dev-dependencies]
+futures = "0.3"

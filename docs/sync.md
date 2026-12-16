@@ -23,21 +23,25 @@ Several independent mechanisms are at work:
   show a turn that has not been uploaded yet. Before that fix, the account's
   older copy could land on top of a reply mid-stream, the reply would be lost,
   and the window waited forever for a message that no longer existed. Pictures travel by SHA-256 through `/api/sync/media`, so the same
-  screenshot is stored once. The desktop polls every 15 seconds and immediately
-  after sign-in, window focus, a finished turn or a coding-agent note. Settings
+  screenshot is stored once. A sub-agent's conversation is an ordinary chat and
+  syncs the same way; `ChatMeta.agent` carries only its parent, task, state and
+  summary, never a path. A direct `pi` chat from an older build is migrated into
+  an ordinary conversation at boot. The desktop polls every 15 seconds and immediately
+  after sign-in, window focus, a finished turn or a sub-agent note. Settings
   has the account switch, a small status line and a manual nudge for support.
 - **Code — switched off.** Hook used to keep one bare repository per project on
   the account (`/api/git/<project id>.git`), so a coding agent pulled before it
   started and pushed when it finished and a project begun on one computer
   arrived on the next. **It does not any more**: the account hosts no project
   repositories, so a project is only the folder on the computer that has it.
+  The engine's `shell.run` uses the user's own `git`; Hook holds no project
+  credential.
   Two flags bring it back together — `ACCOUNT_SYNC` in
   `crates/hook-core/src/git.rs` (the client: the credential, the clone in
-  `agent-home`, the `sync_pull` / `sync_push` tools) and `HOOK_GIT_SYNC=1` on the
-  account service (the server: until then `/api/git` and `/auth/git-token`
-  answer `git_sync_disabled`). The policy is kept for that return: a free
-  account, or a paid one with sync off, kept its projects local — no remote, no
-  git token, and no sync tools in the agent. The account stored one bare
+  `agent-home`) and `HOOK_GIT_SYNC=1` on the account service (the server: until
+  then `/api/git` and `/auth/git-token` answer `git_sync_disabled`). The policy
+  is kept for that return: a free account, or a paid one with sync off, kept its
+  projects local — no remote and no git token. The account stored one bare
   repository per project; a pre-receive hook rejected pushes that would take a
   project over 200 MB or an account over 1 GB, and a single push was capped at
   100 MB.

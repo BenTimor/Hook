@@ -15,7 +15,7 @@ import { QuestionItem } from "./QuestionItem";
 import { TurnActivity } from "./TurnActivity";
 import { WorkGroup } from "./WorkSteps";
 import { buildBlocks, type AnswerTextPart } from "./turns";
-import type { ChatMessage, ChatQuestionAnswers } from "./types";
+import type { ChatMessage, ChatQuestionAnswers, StreamStep } from "./types";
 import "./chat.css";
 
 export interface ThreadProps<M extends ChatMessage> {
@@ -24,6 +24,8 @@ export interface ThreadProps<M extends ChatMessage> {
   streamText?: string;
   /** The reasoning of the reply that is still arriving, when the provider sends it. */
   streamReasoning?: string;
+  /** Finished pieces of the running turn, in order, before its message exists. */
+  streamSteps?: StreamStep[];
   /**
    * What the running turn is doing, oldest label first. Undefined means no
    * turn is running here; an empty array means the turn started and has not
@@ -72,6 +74,7 @@ export function Thread<M extends ChatMessage>({
   messages,
   streamText,
   streamReasoning,
+  streamSteps,
   activity,
   showDetails,
   finalOnly = true,
@@ -129,9 +132,18 @@ export function Thread<M extends ChatMessage>({
         finalOnly: finalOnly !== false,
         streamText,
         streamReasoning,
+        streamSteps,
         turnRunning: activity !== undefined,
       }),
-    [messages, showDetails, finalOnly, streamText, streamReasoning, activity],
+    [
+      messages,
+      showDetails,
+      finalOnly,
+      streamText,
+      streamReasoning,
+      streamSteps,
+      activity,
+    ],
   );
 
   const last = blocks[blocks.length - 1];
@@ -317,7 +329,11 @@ export function Thread<M extends ChatMessage>({
                       data-actions="false"
                       key={part.key}
                     >
-                      <WorkGroup steps={part.steps} live={part.live} />
+                      <WorkGroup
+                        steps={part.steps}
+                        live={part.live}
+                        attention={part.attention}
+                      />
                     </div>
                   );
                 }

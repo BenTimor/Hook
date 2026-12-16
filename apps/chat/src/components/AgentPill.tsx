@@ -18,9 +18,9 @@ export function AgentPill() {
       <span className="agent-dot" data-waiting={waiting > 0 && working === 0} aria-hidden="true" />
       {working > 0
         ? working === 1
-          ? "Coding agent working"
-          : `${working} coding agents working`
-        : "Coding agent waiting for you"}
+          ? "Sub-agent working"
+          : `${working} sub-agents working`
+        : "Sub-agent waiting for you"}
     </div>
   );
 }

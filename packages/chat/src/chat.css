@@ -2435,3 +2435,89 @@
   [data-theme="dark"] :is(.model-row:hover, .model-row.is-active) { background: var(--panel-hover); }
   [data-theme="dark"] .model-row.is-active .model-row-name { color: var(--accent); }
 }
+
+/* Code mode: one tool, whose arguments are a program. It is its own box, not a
+   fold, and it scrolls inside so a long file cannot push the answer away. */
+.code-call {
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--panel-strong);
+  overflow: hidden;
+}
+
+.code-call[data-running="true"] {
+  border-color: rgba(var(--accent-rgb), 0.22);
+}
+
+.code-call[data-error="true"] {
+  border-color: rgba(192, 57, 43, 0.22);
+}
+
+.code-call-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-bottom: 1px solid var(--line-soft);
+  color: var(--ink-soft);
+  font-size: 12.3px;
+}
+
+.code-call-head svg {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+}
+
+.code-call-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-call-meta {
+  flex: 0 0 auto;
+  font-size: 10.8px;
+  color: var(--ink-faint);
+}
+
+.code-call-code {
+  margin: 0;
+  padding: 9px 10px;
+  max-height: 340px;
+  overflow: auto;
+  background: rgba(var(--ink-rgb), 0.025);
+  color: var(--ink);
+  font: 11.6px/1.55 var(--font-mono);
+  white-space: pre;
+}
+
+.code-call-output {
+  border-top: 1px solid var(--line-soft);
+}
+
+.code-call-label {
+  padding: 6px 10px 0;
+  color: var(--ink-faint);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.code-call-output pre {
+  margin: 0;
+  padding: 5px 10px 9px;
+  max-height: 300px;
+  overflow: auto;
+  color: var(--ink-soft);
+  font: 11.6px/1.55 var(--font-mono);
+  white-space: pre-wrap;
+}
+
+.code-call-running {
+  padding: 6px 10px;
+  color: var(--ink-faint);
+  font-size: 11.5px;
+}

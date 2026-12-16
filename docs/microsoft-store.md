@@ -94,7 +94,7 @@ pnpm workspace:app:msix     # Workspace: the same, from apps/workspace
 | File | `release/HookChat-<version>-x64.msix` | `release/HookWorkspace-<version>-x64.msix` |
 | Version | `0.6.8.0` | `0.1.10.0` |
 | Size | 87.4 MB | 87.3 MB |
-| Contents | `Hook.exe` + `resources/pi-runtime` + `resources/git` + 46 icon assets | `Hook Workspace.exe` + the same resources and icons |
+| Contents | `Hook.exe` + `resources/git` + 46 icon assets | `Hook Workspace.exe` + the same resources and icons |
 
 CI does not package the Store build: it is made here, on demand, from the commit
 that was published, and submitted when you decide to (`pnpm release -- --store`
@@ -119,8 +119,9 @@ display name: an upload whose identity does not match the reservation is
 rejected. A genuinely new product (HookWorkspace) gets a new identity and id of
 its own.
 
-The package declares `runFullTrust` (the coding agents spawn a bundled Node
-runtime and work in the user's project folders) and `unvirtualizedResources`.
+The package declares `runFullTrust` (the engine reads, writes and runs code in
+the user's project folders, and serves the local preview) and
+`unvirtualizedResources`.
 The latter opts `%APPDATA%\app.hook.chat` (and, for Workspace, `app.hook` too)
 out of MSIX AppData virtualization, so the Store and direct builds share chats,
 sign-in and project notes — and uninstalling the Store app does not delete them.
@@ -154,8 +155,7 @@ MSIX never services a package that is in use. An update that finds the app
 running fails with `ERROR_PACKAGES_IN_USE` (`0x80073D02`) — and the Store reports
 that as a failed update with no reason at all, which reads as "try again".
 Closing the app is what makes it work, because the package's files (the exe and
-the bundled `resources/pi-runtime` and `resources/git` that agent subprocesses
-load) are locked while it runs. Two things keep that from being the user's
+the bundled `resources/git` the engine may launch) are locked while it runs. Two things keep that from being the user's
 problem:
 
 - The manifest declares `<uap17:UpdateWhileInUse>defer</uap17:UpdateWhileInUse>`
@@ -166,7 +166,7 @@ problem:
 - The in-app Store button closes the app before it hands over
   (`open_store_update` → `update::open_store_for_update`), so the deployment
   never meets a locked package on any Windows version. `on_exit` stops the
-  coding agents and the preview server first, which is what actually releases
+  live sub-agents and the preview server first, which is what actually releases
   the package files. Reopening is the user's job — Windows will not relaunch a
   full-trust app after a Store install.
 

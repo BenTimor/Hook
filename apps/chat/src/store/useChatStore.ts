@@ -29,9 +29,17 @@ import type {
   SyncView,
   DevicesView,
 } from "../lib/types";
+import type { StreamStep } from "@hook/chat";
+
 import { sortMetas, upsertMeta, isCodingChat } from "../lib/utils";
 
-type StreamState = { messageId: string; text: string; reasoning: string };
+type StreamState = {
+  messageId: string;
+  text: string;
+  reasoning: string;
+  /** Finished live steps, in order: thinking, narration, then each script. */
+  steps: StreamStep[];
+};
 
 interface ChatStore {
   info: AppInfo | null;
@@ -119,8 +127,6 @@ interface ChatStore {
   newRemoteCodingChat: (deviceId: string, target: RemoteTarget) => Promise<void>;
   /** Point a coding chat at another folder (a moved or renamed project). */
   changeCodingFolder: (id: string) => Promise<void>;
-  /** Answer a question the active coding agent is blocked on. */
-  answerAgent: (answer: string) => Promise<void>;
   send: (text: string) => Promise<void>;
   stop: () => Promise<void>;
   regenerate: () => Promise<void>;
@@ -337,9 +343,8 @@ export const useChatStore = create<ChatStore>((set, get) => {
           const prev = streams[chatId];
           if (!prev) continue;
           streams[chatId] = {
-            messageId: prev.messageId,
+            ...prev,
             text: prev.text + text,
-            reasoning: prev.reasoning,
           };
           touched = true;
         }
@@ -347,8 +352,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
           const prev = streams[chatId];
           if (!prev) continue;
           streams[chatId] = {
-            messageId: prev.messageId,
-            text: prev.text,
+            ...prev,
             reasoning: prev.reasoning + text,
           };
           touched = true;
@@ -382,7 +386,12 @@ export const useChatStore = create<ChatStore>((set, get) => {
             streams: streaming
               ? {
                   ...state.streams,
-                  [chatId]: { messageId: streaming.id, text: "", reasoning: "" },
+                  [chatId]: {
+                    messageId: streaming.id,
+                    text: "",
+                    reasoning: "",
+                    steps: [],
+                  },
                 }
               : state.streams,
             ...(shows
@@ -419,6 +428,63 @@ export const useChatStore = create<ChatStore>((set, get) => {
         if (!get().streams[chatId]) break;
         deltaQueue[chatId] = (deltaQueue[chatId] ?? "") + event.text;
         flushDeltas();
+        break;
+      }
+      case "tool": {
+        // The model's thinking for this round finished when it asked for the
+        // script. Freeze it, and any narration it wrote, before the tool card,
+        // so the next round's thinking appears after the code instead of
+        // growing the block above it. Pending deltas are flushed first: they
+        // were queued for the next animation frame and belong to this round.
+        const pendingText = deltaQueue[chatId] ?? "";
+        const pendingReasoning = reasoningQueue[chatId] ?? "";
+        delete deltaQueue[chatId];
+        delete reasoningQueue[chatId];
+        set((state) => {
+          const prev = state.streams[chatId];
+          if (!prev) return {};
+          const text = prev.text + pendingText;
+          const reasoning = prev.reasoning + pendingReasoning;
+          const steps = [
+            ...prev.steps,
+            ...(reasoning.trim()
+              ? [{ kind: "reasoning" as const, text: reasoning }]
+              : []),
+            ...(text.trim() ? [{ kind: "text" as const, text }] : []),
+            {
+              kind: "tool" as const,
+              id: event.id,
+              name: event.name,
+              arguments: event.arguments,
+              machine: event.machine,
+              running: true,
+            },
+          ];
+          return {
+            streams: {
+              ...state.streams,
+              [chatId]: { ...prev, text: "", reasoning: "", steps },
+            },
+          };
+        });
+        break;
+      }
+      case "toolDone": {
+        set((state) => {
+          const prev = state.streams[chatId];
+          if (!prev) return {};
+          const steps = prev.steps.map((step) =>
+            step.kind === "tool" && step.id === event.id
+              ? {
+                  ...step,
+                  output: event.output,
+                  isError: event.isError,
+                  running: false,
+                }
+              : step,
+          );
+          return { streams: { ...state.streams, [chatId]: { ...prev, steps } } };
+        });
         break;
       }
       case "done": {
@@ -776,47 +842,6 @@ export const useChatStore = create<ChatStore>((set, get) => {
           ),
           remoteErrors: without(get().remoteErrors, id),
         });
-        if (chat.meta.remote) {
-          // The cache is what opens immediately. Ask its owner for the current
-          // transcript in the background; an offline host leaves the cache.
-          void api
-            .fetchRemoteChat(id)
-            .then((remote) => {
-              if (get().activeId !== id) return;
-              set((state) => {
-                // The owner's copy is the truth for a remote chat: when it is
-                // not streaming any more, the turn is over here too, even if
-                // the turn's last frame never arrived over the relay. Without
-                // this the activity line stays under a finished answer.
-                const running = remote.messages.some(
-                  (message) => message.status === "streaming",
-                );
-                const streams = { ...state.streams };
-                const activity = { ...state.activity };
-                if (!running) {
-                  delete streams[id];
-                  delete activity[id];
-                }
-                return {
-                  streams,
-                  activity,
-                  messages: settle(
-                    mergeMessages(state.messages, remote.messages),
-                    running,
-                  ),
-                  chats: upsertMeta(state.chats, remote.meta),
-                  remoteErrors: without(state.remoteErrors, id),
-                };
-              });
-            })
-            .catch((error) => {
-              if (get().activeId === id) {
-                set((state) => ({
-                  remoteErrors: { ...state.remoteErrors, [id]: textOf(error) },
-                }));
-              }
-            });
-        }
       } catch (error) {
         toast.error(textOf(error));
       }
@@ -862,16 +887,6 @@ export const useChatStore = create<ChatStore>((set, get) => {
       try {
         const meta = await api.setCodingChatFolder(id, folder);
         set((state) => ({ chats: upsertMeta(state.chats, meta) }));
-      } catch (error) {
-        toast.error(textOf(error));
-      }
-    },
-
-    answerAgent: async (answer) => {
-      const { activeId } = get();
-      if (!activeId || !answer.trim()) return;
-      try {
-        await api.answerCodingAgent(activeId, answer.trim());
       } catch (error) {
         toast.error(textOf(error));
       }

@@ -96,4 +96,6 @@ export type {
   ChatToolCall,
   DraftImage,
   SlashCommand,
+  StreamStep,
+  StreamTool,
 } from "./types";

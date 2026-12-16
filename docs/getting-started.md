@@ -58,14 +58,13 @@ Restore the production config afterwards (`cp harness.config.ci.toml harness.con
 ## Build
 
 ```bash
-pnpm engine        # fetch the coding engine into apps/chat/src-tauri/resources/pi-runtime
 pnpm git           # Windows only: fetch the bundled MinGit (macOS uses system git)
 pnpm app:build     # chat app: NSIS installer on Windows, unsigned .app/.dmg on macOS
 pnpm app:portable  # portable folder for the chat app, zipped (Windows)
 
 pnpm workspace:dev         # Hook Workspace, local backend
 pnpm workspace:app         # Hook Workspace, production backend
-pnpm workspace:app:build   # Hook Workspace NSIS installer (its own engine copy)
+pnpm workspace:app:build   # Hook Workspace NSIS installer
 ```
 
 Both apps share one Cargo workspace, so `cargo build` output lands in `target/`
@@ -75,8 +74,8 @@ Outputs for the chat app on Windows:
 
 - `target/release/bundle/nsis/Hook_<version>_x64-setup.exe` — installer,
   ~78 MB (`pnpm release` copies it to `release/Hook-<version>-setup.exe`)
-- `release/Hook-<version>-portable.zip` — `Hook.exe` + `resources\pi-runtime` +
-  `resources\git`, no install
+- `release/Hook-<version>-portable.zip` — `Hook.exe` + `resources\git`, no
+  install
 
 Outputs for the chat app on macOS (`pnpm app:build`):
 
@@ -99,11 +98,11 @@ request to install anything; close it and keep using `pnpm app` or
 `hdiutil detach /dev/diskN`, remove `target/release/bundle/macos/rw.*.dmg`, and
 run `pnpm app:bundle` again.
 
-`compression: "bzip2"` is a deliberate trade. Measured on this payload (195 MB of
-MinGit + Node + pi): LZMA produced 46.6 MB in 92 s, bzip2 69.9 MB in 17 s. The
-installer is therefore ~24 MB larger and every build is ~75 s shorter; building
-is the scarcer resource. Switch that one line back to `"lzma"` if download size
-ever matters more. `bundle.useLocalToolsDir` keeps the NSIS tools in
+`compression: "bzip2"` is a deliberate trade. Measured on this payload (the
+MinGit tree and the app): LZMA produced a smaller installer but took about five
+times as long; bzip2 is larger and every build is faster. Building is the
+scarcer resource. Switch that one line back to `"lzma"` if download size ever
+matters more. `bundle.useLocalToolsDir` keeps the NSIS tools in
 `target/.tauri`, so they are cached with the build directory instead of
 downloaded on every runner.
 
@@ -113,15 +112,11 @@ The same commands with `workspace:` in front produce Hook Workspace's installer
 `release/Hook-Workspace-<version>-portable.zip`. Two products, two installers,
 two source hashes, one `target/` directory.
 
-The engine (Node + pi) is ~104 MB of binaries and is not in git; `pnpm engine`
-copies it from the pinned `@earendil-works/pi-coding-agent` dev dependency.
-`scripts/fetch-git.mjs` adds the pinned MinGit tree (~93 MB extracted) on
-Windows; on macOS it checks for the system `git` instead, because Command Line
-Tools already provides one and a second copy would be a second trust/config
-stack. `scripts/fetch-pi-runtime.mjs` also proves the copy can load Hook's guard
-before anything gets packaged. It copies the Node running the script, so a local
-Apple-silicon build ships an arm64 runtime; a universal app needs a universal
-(or per-architecture) Node as part of the signed release work.
+The agent runs in-process; there is no Node or `pi` runtime to fetch. The only
+bundled executable is MinGit: `scripts/fetch-git.mjs` adds the pinned tree
+(~93 MB extracted) on Windows; on macOS it checks for the system `git` instead,
+because Command Line Tools already provides one and a second copy would be a
+second trust/config stack.
 
 `pnpm version:bump patch|minor|major` is the only way to change a version (see
 [Updates](releasing.md#updates)); add `--product workspace` for the second product.
@@ -133,20 +128,19 @@ provider. `pnpm release` swaps in the committed `harness.config.ci.toml`
 
 ## A note on packaged builds
 
-Two things only break in an installed app, never in `tauri dev`:
+One thing only breaks in an installed app, never in `tauri dev`:
 
-- Tauri hands out resource paths with the Windows `\?\` prefix. Node cannot load
-  a script through one, so `runtime.rs` strips it before spawning (`strip_verbatim`).
-- Resources are mapped with a directory rule (`"resources/pi-runtime": "pi-runtime"`).
-  A `**/*` glob flattens the tree and the engine loses `pi/dist/bundle/cli.js`.
+- Tauri hands out resource paths with the Windows `\?\` prefix.
+  `store::strip_verbatim` removes it before a path is put in a process command
+  line or compared with a user's path; the tests pin the prefix, UNC and ordinary
+  forms.
 
-Both are covered by tests, and the portable zip is verified with
-`src-tauri/resources/pi-runtime` moved aside so the dev copy cannot mask a
-packaging bug. On macOS the same resource mapping applies inside `Hook.app`.
-Agents write their stderr to `%APPDATA%\app.hook.chat\logs\` on Windows
-(`%APPDATA%\hook-dev\app.hook.chat\logs\` for a debug build) and to
-`~/Library/Application Support/app.hook.chat/logs/` on macOS
-(`.../hook-dev/app.hook.chat/logs/` for a debug build).
+The MinGit tree is mapped with a directory rule (`"resources/git": "git"`), not a
+`**/*` glob: a glob flattens the tree and the bundled `git` loses its `usr/`
+layout. The portable zip is verified with `src-tauri/resources/git` moved aside
+so a dev copy cannot mask a packaging bug. On macOS the same mapping applies
+inside `Hook.app` when a product bundles it; the Workspace macOS bundle has no
+resources.
 
 ---
 

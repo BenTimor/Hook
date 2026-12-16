@@ -84,9 +84,9 @@ fn machine_kind(product: crate::Product) -> &'static str {
 }
 
 fn host_role(product: crate::Product, capabilities: crate::Capabilities) -> &'static str {
-    // Hook is the host. Workspace and HookChat drive machines but never accept
-    // agent commands themselves; a phone has no project folder and Workspace is
-    // a second window on a machine Hook already owns.
+    // Hook's desktop build is the host. Workspace and the phone drive machines
+    // but are not advertised as targets themselves; a phone has no project
+    // folder and Workspace is a second window on a machine Hook already owns.
     if product == crate::Product::Chat && capabilities.coding_agents {
         "host"
     } else {
@@ -96,6 +96,39 @@ fn host_role(product: crate::Product, capabilities: crate::Capabilities) -> &'st
 
 /// A friendly default for a machine that has never been named. The user can
 /// rename it from Settings, and the server keeps that name forever after.
+/// How a user message names the device it was typed on. It is stored on the
+/// message, not put in the prompt, so the request prefix stays the same when
+/// the conversation is read on another host.
+/// This machine's name, as the account and `machines.list` use it. The relay
+/// carries the account's name once a connection is up; a signed-out window
+/// falls back to the computer's own hostname.
+pub fn local_name(state: &crate::state::AppState) -> String {
+    let view = state.relay.view();
+    if !view.self_name.trim().is_empty() {
+        return view.self_name;
+    }
+    default_name()
+}
+
+/// This machine's device id, the same one the account knows.
+pub fn local_id(state: &crate::state::AppState) -> String {
+    let id = state.auth.device_id();
+    if id.trim().is_empty() {
+        state.relay.view().self_id.clone()
+    } else {
+        id.to_string()
+    }
+}
+
+pub fn origin(state: &crate::state::AppState) -> String {
+    let name = local_name(state);
+    if name.trim().is_empty() {
+        "Hook".into()
+    } else {
+        format!("Hook on {name}")
+    }
+}
+
 pub fn default_name() -> String {
     let raw = std::env::var("COMPUTERNAME")
         .ok()

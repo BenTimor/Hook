@@ -58,6 +58,12 @@ pub struct Message {
     pub id: String,
     pub role: String,
     pub content: String,
+    /// The device the person wrote this on, e.g. "Hook on Ben's laptop".
+    /// It is stored on the message rather than put in the system prompt: the
+    /// same conversation read on another host keeps one prefix, and the model
+    /// still learns where the person is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
     /// Field the reasoning was streamed in (`reasoning_content` / `reasoning`).
@@ -185,6 +191,7 @@ impl Message {
             id: uuid::Uuid::new_v4().to_string(),
             role: role.to_string(),
             content: content.to_string(),
+            origin: None,
             reasoning: None,
             reasoning_field: None,
             created_at: now_ms(),
@@ -222,6 +229,89 @@ impl Message {
         message.kind = Some(kind.to_string());
         message
     }
+}
+
+/// Convert direct coding chats written by the `pi` era into ordinary
+/// conversations. The engine can continue their transcript; the folder becomes
+/// the conversation's working directory on this computer. A cached copy of a
+/// chat another machine owned is dropped: its owner either still has the real
+/// conversation or has already deleted it, and a tombstone here must never
+/// delete the owner's copy.
+pub fn migrate_legacy_coding(store: &Store, settings: &crate::settings::SettingsStore) {
+    let Ok(chats) = store.list() else {
+        return;
+    };
+    for meta in chats {
+        if meta.kind.as_deref() != Some(KIND_CODING) {
+            continue;
+        }
+        if meta.remote {
+            let _ = store.remove_synced(&meta.id);
+            continue;
+        }
+        let folder = meta.project_path.clone();
+        let _ = store.update(&meta.id, |chat| {
+            chat.meta.kind = None;
+            chat.meta.project_path = None;
+            chat.meta.session_id = None;
+            chat.meta.device_id = None;
+            chat.meta.device_name = None;
+            chat.meta.remote = false;
+            chat.meta.stub_state = None;
+            for message in &mut chat.messages {
+                if message.status == "streaming" {
+                    message.status = "error".into();
+                    message.error = Some("The old coding engine stopped before this reply finished.".into());
+                }
+            }
+            chat.meta.updated_at = now_ms();
+        });
+        if let Some(folder) = folder {
+            let _ = settings.set_chat_cwd(&meta.id, &folder);
+        }
+    }
+}
+
+/// A conversation a sub-agent owns.
+///
+/// The child is an ordinary chat: its messages, title and model sync like any
+/// other. This field is what makes it a child — who asked for it, what it was
+/// asked to do, and how it ended. It is account data, not a device path: the
+/// working directory stays in `settings.json` because a path on one computer
+/// means nothing on another.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubAgentMeta {
+    /// The conversation that spawned this one.
+    pub parent: String,
+    /// The complete brief, as the parent wrote it.
+    pub task: String,
+    /// A short label for the tree, before the child names itself.
+    pub title: String,
+    /// The machine the child's work is meant for.
+    pub machine: String,
+    /// `running`, `done`, `failed` or `stopped`.
+    pub state: String,
+    pub started_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// How many parents deep this child is. A conversation's own turn is 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub depth: u32,
+    /// Whether the process that spawned this child is the one driving the
+    /// parent conversation. A script relayed to another machine can start a
+    /// child there, but only the parent's own host may wake the parent: two
+    /// copies answering the same note would fork the conversation.
+    #[serde(default)]
+    pub parent_owned: bool,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -282,6 +372,9 @@ pub struct ChatMeta {
     /// `needs_input`, `error`) for a remote stub. Absent on the owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stub_state: Option<String>,
+    /// Present when this conversation was started as a sub-agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<SubAgentMeta>,
     /// The model this conversation is answered by, as `provider/model` — a ref
     /// from Hook's catalogue, or `<provider-id>/<model>` for one of the user's
     /// own endpoints. Absent means "whatever this computer has chosen"
@@ -350,6 +443,7 @@ impl Chat {
                 device_name: None,
                 remote: false,
                 stub_state: None,
+                agent: None,
                 model: None,
             },
             messages: Vec::new(),
@@ -1663,6 +1757,7 @@ mod tests {
             device_name: Some("Studio Mac".into()),
             remote: true,
             stub_state: Some("running".into()),
+            agent: None,
             model: None,
         };
 

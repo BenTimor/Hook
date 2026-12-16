@@ -3,8 +3,12 @@
 What each suite proves, and which commands run them.
 
 ```bash
-cargo test                                      # the whole workspace: no engine, no network
+cargo test                                      # the whole workspace: no Node, no network
 cargo test -p hook-core --no-default-features    # the backend without Tauri: what `hook-host` links
+cargo test -p hook-engine                       # the one agent: loop, messages, runtime book
+cargo test -p hook-code                         # the sandbox: oxc, QuickJS, limits, errors
+cargo check -p hook-code --target wasm32-unknown-unknown   # the browser's shape
+cargo check -p hook-engine --target wasm32-unknown-unknown
 cargo test -p hook-core -- --ignored             # live tests against `pnpm mock`
 pnpm typecheck                                  # the only static gate: every package + the site
 pnpm waitlist:test                              # API, auth, proxy, download, sync, git, devices, relay, preview, workspace
@@ -20,7 +24,8 @@ GitHub Actions runs the checks on every push to `main` that can change a desktop
 product, and on every pull request (`.github/workflows/checks.yml`): a `verify`
 job (landing-page tests and build, the release-gate tests, the document and
 greeting suites, `pnpm typecheck`, both window builds) and a `rust-test` job
-(`cargo test -p hook-core`), in parallel.
+(`cargo test -p hook-core`, `cargo test -p hook-engine`, `cargo test -p hook-code`
+and the two `wasm32` checks), in parallel.
 Nothing there builds an installer — `pnpm release` does that, locally, when you
 decide to ship (see [Releasing](releasing.md)). The release profile is
 `lto = "thin"` with parallel codegen units, and a product ships one `rlib` plus
@@ -30,17 +35,18 @@ build: it compiles out `commands.rs`, `update.rs` and every Tauri type, which is
 what `crates/hook-host` ships, so a change that reaches for an `AppHandle` below
 `lib.rs` fails there instead of in a review. `cargo test` covers SSE framing, UTF-8 splits, reasoning echo (the exact request
 shapes thinking-mode APIs reject), image parts and the base64/header helpers,
-path containment, the project and agent stores, progress batching, the chat-agent
-tool loop, the guard policy (a Node harness feeds it bad `bash` calls, force-push
-commands and the checklist/sync tools), the sync engine against a local HTTP
+path containment, the project store, the
+code-mode loop, the sandbox (two host calls, a filtered 10,000-row array, a
+syntax error with a source-mapped line, a timeout, cancellation, both output
+caps), the universal API's path round-trips and `.d.ts`, the provider adapter
+against a local SSE server, the sync engine against a local HTTP
 server (push+merge, pull+announce), a second machine's git clone/push, the git
-size hook, the RPC handshake (spawns the real engine, asks `get_state`, never
-calls a model) and a full agent lifecycle against a fake one that speaks the
-protocol, the update policy (version ordering, the minimum floor, and a
+size hook, the update policy (version ordering, the minimum floor, and a
 manifest whose floor is ahead of its newest build), and the two export readers
 (ChatGPT's `mapping` tree and Claude's parent chain, citations, hidden messages,
 RFC 3339 dates, and a re-import that updates, skips or keeps a locally edited
-chat). Tests skip themselves when the engine or `node` is missing.
+chat). No test starts a Node process or calls a model; the provider adapter is
+the only one that opens a socket, and it reads a local SSE fixture.
 
 The workspace suite (`server/workspace.test.mjs`) drives the real router against a
 temporary SQLite file: the role table, an invitation accepted in the product,

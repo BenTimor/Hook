@@ -14,7 +14,8 @@ pub struct HarnessConfig {
     /// Where the desktop app signs in. Optional; defaults to hookcode.io.
     #[serde(default)]
     pub auth: AuthConfig,
-    /// Coding agents (pi subprocesses). Optional section.
+    /// The historical `[coding]` section. It no longer launches anything; it
+    /// carries the model's context window, which compaction measures against.
     #[serde(default)]
     pub coding: CodingConfig,
     /// Chat-agent behaviour. Optional section.
@@ -33,6 +34,66 @@ pub struct HarnessConfig {
     /// simply not offered, and nothing else changes.
     #[serde(default)]
     pub image: ImageConfig,
+    /// The code-mode agent. Optional section; on by default.
+    #[serde(default)]
+    pub engine: EngineSettings,
+}
+
+/// One agent, one script, one machine. The limits resolve per call: the model
+/// may raise an output cap up to the hard one, and the timeout has no ceiling.
+#[derive(Debug, Clone, Deserialize)]
+pub struct EngineSettings {
+    /// Model rounds one turn may take.
+    #[serde(default = "default_engine_steps")]
+    pub max_steps: usize,
+    #[serde(default = "default_output_bytes")]
+    pub default_output_bytes: usize,
+    #[serde(default = "default_max_output_bytes")]
+    pub max_output_bytes: usize,
+    #[serde(default = "default_output_lines")]
+    pub default_output_lines: usize,
+    #[serde(default = "default_max_output_lines")]
+    pub max_output_lines: usize,
+    #[serde(default = "default_memory_bytes")]
+    pub memory_bytes: usize,
+    #[serde(default = "default_stack_bytes")]
+    pub stack_bytes: usize,
+    #[serde(default = "default_host_calls")]
+    pub max_host_calls: usize,
+    /// How many sub-agents may be running at once across this process.
+    #[serde(default = "default_subagents")]
+    pub max_subagents: usize,
+    /// How many parent links deep a sub-agent may go.
+    #[serde(default = "default_subagent_depth")]
+    pub max_subagent_depth: u32,
+}
+
+fn default_engine_steps() -> usize { 32 }
+fn default_output_bytes() -> usize { 64 * 1024 }
+fn default_max_output_bytes() -> usize { 8 * 1024 * 1024 }
+fn default_output_lines() -> usize { 2_000 }
+fn default_max_output_lines() -> usize { 20_000 }
+fn default_memory_bytes() -> usize { 64 * 1024 * 1024 }
+fn default_stack_bytes() -> usize { 1024 * 1024 }
+fn default_host_calls() -> usize { 1_000 }
+fn default_subagents() -> usize { 4 }
+fn default_subagent_depth() -> u32 { 3 }
+
+impl Default for EngineSettings {
+    fn default() -> Self {
+        Self {
+            max_steps: default_engine_steps(),
+            default_output_bytes: default_output_bytes(),
+            max_output_bytes: default_max_output_bytes(),
+            default_output_lines: default_output_lines(),
+            max_output_lines: default_max_output_lines(),
+            memory_bytes: default_memory_bytes(),
+            stack_bytes: default_stack_bytes(),
+            max_host_calls: default_host_calls(),
+            max_subagents: default_subagents(),
+            max_subagent_depth: default_subagent_depth(),
+        }
+    }
 }
 
 /// Making pictures.
@@ -264,40 +325,12 @@ fn default_max_text() -> usize {
 
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct CodingConfig {
-    /// Passed to pi as `--model`. Empty means "use pi's own default".
-    #[serde(default)]
-    pub model: Option<String>,
-    /// Thinking level for coding agents, pi's `--thinking` values.
-    #[serde(default)]
-    pub thinking: Option<String>,
-    /// How many coding agents may run at once.
-    #[serde(default = "default_max_agents")]
-    pub max_concurrent: usize,
-    /// Context window advertised to the engine for the chat model.
+    /// The model's context window, used by compaction. The name is historical:
+    /// `[coding]` used to configure the `pi` subprocess, and the section is kept
+    /// so an existing `harness.config.toml` still parses. A new key does not
+    /// belong here; the engine's own limits are in `[engine]`.
     #[serde(default = "default_context_window")]
     pub context_window: u64,
-    /// How many output tokens one agent turn may use. Thinking models spend
-    /// part of this budget on reasoning before they write anything, so a small
-    /// cap makes them think until they are cut off and stop with nothing done.
-    /// The default is the model's own ceiling, which is also an API limit: the
-    /// provider rejects anything larger. pi clamps it down to whatever room is
-    /// left in `context_window`, so this only ever caps a nearly empty context.
-    /// `0` means "use the model ceiling".
-    #[serde(default = "default_max_output")]
-    pub max_output_tokens: u64,
-    /// How often batched coding-agent progress is handed to the chat agent.
-    #[serde(default = "default_update_interval")]
-    pub update_interval_seconds: u64,
-    /// Hard cap (seconds) for a single bash call inside a coding agent.
-    #[serde(default = "default_bash_max")]
-    pub bash_max_timeout: u64,
-    /// Floor (seconds) for a single bash call inside a coding agent.
-    #[serde(default = "default_bash_min")]
-    pub bash_min_timeout: u64,
-}
-
-fn default_max_agents() -> usize {
-    3
 }
 
 fn default_context_window() -> u64 {
@@ -308,34 +341,6 @@ fn default_max_images() -> usize {
     3
 }
 
-fn default_update_interval() -> u64 {
-    60
-}
-
-fn default_max_output() -> u64 {
-    393_216
-}
-
-fn default_bash_max() -> u64 {
-    3600
-}
-
-fn default_bash_min() -> u64 {
-    1
-}
-
-impl CodingConfig {
-    pub fn model(&self) -> Option<&str> {
-        self.model.as_deref().map(str::trim).filter(|m| !m.is_empty())
-    }
-
-    pub fn thinking(&self) -> Option<&str> {
-        self.thinking
-            .as_deref()
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-    }
-}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ProviderConfig {

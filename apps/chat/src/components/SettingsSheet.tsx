@@ -448,8 +448,8 @@ export function SettingsSheet() {
             <p className="sheet-help">
               Every turn shows each message the model wrote, with the thinking
               and tool calls between the messages folded into blocks you can
-              open again. It also adds the coding-agent tree and the controls
-              for starting a coding agent directly. With it off, only the last
+              open again. It also adds the sub-agent tree and the controls
+              for watching the work it starts. With it off, only the last
               message of each turn is shown. The switch belongs to your account,
               so your phone follows it.
             </p>
@@ -490,7 +490,7 @@ export function SettingsSheet() {
                   </button>
                 </div>
                 <p className="sheet-help">
-                  Chat and coding agents use this account.{" "}
+                  Chat and sub-agents use this account.{" "}
                   <button
                     className="inline-link"
                     onClick={() => void openExternal("https://hookcode.io/")}
@@ -602,7 +602,7 @@ export function SettingsSheet() {
               </span>
             </div>
             <p className="sheet-help">
-              Run coding agents on a computer without being at it. Hook on
+              Run work on a computer without being at it. Hook on
               another computer appears here while it is running; a phone or
               Hook Workspace can start work on any of them.
             </p>
@@ -629,7 +629,7 @@ export function SettingsSheet() {
             </div>
             <p className="sheet-help">
               Every project lives in one folder. Chats can create projects here and
-              hand work to coding agents inside them.
+              hand work to its agent inside them.
             </p>
             <div className="path-row">
               <code className="path-box">{settings?.projectsDir ?? "..."}</code>

@@ -1,0 +1,1612 @@
+//! One turn, driven by `hook-engine`.
+//!
+//! This is the desktop half of the engine: it turns a stored chat into the
+//! messages the engine reads, adapts Hook's provider client to the `Model`
+//! trait, and lets the sandbox call Hook's own tools through one host. Nothing
+//! in `hook-engine` or `hook-code` knows that any of it exists.
+//!
+//! The old JSON-tool loop in `turn.rs` is still compiled but no command reaches
+//! it; phase 5 of `docs/agent-engine.md` deletes it.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use hook_code::{
+    Cancellation, CodeRuntime, Execution, Host, HostContext, HostError, HostImage, RunRequest,
+    ScriptErrorKind,
+};
+use hook_engine::{
+    Completion, Engine, EngineConfig as RunConfig, EngineError, EngineEvent, EventSink,
+    ImagePart,
+    Message as EngineMessage, Model, ModelError, Request, Role, RuntimeBook, StopReason, ToolCall,
+    TurnInput, TurnStop, Usage as EngineUsage,
+};
+use serde_json::{json, Value};
+
+use crate::config::{self, HarnessConfig, ReasoningEcho};
+use crate::provider::{self, CancelToken, Chunk, ModelKey, Outcome, ProviderTarget};
+use crate::state::AppState;
+use crate::store::{
+    now_ms, Attachment, Chat, Message as StoredMessage, ToolCallRecord, Usage as StoredUsage,
+};
+use crate::subagents::TurnResult;
+use crate::turn::{self, StreamEvent};
+
+/// Runs a turn through the engine. `run_turn` calls this for every turn.
+///
+/// The returned value is what a sub-agent's parent is waiting for. Ordinary
+/// chats ignore it; the manager records it only when the chat carries
+/// `ChatMeta.agent`.
+pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
+    turn::trace(&format!("{chat_id} engine start"));
+    if !state.turns.begin(&chat_id) {
+        state.turns.queue(&chat_id);
+        return TurnResult::done(String::new());
+    }
+
+    let cancel = CancelToken::new();
+    crate::state::lock(&state.streams).insert(chat_id.clone(), cancel.clone());
+
+    let base_cfg = match config::get() {
+        Ok(cfg) => cfg.clone(),
+        Err(error) => {
+            return error_turn(&state, &chat_id, error);
+        }
+    };
+    let providers = state.settings.providers();
+    let chosen = state.model_for(&chat_id);
+    let target = match ProviderTarget::resolve_for(
+        &base_cfg,
+        &providers,
+        state.auth.token(),
+        chosen.as_deref(),
+    ) {
+        Ok(target) => target,
+        Err(error) => {
+            return error_turn(&state, &chat_id, error);
+        }
+    };
+    let cfg = target.cfg.clone();
+    let provider_token = target.token.clone();
+    let byok = target.byok;
+
+    if !cfg.provider.tools {
+        return error_turn(
+            &state,
+            &chat_id,
+            "This model endpoint does not support tool calling, which the agent needs.".into(),
+        );
+    }
+
+    let Ok(mut chat) = state.store.load(&chat_id) else {
+        crate::turn::finish(&state, &chat_id);
+        return TurnResult::failed("The conversation could not be read.");
+    };
+
+    let turn_message_id = chat
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.role == "user")
+        .map(|message| message.id.clone());
+    let user_initiated = turn::user_is_waiting(&chat);
+
+    // A long conversation is folded before the engine sees it. The summary is
+    // the first system message of the history and the cut is on a user turn, so
+    // no call is separated from its result.
+    if crate::compact::wanted(&chat, &cfg, byok).is_some() {
+        turn::trace("compacting the conversation");
+        match crate::compact::run(
+            &state,
+            &chat_id,
+            &cfg,
+            &provider_token,
+            byok,
+            turn_message_id.clone(),
+            None,
+            cancel.clone(),
+        )
+        .await
+        {
+            Ok(_) => {
+                if let Ok(fresh) = state.store.load(&chat_id) {
+                    chat = fresh;
+                }
+            }
+            Err(error) => turn::trace(&format!("compaction skipped: {error}")),
+        }
+    }
+
+    // The assistant placeholder is written before anything is sent, so the
+    // window can draw the reply while it streams and a crash leaves a visible
+    // error rather than a turn that never finishes.
+    let assistant = StoredMessage::new("assistant", "", "streaming");
+    let assistant_id = assistant.id.clone();
+    let _ = turn::change_chat(&state, &chat_id, &mut chat, |stored| {
+        stored.messages.push(assistant);
+        if turn::memory_on(&state.settings, &cfg) {
+            turn::ensure_memory_frames(&state.memory, stored, &assistant_id);
+        }
+        stored.meta.updated_at = now_ms();
+    });
+    turn::emit(
+        &state,
+        &chat_id,
+        StreamEvent::Started {
+            messages: chat.messages.clone(),
+            meta: chat.meta.clone(),
+        },
+    );
+
+    // What this model can see, and which pictures fit in its budget.
+    let vision_key = ModelKey::of(&cfg);
+    let vision = state.vision.sees(&vision_key);
+    let send_images = if vision {
+        turn::newest_image_ids(&chat, &assistant_id, cfg.provider.max_images)
+    } else {
+        HashSet::new()
+    };
+    let read_image = |attachment: &Attachment| -> Option<String> {
+        if !send_images.contains(&attachment.id) {
+            return None;
+        }
+        state.store.read_image(&chat_id, &attachment.id).ok()
+    };
+
+    let mut history = engine_history(
+        &chat,
+        &assistant_id,
+        vision,
+        &send_images,
+        &read_image,
+    );
+    if let Some(context) = turn::context_frame(&state, &chat) {
+        // A provider that refuses a trailing `system` message is remembered and
+        // gets `user`. The frame stays at the end either way, so the prefix
+        // before it never moves.
+        let configured = cfg.memory.context_role();
+        let role = if state
+            .context_role_off
+            .load(std::sync::atomic::Ordering::Relaxed)
+            && configured == "system"
+        {
+            "user"
+        } else {
+            configured
+        };
+        if !role.is_empty() {
+            history.push(if role == "user" {
+                EngineMessage::user(context)
+            } else {
+                EngineMessage::system(context)
+            });
+        }
+    }
+
+    let require_reasoning = (cfg.model.thinking_level().is_some()
+        || chat.messages.iter().any(|message| message.reasoning_field.is_some()))
+        && cfg.provider.tools;
+
+    let engine_cancel = Cancellation::new();
+    if cancel.is_cancelled() {
+        engine_cancel.cancel();
+    }
+    let turn_cancel = cancel.clone();
+    let watched = engine_cancel.clone();
+    let watcher = crate::rt::spawn(async move {
+        loop {
+            if turn_cancel.is_cancelled() {
+                watched.cancel();
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+
+    let model = Arc::new(ProviderModel {
+        cfg: cfg.clone(),
+        token: provider_token,
+        context: provider::RequestContext::chat(chat_id.clone())
+            .for_message(turn_message_id)
+            .byok(byok),
+        echo: cfg.provider.reasoning_echo(),
+        require_reasoning,
+        cancel: cancel.clone(),
+    });
+    let view = state.relay.view();
+    let mut remote = HashMap::new();
+    for device in &view.devices {
+        if device.id == view.self_id || !device.can_host || !device.host_online {
+            continue;
+        }
+        remote.insert(
+            device.name.to_ascii_lowercase(),
+            RemoteRuntime {
+                state: state.clone(),
+                host_id: device.id.clone(),
+                chat_id: chat_id.clone(),
+                user_initiated,
+            },
+        );
+    }
+    let runtime: Arc<dyn RuntimeBook> = Arc::new(MachineBook {
+        local: local_machine_name(&state),
+        local_runtime: Arc::new(hook_code::QuickJsRuntime),
+        remote,
+    });
+    let host: Arc<dyn Host> = Arc::new(EngineHost::new(
+        state.clone(),
+        chat_id.clone(),
+        user_initiated,
+        cancel.clone(),
+        true,
+    ));
+    let sink = EngineSink::new(state.clone(), chat_id.clone(), assistant_id.clone());
+
+    let engine = Engine::new(
+        model,
+        runtime,
+        RunConfig {
+            max_steps: cfg.engine.max_steps,
+            default_output_bytes: cfg.engine.default_output_bytes,
+            max_output_bytes: cfg.engine.max_output_bytes,
+            default_output_lines: cfg.engine.default_output_lines,
+            max_output_lines: cfg.engine.max_output_lines,
+            memory_bytes: cfg.engine.memory_bytes,
+            stack_bytes: cfg.engine.stack_bytes,
+            max_host_calls: cfg.engine.max_host_calls,
+        },
+        turn::system_message(&cfg),
+        crate::api::paths(),
+    );
+
+    turn::trace("engine calling the model");
+    let result = engine
+        .run(
+            TurnInput {
+                messages: history,
+                cancel: engine_cancel,
+            },
+            host,
+            &sink,
+        )
+        .await;
+    watcher.abort();
+    turn::trace("engine returned");
+
+    let content = sink.content();
+    let reasoning = sink.reasoning();
+
+    let result = match result {
+        Ok(outcome) => {
+            let cancelled = outcome.stop == TurnStop::Cancelled;
+            let mut converted = stored_from_engine(&outcome.messages, &assistant_id);
+
+            if converted.is_empty() && !content.trim().is_empty() {
+                let mut stored = StoredMessage::new(
+                    "assistant",
+                    &content,
+                    if cancelled { "aborted" } else { "complete" },
+                );
+                stored.id = assistant_id.clone();
+                stored.reasoning = Some(reasoning).filter(|text| !text.trim().is_empty());
+                converted.push(stored);
+            }
+
+            if let Some(last) = converted
+                .iter_mut()
+                .rev()
+                .find(|message| message.role == "assistant")
+            {
+                last.usage = Some(StoredUsage {
+                    prompt_tokens: outcome.usage.input_tokens.min(u32::MAX as u64) as u32,
+                    completion_tokens: outcome.usage.output_tokens.min(u32::MAX as u64) as u32,
+                });
+            }
+
+            let saved = turn::change_chat(&state, &chat_id, &mut chat, |stored| {
+                stored.messages.retain(|message| message.id != assistant_id);
+                stored.messages.extend(converted);
+                stored.meta.updated_at = now_ms();
+            });
+            if let Err(error) = saved {
+                eprintln!("hook: could not save the engine's reply: {error}");
+            }
+
+            // The last assistant message is the answer. Earlier ones are the
+            // preambles that called a script; a child's parent should get the
+            // answer, not the narration around it.
+            let answer = outcome
+                .messages
+                .iter()
+                .rev()
+                .find(|message| matches!(message.role, Role::Assistant))
+                .map(|message| message.content.clone())
+                .unwrap_or_else(|| content.clone());
+
+            match outcome.stop {
+                TurnStop::StepLimit => {
+                    let message =
+                        "The agent reached its step limit before it answered. Ask it to continue.";
+                    turn::emit(
+                        &state,
+                        &chat_id,
+                        StreamEvent::Error {
+                            message: message.into(),
+                            messages: chat.messages.clone(),
+                            meta: chat.meta.clone(),
+                        },
+                    );
+                    TurnResult::failed(message)
+                }
+                TurnStop::Cancelled => {
+                    turn::emit(
+                        &state,
+                        &chat_id,
+                        StreamEvent::Done {
+                            messages: chat.messages.clone(),
+                            meta: chat.meta.clone(),
+                        },
+                    );
+                    TurnResult::stopped()
+                }
+                TurnStop::End => {
+                    turn::emit(
+                        &state,
+                        &chat_id,
+                        StreamEvent::Done {
+                            messages: chat.messages.clone(),
+                            meta: chat.meta.clone(),
+                        },
+                    );
+                    TurnResult::done(answer)
+                }
+            }
+        }
+        Err(EngineError::Model { error, messages }) => {
+            let message = error.to_string();
+            let cancelled = matches!(error, ModelError::Cancelled) || cancel.is_cancelled();
+            let mut converted = stored_from_engine(&messages, &assistant_id);
+
+            if converted.is_empty() {
+                let mut stored = StoredMessage::new(
+                    "assistant",
+                    &content,
+                    if cancelled { "aborted" } else { "error" },
+                );
+                stored.id = assistant_id.clone();
+                if !cancelled {
+                    stored.error = Some(message.clone());
+                }
+                stored.reasoning = Some(reasoning).filter(|text| !text.trim().is_empty());
+                converted.push(stored);
+            } else if !cancelled {
+                // The rounds before the failure already ran; keep them and add
+                // the failure after them, so a script that changed a file is
+                // still in the transcript.
+                let mut stored = StoredMessage::new("assistant", &content, "error");
+                stored.error = Some(message.clone());
+                stored.reasoning = Some(reasoning).filter(|text| !text.trim().is_empty());
+                converted.push(stored);
+            }
+
+            let _ = turn::change_chat(&state, &chat_id, &mut chat, |chat| {
+                chat.messages.retain(|entry| entry.id != assistant_id);
+                chat.messages.extend(converted);
+                chat.meta.updated_at = now_ms();
+            });
+
+            if cancelled {
+                turn::emit(
+                    &state,
+                    &chat_id,
+                    StreamEvent::Done {
+                        messages: chat.messages.clone(),
+                        meta: chat.meta.clone(),
+                    },
+                );
+                TurnResult::stopped()
+            } else {
+                turn::emit(
+                    &state,
+                    &chat_id,
+                    StreamEvent::Error {
+                        message: message.clone(),
+                        messages: chat.messages.clone(),
+                        meta: chat.meta.clone(),
+                    },
+                );
+                TurnResult::failed(message)
+            }
+        }
+    };
+
+    turn::finish(&state, &chat_id);
+    crate::subagents::turn_finished(&state, &chat_id, result.clone());
+    // A child that finished while this turn was running gets its note answered
+    // now, once the chat is no longer busy.
+    crate::subagents::parent_turn_finished(&state, &chat_id);
+    result
+}
+
+/// The engine's new messages as the store keeps them. The first assistant reply
+/// takes the placeholder's id, so the window's in-flight bubble becomes the
+/// saved message instead of a second one appearing beside it.
+fn stored_from_engine(messages: &[EngineMessage], assistant_id: &str) -> Vec<StoredMessage> {
+    let mut converted = Vec::new();
+    let mut first_assistant = true;
+    for message in messages {
+        match message.role {
+            Role::Assistant => {
+                let mut stored = StoredMessage::new("assistant", &message.content, "complete");
+                if first_assistant {
+                    stored.id = assistant_id.to_string();
+                    first_assistant = false;
+                }
+                stored.reasoning = message
+                    .reasoning
+                    .clone()
+                    .filter(|text| !text.trim().is_empty());
+                stored.reasoning_field = message.reasoning_field.clone();
+                if !message.tool_calls.is_empty() {
+                    stored.tool_calls = Some(
+                        message
+                            .tool_calls
+                            .iter()
+                            .map(|call| ToolCallRecord {
+                                id: call.id.clone(),
+                                name: call.name.clone(),
+                                arguments: arguments_text(&call.arguments),
+                            })
+                            .collect(),
+                    );
+                    stored.hidden = stored.content.trim().is_empty();
+                }
+                converted.push(stored);
+            }
+            Role::Tool => {
+                if let Some(result) = &message.tool_result {
+                    let mut stored = StoredMessage::new("tool", &message.content, "complete");
+                    stored.tool_call_id = Some(result.call_id.clone());
+                    stored.hidden = true;
+                    converted.push(stored);
+                }
+            }
+            // Pictures a host opened are for the model's next round; the tool
+            // result already says what was opened.
+            Role::User => {}
+            _ => {}
+        }
+    }
+    converted
+}
+
+fn error_turn(state: &Arc<AppState>, chat_id: &str, message: String) -> TurnResult {
+    if let Ok(chat) = state.store.load(chat_id) {
+        turn::emit(
+            state,
+            chat_id,
+            StreamEvent::Error {
+                message: message.clone(),
+                messages: chat.messages.clone(),
+                meta: chat.meta.clone(),
+            },
+        );
+    }
+    turn::finish(state, chat_id);
+    let result = TurnResult::failed(message);
+    crate::subagents::turn_finished(state, chat_id, result.clone());
+    result
+}
+
+fn arguments_text(value: &Value) -> String {
+    if let Value::String(text) = value {
+        if serde_json::from_str::<Value>(text).is_ok() {
+            return text.clone();
+        }
+    }
+    serde_json::to_string(value).unwrap_or_else(|_| "{}".into())
+}
+
+/// The stored chat as the engine reads it.
+///
+/// This mirrors `build_history` in `turn.rs`, but for `engine::Message`: the
+/// provider conversion happens once, in `ProviderModel`, so the engine's own
+/// history has no JSON in it.
+fn engine_history(
+    chat: &Chat,
+    exclude_id: &str,
+    vision: bool,
+    send_images: &HashSet<String>,
+    read_image: &dyn Fn(&Attachment) -> Option<String>,
+) -> Vec<EngineMessage> {
+    let start = crate::compact::context_start(chat);
+    let mut history = Vec::new();
+    if let Some(summary) = crate::compact::summary(chat) {
+        history.push(EngineMessage::system(summary));
+    }
+
+    let mut replayed: HashSet<String> = HashSet::new();
+    for message in &chat.messages[start..] {
+        if message.id == exclude_id || message.status == "error" {
+            continue;
+        }
+        match message.role.as_str() {
+            "compaction" | "tool" => {}
+            "system" if !message.content.trim().is_empty() => {
+                history.push(EngineMessage::system(message.content.clone()));
+            }
+            "user" => {
+                if let Some(entry) = user_message(
+                    &message.content,
+                    message.origin.as_deref(),
+                    &message.attachments,
+                    vision,
+                    send_images,
+                    read_image,
+                ) {
+                    history.push(entry);
+                }
+            }
+            "picture" => {
+                let caption = if message.content.trim().is_empty() {
+                    "[picture]"
+                } else {
+                    message.content.as_str()
+                };
+                if let Some(entry) = user_message(
+                    caption,
+                    None,
+                    &message.attachments,
+                    vision,
+                    send_images,
+                    read_image,
+                ) {
+                    history.push(entry);
+                }
+            }
+            "assistant" => {
+                let calls = message.tool_calls.clone().unwrap_or_default();
+                if calls.is_empty() {
+                    if let Some(entry) = assistant_message(message, Vec::new()) {
+                        history.push(entry);
+                    }
+                    continue;
+                }
+
+                let mut results = Vec::with_capacity(calls.len());
+                let mut complete = true;
+                for call in &calls {
+                    let Some(result) = chat.messages.iter().find(|result| {
+                        result.role == "tool"
+                            && result.id != exclude_id
+                            && result.status != "error"
+                            && !replayed.contains(&result.id)
+                            && result.tool_call_id.as_deref() == Some(call.id.as_str())
+                    }) else {
+                        complete = false;
+                        break;
+                    };
+                    results.push(result);
+                }
+
+                if complete {
+                    let engine_calls: Vec<ToolCall> = calls
+                        .iter()
+                        .map(|call| ToolCall {
+                            id: call.id.clone(),
+                            name: call.name.clone(),
+                            arguments: serde_json::from_str(&call.arguments)
+                                .unwrap_or(Value::Null),
+                        })
+                        .collect();
+                    if let Some(entry) = assistant_message(message, engine_calls) {
+                        history.push(entry);
+                    }
+                    for result in results {
+                        replayed.insert(result.id.clone());
+                        history.push(EngineMessage::tool_result(
+                            result.tool_call_id.clone().unwrap_or_default(),
+                            result.content.clone(),
+                            false,
+                        ));
+                    }
+                } else if !message.content.trim().is_empty() {
+                    history.push(EngineMessage::assistant(message.content.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+    history
+}
+
+fn assistant_message(
+    message: &StoredMessage,
+    calls: Vec<ToolCall>,
+) -> Option<EngineMessage> {
+    if message.content.trim().is_empty() && calls.is_empty() {
+        return None;
+    }
+    let mut out = EngineMessage::assistant_with_calls(message.content.clone(), calls);
+    out.reasoning = message
+        .reasoning
+        .clone()
+        .filter(|text| !text.trim().is_empty());
+    out.reasoning_field = message.reasoning_field.clone();
+    Some(out)
+}
+
+fn user_message(
+    text: &str,
+    origin: Option<&str>,
+    attachments: &[Attachment],
+    vision: bool,
+    send_images: &HashSet<String>,
+    read_image: &dyn Fn(&Attachment) -> Option<String>,
+) -> Option<EngineMessage> {
+    let mut text = text.to_string();
+    if let Some(origin) = origin.map(str::trim).filter(|origin| !origin.is_empty()) {
+        text.push_str("
+
+[Sent from ");
+        text.push_str(origin);
+        text.push(']');
+    }
+    let mut images = Vec::new();
+
+    for attachment in attachments {
+        if vision && send_images.contains(&attachment.id) {
+            if let Some(url) = read_image(attachment) {
+                images.push(ImagePart { data_url: url });
+                continue;
+            }
+        }
+        text.push('\n');
+        if vision {
+            text.push_str(&turn::omitted_note(attachment));
+        } else {
+            text.push_str(&format!("[attached image: {}]", turn::size_note(attachment)));
+        }
+    }
+
+    if text.trim().is_empty() && images.is_empty() {
+        return None;
+    }
+    if text.trim().is_empty() {
+        text = "What do you make of this?".into();
+    }
+    Some(EngineMessage::user(text).with_images(images))
+}
+
+/// Hook's provider client behind the engine's `Model` trait.
+struct ProviderModel {
+    cfg: HarnessConfig,
+    token: String,
+    context: provider::RequestContext,
+    echo: ReasoningEcho,
+    require_reasoning: bool,
+    cancel: CancelToken,
+}
+
+#[async_trait]
+impl Model for ProviderModel {
+    async fn complete(
+        &self,
+        request: &Request,
+        events: &dyn EventSink,
+        cancel: &Cancellation,
+    ) -> Result<Completion, ModelError> {
+        if cancel.is_cancelled() || self.cancel.is_cancelled() {
+            return Err(ModelError::Cancelled);
+        }
+
+        let history = provider_history(&request.system, &request.messages, &self.echo, self.require_reasoning);
+        let tools = Value::Array(
+            request
+                .tools
+                .iter()
+                .map(|tool| {
+                    json!({
+                        "type": "function",
+                        "function": {
+                            "name": &tool.name,
+                            "description": &tool.description,
+                            "parameters": &tool.parameters,
+                        }
+                    })
+                })
+                .collect(),
+        );
+
+        let outcome = provider::stream_chat(
+            &self.cfg,
+            &self.token,
+            &self.context,
+            &history,
+            Some(&tools),
+            self.cancel.clone(),
+            |chunk| match chunk {
+                Chunk::Text(text) => events.event(EngineEvent::TextDelta(text)),
+                Chunk::Reasoning(text) => events.event(EngineEvent::ReasoningDelta(text)),
+            },
+        )
+        .await;
+
+        match outcome {
+            Ok(Outcome::Completed(done)) => {
+                let calls: Vec<ToolCall> = done
+                    .tool_calls
+                    .iter()
+                    .map(|call| ToolCall {
+                        id: call.id.clone(),
+                        name: call.name.clone(),
+                        arguments: serde_json::from_str(&call.arguments).unwrap_or(Value::Null),
+                    })
+                    .collect();
+                let stop = if calls.is_empty() {
+                    StopReason::End
+                } else {
+                    StopReason::ToolCall
+                };
+                let mut message = if calls.is_empty() {
+                    EngineMessage::assistant(done.text)
+                } else {
+                    EngineMessage::assistant_with_calls(done.text, calls)
+                };
+                message.reasoning = Some(done.reasoning).filter(|text| !text.trim().is_empty());
+                message.reasoning_field = done.reasoning_field;
+
+                let usage = done.usage.unwrap_or_default();
+                Ok(Completion {
+                    message,
+                    usage: EngineUsage {
+                        input_tokens: usage.prompt_tokens as u64,
+                        output_tokens: usage.completion_tokens as u64,
+                        cached_input_tokens: 0,
+                    },
+                    stop,
+                })
+            }
+            Ok(Outcome::Cancelled) => Err(ModelError::Cancelled),
+            Err(error) => {
+                if self.cancel.is_cancelled() || cancel.is_cancelled() {
+                    Err(ModelError::Cancelled)
+                } else {
+                    Err(ModelError::Failed(error))
+                }
+            }
+        }
+    }
+}
+
+fn provider_history(
+    system: &str,
+    messages: &[EngineMessage],
+    echo: &ReasoningEcho,
+    require_reasoning: bool,
+) -> Vec<Value> {
+    let mut history = vec![json!({ "role": "system", "content": system })];
+    for message in messages {
+        match message.role {
+            Role::System | Role::Compaction => {
+                history.push(json!({ "role": "system", "content": message.content }));
+            }
+            Role::User => {
+                if message.images.is_empty() {
+                    history.push(json!({ "role": "user", "content": message.content }));
+                } else {
+                    let mut parts = vec![json!({ "type": "text", "text": message.content })];
+                    for image in &message.images {
+                        parts.push(json!({
+                            "type": "image_url",
+                            "image_url": { "url": image.data_url }
+                        }));
+                    }
+                    history.push(json!({ "role": "user", "content": parts }));
+                }
+            }
+            Role::Assistant => {
+                if let Some(entry) = provider_assistant(message, echo, require_reasoning) {
+                    history.push(entry);
+                }
+            }
+            Role::Tool => {
+                if let Some(result) = &message.tool_result {
+                    history.push(json!({
+                        "role": "tool",
+                        "tool_call_id": result.call_id,
+                        "content": message.content,
+                    }));
+                }
+            }
+        }
+    }
+    history
+}
+
+fn provider_assistant(
+    message: &EngineMessage,
+    echo: &ReasoningEcho,
+    require_reasoning: bool,
+) -> Option<Value> {
+    let empty_text = message.content.trim().is_empty();
+    if empty_text && message.tool_calls.is_empty() {
+        return None;
+    }
+
+    let mut object = serde_json::Map::new();
+    object.insert("role".into(), json!("assistant"));
+    object.insert(
+        "content".into(),
+        if empty_text {
+            Value::Null
+        } else {
+            json!(message.content)
+        },
+    );
+    if !message.tool_calls.is_empty() {
+        object.insert(
+            "tool_calls".into(),
+            Value::Array(
+                message
+                    .tool_calls
+                    .iter()
+                    .map(|call| {
+                        json!({
+                            "id": call.id,
+                            "type": "function",
+                            "function": {
+                                "name": call.name,
+                                "arguments": arguments_text(&call.arguments),
+                            }
+                        })
+                    })
+                    .collect(),
+            ),
+        );
+    }
+    if let Some(field) = echo.field_for(message.reasoning_field.as_deref()) {
+        match message
+            .reasoning
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+        {
+            Some(reasoning) => {
+                object.insert(field, json!(reasoning));
+            }
+            None if require_reasoning => {
+                object.insert(field, json!(""));
+            }
+            None => {}
+        }
+    }
+    Some(Value::Object(object))
+}
+
+struct EngineSink {
+    state: Arc<AppState>,
+    chat_id: String,
+    /// The placeholder in the store, so a sub-agent's transcript can be read
+    /// while it is still writing. The final save replaces it.
+    assistant_id: String,
+    content: Mutex<String>,
+    reasoning: Mutex<String>,
+    last_save: Mutex<Instant>,
+}
+
+impl EngineSink {
+    fn new(state: Arc<AppState>, chat_id: String, assistant_id: String) -> Self {
+        Self {
+            state,
+            chat_id,
+            assistant_id,
+            content: Mutex::new(String::new()),
+            reasoning: Mutex::new(String::new()),
+            last_save: Mutex::new(Instant::now()),
+        }
+    }
+
+    fn content(&self) -> String {
+        self.content.lock().unwrap_or_else(|error| error.into_inner()).clone()
+    }
+
+    fn reasoning(&self) -> String {
+        self.reasoning.lock().unwrap_or_else(|error| error.into_inner()).clone()
+    }
+
+    /// Keep the stored placeholder warm, at most a few times a second. The
+    /// window gets every delta over the event sink; this copy is what the tree's
+    /// read-only inspector and another device's next sync see.
+    fn persist(&self) {
+        {
+            let mut last = self
+                .last_save
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if last.elapsed() < Duration::from_millis(400) {
+                return;
+            }
+            *last = Instant::now();
+        }
+        let content = self.content();
+        let reasoning = self.reasoning();
+        let _ = self.state.store.update(&self.chat_id, |chat| {
+            if let Some(message) = chat.messages.iter_mut().find(|m| m.id == self.assistant_id) {
+                message.content = content;
+                message.reasoning = Some(reasoning).filter(|text| !text.trim().is_empty());
+            }
+        });
+    }
+}
+
+impl EventSink for EngineSink {
+    fn event(&self, event: EngineEvent) {
+        match event {
+            EngineEvent::TextDelta(text) => {
+                self.content
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .push_str(&text);
+                turn::emit(&self.state, &self.chat_id, StreamEvent::Delta { text });
+                self.persist();
+            }
+            EngineEvent::ReasoningDelta(text) => {
+                self.reasoning
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .push_str(&text);
+                turn::emit(&self.state, &self.chat_id, StreamEvent::Reasoning { text });
+                self.persist();
+            }
+            EngineEvent::ToolStarted {
+                id,
+                name,
+                arguments,
+                machine,
+            } => {
+                self.persist();
+                turn::emit(
+                    &self.state,
+                    &self.chat_id,
+                    StreamEvent::Tool {
+                        id,
+                        name,
+                        arguments: arguments_text(&arguments),
+                        machine: machine.clone(),
+                    },
+                );
+                turn::emit(
+                    &self.state,
+                    &self.chat_id,
+                    StreamEvent::Activity {
+                        label: Some(format!("Running code on {machine}…")),
+                    },
+                );
+            }
+            EngineEvent::ToolFinished { id, output, ok, .. } => {
+                self.persist();
+                turn::emit(
+                    &self.state,
+                    &self.chat_id,
+                    StreamEvent::ToolDone {
+                        id,
+                        output,
+                        is_error: !ok,
+                    },
+                );
+                turn::emit(
+                    &self.state,
+                    &self.chat_id,
+                    StreamEvent::Activity { label: None },
+                );
+            }
+            EngineEvent::Usage(_) => {}
+        }
+    }
+}
+
+struct EngineHost {
+    state: Arc<AppState>,
+    chat_id: String,
+    user_initiated: bool,
+    /// True when this process is driving the chat the script was started for.
+    /// A relayed `code.run` on another machine is not; see `subagents::finish`.
+    parent_owned: bool,
+    cancel: CancelToken,
+    context: HostContext,
+    images: Mutex<Vec<HostImage>>,
+    deadline: Mutex<Option<Instant>>,
+}
+
+impl EngineHost {
+    fn new(
+        state: Arc<AppState>,
+        chat_id: String,
+        user_initiated: bool,
+        cancel: CancelToken,
+        parent_owned: bool,
+    ) -> Self {
+        let machine = local_machine_name(&state);
+        Self {
+            state,
+            chat_id,
+            user_initiated,
+            parent_owned,
+            cancel,
+            context: HostContext {
+                machine,
+                platform: std::env::consts::OS.into(),
+                directory: None,
+            },
+            images: Mutex::new(Vec::new()),
+            deadline: Mutex::new(None),
+        }
+    }
+}
+
+impl Host for EngineHost {
+    fn call(&self, path: &str, args: &Value) -> Result<Value, HostError> {
+        // The filesystem, the shell and the working directory are this
+        // machine's. They are checked before the tool dispatcher because they
+        // have no entry in it: the code runtime is what replaced it.
+        if crate::local_tools::handles(path) {
+            if !self.state.capabilities.projects {
+                return Err(HostError::unavailable(
+                    "This machine has no project folder. Run this script on a computer.",
+                )
+                .at(path));
+            }
+            if let Some(label) = crate::local_tools::activity(path, args) {
+                turn::emit(
+                    &self.state,
+                    &self.chat_id,
+                    StreamEvent::Activity {
+                        label: Some(label),
+                    },
+                );
+            }
+            let deadline = *self
+                .deadline
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            return crate::local_tools::execute(
+                &self.state,
+                &self.chat_id,
+                path,
+                args,
+                &self.cancel,
+                deadline,
+            )
+            .map_err(|error| HostError::failed(error).at(path));
+        }
+
+        // Sub-agents are conversations, not tools of the old dispatcher. The
+        // parent is the chat this sandbox was started for; the child is a new
+        // chat with its own engine turn.
+        if path.starts_with("agents.") {
+            return crate::subagents::call(
+                &self.state,
+                &self.chat_id,
+                path,
+                args,
+                self.user_initiated,
+                self.parent_owned,
+            )
+            .map_err(|error| error.at(path));
+        }
+
+        let Some(tool) = crate::api::tool_for_path(path) else {
+            return Err(HostError::unavailable(format!(
+                "`{path}` is not part of this build's API. Call a function from the declaration."
+            )));
+        };
+
+        if tool == "remember" || tool == "forget" {
+            if !turn::memory_on(&self.state.settings, &self.state.cfg) {
+                return Err(HostError::denied(
+                    "Memory is turned off in Settings, so nothing can be remembered or forgotten.",
+                ));
+            }
+            if !self.user_initiated {
+                return Err(HostError::denied(
+                    "Memory is only written from something the user said. Answer this update, or wait for their next message.",
+                ));
+            }
+        }
+        if !self.user_initiated && (tool == "start_coding_agent" || tool == "steer_agent") {
+            return Err(HostError::denied(
+                "Coding work can only start or change because the user asked for it. Report this update, or wait for their next message.",
+            ));
+        }
+
+        // The API does not give a function a `machine` of its own: the whole
+        // script runs on the one named on `execute_code`. The dispatcher still
+        // speaks the old per-tool shape, so the execution's machine is put back
+        // here, where the caller cannot see it and cannot disagree with it.
+        let mut local_args = args.clone();
+        if let Some(object) = local_args.as_object_mut() {
+            object.insert(
+                "machine".into(),
+                Value::String(self.context.machine.clone()),
+            );
+        }
+        let arguments = serde_json::to_string(&local_args).unwrap_or_else(|_| "{}".into());
+
+        // A rename is a change to the stored chat, not a tool the dispatcher
+        // knows: it is applied through the store so a turn that later writes
+        // the chat back cannot undo it.
+        if tool == "set_title" {
+            let answer = turn::title_tool_in_store(&self.state, &self.chat_id, &arguments);
+            let value = serde_json::from_str::<Value>(&answer)
+                .unwrap_or_else(|_| Value::String(answer));
+            if let Some(error) = value.get("error").and_then(Value::as_str) {
+                return Err(HostError::failed(error.to_string()).at(path));
+            }
+            return Ok(value);
+        }
+
+        if let Some(label) = turn::activity_label(&tool, &arguments) {
+            turn::emit(
+                &self.state,
+                &self.chat_id,
+                StreamEvent::Activity {
+                    label: Some(label),
+                },
+            );
+        }
+
+        let state = self.state.clone();
+        let chat_id = self.chat_id.clone();
+        let cancel = self.cancel.clone();
+        let user_initiated = self.user_initiated;
+        let record = ToolCallRecord {
+            id: "code".into(),
+            name: tool,
+            arguments,
+        };
+
+        // The sandbox runs on its own thread, so blocking here does not block
+        // the runtime that answers the call. `run_tool` is the one dispatcher
+        // the old loop uses, so a function keeps exactly its current behaviour.
+        let outcome = crate::rt::handle().block_on(async move {
+            turn::run_tool(&state, &chat_id, &record, user_initiated, &cancel).await
+        });
+
+        for attachment in outcome.images {
+            if let Ok(data_url) = self.state.store.read_image(&self.chat_id, &attachment.id) {
+                self.images
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .push(HostImage {
+                        data_url,
+                        caption: String::new(),
+                    });
+            }
+        }
+        if let Some((caption, attachments)) = &outcome.picture {
+            // The user sees the picture, not just the model: it becomes an
+            // ordinary `picture` message in the transcript, the same one the
+            // old loop writes. The engine still gets a user frame for the
+            // current turn, so the model sees it right after the tool result.
+            let mut message = StoredMessage::new("picture", caption, "complete");
+            message.attachments = attachments.clone();
+            let _ = self.state.store.update(&self.chat_id, |chat| {
+                chat.messages.push(message);
+                chat.meta.updated_at = now_ms();
+            });
+        }
+        if let Some((caption, attachments)) = outcome.picture {
+            for attachment in attachments {
+                if let Ok(data_url) = self.state.store.read_image(&self.chat_id, &attachment.id) {
+                    self.images
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .push(HostImage {
+                            data_url,
+                            caption: caption.clone(),
+                        });
+                }
+            }
+        }
+
+        let value = serde_json::from_str::<Value>(&outcome.text)
+            .unwrap_or_else(|_| Value::String(outcome.text));
+        if let Some(error) = value.get("error").and_then(Value::as_str) {
+            return Err(HostError::failed(error.to_string()).at(path));
+        }
+        Ok(value)
+    }
+
+    fn context(&self) -> HostContext {
+        // The directory can change during a turn (`cwd.set`), so it is read
+        // when the tag is written, not when the turn starts. The machine does
+        // not change.
+        let mut context = self.context.clone();
+        context.directory = Some(
+            self.state
+                .settings
+                .default_cwd(&self.chat_id)
+                .to_string_lossy()
+                .to_string(),
+        );
+        context
+    }
+
+    fn take_images(&self) -> Vec<HostImage> {
+        std::mem::take(
+            &mut *self
+                .images
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()),
+        )
+    }
+
+    fn set_deadline(&self, deadline: Instant) {
+        *self
+            .deadline
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(deadline);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_pair_and_a_reasoning_field_survive_the_conversion() {
+        let mut call = StoredMessage::new("assistant", "Looking.", "complete");
+        call.tool_calls = Some(vec![ToolCallRecord {
+            id: "call_1".into(),
+            name: "projects.list".into(),
+            arguments: "{}".into(),
+        }]);
+        call.reasoning = Some("because".into());
+        call.reasoning_field = Some("reasoning_content".into());
+        let mut tool = StoredMessage::new("tool", "{\"projects\":[]}", "complete");
+        tool.tool_call_id = Some("call_1".into());
+
+        let engine_messages = vec![
+            EngineMessage::user("hi"),
+            assistant_message(&call, vec![ToolCall {
+                id: "call_1".into(),
+                name: "projects.list".into(),
+                arguments: json!({}),
+            }])
+            .unwrap(),
+            EngineMessage::tool_result("call_1", "{\"projects\":[]}", false),
+        ];
+
+        let history = provider_history("SYSTEM", &engine_messages, &ReasoningEcho::Auto, true);
+        assert_eq!(history[0]["role"], "system");
+        assert_eq!(history[1]["content"], "hi");
+        assert_eq!(history[2]["tool_calls"][0]["id"], "call_1");
+        assert_eq!(history[2]["reasoning_content"], "because");
+        assert_eq!(history[3]["tool_call_id"], "call_1");
+    }
+
+    #[test]
+    fn a_user_message_says_which_device_sent_it() {
+        let mut chat = Chat::new();
+        let mut user = StoredMessage::new("user", "hello", "complete");
+        user.origin = Some("Hook on Ben's laptop".into());
+        chat.messages.push(user);
+
+        let messages = engine_history(&chat, "", false, &HashSet::new(), &|_| None);
+        assert_eq!(messages.len(), 1);
+        assert!(
+            messages[0]
+                .content
+                .contains("[Sent from Hook on Ben's laptop]"),
+            "{}",
+            messages[0].content
+        );
+    }
+
+    #[test]
+    fn a_tool_payload_is_json_not_a_quoted_string() {
+        assert_eq!(arguments_text(&json!({"path": "x"})), "{\"path\":\"x\"}");
+    }
+}
+
+/// The machine this process is running on, by the same name `machines.list`
+/// gives it.
+fn local_machine_name(state: &AppState) -> String {
+    crate::subagents::local_machine_name(state)
+}
+
+/// The name on `execute_code` chooses the sandbox. The local one is here; a
+/// named host is reached over the relay; anything else says so.
+struct MachineBook {
+    local: String,
+    local_runtime: Arc<dyn CodeRuntime>,
+    remote: HashMap<String, RemoteRuntime>,
+}
+
+impl RuntimeBook for MachineBook {
+    fn runtime_for(&self, machine: &str) -> Arc<dyn CodeRuntime> {
+        if machine.eq_ignore_ascii_case(&self.local) {
+            return self.local_runtime.clone();
+        }
+        if let Some(runtime) = self.remote.get(&machine.to_ascii_lowercase()) {
+            return Arc::new(runtime.clone());
+        }
+        Arc::new(UnavailableRuntime {
+            message: format!(
+                "No machine named `{machine}` is running Hook right now. Call machines.list for the current names."
+            ),
+        })
+    }
+}
+
+#[derive(Clone)]
+struct RemoteRuntime {
+    state: Arc<AppState>,
+    host_id: String,
+    chat_id: String,
+    user_initiated: bool,
+}
+
+#[async_trait]
+impl CodeRuntime for RemoteRuntime {
+    async fn run(&self, request: RunRequest, _host: Arc<dyn Host>) -> Execution {
+        // The relay answers one RPC; a longer run is not streamed yet. Fifty
+        // seconds is the transport's budget, not the model's timeout.
+        let timeout_ms = (request.limits.timeout.as_millis() as u64).clamp(1_000, 50_000);
+        let params = json!({
+            "chatId": self.chat_id,
+            "userInitiated": self.user_initiated,
+            "code": request.code,
+            "timeoutMs": timeout_ms,
+            "maxOutputBytes": request.limits.max_output_bytes,
+            "maxOutputLines": request.limits.max_output_lines,
+            "memoryBytes": request.limits.memory_bytes,
+            "stackBytes": request.limits.stack_bytes,
+            "maxHostCalls": request.limits.max_host_calls,
+        });
+        let wait = Duration::from_millis(timeout_ms + 5_000);
+        let cancel = request.cancel.clone();
+        let rpc = self.state.relay.rpc(&self.host_id, "code.run", params, wait);
+        let stopped = async move {
+            loop {
+                if cancel.is_cancelled() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let answer = tokio::select! {
+            answer = rpc => answer,
+            _ = stopped => {
+                return Execution::failed(
+                    ScriptErrorKind::Cancelled,
+                    "The turn was stopped. The machine may finish the script it had already started.",
+                );
+            }
+        };
+        match answer
+        {
+            Ok(value) => serde_json::from_value::<Execution>(value).unwrap_or_else(|error| {
+                Execution::failed(
+                    ScriptErrorKind::Internal,
+                    format!("The machine answered with an execution this build cannot read: {error}"),
+                )
+            }),
+            Err(error) => {
+                let timed_out = error.code == "timeout";
+                Execution::failed(
+                    if timed_out {
+                        ScriptErrorKind::Timeout
+                    } else {
+                        ScriptErrorKind::Unavailable
+                    },
+                    if timed_out {
+                        "The remote run did not finish within the relay's 50-second budget.".into()
+                    } else {
+                        error.message
+                    },
+                )
+            }
+        }
+    }
+}
+
+struct UnavailableRuntime {
+    message: String,
+}
+
+#[async_trait]
+impl CodeRuntime for UnavailableRuntime {
+    async fn run(&self, _request: RunRequest, _host: Arc<dyn Host>) -> Execution {
+        Execution::failed(ScriptErrorKind::Unavailable, self.message.clone())
+    }
+}
+
+/// The host a remote `code.run` uses: this machine, this chat.
+pub(crate) fn remote_host(
+    state: Arc<AppState>,
+    chat_id: String,
+    user_initiated: bool,
+) -> Arc<dyn Host> {
+    Arc::new(EngineHost::new(
+        state,
+        chat_id,
+        user_initiated,
+        CancelToken::new(),
+        false,
+    ))
+}
+
+#[cfg(test)]
+mod integration_tests {
+    use super::*;
+    use hook_code::mock::MockRuntime;
+    use hook_code::Execution;
+    use hook_engine::{Engine, NoopSink, TurnInput};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn config(base_url: &str) -> HarnessConfig {
+        HarnessConfig {
+            engine: crate::config::EngineSettings::default(),
+            provider: crate::config::ProviderConfig {
+                base_url: base_url.to_string(),
+                api_key: "test-key".into(),
+                path: Some("/chat/completions".into()),
+                reasoning_param: None,
+                stream_usage: false,
+                tools: true,
+                max_images: 3,
+                reasoning_echo: Some("off".into()),
+                headers: Default::default(),
+                extra: Default::default(),
+            },
+            model: crate::config::ModelConfig {
+                name: "test-model".into(),
+                thinking: None,
+                temperature: None,
+                max_tokens: None,
+            },
+            auth: Default::default(),
+            coding: Default::default(),
+            agent: Default::default(),
+            compact: Default::default(),
+            memory: Default::default(),
+            update: Default::default(),
+            image: Default::default(),
+        }
+    }
+
+    fn serve(responses: Vec<String>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a test listener");
+        let address = listener.local_addr().expect("an address");
+        std::thread::spawn(move || {
+            for response in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 32 * 1024];
+                loop {
+                    let read = stream.read(&mut buffer).unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                    if let Some(head_end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&request[..head_end]);
+                        let length = headers
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|value| value.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if request.len() >= head_end + 4 + length {
+                            break;
+                        }
+                    }
+                }
+                let http = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response.len(),
+                    response
+                );
+                let _ = stream.write_all(http.as_bytes());
+            }
+        });
+        format!("http://{address}")
+    }
+
+    fn sse(payload: &str) -> String {
+        format!("data: {payload}\n\ndata: [DONE]\n\n")
+    }
+
+    fn text_response(text: &str) -> String {
+        sse(&json!({
+            "choices": [{ "delta": { "content": text } }]
+        })
+        .to_string())
+    }
+
+    fn tool_response() -> String {
+        sse(&json!({
+            "choices": [{
+                "delta": {
+                    "tool_calls": [{
+                        "index": 0,
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "execute_code",
+                            "arguments": "{\"machine\":\"test\",\"code\":\"return 1\",\"timeout\":30}"
+                        }
+                    }]
+                }
+            }]
+        })
+        .to_string())
+    }
+
+    struct TestHost;
+
+    impl Host for TestHost {
+        fn call(&self, _path: &str, _args: &Value) -> Result<Value, HostError> {
+            Ok(Value::Null)
+        }
+    }
+
+    #[test]
+    fn the_provider_adapter_runs_a_real_engine_round_trip() {
+        let base = serve(vec![tool_response(), text_response("Done.")]);
+        let model = Arc::new(ProviderModel {
+            cfg: config(&base),
+            token: "test-token".into(),
+            context: provider::RequestContext::chat("chat".to_string()),
+            echo: ReasoningEcho::Off,
+            require_reasoning: false,
+            cancel: CancelToken::new(),
+        });
+        let code_runtime = Arc::new(MockRuntime::new(vec![Execution::ok(
+            Some(json!(42)),
+            "hello\n".into(),
+            String::new(),
+        )]));
+        let engine = Engine::new(
+            model,
+            Arc::new(hook_engine::FixedRuntime(code_runtime)),
+            RunConfig::default(),
+            "SYSTEM".into(),
+            vec!["fs.read".into()],
+        );
+
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a test runtime");
+        let outcome = executor
+            .block_on(engine.run(
+                TurnInput {
+                    messages: vec![EngineMessage::user("hi")],
+                    cancel: Cancellation::new(),
+                },
+                Arc::new(TestHost),
+                &NoopSink,
+            ))
+            .expect("a completed turn");
+
+        assert_eq!(outcome.messages.len(), 3);
+        assert_eq!(outcome.messages[0].tool_calls[0].name, "execute_code");
+        assert_eq!(
+            outcome.messages[0].tool_calls[0].arguments["machine"],
+            "test"
+        );
+        assert!(outcome.messages[1].content.contains("hello"));
+        assert_eq!(outcome.messages[2].content, "Done.");
+        assert_eq!(outcome.usage.input_tokens, 0);
+    }
+}

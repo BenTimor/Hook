@@ -119,3 +119,32 @@ export interface DraftImage {
   width: number;
   height: number;
 }
+
+
+/**
+ * A script the turn has started, before the turn's stored message exists.
+ * Live tool events carry this so the code box can appear while the script is
+ * running; the finished message arrives with the turn's `done` event.
+ */
+export interface StreamTool {
+  id: string;
+  name: string;
+  /** Raw JSON arguments exactly as the model wrote them. */
+  arguments: string;
+  /** The machine the script runs on, as `machines.list()` named it. */
+  machine: string;
+  /** The shaped result, once the script ends. */
+  output?: string;
+  isError?: boolean;
+  running?: boolean;
+}
+
+/**
+ * One finished piece of a running turn, in order. The UI freezes the live
+ * reasoning and narration into steps whenever a script starts, so the next
+ * thinking appears after that script's card instead of piling onto the first.
+ */
+export type StreamStep =
+  | { kind: "reasoning"; text: string }
+  | { kind: "text"; text: string }
+  | ({ kind: "tool" } & StreamTool);

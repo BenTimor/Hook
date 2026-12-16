@@ -1,11 +1,9 @@
-import { useEffect, useState } from "react";
-import { Cloud, Code2, Lightbulb, SquareTerminal } from "lucide-react";
+import { useState } from "react";
+import { Cloud, Code2, Lightbulb } from "lucide-react";
 
-import { greeting, RemoteChatDialog } from "@hook/chat";
+import { greeting } from "@hook/chat";
 import { HookMark } from "@hook/ui";
 
-import { mobile } from "../lib/api";
-import { BACK_LAYER, useBackHandler } from "../lib/back";
 import { useMobileChat } from "../store/useMobileChat";
 import { ChatComposer } from "./ChatComposer";
 
@@ -41,25 +39,7 @@ export function Home({
   const setDraft = useMobileChat((s) => s.setDraft);
   const focusComposer = useMobileChat((s) => s.focusComposer);
   const sync = useMobileChat((s) => s.sync);
-  const devices = useMobileChat((s) => s.devices);
-  const advanced = useMobileChat((s) => Boolean(s.settings?.advancedMode));
-  const newRemoteCodingChat = useMobileChat((s) => s.newRemoteCodingChat);
-  const [remoteOpen, setRemoteOpen] = useState(false);
   const [composerFocused, setComposerFocused] = useState(false);
-
-  const hosts =
-    devices?.devices.filter(
-      (device) =>
-        device.id !== devices.selfId &&
-        device.canHost &&
-        device.hostOnline &&
-        device.remoteAllowed,
-    ) ?? [];
-
-  useBackHandler(BACK_LAYER.dialog, remoteOpen, () => setRemoteOpen(false));
-  useEffect(() => {
-    if (!advanced) setRemoteOpen(false);
-  }, [advanced]);
 
   const stage = (prompt: string) => {
     setDraft(prompt);
@@ -106,19 +86,6 @@ export function Home({
             <HookMark className="home-suggestion-icon home-suggestion-mark" />
             <span>Show my tasks</span>
           </button>
-          {advanced && hosts.length > 0 ? (
-            <button
-              className="home-suggestion"
-              onClick={() => setRemoteOpen(true)}
-            >
-              <SquareTerminal
-                className="home-suggestion-icon"
-                strokeWidth={1.7}
-                aria-hidden="true"
-              />
-              <span>Code on {hosts[0].name}</span>
-            </button>
-          ) : null}
         </div>
 
         <div className="home-sync">
@@ -139,18 +106,6 @@ export function Home({
         />
       </div>
 
-      {advanced && remoteOpen && (
-        <RemoteChatDialog
-          devices={devices?.devices ?? []}
-          selfId={devices?.selfId ?? ""}
-          onClose={() => setRemoteOpen(false)}
-          loadProjects={mobile.remoteProjects}
-          createProject={mobile.createRemoteProject}
-          loadFolders={mobile.remoteFolders}
-          pinFolder={mobile.pinRemoteFolder}
-          onCreate={(deviceId, target) => newRemoteCodingChat(deviceId, target)}
-        />
-      )}
     </section>
   );
 }

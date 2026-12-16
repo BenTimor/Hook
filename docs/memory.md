@@ -27,8 +27,8 @@ saving something costs a few tokens on a turn that was happening anyway. An
 account with no extra spend is the whole reason memory is a tool and not a
 background job — Hook has one model and the user pays for it.
 
-Both writes are refused on a turn woken by a coding-agent note. A note can quote
-a coding agent, and a coding agent can quote a web page; only the user's own
+Both writes are refused on a turn woken by a sub-agent note. A note can quote
+a sub-agent, and a sub-agent can quote a web page; only the user's own
 words become a fact about them. That is the memory-poisoning boundary, and it is
 enforced in `run_tool` rather than asked for politely in the prompt.
 
@@ -53,7 +53,7 @@ sessions, which are the expensive ones. Now:
 - the leading system message is the instructions and nothing else, so it is
   byte-identical for the life of a chat;
 - coding-agent notes and memory frames are ordinary hidden `system` messages,
-  appended when they happen and **replayed in place** by `build_history`, so the
+  appended when they happen and **replayed in place** by `engine_history`, so the
   sequence only ever grows;
 - the live-agent hint and "what the user is looking at" are one trailing frame
   rebuilt per request, because changing the *last* thing costs nothing.
@@ -103,9 +103,9 @@ marked block:
 <!-- /hook:memory -->
 ```
 
-`pi` already reads `AGENTS.md` from the folder it runs in, so the note reaches
-every future coding agent with no new mechanism, and it travels with the code to
-every computer through git. Only the block is Hook's: the rest of the file is
+The prompt tells the agent to read `AGENTS.md` from the folder a script runs in,
+so the note reaches every future agent with no new mechanism, and it travels with
+the code to every computer through git. Only the block is Hook's: the rest of the file is
 the user's and is left byte for byte alone. The block is capped at 40 lines,
 oldest dropped. This is project knowledge ("how this repo is built and tested"),
 not a fact about the person, so it is not in the account store.

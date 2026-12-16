@@ -109,14 +109,6 @@ pub async fn run(state: &Arc<AppState>, chat: &Chat, call: Invocation) -> Result
     let Some(command) = COMMANDS.iter().find(|command| command.name == call.name) else {
         return Err(format!("/{} is not a command.", call.name));
     };
-    let coding = crate::coding::is_coding(chat);
-    if command.scope == Scope::Coding && !coding {
-        return Err(format!(
-            "/{} only works in a conversation with a coding agent.",
-            call.name
-        ));
-    }
-
     match command.name {
         "compact" => compact(state, chat, &call.args).await,
         other => Err(format!("/{other} is not a command.")),
@@ -125,32 +117,6 @@ pub async fn run(state: &Arc<AppState>, chat: &Chat, call: Invocation) -> Result
 
 async fn compact(state: &Arc<AppState>, chat: &Chat, args: &str) -> Result<(), String> {
     let instructions = Some(args.trim()).filter(|text| !text.is_empty());
-
-    // A coding agent owns its transcript: pi does the folding, either through
-    // the live process or by being started again on the same session. A cached
-    // copy of someone else's chat sends the request to the machine that owns it.
-    if crate::coding::is_coding(chat) {
-        if chat.meta.remote {
-            let device = chat
-                .meta
-                .device_id
-                .clone()
-                .ok_or("This conversation does not know which machine owns it.")?;
-            crate::session::remote_rpc(
-                state,
-                &device,
-                "coding.compact",
-                serde_json::json!({
-                    "chatId": chat.meta.id,
-                    "instructions": instructions,
-                }),
-                std::time::Duration::from_secs(30),
-            )
-            .await?;
-            return Ok(());
-        }
-        return crate::coding::compact(state, chat, instructions);
-    }
 
     // The chat agent's compaction runs in the background, so a chat with nothing
     // to fold is refused here, where the window still has a message to show.

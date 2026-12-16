@@ -33,9 +33,9 @@ hookcode.io. `docs/plans.md` is the whole rule.
 
 | Product | Code | Dev | Build | Deploy |
 | --- | --- | --- | --- | --- |
-| **Hook** (AI chat + coding agents) | `apps/chat/` | `pnpm app:dev` | `pnpm app:build` / `pnpm app:portable` | `pnpm release` |
+| **Hook** (AI chat + sub-agents) | `apps/chat/` | `pnpm app:dev` | `pnpm app:build` / `pnpm app:portable` | `pnpm release` |
 | **Hook Workspace** (projects, boards, tasks, docs) | `apps/workspace/` | `pnpm workspace:dev` | `pnpm workspace:app:build` | `pnpm release` |
-| **Hook** (phone: chat + Workspace, no coding agents) | `apps/mobile/` | `pnpm mobile:android` / `pnpm mobile:ios` | `pnpm mobile:build` | App Store Connect / Play Console |
+| **Hook** (phone: chat + Workspace, no local agents) | `apps/mobile/` | `pnpm mobile:android` / `pnpm mobile:ios` | `pnpm mobile:build` | App Store Connect / Play Console |
 | Landing page | `waitlist/` | `pnpm waitlist:dev` → :5173 | `pnpm waitlist:build` → `dist-waitlist/` | `.github/workflows/deploy-waitlist.yml`, on a `deploy-*` tag |
 | Account service | `server/` | `pnpm waitlist:start` | Docker image | `scripts/deploy-waitlist.sh` |
 
@@ -50,14 +50,15 @@ renders the Workspace product's own tree (`apps/workspace/src/App.tsx` exports
 each rail. The standalone Workspace product also builds natively on macOS now
 (`apps/workspace/src-tauri/tauri.macos.conf.json`; `pnpm --dir apps/workspace
 run app:bundle` produces an unsigned `Hook Workspace.app`/`.dmg`), with native
-traffic lights and no bundled engine or MinGit — `Capabilities::workspace` hosts
-no agents, so the macOS bundle sets `resources: []`. The phone app is unchanged.
+traffic lights and no bundled engine or MinGit — `Capabilities::workspace` is a
+controller, not a host, so the macOS bundle sets `resources: []`. The phone app is
+unchanged.
 
 Shared, and the reason the products look and behave alike:
 
 ```
 crates/hook-core/    the backend every product links: account, chats + sync,
-                     coding agents, preview, the assistant turn, the IPC surface
+                     the agent engine, preview, the assistant turn, the IPC surface
 packages/ui/         tokens.css, window chrome, buttons/inputs, dialogs, the mark
 packages/chat/       the chat surface: Markdown, CodeBlock, Thread, MessageItem,
                      Composer, and the ChatDock panel every product embeds
@@ -122,12 +123,8 @@ pnpm test:licenses
 # The CLA gate's parsing rules (`.github/workflows/cla.yml`)
 pnpm test:cla
 
-# Bundled git and coding engine (pinned; ~93 MB and ~104 MB per app)
+# Bundled git (pinned; ~93 MB per app)
 pnpm git
-# The engine's bundle imports two packages at runtime: jiti (the guard) and
-# photon (the image resizer `read` needs for a picture). The fetch checks both
-# load, wasm included, before an installer can be built.
-pnpm engine
 
 # Hook Browser: the Chromium checkout lives outside the repo, see browser/README.md.
 # It has been built at least once, so check before treating a build as cold:
@@ -181,7 +178,7 @@ mistake: delete it, never commit it.
 
 **Never kill processes by image name.** `taskkill /F /IM node.exe /T`,
 `pkill -f node` or `Stop-Process -Name node` matches every Node process on the
-machine — the dev servers, the desktop app, and the coding agent (or whatever
+machine — the dev servers, the desktop app, and the agent (or whatever
 harness) you are running inside. Killing your own process tree ends the task
 mid-command and can leave a dev server, a lockfile or a half-written build
 behind. Stop the process you actually started: run it with a PID you kept
@@ -192,20 +189,57 @@ bash.
 
 ## Where things live
 
-- `crates/hook-core/src/turn.rs` — the assistant turn (model → tools → answer),
-  the system prompt, streaming and cancellation. Largest, most delicate file.
+- `crates/hook-core/src/turn.rs` — the old assistant turn (model → JSON tools →
+  answer), the system prompt, streaming and cancellation. It is no longer
+  reached: `run_turn` hands every turn to `engine_turn.rs`, and the old loop's
+  tests were deleted with the loop in phase 5 of `docs/agent-engine.md`. Largest,
+  most delicate file (the old half).
   Its request is **append-only**: the leading system message is the instructions
-  and nothing else, and everything volatile (coding-agent notes, memory frames,
-  the live hint, window context) is a message appended after it. See
+  and the API, both pure functions of the build, and everything volatile
+  (sub-agent notes, memory frames, the live hint, window context) is a message
+  appended after it. On the engine path the same rule lives in
+  `engine_turn::engine_history` and `ProviderModel::provider_history`. See
   "Never rewrite the request prefix" below before touching `system_message`,
-  `build_history` or `ensure_memory_frames`. Compaction is the one deliberate
+  `engine_history` or `ensure_memory_frames`. Compaction is the one deliberate
   exception: `compact.rs` folds the older turns into a hidden summary once the
-  chat crosses `[compact] at`, and `build_history` replays from it.
+  chat crosses `[compact] at`, and `engine_history` replays from it.
   `emit` is the one way an event reaches the window; for a chat a controller is
   watching it publishes to the relay too, coalesced to one frame per 400 ms.
   Never publish a delta per token: the server closes a host that outruns its
   frame budget, and the frames it missed are never replayed.
-- `crates/hook-core/src/compact.rs` — folding a long chat into a summary
+- `crates/hook-engine/` and `crates/hook-code/` — the one agent, split in two.
+  `hook-engine` owns the message shape, the `Model` and `RuntimeBook` traits,
+  the loop, events and cancellation; it must not name Hook or touch a file,
+  process, network or tokio. `hook-code` owns the TypeScript transform (`oxc`),
+  the QuickJS sandbox, the one `Host::call` boundary, output limits, timeouts
+  and error shaping; it must not name a Hook tool. Both compile for
+  `wasm32-unknown-unknown` (the CI check) with a stub runtime. The model gets
+  one tool, `execute_code`: `machine`, `code`, `timeout` (required, no ceiling)
+  and optional output caps. A script gets a fresh context and no ambient
+  authority.
+- `crates/hook-core/src/api.rs` — the universal API: every tool Hook has, as a
+  namespaced path (`list_machines` → `machines.list`), the generated `.d.ts`
+  that is the API half of the system message, and the host dispatch back to the
+  tool name. It is the same on every product; a function a machine cannot serve
+  returns a clear error instead of being removed. The per-function `machine`
+  argument is stripped: the whole script runs on the machine named on
+  `execute_code`, and `EngineHost` puts that name back only for the old
+  dispatcher.
+- `crates/hook-core/src/engine_turn.rs` — the desktop half: `engine_history`
+  (store → engine messages, including compaction, memory frames, tool pairs and
+  the newest pictures), `ProviderModel` (engine `Model` over
+  `provider::stream_chat`, with reasoning echo), `EngineSink` (events →
+  `StreamEvent`), `EngineHost` (tool calls back through `run_tool` and
+  `local_tools`), `MachineBook` (local QuickJS, or a named relay host), and the
+  store write-back. A turn's first assistant placeholder is replaced by the
+  engine's first assistant message; a cancelled or failed turn leaves an
+  aborted/error message rather than a spinner.
+- `crates/hook-core/src/local_tools.rs` — `fs` (read/write/list/stat/mkdir/
+  remove/rename), `shell.run` (cmd/sh, no stdin, `GIT_TERMINAL_PROMPT=0`,
+  cancel-aware timeout) and `cwd.get`/`cwd.set`. Paths resolve against
+  `Settings::chat_cwd` on this machine; `cwd` is device-local. `shell.run` and
+  `fs` are host functions, not sandbox capabilities.
+- `crates/hook-core/compact.rs` — folding a long chat into a summary
   (`[compact]` in the TOML): the token estimate, the share-of-window test, the
   cut (always on a user turn, so no call is separated from its result), the
   summary request and the hidden `role: "compaction"` message it writes. A
@@ -213,7 +247,7 @@ bash.
   retry (`looks_like_overflow`), because the share is only an estimate of the
   model's window. The
   message sits where the cut happened and is the one place the request prefix is
-  rewritten on purpose; `turn.rs::build_history` replays from it and starts every
+  rewritten on purpose; `engine_turn::engine_history` replays from it and starts every
   request with its summary. `context_start` is the single definition of "what
   the model still sees" — images and memory frames use it too.
 - `crates/hook-core/src/slash.rs` — the composer's commands: the registry
@@ -224,7 +258,9 @@ bash.
   conversations: entries (text, kind, pin, source chat), the pinned block, the
   frames that carry it into a chat, `memory_search`, and per-account files in
   the shared `%APPDATA%\app.hook\memory\` folder.
-- `crates/hook-core/src/tools.rs` — chat-agent tool schemas and implementations.
+- `crates/hook-core/src/tools.rs` — the tool schemas and implementations the
+  universal API is generated from. The engine dispatches a schema through
+  `EngineHost`, not through a second loop.
 - `crates/hook-core/src/question.rs` — the agent stopping to ask. One tool,
   `ask_user_question`, carries one to six questions in one call: a radio list, a
   checkbox list, or no options at all for a free-text answer. Every list ends in
@@ -234,10 +270,9 @@ bash.
   thread draws it and the chat keeps the record after the answer; the parked tool
   is a oneshot in `QuestionDesk`, which only exists in this process, so a
   question whose turn died reads `expired` instead of answerable. `ask_tool` is
-  the one door for both drivers — the chat agent's turn and a directly-driven
-  `pi` over `bridge.rs` (where the guard gives that call no fetch timeout) —
-  and `answer_question` / `question.answer` are the two ways in. `docs/questions.md`
-  is the whole story.
+  the one door for the chat agent's turn and for a function called from an
+  `execute_code` sandbox; `answer_question` / `question.answer` are the two ways
+  in. `docs/questions.md` is the whole story.
 - `crates/hook-core/src/browser.rs` — reading a tab, from anywhere, and doing
   something to it. A page belongs to a machine, so the browser tools are machine
   operations like the agent ones and take a `machine`; the machine with the
@@ -257,23 +292,27 @@ bash.
   mind: `CDP_WAIT` is 50s and a script is stopped at 40. `Capabilities::browser`
   is what makes a read local; every other product reaches it over the relay
   (`browser.*`).
-- `crates/hook-core/src/agent.rs` — supervisor for `pi` subprocesses over RPC:
-  spawn, states, plans, progress batching, wakes, stop. A run's checklist is a
-  list of `PlanStep`s plus **one heading of its own** (`plan_title`, harvested
-  from the guard's `update_plan`): the card in the chat is headed by what the
-  checklist is for, never by the chat's title, because a new conversation is
-  still `Untitled` while its run starts — the agent names the chat in its first
-  reply, after the run began. A call without a title keeps the last one, so a
-  step change does not blank the card. It points agents at the
-  bundled git and the managed `agent-home/gitconfig` only when the account may
-  sync; otherwise `HOOK_SYNC=0` and the guard leaves the git tools out. `transcript()` reads a
-  run's pi session file (plus an in-memory tail from `message_update`) for the
-  advanced inspector; it is read-only.
+- `crates/hook-core/src/subagents.rs` — sub-agents: the `agents.spawn/list/send/
+  wait/stop` functions in the universal API, the child conversation
+  (`ChatMeta.agent`), the live wait handles, the completion note and the parent
+  wake. A child is an ordinary chat run by `engine_turn::run`; the tree and the
+  inspector are drawn from those chats, not from a second registry. `agents.spawn`
+  runs where the `execute_code` script runs; `parent_owned` keeps a relayed spawn
+  from waking the parent's copy on another machine. A child's own turn can spawn
+  its own children, up to `[engine] max_subagent_depth`; the process caps live
+  children at `max_subagents`.
+- **`agent.rs`, `coding.rs`, `bridge.rs`, `guard.rs` and `runtime.rs` are
+  deleted.** `pi`, its guard, its loopback bridge, its session driver and
+  `resources/pi-runtime` are no longer part of the build. The old `ChatMeta`
+  fields (`kind`, `projectPath`, `sessionId`, `remote`, `stubState`) are read only
+  by `store::migrate_legacy_coding` at boot: a local direct chat becomes an
+  ordinary conversation whose working directory is its old folder, and a remote
+  cache is dropped without a tombstone. Do not add a new writer for those fields.
 - `crates/hook-core/src/{relay,remote,devices}.rs` — the account relay client
   (presence, RPC, subscriptions, reconnect), the commands a controller sends to
-  a host (`agent.start/steer/stop`, `projects.list`, `folders.browse`,
-  `sessions.list`, `coding.*`) and the
-  description this machine registers. `docs/relay-protocol.md` is the contract;
+  a host (`code.run`, `agent.stop`, `projects.*`, `folders.*`, the browser
+  operations) and the description this machine registers.
+  `docs/relay-protocol.md` is the contract;
   `docs/remote-control-status.md` is the handoff (what exists, what is left).
 - `crates/hook-core/src/lib.rs` — `Product`, `Capabilities`, and the Tauri
   builder every product calls. `resolve_data_dir` / `product_data_dir` are the
@@ -282,15 +321,18 @@ bash.
   installed build, `hook-dev\<identifier>` below either for a debug one,
   `HOOK_DATA_DIR` over both (see **Commands**); `Product::identifier()` names the
   folder and `Product::slug()` the word used everywhere a product is named to a
-  machine (`/health`, the descriptor file, analytics). A capability trims the
-  prompt and the toolset; it must never change the data model. The six fields are places an answer can
+  machine (`/health`, the descriptor file, analytics). The old JSON prompt and
+  toolset were trimmed by capability; the engine's prompt and API are universal,
+  and a function a machine cannot serve returns an error. A capability must never
+  change the data model. The six fields are places an answer can
   appear or things a device can reach: `preview_pages` (an HTML file served from
   a project), `preview_workspace` (a board, task, document, roadmap or brainstorm — just account
-  data), `coding_agents` (this process can run `pi`), `remote_agents` (it can
+  data), `coding_agents` (this process is a host other devices may name), `remote_agents` (it can
   drive a Hook host on another machine), `workspace_tools`, `projects` (a folder
-  on this machine). `Capabilities::mobile()` is the phone: Workspace and the
-  other machines, no local folder and no local engine. `Capabilities::workspace()`
-  is a controller too: Hook on the same computer hosts the agent.
+  on this machine). `Capabilities::mobile()` is the phone: Workspace, the
+  other machines and account-only code on itself, with no local folder, shell or
+  filesystem tool. `Capabilities::workspace()` is a controller too: Hook on the
+  same computer is the host.
   `Capabilities::browser()` is Hook Browser's host: the phone's shape in its own
   folder (`%APPDATA%\app.hook.browser`) — a controller, never a host.
 - `crates/hook-core/src/{boot,events,rt,state,session}.rs` — the backend without
@@ -366,35 +408,20 @@ bash.
   `/api/auth/me` so a change made in another product arrives without a restart
   (sync switch and advanced mode alike). The plan is a label: nothing
   about syncing depends on it.
-  `ChatMeta.kind = "coding"` marks a chat the user has with a coding agent
-  directly: it carries `projectPath` and `sessionId`, and its content is never
-  uploaded. Its **stub** (id, title, owning device, state, count) travels via
-  `push_remote_stubs`/the `remoteChat` change; a viewer's cached copy is marked
-  `remote` and is local-only too.
-- `crates/hook-core/src/coding.rs` — that chat's turn driver: start / steer /
-  answer / stop the engine, and turn its RPC records (`message_start`,
-  `message_update`, `message_end`, `tool_execution_end`, `agent_settled`,
-  `agent_exit`) back into the `Message` list the thread already draws. It owns
-  the assistant message being streamed, so nothing else has to know that a
-  direct conversation is not a model turn.
-- `crates/hook-core/src/bridge.rs` — the loopback endpoint that runs the chat
-  agent's own tools (projects, memory, Workspace) for a directly-driven agent.
-  One token per chat, only the tool names written into that agent's
-  `tools.json`, and the schemas come from `tools::direct_bridge_definitions`.
+  A sub-agent is a `ChatMeta.agent` on ordinary chat data; there is no second
+  kind. The old `kind`/stub fields are migration input only (`store.rs`), not a
+  sync rule: every engine conversation uploads.
 - `crates/hook-core/src/{git,projects}.rs` — bundled MinGit, scoped git config,
   project folders and their account ids. "Project" here means a **code project**,
   a folder on disk; Workspace projects are a different thing (`ws_` ids).
   Both Git launch paths use the same command builder to keep background
   commands from opening a console in Windows desktop builds.
-- `crates/hook-core/src/{preview,runtime,guard}.rs` — loopback preview server,
-  engine lookup, and the guard extension (`resources/hook-guard.mjs`, embedded
-  with `include_str!`; edit the `.mjs`). A `workspace_*` call reaches the panel
+- `crates/hook-core/src/preview.rs` — the loopback preview server. A `workspace_*` call reaches the panel
   through one door, `turn::workspace_tool` — the tool plus its panel half — and
-  that is what both drivers call: the chat agent's turn and a direct coding agent
-  over `bridge.rs`. A call that asks for a preview is shown by
+  that is what `EngineHost` calls for every turn. A call that asks for a preview is shown by
   `show_workspace_preview` (`show_workspace`, which opens the panel); a write the
   panel already shows is re-read (`PreviewManager::refresh_workspace`) from
-  either driver, so an edit is on screen without closing and reopening the
+  every turn, so an edit is on screen without closing and reopening the
   document. A refresh never opens a panel the reader hid (`open: false`);
   `show_workspace` is what opens it the first time. Calling
   `workspace::execute` directly skips both — that is how a `workspace_preview`
@@ -430,11 +457,11 @@ bash.
   In advanced
   mode `Thread` keeps a turn in reading order (`turns.ts`): each message the
   model wrote, with one fold of thinking and tool calls between the messages,
-  drawn by `WorkSteps.tsx`, so the conversation and the coding-agent inspector
+  drawn by `WorkSteps.tsx`, so the conversation and the sub-agent inspector
   share one renderer. With advanced off the turn draws only its last message;
   the prompt always says that the final message is the complete answer, so the
-  same reply works in both views. A direct coding chat opts out (`finalOnly`)
-  because its engine is not given that rule.
+  same reply works in both views. A sub-agent uses the same turn and the same
+  rule.
   `QuestionItem.tsx` is the agent's question: a card that is its own thread block
   in both views (radio list, checkboxes, free text, a note per question, one
   Submit), because the turn is parked on it — see `docs/questions.md`.
@@ -480,11 +507,9 @@ bash.
   through a generated copy — `browser/tools/build.mjs` copies this file in
   before the Chromium build, so a copy edit is still one file.
   `pnpm test:greetings` covers the boundaries, the rotation and the name rule.
-- `packages/chat/src/RemoteChatDialog.tsx` — the host/project picker for a direct
-  coding chat. It asks the chosen host for its projects (`remote_projects`), so
-  it never types a path; the desktop's New chat menu and the phone's home screen
-  open the same dialog. The chat itself stays on the host; `ChatMeta.remote`
-  marks the local cache.
+- `packages/chat/src/RemoteChatDialog.tsx` — **removed from the UI in phase 5**;
+  the file is no longer imported. A sub-agent is started by the agent inside
+  `execute_code`, not by a host/project picker.
 - `packages/markdown/` — the document dialect every Workspace surface draws.
   `rules.ts` is the registry (a word, an element, a class, a scope); `parse.ts`
   turns one inline block into constructs through micromark's directive grammar;
@@ -599,10 +624,11 @@ bash.
   `src/lib/back.ts` routes the Android back gesture
   to the top layer (dialog, sheet, drawer, screen) and closes a sheet or dialog
   before leaving a screen.
-  `src-tauri` passes `Product::Mobile` + `Capabilities::mobile()`; it can drive
-  agents on the account's computers (`remote_agents`) but has no local engine
-  and no folder picker. It ships through the stores, and `scripts/release.sh`
-  does not build it.
+  `src-tauri` passes `Product::Mobile` + `Capabilities::mobile()`; it runs
+  account-only code on itself with the same engine, and can drive agents on the
+  account's computers (`remote_agents`), but has no local folder, shell or
+  filesystem tool and no folder picker. It ships through the stores, and
+  `scripts/release.sh` does not build it.
 - `browser/` — Hook Browser's build environment, and the only part of the browser
   that is in this repository. `VERSION` is the one pinned Chromium tag,
   `args.gn` the dev GN args (`proprietary_codecs` and `ffmpeg_branding="Chrome"`
@@ -815,7 +841,7 @@ bash.
   `scripts/release.sh` does not build the phone product.
 - `scripts/products.mjs` — what a product is and what its source hash covers.
 - `scripts/build-msix.mjs`, `scripts/make-portable.mjs` — take `--product <id>`.
-- `scripts/fetch-git.mjs`, `scripts/fetch-pi-runtime.mjs` — take an app dir.
+- `scripts/fetch-git.mjs` — takes an app dir.
 - `scripts/app-source-hash.mjs` — a product's installer inputs (shared packages
   included, so a change in `packages/*` invalidates every product). Tests are
   excluded: they run in CI but never enter an executable.
@@ -1011,13 +1037,17 @@ Changing one side of a boundary is the most common way to break this repo.
   the conversation is the one scroller — a box inside a message re-pins itself to
   the bottom while it streams and takes the line being read with it. A fold the
   reader opened or closed by hand is never moved by the turn afterwards, and
-  `Copy` takes the answer, not the reasoning. The
+  `Copy` takes the answer, not the reasoning. The `execute_code` card is **inside**
+  that one fold: the head says "N code runs" so the code is discoverable, and the
+  newest turn opens itself when it contains one; an older turn stays folded. The
+  live event freezes the current thought into a step when a script starts, so the
+  next round's thinking lands after that code card; the same card fills its output
+  when the script ends. The
   activity line (`TurnActivity.tsx`, drawn by `Thread.tsx`) is the *empty*
   reply's place: a message that is merely streaming must not hide it, or a
   thinking model leaves a blank window for half a minute. Only text that is on
   screen counts as "arriving". With Advanced off the thread draws only the
-  turn's last message (`turns.ts`; a direct coding chat opts out with
-  `finalOnly`). The prompt's **Style** section always says the final message is
+  turn's last message (`turns.ts`). The prompt's **Style** section always says the final message is
   the complete answer, independent of the mode, so the same reply works in both
   views. `Markdown.tsx` is the document dialect applied to an answer — the same
   three remark plugins (`remarkDirective`, `documentDirectives`,
@@ -1030,7 +1060,7 @@ Changing one side of a boundary is the most common way to break this repo.
   `copyableMarkdown` (`packages/markdown/src/copy.ts`), which drops both kinds of
   direction marker: they are structure, never text, and a reader pasting a
   message should not get `:::rtl` fences.
-- **Advanced-mode change (thinking, tool calls, coding-agent inspector):**
+- **Advanced-mode change (thinking, tool calls, sub-agent inspector):**
   `server/auth.mjs` (`advanced_mode` column, `advancedMode` on `publicUser` and
   `/api/auth/preferences`) → `auth.rs` (`advanced_mode` on the session,
   `set_advanced_mode`; `sync.rs::refresh_account` seeds a window that already had
@@ -1051,39 +1081,26 @@ Changing one side of a boundary is the most common way to break this repo.
   filtered copy of the messages silently loses the thinking and the tool results
   the advanced view is made of: hand `Thread` the whole list and let `turns.ts`
   decide which view draws what.
-  The agent half is `agent.rs::transcript` + `commands::agent_transcript` →
-  `AgentInspector.tsx`; live thinking comes from the `message_update` records
-  that are otherwise skipped. Hidden messages and tool results must stay in
+  The agent half is `subagents::transcript` + `commands::agent_transcript` →
+  `AgentInspector.tsx`; it reads the child conversation's own messages, so there
+  is no second transcript store. Hidden messages and tool results must stay in
   history and be filtered only at render time — `visible()` in the store keeps
   them for exactly this reason.
-- **Direct coding-agent chat (a conversation with `pi`, no chat agent):**
-  `store.rs` (`KIND_CODING`, `is_local_only`) → `sync.rs::push_chats` (skip and
-  clear it, so the status line is not stuck) → `agent.rs` (`direct` on
-  `AgentInfo`, `start_direct`, no wakes, `Signal::Record`) → `coding.rs` →
-  `commands.rs` (`create_coding_chat`, `set_coding_chat_folder`,
-  `answer_coding_agent`, and the `coding` branches in `send_message`,
-  `stop_stream`, `stop_chat_agents`) → `bridge.rs` + `tools.json` + the guard's
-  `HOOK_DIRECT` branch → `bridge.ts` / `types.ts` / `mock.ts` →
-  `useChatStore` (`newCodingChat`, `changeCodingFolder`, `answerAgent`) →
-  `Sidebar` (the New chat menu and the advanced filter), `ChatRow`,
-  `PaneHead`, `AgentBoard`, `Composer` (`steer`). A picture attached in this
-  conversation is stored by `coding::send` (`Store::save_incoming`) and travels
-  to the engine as pi's `images` on the `prompt` / `steer` line
-  (`agent::Picture`) — the composer offers the button unless the chat is a
-  cached copy (`remote`: the relay carries the message, not the image, and
-  `send_message` refuses one there). Four filters matter: the
-  sidebar hides these chats while Advanced is off, the phone's drawer does the
-  same (`ChatDrawer`), `setAdvancedMode` closes one that is already open (the
-  simple view cannot fold its per-tool turns), and `AgentTree` skips `direct`
-  runs; `apps/workspace`'s chat transport always filters them out. The phone's
-  **Code on <machine>** chip is an Advanced action for the same reason: with it
-  off the chat agent starts the run, not a button.
-  One trap: a direct run starts from `send_message`. It is now async so the
-  remote path can wait for an RPC, but the agent driver and the turn still use
-  `tauri::async_runtime` (the driver spawn in `agent.rs` included). A
-  `tokio::spawn` from a context with no reactor panics with "there is no reactor
-  running" and aborts the window, because a panic in a command thread cannot
-  unwind.
+- **Sub-agents (the replacement for the direct coding-agent chat):**
+  `subagents.rs` (`SubAgentManager`, `spawn/send/wait/stop`, `turn_finished`,
+  `parent_turn_finished`, `overview`/`transcript`) → `engine_turn::run` (the same
+  turn a chat uses; a child that finishes calls `subagents::turn_finished`) →
+  `ChatMeta.agent` (parent, task, title, machine, state, summary, depth,
+  `parent_owned`) → `commands.rs` (`agents_overview`, `agent_transcript`,
+  `stop_chat_agents`) → `bridge.ts` / `types.ts` / `mock.ts` →
+  `useChatStore` (`agents`, `inspectAgent`) → `AgentTree`, `AgentBoard`,
+  `AgentInspector`. `agents.spawn` runs where the script runs; a spawn inside a
+  `code.run` on another machine creates the child there with
+  `parent_owned = false`, so that host never wakes the parent's copy. `wait`
+  blocks the sandbox thread, not the runtime. A child is an ordinary chat: it
+  syncs, it can be read on the phone, and deleting its parent deletes it.
+  The old `ChatMeta.kind`/`remote` fields are migration input only; do not add a
+  writer.
 - **Entitlement change:** there is one entitlement and it is **credits**
   (`server/credits.mjs`), not a plan. `server/plans.mjs` is only the
   account-wide sync switch now; the old free-plan gates (sync, remote control,
@@ -1167,7 +1184,7 @@ Changing one side of a boundary is the most common way to break this repo.
   paid for is a trap, not a choice. Where the picker sits is the host's call:
   the chat window and Workspace's dock use `Composer layout="stacked"`: the
   full-width draft sits above attachments, model and Send inside one frame.
-  Its grid keeps Stop beside Send while steering a coding agent. The phone
+  Its grid keeps Stop beside Send while a turn is running. The phone
   uses the same arrangement with its own touch sizing. `modelPlacement` still
   supports `inline` (inside the frame) and `under` (a legacy block hung off the
   input's bottom-left corner). `under` measures the
@@ -1185,7 +1202,7 @@ Changing one side of a boundary is the most common way to break this repo.
   model; and one flag for the process meant a personal endpoint that saw images
   silenced them for Hook's models and the reverse. A card that promises vision
   while the endpoint refuses image parts is remembered per model
-  (`VisionBook::refuse`) and retried without them. `turn.rs::build_history`
+  (`VisionBook::refuse`) and retried without them. `engine_turn::engine_history`
   turns each attachment into an `image_url` part for the models that say yes,
   and a note (`[older image omitted]`) for one that says no — so a picture is
   never silently dropped. The picker draws `model.vision` beside the price,
@@ -1197,7 +1214,7 @@ Changing one side of a boundary is the most common way to break this repo.
   (`provider::stated_vision` → `None`), and `VisionBook::sees` answers **yes**
   for a model nobody described. That is one rule in `hook-core`, not a phone
   rule: the chat window, Workspace's dock, Hook Browser's dock and the phone all
-  send through `turn.rs` and read the same book, and a coding agent is told the
+  send through `turn.rs` and read the same book, and a sub-agent is told the
   same answer through `models.json` / `HOOK_VISION`. A frontend only draws
   `model.vision`; it never decides. Most endpoints that publish no modalities —
   OpenAI's, Anthropic's, Gemini's and Together's `/models` are all id lists —
@@ -1275,38 +1292,35 @@ Changing one side of a boundary is the most common way to break this repo.
   `turn::kick_compact` for a model chat and `coding::compact` for a direct one
   (a live pi over `compact`; a settled one started again on its session), and a
   remote cached chat sends `coding.compact` to its owner.
-- **New chat-agent tool:** schema + impl in `tools.rs`, dispatch in `turn.rs`,
-  and the prompt in `turn.rs` (`system_prompt`) if the agent must know about it.
-  Give it a line in `activity_label` (`turn.rs`): that is what the chat says it
-  is doing while the tool runs, and a test fails when an advertised tool has
-  none. Gate it on `Capabilities` when only some products have it. A tool that
-  reaches beyond `tools.rs` follows `workspace_*` (own `definitions()` +
-  `execute`, added to the toolset in `run_turn`) or `memory::*` (the same, plus
-  the Settings toggle). Anything in `definitions()` is also offered to a
-  directly-driven coding agent through `bridge.rs` and the guard's
-  `registerBridgeTools`; a tool the file bridge must apply to a chat (like
-  `set_title`) is intercepted in `bridge::dispatch` as well as in the turn loop,
-  because a turn saves the copy of the chat it loaded before the model answered.
-  A tool that opens a picture follows `look_at_picture` (`turn.rs`): the bytes
-  are stored with `Store::adopt_image` and returned as `ToolOutcome.images`, and
-  `build_history` replays them as the user frame right after the tool result,
-  because a `tool` message is text-only for every provider. A `PROJECT_TOOLS`
-  member is left out of the direct bridge: the engine's own `read` already opens
-  pictures there.
+- **New chat-agent function (code mode):** one schema (in `tools.rs`,
+  `local_tools.rs`, `workspace.rs`, `memory.rs` or `pictures.rs`), one path in
+  `api::path_for_tool` (and the reverse in `tool_for_path`), and one
+  implementation: `local_tools::execute` for a machine-local function, or
+  `tools::run`/`execute_async` for a Hook tool. The API section of the prompt is
+  generated from the schemas, so there is no prompt edit; a function is
+  advertised on every product, and one a machine cannot serve returns a clear
+  error. Give it an activity label (`local_tools::activity` or
+  `turn::activity_label`); a test fails when an advertised tool has none. Do
+  not add a `machine` parameter: `execute_code` names the machine for the whole
+  script, and `EngineHost` injects it into the old dispatcher. A function that
+  opens a picture returns `ToolOutcome.images`/`picture`; the sandbox's
+  `Host::take_images` carries it into the user frame after the tool result,
+  because a `tool` message is text-only for every provider. The engine host calls
+  the same `run`/`execute_async`; there is no second bridge.
 - **The agent asking the user something:** `question.rs` (`Question`,
   `Questionnaire`, `parse`, `ask_tool`, `envelope`, the statuses) → the tool
   schema in `tools.rs` (`question_definition`) and the `## Asking the user`
   prompt section in `turn.rs` → `run_tool` in `turn.rs` (the turn's own token is
-  what Stop cancels) and `bridge.rs` (a direct coding agent has no token;
-  `question::close_chat` is its stop) → `commands.rs` (`answer_question`,
-  `decline_question`) + `generate_handler!` → `bridge.ts` / `types.ts` /
-  `mock.ts` → `packages/chat/src/{QuestionItem.tsx,Thread.tsx,turns.ts,types.ts}`
-  (its own block in *both* views, because the turn is parked on it) → the
-  product adapters (`apps/chat`, `apps/mobile`, `ChatTransport.answerQuestion`
-  for the docks) → `remote.rs` (`question.answer`, `question.decline`) for a
-  controller answering a host's card. Every new question kind is a change in
+  what Stop cancels) and `EngineHost::call` (the sandbox's turn token is the
+  same one) → `commands.rs` (`answer_question`, `decline_question`) +
+  `generate_handler!` → `bridge.ts` / `types.ts` / `mock.ts` →
+  `packages/chat/src/{QuestionItem.tsx,Thread.tsx,turns.ts,types.ts}` (its own
+  block in *both* views, because the turn is parked on it) → the product adapters
+  (`apps/chat`, `apps/mobile`, `ChatTransport.answerQuestion` for the docks).
+  A sub-agent's question is a question message in its own chat; the answer goes
+  through the same `answer_question` command. Every new question kind is a change in
   four places, and `docs/questions.md` lists them. A question message is never
-  replayed to the model (`build_history` has no arm for it): the *tool result*
+  replayed to the model (`engine_history` has no arm for it): the *tool result*
   is the envelope, and the answer is in it.
 - **New kind of memory, or a change to how it reaches a chat:**
   `memory.rs` (store, caps, frames) → `turn.rs` (`ensure_memory_frames`,
@@ -1339,59 +1353,41 @@ Changing one side of a boundary is the most common way to break this repo.
   why `pull_provider` reads that list before deciding it has nothing to adopt.
 - **Remote control / a new machine operation:** `docs/relay-protocol.md` →
   `server/{devices,relay}.mjs` (+ `server/api.mjs` migrations) →
-  `crates/hook-core/src/{devices,relay,remote}.rs` → `tools.rs` (a required
-  `machine` argument) and the prompt's **Coding agents** section → `commands.rs`
-  + `generate_handler!` → `bridge.ts` / `types.ts` / `mock.ts` →
+  `crates/hook-core/src/{devices,relay,remote}.rs` → `api.rs` (the function in
+  the universal API) and the prompt's **Machines** section → `commands.rs` +
+  `generate_handler!` → `bridge.ts` / `types.ts` / `mock.ts` →
   `MachinesSection` and the agent board. A controller sends an RPC; the host
-  executes it. Never let a controller run a local `AgentManager`. Project
+  executes it. The controller's process never runs the host's agent. Project
   creation is a host RPC too (`projects.create`); the caller supplies a name,
   never a path. A directory path is the one thing a controller may name, and it
   reaches it through `folders.browse` (one level per call, directories only,
   never a file's contents; the chat agent's `list_folders` is the same listing)
-  — the host still canonicalizes and validates it. Two things take one: a direct
-  chat (`agent.start` with `folder`), and an ordinary run the chat agent drives
-  in a folder that is not a project (`agent.start` with `folder` and
-  `managed: true` → `AgentManager::start_in_folder`). The second has no project
-  id on purpose, so `HOOK_SYNC=0`, the guard drops `sync_pull`/`sync_push` and
-  nothing about it is uploaded; a folder inside the projects folder is still a
-  project.
+  — the host still canonicalizes and validates it. A remote sub-agent is a
+  `code.run` whose script calls `agents.spawn`; the child is created on the host
+  with `parent_owned = false`, so the host never wakes the parent's copy.
   `can_host` means "can run agents", so a family whose target is not an agent
   host names its own rule: `browser.*` reaches a device whose capabilities
   include `browser` (`server/relay.mjs`), which is what lets a page read target
   Hook Browser on a controller. Do not widen `can_host` for it.
-- **Remote direct coding chat:** the host keeps the folder, engine and session;
-  only a stub travels. `store.rs` (`deviceId`, `deviceName`, `remote`,
-  `stubState`, `is_owned_coding`, `apply_stub`) → `sync.rs`
-  (`push_remote_stubs`, `pending_stub_deletes`, the `remoteChat` pull arm) →
-  `server/api.mjs` (`sync_remote_chats`) and `server/sync.mjs`
-  (`/remote-chats`, the `/changes` union; a full `kind: "coding"` chat is
-  refused) → `remote.rs` (`coding.create/fetch/send/stop/answer/rename/delete`,
-  `projects.create`, `folders.browse`, `folders.pin`) →
-  `commands.rs` (`create_remote_coding_chat`, `fetch_remote_chat`,
-  `remote_projects`, `remote_folders`, `remote_pin_folder`, remote branches in
-  `send_message`/`stop_stream`/`rename_chat`/`answer_coding_agent`, and
-  `delete_chat` → `delete_remote_chat`/`delete_local_chat`) → `bridge.ts` /
-  `types.ts` / `mock.ts` →
-  `RemoteChatDialog` (`packages/chat`) → the Sidebar's New chat menu and the
-  phone's Home. The viewer's cache is `remote: true` and `is_local_only`, so
-  `push_chats` never uploads it; the owner's delete queues a tombstone. A
-  viewer's delete is an RPC to the host (`coding.delete`) followed by dropping
-  the cache — never a local delete alone, which the next stub sync would undo.
-  Changing the folder stays a host action.
-- **Starred remote folders:** `settings.rs` (`pinned_folders`,
-  `set_pinned_folder`, `MAX_PINNED_FOLDERS`, `same_path`) → `remote.rs`
-  (`folders.browse` returns the starred folders first and marks every entry,
-  `folders.pin` toggles one) → `commands.rs` (`remote_pin_folder`) →
-  `bridge.ts` / `types.ts` / `mock.ts` → `RemoteChatDialog`. The star is the
-  host's (`settings.json`), not the account's: a path exists on one machine.
-  Unstarring must work for a folder that is not there right now, so only
-  pinning validates the path.
+- **Remote sub-agents:** `remote.rs::code_run` marks the controller's chat as
+  watched, then runs the script on the host with `EngineHost`; `agents.spawn`
+  inside it creates a child on the host with `parent_owned = false`, so that
+  host updates the child's state and syncs its conversation but never wakes the
+  parent's copy on another machine. `remote.rs` (`agent.stop`) stops a child from
+  another device; `commands.rs` (`stop_remote_agent`) sends it. The child's
+  `ChatMeta.agent` is ordinary account data; its transcript travels by sync.
+  A child started on the controller itself runs there and wakes its parent
+  normally. Old `coding.*` and `agent.start/steer/stop` methods are historical.
+- **Starred remote folders (historical):** `settings.rs` still has the
+  `pinned_folders` list and `remote.rs` still answers `folders.browse`/`folders.pin`
+  for an old client. The phase 5 UI has no folder picker; do not add a new
+  caller. A path exists on one machine, so the star was per-host.
 - **Remote preview:** the host publishes a `preview` event (the same
   `PreviewView`); `relay.rs` mints a ticket through `POST
   /api/remote/preview/ticket`, `server/preview-tunnel.mjs` serves the subdomain,
   and `preview.rs::fetch` answers the tunneled request from the active preview's
   folder. The page's own folder is the root; keep `fetch` path-contained.
-- **Project instructions for coding agents:** `projects.rs`
+- **Project instructions for agents:** `projects.rs`
   (`append_agent_note` / `agent_notes`, the marked block in `AGENTS.md`) → the
   `remember_in_project` tool in `tools.rs` → the prompt's **Projects** section.
   Only the marked block is Hook's; never rewrite the rest of the file.
@@ -1481,16 +1477,13 @@ Changing one side of a boundary is the most common way to break this repo.
   (`definitions()`, `IMAGE_TOOLS`, and `activity_label` in `turn.rs`, which a test
   enforces; `references` are resolved by `resolve_references` — `#N` is the
   chat's Nth *visible* picture, `chat_pictures` is the one definition of that
-  order, and a path is read into a data URL the service accepts inline) → `turn.rs` (`run_tool`, and `run_picture_tool` for a chat Hook does
-  not drive itself) → `bridge.rs` (a direct coding agent's tools come from the
-  same `definitions()`) → `resources/hook-guard.mjs` for a relayed coding agent,
-  which gets its own copy that writes files only, gated on the account service
-  (`HOOK_API_BASE` + `HOOK_API_TOKEN`, the same pair `web_search` uses) — the
-  engine is never given an endpoint key. What all of them produce is a `role: "picture"`
-  message: the thread draws it (`turns.ts` → `MessageItem` → `renderExtras`) and
-  `build_history` replays it as a user frame where it sits. Never put pictures on
-  a `tool` message for the user to see: it is hidden, so nothing draws it, and
-  `build_history` would then attach the same picture twice.
+  order, and a path is read into a data URL the service accepts inline) →
+  `turn.rs` (`run_tool`) → `EngineHost` (the picture becomes a `role: "picture"`
+  message and the sandbox's user frame for the current turn). The thread draws
+  it (`turns.ts` → `MessageItem` → `renderExtras`) and the engine's history
+  replays it as a user frame where it sits. Never put pictures on a `tool`
+  message for the user to see: it is hidden, so nothing draws it, and the next
+  turn would attach the same picture twice.
 - **Anything that shows, stores or moves a picture:** the id is the address and
   it is computed, never assigned — `pictures::id_from_bytes` in
   `crates/hook-core/src/pictures.rs` is the one rule (three places compute it:
@@ -1524,10 +1517,6 @@ Changing one side of a boundary is the most common way to break this repo.
      `PictureImage.tsx`, `Markdown.tsx`). No title means natural size.
   A `data:` picture in an older document is still drawn; nothing new writes one,
   because a document is 512 KB and a picture must not live inside it.
-- **New guard behavior:** `crates/hook-core/resources/hook-guard.mjs`, plus
-  `tools.rs` if it calls back into Rust; then `crates/hook-core/tests/guard_policy.rs`
-  + `tests/fixtures/guard-harness.mjs`. The guard may only import `node:*`
-  built-ins — it is copied into the user's data folder where nothing resolves.
 - **New import format:** a reader in `import.rs` returning `Parsed` (plus a unit
   test in that file) → `commands.rs` (`import_scan` / `import_apply`) →
   `generate_handler!` → `bridge.ts` / `types.ts` → `mock.ts` → `ImportSection.tsx`.
@@ -1566,16 +1555,15 @@ Changing one side of a boundary is the most common way to break this repo.
   `finish()` converts any message still marked `streaming` into an error, so a
   dead turn can no longer leave the window spinning.
 - **Git/sync behavior:** `server/sync.mjs` + `server/git.mjs` (limits, merge
-  rules, endpoints) → `crates/hook-core/src/{sync,git}.rs` → `agent.rs` (env,
-  managed config) → `hook-guard.mjs` (`sync_pull`/`sync_push`) → `turn.rs`
-  (what the chat agent tells the coding agent) → Settings status →
+  rules, endpoints) → `crates/hook-core/src/{sync,git}.rs` → the engine's `shell.run`
+  and the agent's own `git` → Settings status →
   `docs/sync.md` and `infra/README.md`. **Project repositories are switched
   off.** One flag on each side, and they have to agree: `git::ACCOUNT_SYNC`
   (`crates/hook-core/src/git.rs`, default `false`) removes the credential, the
-  clone in `sync.rs::prepare_projects`, the `configure_git` token and the
-  agent's sync tools (it feeds `HOOK_SYNC=0`, which is what the guard keys off);
+  clone in `sync.rs::prepare_projects` and the `configure_git` token;
   `HOOK_GIT_SYNC=1` (`server/git.mjs::gitSyncEnabled`) mounts `/api/git` and
-  `/auth/git-token` for real instead of answering `git_sync_disabled`. Nothing
+  `/auth/git-token` for real instead of answering `git_sync_disabled`. The
+  prompt tells the agent not to promise a pull or a push while this is off. Nothing
   else about git changes — the bundled MinGit, `GIT_CONFIG_GLOBAL` and
   `GIT_TERMINAL_PROMPT=0` still apply, so an agent commits to the user's own
   repository as before. A Hook project reads Hook's managed
@@ -1583,17 +1571,17 @@ Changing one side of a boundary is the most common way to break this repo.
   a git-scoped header for `/api/git`); a folder that is inside a repository and
   is not a Hook project reads the user's own config instead and runs their
   `git`, not the bundled copy (`git::uses_user_config` + `user_git_available`,
-  `HOOK_USER_GIT`, the guard's `gitGuidance`), so their helper and SSH keys work
-  as in a terminal — the bundled MinGit has no system config, which is where
-  Windows Git declares its credential manager. `GIT_TERMINAL_PROMPT=0`
-  always: the engine's stdin is its RPC channel. Add to `server/sync.test.mjs`
+  `HOOK_USER_GIT`), so their helper and SSH keys work as in a terminal — the
+  bundled MinGit has no system config, which is where Windows Git declares its
+  credential manager. `GIT_TERMINAL_PROMPT=0` always: a shell command has no
+  terminal to answer a credential prompt. Add to `server/sync.test.mjs`
   / `server/git.test.mjs` and the sync unit tests in `sync.rs`. Message order is
   transcript order, never `createdAt` order: a tool result has to sit directly
   after the assistant message that called it, while the memory frame is written
   at the top of a chat although it is created later. Sorting by time once put
   the frame between a call and its result, and the endpoint then refused every
   later message in that conversation with "an assistant message with
-  'tool_calls' must be followed by tool messages". `turn.rs::build_history`
+  'tool_calls' must be followed by tool messages". `engine_turn::engine_history`
   replays each call together with its results and drops a call whose result is
   missing, so one bad row cannot poison a conversation.
 - **Phone product change:** `apps/mobile/src` (the phone's chrome and
@@ -1841,10 +1829,14 @@ Changing one side of a boundary is the most common way to break this repo.
 - **Never rewrite the request prefix.** Providers cache a request by its longest
   common prefix with an earlier one, so anything that changes the *start* of a
   turn's message list throws away the whole cached conversation. The leading
-  system message is the instructions only; coding-agent notes and memory frames
-  are hidden `system` messages appended when they happen and replayed in place by
-  `build_history`; the live hint and window context are one trailing frame
-  rebuilt per request. Memory is never re-retrieved per turn for the same reason.
+  system message is the instructions and the generated API, and they are pure
+  functions of the build: no device, no account, no host. Coding-agent notes and
+  memory frames are hidden `system` messages appended when they happen and
+  replayed in place by `engine_history`
+  path); the live hint and window context are one trailing frame rebuilt per
+  request. The user's device travels on the user message, the machine that ran a
+  tool on its result, so the same prefix is valid on every host. Memory is never
+  re-retrieved per turn for the same reason.
   `cache_hit_tokens` in `usage_events` (written by `server/deepseek.mjs`) is how
   to check that a change did not break this.
 - **Sync is account-scoped, and off means off.** Chats/pictures push and pull in
@@ -1862,19 +1854,16 @@ Changing one side of a boundary is the most common way to break this repo.
   returns predates the reply the turn wrote meanwhile. The chat stays dirty, so
   the next cycle merges both sides. A different account on the same machine
   quarantines the previous chats under `accounts/<id>/`; never upload one
-  account's history to another. A `coding` chat's **content** is
-  local-only on purpose: its folder, its engine process and its session file
-  live on one computer, so `push_chats` skips it (and clears it from the queue).
-  Its **stub** is the one exception: `push_remote_stubs` sends the id, title,
-  owner, state and count, and never a message, path or session. A viewer's cache
-  is local-only too. Never "fix" either half by uploading the transcript.
-- **A direct coding agent is the signed-in user.** It gets the chat agent's own
-  tools through `bridge.rs`, whose token is minted per chat and only grants the
-  names in that agent's `tools.json`; the endpoint is loopback-only. Creating
-  one needs advanced mode; the backend refuses without it (not just the UI), and
-  no direct agent may start or steer another one. The model it calls is the
-  account's own provider, or credits the proxy charges for — a personal endpoint
-  is also what keeps that agent off Hook's metered proxy.
+  account's history to another. Every engine conversation uploads, including a
+  sub-agent's; its `ChatMeta.agent` carries only the task, state and summary,
+  never a path. The old `kind`/remote/stub fields are read by the boot migration
+  and then never written; `push_remote_stubs` has no new source.
+- **A sub-agent is the signed-in user's own work.** It calls the same host
+  functions through `EngineHost` and the same endpoint as its parent; no
+  credential is handed to the sandbox. `agents.spawn` is user-initiated (a wake
+  turn does not start one), the child cannot reach another conversation's agent,
+  and a relayed spawn cannot wake the parent's copy on another machine. The
+  model a child calls is its conversation's model, resolved like any other.
 - **Workspace permissions are server-side.** Viewer/editor/manager/owner is
   checked on every request; the UI's gating is cosmetic. The chat agent acts as
   the signed-in user and gets the same checks.
@@ -1882,7 +1871,6 @@ Changing one side of a boundary is the most common way to break this repo.
   per push (`server/git.mjs` + `server/git-policy.mjs`). Do not remove the
   pre-receive hook; a push must be rejected before anything is written.
 - Never edit generated or bundled trees: `target/`, `apps/*/src-tauri/gen/`,
-  `apps/*/src-tauri/resources/pi-runtime/` (restored by `pnpm engine`),
   `apps/*/src-tauri/resources/git/` (restored by `pnpm git`), `dist/`,
   `dist-waitlist/`, `release/`.
 - **A `deploy-*` tag on the tip of `main` deploys production.** A push to `main`
@@ -1958,9 +1946,12 @@ Changing one side of a boundary is the most common way to break this repo.
 reference lives in `docs/`. Read the document instead of guessing:
 
 - Invariants and architecture → `docs/architecture.md`
+- The engine that replaces `pi` — one agent, one `execute_code` tool, no
+  chat/coding split: phases 0–5 are built, including sub-agents and the `pi`
+  removal; the browser runtime is phase 6 → `docs/agent-engine.md`
 - One account and several products → `docs/account.md`
-- Coding-agent runtime, RPC args, guard policy, preview →
-  `docs/coding-agents.md`; the remote half → `docs/machines.md`
+- The old coding-agent runtime (historical) → `docs/coding-agents.md`;
+  machines and `code.run` → `docs/machines.md`; sub-agents → `docs/agent-engine.md`
 - Plans, the free limits, the account sync switch and personal endpoints →
   `docs/plans.md` (now **credits, the model catalogue and your own provider**;
   the file name is historical)

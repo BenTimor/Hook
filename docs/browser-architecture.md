@@ -265,7 +265,7 @@ The line to hold is **authenticated is not the same as holding secrets.**
   blast radius.
 - Practically: agent tabs run in a profile the user signed into once, so the
   agent inherits session and never secrets.
-- No credential-scoped tool ever appears in `bridge.rs`. The boundary should be
+- No credential-scoped tool ever appears at the engine's host boundary. The boundary should be
   structural, not policy-dependent.
 - Agent screenshots must not capture filled credential fields.
 
@@ -276,9 +276,9 @@ behind `password_manager::PasswordStore`, so storage and sync change while the
 browser-side logic does not. Cross-device sync of a vault is not invented
 locally: local-only with the OS keychain, or an audited E2E design plus a review.
 
-The agent guard currently ships as a JS extension (`hook-guard.mjs`). In the
-browser it becomes a network-layer policy instead, which is strictly stronger —
-one fewer thing the agent can talk its way around.
+The engine's host boundary is Rust (`EngineHost`), not a JS guard. In the
+browser the runtime is a Worker and the host is still the trusted process; a
+network-layer policy is the next step, not a second extension.
 
 ## Upgrading Chromium
 

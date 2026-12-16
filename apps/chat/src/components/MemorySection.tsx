@@ -94,7 +94,7 @@ export function MemorySection() {
       <p className="sheet-help">
         What the chat keeps between conversations. Pinned memories are in every
         chat; the rest are looked up when they matter. Only what you say is
-        remembered — never a web page or a coding agent's report.
+        remembered — never a web page or a sub-agent's report.
       </p>
 
       {!view.available ? (

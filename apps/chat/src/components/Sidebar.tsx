@@ -1,8 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
-  ChevronDown,
-  Laptop,
   Pin,
   Plus,
   Search,
@@ -19,7 +16,6 @@ import { isLiveAgent } from "../lib/agents";
 import { AgentTree } from "./AgentTree";
 import { ChatRow } from "./ChatRow";
 import { HookMark } from "@hook/ui";
-import { RemoteChatDialog } from "@hook/chat";
 
 export function Sidebar() {
   const chats = useChatStore((s) => s.chats);
@@ -29,9 +25,6 @@ export function Sidebar() {
   const agents = useChatStore((s) => s.agents.agents);
   const select = useChatStore((s) => s.select);
   const newChat = useChatStore((s) => s.newChat);
-  const newCodingChat = useChatStore((s) => s.newCodingChat);
-  const newRemoteCodingChat = useChatStore((s) => s.newRemoteCodingChat);
-  const devices = useChatStore((s) => s.devices);
   const info = useChatStore((s) => s.info);
   const open = useChatStore((s) => s.sidebarOpen);
   const searchToken = useChatStore((s) => s.searchToken);
@@ -41,7 +34,6 @@ export function Sidebar() {
 
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[] | null>(null);
-  const [remoteOpen, setRemoteOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -125,46 +117,6 @@ export function Sidebar() {
             New chat
             <span className="kbd">{modKey}N</span>
           </button>
-          {advanced && (
-            <DropdownMenu.Root>
-              <DropdownMenu.Trigger asChild>
-                <button
-                  className="nav-btn-caret"
-                  title="Other ways to start"
-                  aria-label="Other ways to start"
-                >
-                  <ChevronDown strokeWidth={2} />
-                </button>
-              </DropdownMenu.Trigger>
-              <DropdownMenu.Portal>
-                <DropdownMenu.Content
-                  className="menu"
-                  align="end"
-                  sideOffset={4}
-                  collisionPadding={10}
-                >
-                  <DropdownMenu.Item className="menu-item" onSelect={newChat}>
-                    <Plus strokeWidth={1.8} />
-                    New chat
-                  </DropdownMenu.Item>
-                  <DropdownMenu.Item
-                    className="menu-item"
-                    onSelect={() => void newCodingChat()}
-                  >
-                    <SquareTerminal strokeWidth={1.8} />
-                    Coding agent…
-                  </DropdownMenu.Item>
-                  <DropdownMenu.Item
-                    className="menu-item"
-                    onSelect={() => setRemoteOpen(true)}
-                  >
-                    <Laptop strokeWidth={1.8} />
-                    Coding agent on another machine…
-                  </DropdownMenu.Item>
-                </DropdownMenu.Content>
-              </DropdownMenu.Portal>
-            </DropdownMenu.Root>
-          )}
         </div>
         <div className="search-field">
           <Search strokeWidth={1.9} />
@@ -266,20 +218,6 @@ export function Sidebar() {
         <span>v{info?.version ?? "0.1.0"}</span>
       </div>
 
-      {remoteOpen && (
-        <RemoteChatDialog
-          devices={devices?.devices ?? []}
-          selfId={devices?.selfId ?? ""}
-          onClose={() => setRemoteOpen(false)}
-          loadProjects={api.remoteProjects}
-          createProject={api.createRemoteProject}
-          loadFolders={api.remoteFolders}
-          pinFolder={api.pinRemoteFolder}
-          onCreate={(deviceId, target) =>
-            newRemoteCodingChat(deviceId, target)
-          }
-        />
-      )}
     </aside>
   );
 }

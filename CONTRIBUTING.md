@@ -150,8 +150,8 @@ be merged, and it wastes your work.
 - A new dependency that is copyleft or unlicensed. Check it against
   [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - A generated or vendored tree edited by hand: `target/`,
-  `apps/*/src-tauri/gen/`, `apps/*/src-tauri/resources/pi-runtime/`,
-  `apps/*/src-tauri/resources/git/`, `dist/`, `release/`.
+  `apps/*/src-tauri/gen/`, `apps/*/src-tauri/resources/git/`, `dist/`,
+  `release/`.
 - A version number edited by hand. Use `pnpm version:bump`, and only when asked.
 - Removing an attribution, a copyright header or a license notice — from this
   code or from anything bundled.

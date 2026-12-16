@@ -26,24 +26,23 @@
 //! Both pass a [`Product`] and a set of [`Capabilities`]. A capability trims the
 //! prompt and the toolset; it never changes the data model.
 
-mod agent;
 mod analytics;
+mod api;
 mod auth;
 mod boot;
-mod bridge;
 mod browser;
 mod channel;
-mod coding;
 #[cfg(feature = "desktop")]
 mod commands;
 mod compact;
 mod config;
+mod engine_turn;
 mod devices;
 pub mod events;
 mod git;
-mod guard;
 mod imagegen;
 mod import;
+mod local_tools;
 mod markdown_edit;
 mod memory;
 #[cfg(feature = "desktop")]
@@ -57,12 +56,12 @@ mod relay;
 mod remote;
 mod reports;
 pub mod rt;
-mod runtime;
 mod session;
 mod settings;
 mod state;
 mod slash;
 mod store;
+mod subagents;
 mod sync;
 mod tools;
 mod turn;
@@ -87,13 +86,6 @@ pub use crate::state::AppState;
 // The release app has no console for background helpers to inherit.
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-// Re-exported for the integration tests so they use the exact same guard text
-// and command line as the runtime.
-pub use crate::agent::agent_args;
-pub fn guard_source() -> &'static str {
-    crate::guard::GUARD_SOURCE
-}
 
 /// Which product this backend is serving.
 ///
@@ -145,10 +137,11 @@ impl Product {
 /// toolset advertise.
 ///
 /// Every field is a *place the answer can appear* or a *thing this device can
-/// reach*, not a feature of the product. A capability trims the prompt and the
-/// toolset; it must never change the data model. Getting this wrong is how a
-/// phone ends up told to brief a coding agent it has no way to start, or to put
-/// a page in a panel that is not there.
+/// reach*, not a feature of the product. The engine's prompt and API are one
+/// universal message; a field can hide an old JSON tool or make a function
+/// return a clear error, but it must never change the data model. Getting this
+/// wrong is how a phone ends up told to run code on a machine it does not have,
+/// or to put a page in a panel that is not there.
 #[derive(Clone, Copy, Debug)]
 pub struct Capabilities {
     /// A panel that can show an HTML page served from a coding agent's project.
@@ -157,10 +150,12 @@ pub struct Capabilities {
     /// The same panel, showing a Hook Workspace document, task or board. It is
     /// only data from the account, which is why a phone can have this half.
     pub preview_workspace: bool,
-    /// Launch and steer `pi` coding agents inside project folders on this
-    /// machine. Only Hook and the headless daemon host.
+    /// This process is a host for the account's agent work: other devices may
+    /// send it a script, and it mints the git credential a project needs. The
+    /// engine itself is in every product; this is what makes a product a
+    /// machine another device can name. Only Hook's desktop build is a host.
     pub coding_agents: bool,
-    /// Drive coding agents on the account's other machines. A phone and Hook
+    /// Drive sub-agents on the account's other machines. A phone and Hook
     /// Workspace have this without `coding_agents`: they are controllers, not
     /// hosts.
     pub remote_agents: bool,
@@ -191,8 +186,9 @@ impl Capabilities {
     }
 
     /// Hook Workspace: the chat agent, the account's Workspace data and the
-    /// other machines. It is not a host: Hook on the same computer runs the
-    /// agents, and Workspace forwards a "this computer" start to it.
+    /// other machines. The engine runs in its own process for the dock, but it
+    /// is not advertised as a host for other devices; Hook on the same computer
+    /// is.
     pub const fn workspace() -> Self {
         Self {
             preview_pages: false,
@@ -206,9 +202,9 @@ impl Capabilities {
     }
 
     /// Hook Browser's host: the conversation, the account's Workspace data and
-    /// *this machine's browser*. No engine and no project folder — the browser
-    /// drives agents on the account's other computers — and no page served from
-    /// disk, because there is no project to serve one from.
+    /// *this machine's browser*. It runs account-only code in its own sandbox;
+    /// there is no project folder, no shell and no page served from disk, so
+    /// project work goes to a computer.
     ///
     /// `browser` is what makes a read local here and remote everywhere else: a
     /// tab belongs to the process that hosts it, so this is the only product
@@ -225,9 +221,11 @@ impl Capabilities {
         }
     }
 
-    /// Hook on a phone: the conversation and the account's Workspace data, no
-    /// folder, no engine, no page served from disk. The preview surface exists
-    /// and shows boards, tasks and documents, because those arrive over the API.
+    /// Hook on a phone: the conversation and the account's Workspace data. It
+    /// runs account-only code on itself through the same engine, but has no
+    /// project folder, no shell and no page served from disk; the preview surface
+    /// exists and shows boards, tasks and documents, because those arrive over
+    /// the API.
     pub const fn mobile() -> Self {
         Self {
             preview_pages: false,
@@ -317,17 +315,8 @@ pub fn builder(
             commands::agents_overview,
             commands::agent_transcript,
             commands::stop_chat_agents,
-            commands::answer_coding_agent,
             commands::answer_question,
             commands::decline_question,
-            commands::create_coding_chat,
-            commands::set_coding_chat_folder,
-            commands::create_remote_coding_chat,
-            commands::fetch_remote_chat,
-            commands::remote_projects,
-            commands::remote_create_project,
-            commands::remote_folders,
-            commands::remote_pin_folder,
             commands::devices_list,
             commands::subscribe_chat,
             commands::unsubscribe_chat,
@@ -581,7 +570,7 @@ pub fn on_exit(app: &tauri::AppHandle) {
 /// server. A window calls it as it exits; `hook-host` calls it when it is asked
 /// to stop. Both leave a machine with nothing of theirs still running.
 pub fn shutdown(state: &AppState) {
-    state.agents.kill_all_sync();
+    crate::subagents::kill_all(state);
     state.preview.stop();
 }
 

@@ -13,12 +13,11 @@ HookChat is a full-trust Win32 desktop application, not a sandboxed WinRT app.
 Its window is a Tauri (Rust) process that renders the interface with the
 Evergreen WebView2 runtime, and it needs full trust for four concrete things:
 
-1. Running coding agents on this computer. The package ships its own Node
-   runtime, the pi coding agent and a copy of git under `resources\`, and the app
-   starts them as child processes to work inside a project folder the user
-   chooses (by default `%USERPROFILE%\Documents\Hook`). An agent reads and edits
-   files in that folder, runs commands with a timeout, and can use git there. The
-   processes stop when the app quits.
+1. Running the agent on this computer. The agent engine is part of the
+   application (QuickJS inside the Rust process, no Node or pi runtime); it reads
+   and edits files in a project folder the user chooses (by default
+   `%USERPROFILE%\Documents\Hook`), runs commands with a timeout, and can use the
+   bundled git there. Work stops when the app quits.
 2. Serving a live preview of the page an agent is building. A small HTTP server
    listens on the loopback interface only and serves files from the active
    project folder; nothing is exposed to the network.
@@ -41,14 +40,13 @@ Shorter version, if the field is limited:
 
 HookChat is a Tauri/Win32 desktop app whose interface is rendered by the WebView2
 runtime, so it must run as a full-trust desktop process rather than in the app
-sandbox. It uses that trust to run its bundled coding engine — its own Node
-runtime, the pi agent and git, shipped inside the package — as child processes in
-a project folder the user chooses, to serve a loopback-only preview of the page an
-agent is building, to write a PDF where the user chooses in the save dialog, to
-keep conversations and settings in `%APPDATA%\app.hook.chat`, and to share the
-signed-in account and device id with the other Hook products through
-`%APPDATA%\app.hook\account.json`. It opens no folder the user did not choose and
-executes nothing it did not ship.
+sandbox. It uses that trust to run its agent engine in-process and its bundled
+git in a project folder the user chooses, to serve a loopback-only preview of the
+page an agent is building, to write a PDF where the user chooses in the save
+dialog, to keep conversations and settings in `%APPDATA%pp.hook.chat`, and to
+share the signed-in account and device id with the other Hook products through
+`%APPDATA%pp.hookccount.json`. It opens no folder the user did not choose and
+runs only commands the agent asks for in that folder.
 
 ## Why do you need the unvirtualizedResources capability, and how will it be used in your product?
 

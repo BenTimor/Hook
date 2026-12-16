@@ -20,10 +20,10 @@ obvious fix is sometimes wrong.
 | Document | What it answers |
 | --- | --- |
 | [Using Hook](hook.md) | The chat window itself |
-| [Coding agents](coding-agents.md) | How a run starts, follows a checklist, reports back, shows a preview — and the chat you can have with the engine directly |
+| [Coding agents](coding-agents.md) | **Historical.** The `pi` engine phase 5 removed; read for the old behaviour and the migration only |
 | [Your machines](machines.md) | Running work on another computer of the same account |
 | [Hook Workspace](workspace.md) | Projects, boards, tasks, documents, roadmaps, roles, and the service behind them |
-| [Hook on a phone](mobile.md) | Hook: the same account and the same chat surface, with no folder and no local engine |
+| [Hook on a phone](mobile.md) | Hook: the same account and the same chat surface, account-only code on the phone, no folder |
 | [Pictures](pictures.md) | One id per picture: where the bytes live, how a document references one, and the agent's `pictures` tool |
 | [Questions](questions.md) | The agent stopping to ask: written choices, free text, notes, and the turn that waits for the answer |
 
@@ -70,6 +70,7 @@ obvious fix is sometimes wrong.
 | [Document Markdown](document-markdown.md) | The Workspace dialect: rules, scope, what stays literal — the same file the model reads |
 | [Relay protocol](relay-protocol.md) | The WebSocket contract between a controller and a host |
 | [Remote control status](remote-control-status.md) | What exists today, what is left, and the decisions behind it |
+| [The agent engine](agent-engine.md) | One agent, one `execute_code` tool; phases 0–5 are built, including sub-agents and the `pi` removal; the browser runtime is next |
 | [Browser architecture](browser-architecture.md) | Hook Browser: designed, not built |
 | [Browser POC plan](browser-poc-plan.md) | The build order behind that design |
 | [Browser host](browser-host.md) | The browser's own host process: step 1 in, the sidecar still designed |

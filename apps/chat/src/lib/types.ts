@@ -486,21 +486,9 @@ export interface AgentSummary {
   waiting: boolean;
   /** The user talks to this agent directly in its own chat. */
   direct: boolean;
-  /** What a direct agent is blocked on, when it is waiting for a person. */
-  question?: AgentQuestion;
   /** The machine that owns the run. */
   deviceId?: string;
   deviceName?: string;
-}
-
-/** A dialog a coding agent is blocked on. */
-export interface AgentQuestion {
-  id: string;
-  method: string;
-  title: string;
-  message: string;
-  options: string[];
-  placeholder: string;
 }
 
 export interface AgentsOverview {
@@ -610,6 +598,8 @@ export type StreamEvent =
   | { kind: "delta"; text: string }
   | { kind: "reasoning"; text: string }
   | { kind: "activity"; label: string | null }
+  | { kind: "tool"; id: string; name: string; arguments: string; machine: string }
+  | { kind: "toolDone"; id: string; output: string; isError: boolean }
   | { kind: "done"; messages: Message[]; meta: ChatMeta }
   | { kind: "error"; message: string; messages: Message[]; meta: ChatMeta };
 

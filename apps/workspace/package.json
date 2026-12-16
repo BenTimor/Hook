@@ -10,7 +10,7 @@
     "build": "tsc -p tsconfig.json --noEmit && vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "app": "node ../../scripts/tauri.mjs dev",
-    "app:runtime": "node ../../scripts/fetch-git.mjs . && node ../../scripts/fetch-pi-runtime.mjs .",
+    "app:runtime": "node ../../scripts/fetch-git.mjs .",
     "app:bundle": "node ../../scripts/tauri.mjs build",
     "app:build": "pnpm run app:runtime && pnpm run app:bundle",
     "app:portable": "pnpm run app:runtime && node ../../scripts/tauri.mjs build --no-bundle && node ../../scripts/make-portable.mjs --product workspace",

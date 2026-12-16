@@ -29,6 +29,9 @@ export function Thread() {
   const activity = useChatStore((s) =>
     s.activeId ? s.activity[s.activeId] : undefined,
   );
+  const streamSteps = useChatStore((s) =>
+    s.activeId ? s.streams[s.activeId]?.steps : undefined,
+  );
   const regenerate = useChatStore((s) => s.regenerate);
   const edit = useChatStore((s) => s.edit);
   const answerQuestion = useChatStore((s) => s.answerQuestion);
@@ -49,6 +52,7 @@ export function Thread() {
         streamText={streamText}
         streamReasoning={streamReasoning}
         activity={activity}
+        streamSteps={streamSteps}
         showDetails={showDetails}
         finalOnly={!coding}
         onRegenerate={coding ? undefined : () => void regenerate()}

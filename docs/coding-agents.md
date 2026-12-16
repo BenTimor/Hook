@@ -1,4 +1,10 @@
-# Coding agents
+# Coding agents (historical)
+
+> **Historical.** Phase 5 removed `pi` and the chat/coding split. A coding
+> conversation is now an ordinary chat running the engine in `engine_turn.rs`;
+> background work is a sub-agent (`subagents.rs`). This file is kept for the
+> behaviour of older builds and for the migration story, not as a description of
+> the current code. See [`agent-engine.md`](agent-engine.md).
 
 The chat agent starts a `pi` subprocess, follows it and reports back — plus the conversation you can have with the engine yourself.
 

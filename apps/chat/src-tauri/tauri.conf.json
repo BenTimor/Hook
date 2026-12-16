@@ -56,7 +56,6 @@
       }
     },
     "resources": {
-      "resources/pi-runtime": "pi-runtime"
     }
   }
 }

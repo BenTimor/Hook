@@ -89,21 +89,18 @@ writes `target/release/bundle/macos/Hook.app` and
 `target/release/bundle/dmg/Hook_<version>_<arch>.dmg`. The bundle is ad-hoc /
 unsigned, so it runs on the machine that built it; it is not a distributable
 artifact. `tauri.macos.conf.json` selects the `app` and `dmg` targets, keeps the
-native traffic lights (overlay title bar), and bundles only the engine — macOS
-uses the system `git` from Command Line Tools instead of MinGit.
+native traffic lights (overlay title bar), and bundles no coding engine — the
+agent runs in-process. macOS uses the system `git` from Command Line Tools
+instead of MinGit.
 
 What a signed, distributable macOS release still needs:
 
 - an Apple Developer ID Application certificate and a Developer ID Installer
   certificate (for a signed DMG) in the build keychain;
-- hardened runtime plus the entitlements Tauri and the bundled Node/pi need,
-  then Tauri's signing identity (or `codesign --deep`) over every nested Mach-O,
-  including `Contents/Resources/pi-runtime/node`;
+- hardened runtime plus the entitlements Tauri needs, then Tauri's signing
+  identity (or `codesign --deep`) over every nested Mach-O;
 - notarization with `notarytool` and a stapled ticket, so Gatekeeper accepts the
   app on another Mac;
-- an architecture decision: a local Apple-silicon build ships the arm64 Node
-  copied by `pnpm engine`; Intel or universal support needs a matching or
-  universal Node runtime;
 - a macOS release index and update path (the current `/api/releases` entries are
   NSIS `.exe` files), or a documented manual `.dmg` download;
 - a decision on the Store/App Store channel if one is wanted (the phone already
@@ -160,8 +157,8 @@ itself before it uploads anything.
 
 The release profile is tuned for build time — thin LTO, parallel codegen units,
 and one `rlib` per product instead of the mobile `staticlib`/`cdylib` too —
-because an installer is dominated by the ~200 MB of MinGit, Node and pi it ships,
-not by the executable in it.
+because an installer is dominated by the ~93 MB MinGit it ships, not by the
+executable in it.
 
 Bump the version with `pnpm version:bump patch` (or `minor`, `major`, or an
 explicit version, add `--product workspace`). It updates that product's

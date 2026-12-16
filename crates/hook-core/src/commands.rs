@@ -675,6 +675,26 @@ pub fn get_chat(state: State<'_, Arc<AppState>>, chat_id: String) -> Result<Chat
     state.store.load(&chat_id)
 }
 
+/// A sub-agent conversation whose engine lives on another machine is read-only
+/// here: its turn, its folder and its files belong to the host. The window can
+/// open its synced copy and read it, but a local edit would start a second
+/// engine on a stale copy and then be overwritten by the next sync.
+fn owned_elsewhere(state: &AppState, chat: &Chat) -> Option<String> {
+    if chat.meta.agent.is_none() {
+        return None;
+    }
+    let device = chat.meta.device_id.as_deref()?.trim();
+    if device.is_empty() || device == crate::devices::local_id(state) {
+        return None;
+    }
+    Some(
+        chat.meta
+            .device_name
+            .clone()
+            .unwrap_or_else(|| "another machine".into()),
+    )
+}
+
 #[tauri::command]
 pub async fn rename_chat(
     state: State<'_, Arc<AppState>>,
@@ -682,27 +702,10 @@ pub async fn rename_chat(
     title: String,
 ) -> Result<ChatMeta, String> {
     let chat = state.store.load(&chat_id)?;
-    if chat.meta.remote {
-        let device = chat
-            .meta
-            .device_id
-            .clone()
-            .ok_or("This conversation does not know which machine owns it.")?;
-        let result = crate::session::remote_rpc(
-            state.inner(),
-            &device,
-            "coding.rename",
-            serde_json::json!({ "chatId": chat_id, "title": title }),
-            Duration::from_secs(20),
-        )
-        .await?;
-        let remote: ChatMeta = serde_json::from_value(result)
-            .map_err(|error| format!("The machine sent an unreadable title: {error}"))?;
-        let local = state.store.update(&chat_id, |local| {
-            local.meta.title = remote.title;
-            local.meta.updated_at = remote.updated_at;
-        })?;
-        return Ok(local.meta);
+    if let Some(name) = owned_elsewhere(state.inner(), &chat) {
+        return Err(format!(
+            "This sub-agent runs on {name}. Rename it on that machine."
+        ));
     }
     let meta = state.store.rename(&chat_id, &title)?;
     state.sync.wake();
@@ -722,61 +725,18 @@ pub fn set_pinned(
 
 #[tauri::command]
 pub async fn delete_chat(state: State<'_, Arc<AppState>>, chat_id: String) -> Result<(), String> {
-    if let Ok(chat) = state.store.load(&chat_id) {
-        if chat.meta.remote {
-            return delete_remote_chat(state.inner(), &chat.meta).await;
-        }
+    let chat = state.store.load(&chat_id)?;
+    if let Some(name) = owned_elsewhere(state.inner(), &chat) {
+        return Err(format!(
+            "This sub-agent runs on {name}. Delete it on that machine."
+        ));
     }
     crate::session::delete_local_chat(state.inner(), &chat_id)
-}
-
-/// Remove a conversation this machine owns. Both the local command and the
-/// relay's `coding.delete` end here: a host deletes the same way whichever
-/// device asked.
-
-/// Delete a cached conversation on the machine that owns it.
-///
-/// Its folder, engine and session only exist there, so the original is removed
-/// by its host; deleting this copy alone would be undone by the next stub sync.
-/// The relay only reaches a machine that is running, which is why this works
-/// while the host is online and says so, by name, when it is not.
-async fn delete_remote_chat(state: &Arc<AppState>, meta: &ChatMeta) -> Result<(), String> {
-    let device = meta
-        .device_id
-        .clone()
-        .ok_or("This conversation does not know which machine owns it.")?;
-    remote_ready(state)?;
-    require_host(state, &device)?;
-    match state
-        .relay
-        .rpc(
-            &device,
-            "coding.delete",
-            serde_json::json!({ "chatId": meta.id }),
-            Duration::from_secs(20),
-        )
-        .await
-    {
-        Ok(_) => {}
-        // The host says it has no such conversation: it is already gone there,
-        // so the copy here is the only thing left to remove.
-        Err(failure) if failure.code == "unknown_chat" => {}
-        Err(failure) => return Err(failure.message),
-    }
-    state.preview.stop_chat(&meta.id);
-    // Nothing to keep in the trash: the owner's transcript is gone, so a
-    // restored copy would be a cache of a conversation that no longer exists.
-    state.store.remove_synced(&meta.id);
-    state.sync.wake();
-    Ok(())
 }
 
 #[tauri::command]
 pub fn restore_chat(state: State<'_, Arc<AppState>>, chat_id: String) -> Result<ChatMeta, String> {
     let meta = state.store.restore(&chat_id)?;
-    if meta.is_owned_coding(&state.agents.device_id()) {
-        state.sync.revive_stub(&chat_id);
-    }
     state.sync.wake();
     Ok(meta)
 }
@@ -804,6 +764,11 @@ pub async fn send_message(
         Some(id) => state.store.load(&id)?,
         None => Chat::new(),
     };
+    if let Some(name) = owned_elsewhere(state.inner(), &chat) {
+        return Err(format!(
+            "This sub-agent runs on {name}. Open its conversation there to continue it."
+        ));
+    }
 
     // A command is not a message: the backend runs it and the window sees the
     // same events a turn would produce. `/unknown` is still plain text, so a
@@ -816,55 +781,13 @@ pub async fn send_message(
         return Ok(chat.meta.id);
     }
 
-    // A coding-agent chat is a conversation with `pi`, not a model turn. The
-    // same composer and the same command drive both, so the window never has
-    // to know which kind of conversation it is looking at.
-    if crate::coding::is_coding(&chat) {
-        if text.is_empty() && images.is_empty() {
-            return Err("The coding agent needs a message.".into());
-        }
-        // A cached copy's owner is the one that owns the engine: ask it to
-        // append the message and let its records come back over the relay. A
-        // picture cannot take that trip - the relay carries the message, not
-        // megabytes of image - so this side says no rather than losing it.
-        if chat.meta.remote {
-            if !images.is_empty() {
-                return Err(
-                    "Pictures stay on the computer that runs this agent. Send them from there."
-                        .into(),
-                );
-            }
-            let device = chat
-                .meta
-                .device_id
-                .clone()
-                .ok_or("This conversation does not know which machine owns it.")?;
-            let message_id = uuid::Uuid::new_v4().to_string();
-            crate::session::remote_rpc(
-                &app_state,
-                &device,
-                "coding.send",
-                serde_json::json!({
-                    "chatId": chat.meta.id,
-                    "text": text,
-                    "messageId": message_id,
-                }),
-                Duration::from_secs(30),
-            )
-            .await?;
-            return Ok(chat.meta.id);
-        }
-        crate::coding::send(&app_state, &chat.meta.id, &text, &images)?;
-        app_state.sync.wake();
-        return Ok(chat.meta.id);
-    }
-
     if state.turns.is_busy(&chat.meta.id) {
         return Err("A reply is already streaming in this chat.".into());
     }
 
     chat.meta.updated_at = now_ms();
     let mut message = Message::new("user", &text, "complete");
+    message.origin = Some(crate::devices::origin(state.inner()));
     message.attachments = state
         .store
         .save_incoming(&chat.meta.id, &images)?
@@ -911,8 +834,10 @@ fn drop_last_reply(chat: &mut crate::store::Chat) -> bool {
 #[tauri::command]
 pub fn regenerate(state: State<'_, Arc<AppState>>, chat_id: String) -> Result<(), String> {
     let chat = state.store.load(&chat_id)?;
-    if crate::coding::is_coding(&chat) {
-        return Err("A coding agent's replies come from the folder, not from Hook. Ask it again instead.".into());
+    if let Some(name) = owned_elsewhere(state.inner(), &chat) {
+        return Err(format!(
+            "This sub-agent runs on {name}. Regenerate on that machine."
+        ));
     }
     if state.turns.is_busy(&chat_id) {
         return Err("A reply is already streaming in this chat.".into());
@@ -948,8 +873,10 @@ pub fn edit_message(
         return Err("Message is empty".into());
     }
     let chat = state.store.load(&chat_id)?;
-    if crate::coding::is_coding(&chat) {
-        return Err("A coding agent's messages cannot be edited; send a new one instead.".into());
+    if let Some(name) = owned_elsewhere(state.inner(), &chat) {
+        return Err(format!(
+            "This sub-agent runs on {name}. Edit its conversation on that machine."
+        ));
     }
     if state.turns.is_busy(&chat_id) {
         return Err("A reply is already streaming in this chat.".into());
@@ -967,6 +894,7 @@ pub fn edit_message(
         stored.messages.truncate(index);
         let mut user = Message::new("user", &text, "complete");
         user.id = message_id.clone();
+        user.origin = Some(crate::devices::origin(state.inner()));
         stored.messages.push(user);
         stored.meta.updated_at = now_ms();
     })?;
@@ -981,148 +909,29 @@ pub fn edit_message(
 
 #[tauri::command]
 pub async fn stop_stream(state: State<'_, Arc<AppState>>, chat_id: String) -> Result<(), String> {
-    let Ok(chat) = state.store.load(&chat_id) else {
-        return Ok(());
-    };
-    if crate::coding::is_coding(&chat) {
-        if chat.meta.remote {
-            // Close this window's copy first: the spinner must stop even when
-            // the machine that owns the engine is unreachable. The host gets
-            // the stop over the relay.
-            crate::coding::close(state.inner(), &chat_id, "aborted");
-            if let Some(device) = chat.meta.device_id.clone() {
-                let _ = crate::session::remote_rpc(
-                    state.inner(),
-                    &device,
-                    "coding.stop",
-                    serde_json::json!({ "chatId": chat_id }),
-                    Duration::from_secs(15),
-                )
-                .await;
-            }
-        } else {
-            crate::coding::stop(state.inner(), &chat_id);
+    let chat = state.store.load(&chat_id)?;
+    if let Some(device) = chat
+        .meta
+        .device_id
+        .as_deref()
+        .filter(|id| !id.is_empty() && *id != crate::devices::local_id(state.inner()))
+    {
+        if chat.meta.agent.is_some() {
+            crate::session::remote_rpc(
+                state.inner(),
+                device,
+                "agent.stop",
+                serde_json::json!({ "id": chat_id }),
+                Duration::from_secs(20),
+            )
+            .await?;
+            return Ok(());
         }
-        return Ok(());
     }
-    let token = lock(&state.streams).get(&chat_id).cloned();
-    if let Some(token) = token {
+    if let Some(token) = lock(&state.streams).get(&chat_id).cloned() {
         token.cancel();
     }
     Ok(())
-}
-
-/// Start a conversation with a coding agent in a folder the user picked.
-/// Advanced mode is the door: the window offers it, the backend enforces it.
-#[tauri::command]
-pub fn create_coding_chat(
-    state: State<'_, Arc<AppState>>,
-    folder: String,
-) -> Result<ChatMeta, String> {
-    let meta = crate::coding::create(state.inner(), &folder)?;
-    Ok(meta)
-}
-
-/// Point an existing coding chat at a different folder (a moved project, or a
-/// conversation that arrived with a path this computer does not have).
-#[tauri::command]
-pub fn set_coding_chat_folder(
-    state: State<'_, Arc<AppState>>,
-    chat_id: String,
-    folder: String,
-) -> Result<ChatMeta, String> {
-    let chat = state.store.load(&chat_id)?;
-    if chat.meta.remote {
-        let machine = chat
-            .meta
-            .device_name
-            .clone()
-            .or(chat.meta.device_id.clone())
-            .unwrap_or_else(|| "the machine that owns it".into());
-        return Err(format!(
-            "The folder belongs to {machine}. Start a different chat there instead."
-        ));
-    }
-    let meta = crate::coding::set_folder(state.inner(), &chat_id, &folder)?;
-    Ok(meta)
-}
-
-/// Walk a host's folders so a controller can start a direct chat outside the
-/// projects list. One level per call; the answer is names and paths, never a
-/// file's contents. `path: None` lists the places to start from.
-#[tauri::command]
-pub async fn remote_folders(
-    state: State<'_, Arc<AppState>>,
-    device_id: String,
-    path: Option<String>,
-) -> Result<serde_json::Value, String> {
-    remote_ready(state.inner())?;
-    require_host(state.inner(), &device_id)?;
-    crate::session::remote_rpc(
-        state.inner(),
-        &device_id,
-        "folders.browse",
-        serde_json::json!({ "path": path }),
-        Duration::from_secs(20),
-    )
-    .await
-}
-
-/// Star or unstar a folder on another machine. The star is stored on that
-/// machine, so the shortcut is there for every device that browses it — the
-/// same list the phone and Workspace see. The answer is the whole pinned list.
-#[tauri::command]
-pub async fn remote_pin_folder(
-    state: State<'_, Arc<AppState>>,
-    device_id: String,
-    path: String,
-    pinned: bool,
-) -> Result<Vec<String>, String> {
-    remote_ready(state.inner())?;
-    require_host(state.inner(), &device_id)?;
-    let result = crate::session::remote_rpc(
-        state.inner(),
-        &device_id,
-        "folders.pin",
-        serde_json::json!({ "path": path, "pinned": pinned }),
-        Duration::from_secs(20),
-    )
-    .await?;
-    Ok(result["pinned"]
-        .as_array()
-        .map(|list| {
-            list.iter()
-                .filter_map(|entry| entry.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default())
-}
-
-/// Answer a question a directly-driven coding agent is blocked on.
-#[tauri::command]
-pub async fn answer_coding_agent(
-    state: State<'_, Arc<AppState>>,
-    chat_id: String,
-    answer: String,
-) -> Result<(), String> {
-    let chat = state.store.load(&chat_id)?;
-    if chat.meta.remote {
-        let device = chat
-            .meta
-            .device_id
-            .clone()
-            .ok_or("This conversation does not know which machine owns it.")?;
-        crate::session::remote_rpc(
-            state.inner(),
-            &device,
-            "coding.answer",
-            serde_json::json!({ "chatId": chat_id, "answer": answer }),
-            Duration::from_secs(20),
-        )
-        .await?;
-        return Ok(());
-    }
-    crate::coding::answer(state.inner(), &chat_id, &answer)
 }
 
 /// Answer a question the agent asked. The answer releases the parked turn, so
@@ -1135,17 +944,15 @@ pub async fn answer_question(
     answers: crate::question::IncomingAnswers,
 ) -> Result<(), String> {
     let chat = state.store.load(&chat_id)?;
-    if chat.meta.remote {
-        // The card belongs to a conversation another machine owns, and so does
-        // the turn parked on it.
-        let device = chat
-            .meta
-            .device_id
-            .clone()
-            .ok_or("This conversation does not know which machine owns it.")?;
+    if let Some(device) = chat
+        .meta
+        .device_id
+        .as_deref()
+        .filter(|id| !id.is_empty() && *id != crate::devices::local_id(state.inner()))
+    {
         crate::session::remote_rpc(
             state.inner(),
-            &device,
+            device,
             "question.answer",
             serde_json::json!({
                 "chatId": chat_id,
@@ -1169,15 +976,15 @@ pub async fn decline_question(
     message_id: String,
 ) -> Result<(), String> {
     let chat = state.store.load(&chat_id)?;
-    if chat.meta.remote {
-        let device = chat
-            .meta
-            .device_id
-            .clone()
-            .ok_or("This conversation does not know which machine owns it.")?;
+    if let Some(device) = chat
+        .meta
+        .device_id
+        .as_deref()
+        .filter(|id| !id.is_empty() && *id != crate::devices::local_id(state.inner()))
+    {
         crate::session::remote_rpc(
             state.inner(),
-            &device,
+            device,
             "question.decline",
             serde_json::json!({ "chatId": chat_id, "messageId": message_id }),
             Duration::from_secs(20),
@@ -1215,7 +1022,7 @@ fn require_host(state: &AppState, device_id: &str) -> Result<String, String> {
         .find(|device| device.id == device_id)
         .ok_or("That machine is not in this account.")?;
     if !device.can_host {
-        return Err(format!("{} cannot run coding agents.", device.name));
+        return Err(format!("{} cannot run agents.", device.name));
     }
     if !device.remote_allowed {
         return Err(format!(
@@ -1229,166 +1036,6 @@ fn require_host(state: &AppState, device_id: &str) -> Result<String, String> {
     Ok(device.name.clone())
 }
 
-
-/// The projects a host can open a coding chat in. Only account projects: a
-/// controller never supplies an arbitrary path on another machine.
-#[tauri::command]
-pub async fn remote_projects(
-    state: State<'_, Arc<AppState>>,
-    device_id: String,
-) -> Result<Vec<serde_json::Value>, String> {
-    remote_ready(state.inner())?;
-    require_host(state.inner(), &device_id)?;
-    let result = crate::session::remote_rpc(
-        state.inner(),
-        &device_id,
-        "projects.list",
-        serde_json::json!({}),
-        Duration::from_secs(20),
-    )
-    .await?;
-    Ok(result["projects"].as_array().cloned().unwrap_or_default())
-}
-
-/// Create a project folder on a host. The controller only supplies a name and
-/// a description; the host resolves its own projects folder.
-#[tauri::command]
-pub async fn remote_create_project(
-    state: State<'_, Arc<AppState>>,
-    device_id: String,
-    name: String,
-    description: Option<String>,
-) -> Result<serde_json::Value, String> {
-    remote_ready(state.inner())?;
-    require_host(state.inner(), &device_id)?;
-    crate::session::remote_rpc(
-        state.inner(),
-        &device_id,
-        "projects.create",
-        serde_json::json!({
-            "name": name,
-            "description": description.unwrap_or_default(),
-        }),
-        Duration::from_secs(30),
-    )
-    .await
-}
-
-/// Create a direct coding chat on another machine. The host keeps the folder,
-/// the engine and the session; this device only stores a cache that is flagged
-/// as remote, so sync can never upload its messages. The target is one of the
-/// host's projects, or a folder it walked to with `remote_folders`.
-#[tauri::command]
-pub async fn create_remote_coding_chat(
-    state: State<'_, Arc<AppState>>,
-    device_id: String,
-    project: Option<String>,
-    folder: Option<String>,
-) -> Result<ChatMeta, String> {
-    remote_ready(state.inner())?;
-    if device_id == state.relay.device_id() {
-        return Err("Use Coding agent… to start a chat on this computer.".into());
-    }
-    let name = require_host(state.inner(), &device_id)?;
-    let folder = folder
-        .map(|folder| folder.trim().to_string())
-        .filter(|folder| !folder.is_empty());
-    let project = project.unwrap_or_default().trim().to_string();
-    let target = match folder {
-        Some(folder) => serde_json::json!({ "folder": folder }),
-        None if !project.is_empty() => serde_json::json!({ "project": project }),
-        None => return Err("Name a project or choose a folder on that machine.".into()),
-    };
-    let result = crate::session::remote_rpc(
-        state.inner(),
-        &device_id,
-        "coding.create",
-        target,
-        Duration::from_secs(30),
-    )
-    .await?;
-    let mut meta: ChatMeta = serde_json::from_value(result)
-        .map_err(|error| format!("The machine sent an unreadable chat: {error}"))?;
-    meta.remote = true;
-    meta.device_id = Some(device_id);
-    meta.device_name = Some(meta.device_name.clone().unwrap_or(name));
-    // The host's folder and session are its own; a cache shows neither.
-    meta.project_path = None;
-    meta.session_id = None;
-    meta.stub_state = Some("idle".into());
-    let mut chat = Chat {
-        meta: meta.clone(),
-        messages: Vec::new(),
-    };
-    state.store.save_remote(&mut chat)?;
-    state.relay.subscribe(&meta.id);
-    Ok(meta)
-}
-
-/// Fetch the transcript of a remote chat from its owner. The cache on disk is
-/// the fallback when the machine is offline; a returned chat replaces it.
-#[tauri::command]
-pub async fn fetch_remote_chat(
-    state: State<'_, Arc<AppState>>,
-    chat_id: String,
-) -> Result<Chat, String> {
-    let local = state.store.load(&chat_id)?;
-    if !local.meta.remote {
-        return Ok(local);
-    }
-    let device = local
-        .meta
-        .device_id
-        .clone()
-        .ok_or("This conversation does not know which machine owns it.")?;
-    let result = crate::session::remote_rpc(
-        state.inner(),
-        &device,
-        "coding.fetch",
-        serde_json::json!({ "chatId": chat_id }),
-        Duration::from_secs(30),
-    )
-    .await?;
-    let mut remote: Chat = serde_json::from_value(
-        result
-            .get("chat")
-            .cloned()
-            .ok_or("The machine did not send the conversation.")?,
-    )
-    .map_err(|error| format!("The machine sent an unreadable conversation: {error}"))?;
-    if remote.meta.id != chat_id {
-        return Err("The machine sent a different conversation.".into());
-    }
-    remote.meta.remote = true;
-    remote.meta.device_id = Some(device);
-    remote.meta.device_name = Some(
-        local
-            .meta
-            .device_name
-            .clone()
-            .or(remote.meta.device_name.clone())
-            .unwrap_or_else(|| "another machine".into()),
-    );
-    remote.meta.project_path = None;
-    remote.meta.session_id = None;
-    remote.meta.pinned = local.meta.pinned;
-    remote.meta.pinned_at = local.meta.pinned_at;
-    remote.meta.stub_state = Some(
-        if remote
-            .messages
-            .iter()
-            .any(|message| message.status == "streaming")
-        {
-            "running"
-        } else {
-            "idle"
-        }
-        .to_string(),
-    );
-    state.store.save_remote(&mut remote)?;
-    state.relay.subscribe(&chat_id);
-    Ok(remote)
-}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1585,7 +1232,7 @@ pub fn set_theme(state: State<'_, Arc<AppState>>, theme: String) -> Result<Setti
 /// endpoint it names. A paid account with cloud sync on also gets one encrypted
 /// copy on the account, so the phone and Workspace can use it without the key
 /// being typed again; with sync off it never leaves this computer. A free
-/// account that sets one may use coding agents and is not metered by Hook.
+/// account that sets one may run the agent there and is not metered by Hook.
 #[tauri::command]
 pub fn set_custom_provider(
     state: State<'_, Arc<AppState>>,
@@ -1683,17 +1330,23 @@ pub fn set_chat_model(
             return Err("A model is named `provider/model`.".into());
         }
     }
+    let loaded = state.store.load(&chat_id)?;
+    if let Some(name) = owned_elsewhere(state.inner(), &loaded) {
+        return Err(format!(
+            "This sub-agent runs on {name}. Change its model on that machine."
+        ));
+    }
     let chat = state.store.update(&chat_id, |chat| {
         chat.meta.model = chosen.clone();
     })?;
-    // The next chat, and every coding agent, starts from the same choice: the
+    // The next chat, and every sub-agent, starts from the same choice: the
     // picker is one control, not a per-conversation puzzle.
     state.settings.set_model(chosen.as_deref())?;
     crate::analytics::track(state.inner(), "model_chosen");
     Ok(chat.meta)
 }
 
-/// The model every new chat and every coding agent starts with.
+/// The model every new chat and every sub-agent starts with.
 #[tauri::command]
 pub fn set_model(
     state: State<'_, Arc<AppState>>,
@@ -2242,40 +1895,30 @@ pub fn open_path(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn agents_overview(state: State<'_, Arc<AppState>>) -> crate::agent::Overview {
-    state.agents.overview()
+pub fn agents_overview(state: State<'_, Arc<AppState>>) -> crate::subagents::Overview {
+    crate::subagents::overview(state.inner())
 }
 
-/// One coding agent's thinking, narration and tool calls, for the advanced
-/// inspector. Read-only: steering still goes through the chat agent.
+/// One sub-agent's thinking, narration and tool calls, for the advanced
+/// inspector. Read-only: the child's own conversation is the place to steer it.
 #[tauri::command]
 pub fn agent_transcript(
     state: State<'_, Arc<AppState>>,
     agent_id: String,
-) -> Result<crate::agent::AgentTranscript, String> {
-    state.agents.transcript(&agent_id)
+) -> Result<crate::subagents::AgentTranscript, String> {
+    crate::subagents::transcript(state.inner(), &agent_id)
 }
 
-/// The Stop button in the task board: stop every live coding agent in this
-/// chat, kill their process trees, and hand back the fresh overview so the UI
-/// does not have to wait for the next event.
+/// The Stop button on the task board: stop every live sub-agent of this
+/// conversation and hand back the fresh overview so the UI does not have to
+/// wait for the next event.
 #[tauri::command]
 pub fn stop_chat_agents(
     state: State<'_, Arc<AppState>>,
     chat_id: String,
-) -> Result<crate::agent::Overview, String> {
-    state.agents.stop_chat(&chat_id);
-    // A coding-agent chat draws that run as its conversation, so it has to
-    // learn that the process is gone; the abort handshake may never answer.
-    if state
-        .store
-        .load(&chat_id)
-        .map(|chat| crate::coding::is_coding(&chat))
-        .unwrap_or(false)
-    {
-        crate::coding::close(state.inner(), &chat_id, "aborted");
-    }
-    Ok(state.agents.overview())
+) -> Result<crate::subagents::Overview, String> {
+    crate::subagents::stop_for_parent(state.inner(), &chat_id);
+    Ok(crate::subagents::overview(state.inner()))
 }
 
 /// The preview the panel should show when the webview boots (or reloads).

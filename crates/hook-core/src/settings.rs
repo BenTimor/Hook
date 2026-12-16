@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -158,6 +159,11 @@ pub struct Settings {
     /// `pi_command` in an existing settings.json is ignored on load.
     #[serde(default)]
     pub projects_dir: Option<String>,
+    /// The directory a conversation's scripts run in, on this computer. Keyed by
+    /// chat id because another conversation can be working somewhere else. It is
+    /// device-local on purpose: a path here means nothing on another machine.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub chat_cwds: BTreeMap<String, String>,
     /// The user's own switch. `None` means "on", which is the default and also
     /// what every settings.json written before memory existed says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -394,6 +400,43 @@ impl SettingsStore {
         }
         let mut data = lock(&self.data);
         data.projects_dir = Some(canonical.to_string_lossy().to_string());
+        self.save_locked(&data)?;
+        Ok(canonical)
+    }
+
+    /// Where this conversation's scripts run on this computer. A path that no
+    /// longer exists falls back to the projects folder rather than failing a
+    /// turn on a drive that was unplugged.
+    pub fn chat_cwd(&self, chat_id: &str) -> Option<PathBuf> {
+        let raw = lock(&self.data).chat_cwds.get(chat_id).cloned()?;
+        let path = PathBuf::from(raw);
+        if path.is_dir() {
+            Some(path)
+        } else {
+            None
+        }
+    }
+
+    pub fn default_cwd(&self, chat_id: &str) -> PathBuf {
+        self.chat_cwd(chat_id).unwrap_or_else(|| self.projects_dir())
+    }
+
+    pub fn set_chat_cwd(&self, chat_id: &str, raw: &str) -> Result<PathBuf, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err("Choose a folder.".into());
+        }
+        let path = PathBuf::from(trimmed);
+        let canonical = crate::store::strip_verbatim(
+            path.canonicalize()
+                .map_err(|e| format!("Could not open {trimmed}: {e}"))?,
+        );
+        if !canonical.is_dir() {
+            return Err(format!("{trimmed} is not a folder."));
+        }
+        let mut data = lock(&self.data);
+        data.chat_cwds
+            .insert(chat_id.to_string(), canonical.to_string_lossy().to_string());
         self.save_locked(&data)?;
         Ok(canonical)
     }

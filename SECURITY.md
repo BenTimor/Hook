@@ -20,13 +20,13 @@ be.
 
 In scope — anything in this repository:
 
-- **`crates/hook-core/`** — the account code, chats and sync, the coding-agent
-  supervisor, the preview server, the tools the chat agent can run.
+- **`crates/hook-core/`** — the account code, chats and sync, the in-process
+  agent engine and its host functions, sub-agents, the preview server.
 - **`server/`** — the account service, model proxy, git hosting and Workspace
   API behind `hookcode.io`.
 - **`apps/` and `packages/`** — the desktop and phone products.
-- **The bundled guard** (`crates/hook-core/resources/hook-guard.mjs`) and the
-  policy it enforces.
+- **The engine's host boundary** (`crates/hook-engine`, `crates/hook-code`,
+  `engine_turn.rs`) and the policy it enforces.
 - **The release pipeline** (`scripts/release.sh`, `scripts/build-msix.mjs`, the
   workflows under `.github/workflows/`).
 

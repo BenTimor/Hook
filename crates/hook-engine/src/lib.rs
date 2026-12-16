@@ -1,0 +1,23 @@
+//! `hook-engine`: one agent loop.
+//!
+//! The model is given one system message and one tool. When it writes a script,
+//! the script runs on a machine through `hook-code` and the transcript grows by
+//! one call and one result. There is no second kind of conversation and no
+//! second loop.
+
+pub mod engine;
+pub mod events;
+pub mod message;
+pub mod model;
+pub mod runtime;
+pub mod testing;
+pub mod tool;
+
+pub use engine::{Engine, EngineConfig, EngineError, TurnInput, TurnOutcome, TurnStop};
+pub use events::{EngineEvent, EventSink, NoopSink};
+pub use hook_code::Cancellation;
+pub use message::{ImagePart, Message, Role, ToolCall, ToolResult};
+pub use model::{Completion, Model, ModelError, Request, StopReason, ToolSchema, Usage};
+pub use runtime::{FixedRuntime, RuntimeBook};
+pub use testing::ScriptedModel;
+pub use tool::{ExecuteCode, ToolError, EXECUTE_CODE};

@@ -13,7 +13,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::agent::AgentManager;
+use crate::subagents::SubAgentManager;
 use crate::auth::AuthStore;
 use crate::config;
 use crate::events::EventSink;
@@ -33,13 +33,12 @@ pub struct AppState {
     /// What the chat agent remembers between conversations. Shared by both
     /// products: it lives beside the account file, not beside the chats.
     pub memory: Arc<crate::memory::MemoryStore>,
-    pub agents: Arc<AgentManager>,
+    /// The sub-agents this process is running. Their conversations live in the
+    /// store; this only holds the live waits and the parent wakes.
+    pub subagents: Arc<SubAgentManager>,
     pub preview: Arc<PreviewManager>,
     pub streams: Arc<Mutex<HashMap<String, CancelToken>>>,
     pub turns: TurnState,
-    /// The assistant message a directly-driven coding agent is still writing.
-    /// Only this process can finish it; see `coding.rs`.
-    pub coding: crate::coding::CodingState,
     /// The questions an agent is blocked on right now. A question is a message
     /// in the chat; this is the parked tool call waiting for its answer, and it
     /// is the only place an answer can be delivered — see `question.rs`.
@@ -98,7 +97,7 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// in-flight chat streams and the preview server. Used when the token is revoked
 /// server-side or the user signs out.
 pub(crate) fn revoke_local(state: &AppState) {
-    state.agents.kill_all_sync();
+    crate::subagents::kill_all(state);
     state.preview.stop();
     state.relay.disconnect();
     for token in lock(&state.streams).values() {

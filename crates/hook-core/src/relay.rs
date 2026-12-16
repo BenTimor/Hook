@@ -497,8 +497,8 @@ impl RelayClient {
         match frame {
             Inbound::Ready { device } => {
                 if let Some(device) = device {
-                    if device.id == self.device_id() {
-                        state.agents.set_device_name(&device.name);
+                    if device.id == self.device_id() && !device.name.trim().is_empty() {
+                        lock(&self.inner.view).self_name = device.name.clone();
                     }
                     self.set_presence(merge_self(self.view().devices, device));
                 }

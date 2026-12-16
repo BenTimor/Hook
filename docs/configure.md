@@ -47,19 +47,30 @@ The provider key lives on the server. The binary is built without it and sends
 the signed-in user's opaque token instead, so extracting strings from the
 executable no longer yields a usable model key.
 
-Coding agents and the chat agent's instructions have their own optional
-sections:
+The chat agent's instructions, the engine's limits and the sub-agent caps have
+their own optional sections. `[coding]` keeps its historical name so an existing
+config still parses; it no longer launches anything. The one value the engine
+reads is the context window compaction measures against.
 
 ```toml
 [coding]
-model = ""            # passed to pi as --model; empty = the chat model
-thinking = "high"       # passed to pi as --thinking; own level, not [model] thinking
-max_concurrent = 3    # how many coding agents may run at once
-bash_max_timeout = 3600   # seconds, enforced on every bash call
-bash_min_timeout = 1
+# The model's context window; a smaller real window makes compaction late.
+context_window = 1000000
 
 [agent]
 system_prompt = ""    # empty = Hook's built-in instructions
+
+[engine]
+max_steps = 32            # model rounds one turn may take
+max_subagents = 4         # live child conversations in this process
+max_subagent_depth = 3    # how deep a child may nest another child
+default_output_bytes = 65536    # the cap a script gets unless it asks for more
+max_output_bytes = 8388608      # the hard cap a script may ask for
+default_output_lines = 2000
+max_output_lines = 20000
+memory_bytes = 67108864   # QuickJS heap
+stack_bytes = 1048576
+max_host_calls = 1000     # one script's host calls
 
 [memory]
 enabled = true
@@ -80,6 +91,14 @@ window = 0       # 0 = [coding] context_window; the share is measured against it
 enabled = true   # false = the tools are never offered
 max_per_call = 4 # ceiling on `count` in one call; the service clamps again
 ```
+
+`[engine]` is the one agent: the model writes TypeScript, one `execute_code`
+call names the machine for the whole script, and every function it can reach is
+in the API section of the system message. The `execute_code` timeout has
+no ceiling on the machine running the script; output is capped per call and the
+model may raise it up to `max_output_bytes` / `max_output_lines`. A script sent
+to another machine over the relay is limited to 50 seconds by the transport.
+See [The agent engine](agent-engine.md).
 
 `[compact]` is the one place the request prefix is rewritten on purpose: a long
 conversation would otherwise be replayed in full on every turn. It fires on the
@@ -114,11 +133,10 @@ result:
 | Caller | What it gets |
 | --- | --- |
 | the chat agent | `generate_image` (up to ten reference pictures, in the conversation, optionally saved to a folder or file) and `attach_image` (a file on this computer, put in front of the user) |
-| a direct coding agent | the same two, over the loopback bridge — its conversation *is* the chat |
-| a coding agent the chat agent relays | `generate_image` only, and only to a file: nothing relays its pictures into a conversation |
+| a sub-agent | the same functions on the machine that runs the child; a picture it makes is a `picture` message in its own conversation and syncs |
 
 A picture Hook made or one an agent attached is a message of role `picture`: the
-thread draws it with its caption, and `build_history` replays it as a user frame
+thread draws it with its caption, and `engine_history` replays it as a user frame
 where it sits, so the model reads it on the next turn. `look_at_picture` is the
 other half — it opens a picture for the model without claiming anything about it.
 

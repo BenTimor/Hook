@@ -1,4 +1,4 @@
-import type { ChatMessage } from "./types";
+import type { ChatMessage, StreamStep } from "./types";
 import type { ToolStep, WorkStep } from "./WorkSteps";
 
 /** A user message drawn on its own. */
@@ -22,6 +22,8 @@ export interface AnswerWorkPart {
   key: string;
   steps: WorkStep[];
   live: boolean;
+  /** The newest turn: a code run opens the fold instead of staying folded. */
+  attention?: boolean;
 }
 
 export type AnswerPart<M extends ChatMessage> =
@@ -78,6 +80,8 @@ interface BuildOptions {
   streamText?: string;
   /** The reasoning of the streaming reply, before the message has been saved. */
   streamReasoning?: string;
+  /** Finished pieces of the running turn, in order, before its message exists. */
+  streamSteps?: StreamStep[];
   /** The chat has a turn running right now. */
   turnRunning: boolean;
 }
@@ -197,6 +201,19 @@ export function buildBlocks<M extends ChatMessage>(
     }
   }
   flush(true);
+
+  // A completed turn is flushed as soon as its final message is seen, so
+  // `isLast` is false by the time it lands. Mark the newest answer afterwards:
+  // its code fold is the one that opens itself; the older ones stay folded.
+  for (let index = blocks.length - 1; index >= 0; index -= 1) {
+    const block = blocks[index];
+    if (block.type !== "answer") continue;
+    const work = block.parts.find(
+      (part): part is AnswerWorkPart => part.kind === "work",
+    );
+    if (work) work.attention = true;
+    break;
+  }
   return blocks;
 }
 
@@ -256,42 +273,37 @@ function buildTurn<M extends ChatMessage>(
     };
   }
 
-  const parts: AnswerPart<M>[] = [];
-  const pushWork = (key: string, steps: WorkStep[]) => {
-    if (steps.length === 0) return;
-    const previous = parts[parts.length - 1];
-    // Consecutive tool rounds with nothing said between them are one fold.
-    if (previous?.kind === "work") {
-      previous.steps.push(...steps);
-      return;
-    }
-    parts.push({ kind: "work", key, steps, live: false });
-  };
+  // One turn has one work block. Every round's thinking, narration and scripts
+  // go into it in the order they happened; the final message sits below it, so
+  // the reader sees one fold to open or close instead of a stack of them.
+  const work: WorkStep[] = [];
+  let answer: AnswerTextPart<M> | undefined;
 
   for (const message of assistants) {
     if (message.role !== "assistant") continue;
-    const streamReasoning =
-      message.id === last.id && streaming ? options.streamReasoning : undefined;
-    const reasoning =
-      (streamReasoning !== undefined
-        ? streamReasoning
-        : message.reasoning
-      )?.trim() ?? "";
+    const current = streaming && message.id === last.id;
+    // The live reasoning is appended once, after the steps that already
+    // ended. Reading it here would put the next round's thinking above the
+    // script that came before it.
+    const reasoning = current ? "" : message.reasoning?.trim() ?? "";
     const text = answerText(message).trim();
     const calls = message.toolCalls ?? [];
-    const steps: WorkStep[] = [];
 
     if (reasoning) {
-      steps.push({
+      work.push({
         kind: "reasoning",
         id: `${message.id}-reasoning`,
         text: reasoning,
         streaming: streaming && message.id === last.id,
       });
     }
+    const isAnswer = final?.id === message.id;
+    if (text && !isAnswer) {
+      work.push({ kind: "text", id: `${message.id}-text`, text });
+    }
     for (const call of calls) {
       const hasResult = results.has(call.id);
-      steps.push({
+      work.push({
         kind: "tool",
         id: call.id,
         name: call.name,
@@ -300,35 +312,61 @@ function buildTurn<M extends ChatMessage>(
         running: !hasResult && isLast && options.turnRunning,
       });
     }
-
-    if (text && calls.length > 0) {
-      // The message was written before the calls it made, so it comes first;
-      // the fold sits between it and whatever the model says next.
-      parts.push({ kind: "text", key: message.id, message, text });
-      pushWork(`${message.id}-work`, steps);
-    } else if (text) {
-      // Thinking that produced a final answer belongs above that answer.
-      pushWork(`${message.id}-work`, steps);
-      parts.push({ kind: "text", key: message.id, message, text });
-    } else {
-      pushWork(`${message.id}-work`, steps);
+    if (text && isAnswer) {
+      answer = { kind: "text", key: message.id, message, text };
     }
   }
 
-  // Only the newest fold stays open while the turn runs; the earlier ones have
-  // already handed over to a message and fold like history.
-  for (let index = parts.length - 1; index >= 0; index -= 1) {
-    const part = parts[index];
-    if (part.kind === "work") {
-      part.live = live;
-      break;
+  // The live turn is a sequence of finished steps and one current thought.
+  // The UI freezes a thought or a narration into `streamSteps` when a script
+  // starts, so a second round's thinking lands after the first code card.
+  for (const [index, step] of (options.streamSteps ?? []).entries()) {
+    if (step.kind === "tool") {
+      work.push({
+        kind: "tool",
+        id: step.id,
+        name: step.name,
+        args: parseArguments(step.arguments),
+        output: step.output,
+        isError: step.isError,
+        running: step.running !== false,
+      });
+      continue;
     }
+    work.push({
+      kind: step.kind,
+      id: `${last.id}-live-${index}`,
+      text: step.text,
+      ...(step.kind === "reasoning"
+        ? { streaming: streaming && step.text === options.streamReasoning }
+        : {}),
+    });
+  }
+  const currentReasoning = streaming
+    ? (options.streamReasoning ?? "").trim()
+    : "";
+  if (currentReasoning) {
+    work.push({
+      kind: "reasoning",
+      id: `${last.id}-live`,
+      text: currentReasoning,
+      streaming: true,
+    });
   }
 
-  const textParts = parts.filter(
-    (part): part is AnswerTextPart<M> => part.kind === "text",
-  );
-  const message = textParts[textParts.length - 1]?.message ?? final;
+  const parts: AnswerPart<M>[] = [];
+  if (work.length > 0) {
+    parts.push({
+      kind: "work",
+      key: `${last.id}-work`,
+      steps: work,
+      live,
+      attention: isLast,
+    });
+  }
+  if (answer) parts.push(answer);
+
+  const message = answer?.message ?? final;
 
   return {
     type: "answer",

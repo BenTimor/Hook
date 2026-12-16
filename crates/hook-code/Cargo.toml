@@ -1,0 +1,41 @@
+[package]
+name = "hook-code"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77"
+publish = false
+license = "AGPL-3.0-only"
+description = "The code-mode sandbox: TypeScript in, host calls out, an execution record back"
+
+# This crate knows nothing about Hook. It runs a script against a `Host` and
+# reports what happened; the host decides what a function means.
+#
+# The interpreter is native-only for now. `hook-code` still compiles for
+# `wasm32-unknown-unknown`, with a stub runtime that says so, because the browser
+# runtime (a Worker) lands on top of the same `CodeRuntime` trait.
+[features]
+default = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+async-trait = "0.1"
+futures-channel = { version = "0.3", features = ["std"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# QuickJS is an interpreter, not a JIT: iOS forbids a JIT in a third-party app,
+# and an interpreter is the one engine that runs on every host Hook ships.
+rquickjs = "0.8"
+# Only the TypeScript stripper is used. `oxc` is pinned below the current
+# release so the workspace's 1.77 floor stays true; the transform is stable and
+# the language level models write is well inside it.
+oxc = { version = "0.38", default-features = false, features = [
+  "parser",
+  "semantic",
+  "transformer",
+  "codegen",
+  "sourcemap",
+] }
+
+[dev-dependencies]
+futures = "0.3"

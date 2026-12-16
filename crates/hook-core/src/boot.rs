@@ -2,7 +2,7 @@
 //!
 //! A product's `setup()` used to be the only way in, which meant the backend
 //! could not exist in a process without Tauri. It can: the stores, the account,
-//! the sync engine, the coding-agent supervisor, the relay, the preview server
+//! the sync engine, the sub-agent manager, the relay, the preview server
 //! and the browser channel are all just work. What differs between a Hook window
 //! and the browser's host is the *window*, and that is what `lib.rs` keeps.
 //!
@@ -14,16 +14,13 @@
 //!
 //! Startup order matters in a few places and is commented where it does:
 //! `version::set` first (so anything that logs names the product's version), the
-//! relay and the channel before anything can call into them, and `coding::recover`
+//! relay and the channel before anything can call into them, and `subagents::recover`
 //! / `compact::recover` before the first turn.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use tokio::sync::mpsc;
-
-use crate::agent::{AgentManager, Signal};
 use crate::events::{EmitExt, EventSink};
 use crate::state::AppState;
 use crate::{Capabilities, Product};
@@ -34,8 +31,8 @@ pub struct StartOptions {
     /// caller resolves it (`lib.rs::resolve_data_dir` for a window,
     /// `crate::product_data_dir` for the host).
     pub data_dir: PathBuf,
-    /// Where bundled resources live — the `pi` engine and MinGit. `None` for a
-    /// product that ships none, and for a binary run out of a build tree.
+    /// Where bundled resources live — MinGit on Windows. `None` for a product
+    /// that ships none, and for a binary run out of a build tree.
     pub resource_dir: Option<PathBuf>,
     pub product: Product,
     pub capabilities: Capabilities,
@@ -81,9 +78,9 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
     // one who signed in is not quietly local because a settings.json from before
     // the pivot says so.
     auth.set_local(settings.local_only());
-    // Mint the git-only token at launch so the first coding agent does not have
-    // to wait for a sync cycle. A product without a coding agent never needs it,
-    // and a phone should not hold a credential it cannot use.
+    // Mint the git-only token at launch so the first agent that needs git does
+    // not have to wait for a sync cycle. A product without a project folder
+    // never needs it, and a phone should not hold a credential it cannot use.
     if capabilities.coding_agents {
         let auth = auth.clone();
         crate::rt::spawn(async move {
@@ -103,50 +100,22 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
     // before it is needed, never guessed here: the endpoint says what a model
     // can do, and one that cannot answer simply records nothing.
     let vision = Arc::new(crate::provider::VisionBook::default());
-    // Both of these only exist so a coding agent can be started: the engine is
-    // the `pi` bundle, and git is what a project pushes with. A product without
-    // one (the phone, the browser's host) skips the lookup entirely, so it never
-    // reports a missing engine it was never going to use.
+    // Git is still what a project push is made of, even though account
+    // repositories are switched off (`git::ACCOUNT_SYNC`). A product with no
+    // projects (the phone, the browser's host) skips the lookup, so it never
+    // reports a missing git it was never going to use.
     let resource_dir = options.resource_dir.as_deref();
-    let engine = if capabilities.coding_agents {
-        crate::runtime::resolve(resource_dir, &data_dir)
-    } else {
-        // No engine is bundled with this build; saying so is more honest than
-        // looking for one and reporting it missing.
-        Err("This product has no coding engine.".to_string())
-    };
-    let git_runtime = if capabilities.coding_agents {
+    let git_runtime = if capabilities.projects {
         crate::git::resolve(resource_dir, &data_dir)
     } else {
         None
     };
-    if capabilities.coding_agents {
+    if capabilities.projects {
         match &git_runtime {
             Some(git) => eprintln!("hook: git at {}", git.program.display()),
             None => eprintln!("hook: git is missing; project sync is unavailable"),
         }
     }
-
-    let (signal_tx, mut signal_rx) = mpsc::unbounded_channel();
-    // The loopback endpoint that gives a directly-driven coding agent the chat
-    // agent's tools. Served once the app state exists, below.
-    let bridge = Arc::new(crate::bridge::ToolBridge::new());
-    let agents = Arc::new(
-        AgentManager::new(
-            &data_dir,
-            cfg.clone(),
-            vision.clone(),
-            engine,
-            settings.clone(),
-            projects.clone(),
-            signal_tx,
-        )
-        .with_auth(auth.clone())
-        .with_git(git_runtime.clone())
-        .with_bridge(bridge.clone())
-        .with_capabilities(capabilities)
-        .with_memory(memory.clone()),
-    );
 
     // The live account surface: presence, remote commands and chat fan-out.
     // The relay is a transport only; `remote.rs` decides what a command means.
@@ -235,17 +204,20 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
     let workspace = Arc::new(crate::workspace::WorkspaceClient::new(&cfg, auth.clone()));
 
     memory.bind(auth.subject().as_deref());
+    // Conversations written while a separate coding engine existed become
+    // ordinary chats: their folder is the working directory and their next
+    // message runs on the engine. Remote caches are dropped, never tombstoned.
+    crate::store::migrate_legacy_coding(&store, &settings);
     let state = Arc::new(AppState {
         events,
         store,
         settings,
         projects,
         memory,
-        agents,
+        subagents: Arc::new(crate::subagents::SubAgentManager::default()),
         preview: Arc::new(crate::preview::PreviewManager::new(preview_emit)),
         streams: Arc::new(Mutex::new(HashMap::new())),
         turns: crate::turn::TurnState::default(),
-        coding: crate::coding::CodingState::default(),
         questions: Arc::new(crate::question::QuestionDesk::new()),
         cfg: cfg.clone(),
         auth: auth.clone(),
@@ -273,23 +245,12 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
         }),
         &data_dir,
     );
-    // A coding chat written before machines existed belongs to this computer;
-    // give it the id the account knows so its stub can travel. A controller
-    // (Workspace, the phone) never owns a direct chat, even if an old sync left
-    // one behind.
-    if capabilities.coding_agents {
-        state
-            .store
-            .own_coding(&auth.device_id(), &state.agents.device_name());
-    }
-    // Now that the state it acts for exists, the tool bridge can take calls.
-    bridge.serve(state.clone());
     // One connection per running product: a host for Hook, a controller for the
     // phone and Workspace. It waits for a session and reconnects on its own.
     relay.serve(state.clone());
-    // A coding-agent chat whose engine died with the last window would keep a
-    // "streaming" reply forever; turn it into the error it always was.
-    crate::coding::recover(&state.store);
+    // A sub-agent whose engine died with the last window would otherwise stay
+    // "running" in the tree forever. Its transcript is kept; its state is not.
+    crate::subagents::recover(&state);
     // The same for a summary that was being written when the window closed: its
     // marker never carried text and must not hold the chat out of sync.
     crate::compact::recover(&state.store);
@@ -305,95 +266,9 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
         });
     }
 
-    // One supervisor drains every agent signal: keeps the UI indicator honest
-    // and wakes the owning chat when an agent needs attention.
-    let supervisor = state.clone();
-    crate::rt::spawn(async move {
-        while let Some(signal) = signal_rx.recv().await {
-            match signal {
-                Signal::Changed => emit_agents(&supervisor),
-                Signal::Wake(wake) => {
-                    emit_agents(&supervisor);
-                    supervisor.sync.wake();
-                    if let Some(info) = supervisor.agents.get(&wake.agent_id) {
-                        crate::turn::on_agent_event(supervisor.clone(), info);
-                    }
-                }
-                Signal::Preview(report) => {
-                    if let Some(info) = supervisor.agents.get(&report.agent_id) {
-                        let root = PathBuf::from(&info.project_path);
-                        if let Err(error) = supervisor.preview.show(
-                            &info.chat_id,
-                            &info.id,
-                            &info.project,
-                            &root,
-                            &report.file,
-                            &report.title,
-                        ) {
-                            eprintln!("hook: preview rejected: {error}");
-                        }
-                    }
-                }
-                Signal::Record {
-                    chat_id,
-                    agent_id,
-                    record,
-                } => {
-                    // A directly-driven agent's conversation is assembled from
-                    // its own records; the chat agent never sees them.
-                    crate::coding::on_record(&supervisor, &chat_id, &agent_id, &record);
-                }
-            }
-        }
-    });
-
-    // One tick a second: collect progress notes and hand due batches to the
-    // chats. Coding agents write to a mailbox; this is what turns that into
-    // chat messages (at most once per update interval).
-    let ticker = state.clone();
-    let interval = std::time::Duration::from_secs(cfg.coding.update_interval_seconds.clamp(10, 3600));
-    crate::rt::spawn(async move {
-        let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
-        loop {
-            tick.tick().await;
-            ticker.agents.harvest();
-            ticker.agents.flush_due(interval);
-            // The preview belongs to one coding-agent run. Once that run settles
-            // the panel stays open and usable, but the page stops refreshing
-            // itself; the user reloads it by hand.
-            if let Some(agent_id) = ticker.preview.agent_id() {
-                let live = ticker
-                    .agents
-                    .get(&agent_id)
-                    .map(|info| info.is_active())
-                    .unwrap_or(false);
-                if !live {
-                    ticker.preview.settle();
-                }
-            }
-        }
-    });
-
     Ok(state)
 }
 
-fn emit_agents(state: &AppState) {
-    // One payload feeds both the title-bar pill and the per-chat task board.
-    let overview = state.agents.overview();
-    state.events.emit("hook://agents", &overview);
-    // A controller watching a chat on this machine gets the same board. The
-    // overview is per account, but the relay fans out by chat.
-    if let Ok(payload) = serde_json::to_value(&overview) {
-        if let Ok(chats) = state.remote_chats.lock() {
-            for chat_id in chats.iter() {
-                let _ = state.relay.publish(
-                    chat_id,
-                    serde_json::json!({ "type": "agents", "overview": payload }),
-                );
-            }
-        }
-    }
-}
 
 /// A panic inside a spawned task is otherwise invisible: the window keeps
 /// waiting for an event that will never arrive, and the only trace is a line in

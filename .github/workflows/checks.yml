@@ -35,7 +35,6 @@ on:
       - "scripts/release-gate.mjs"
       - "scripts/release.sh"
       - "scripts/merge-release-index.mjs"
-      - "scripts/fetch-pi-runtime.mjs"
       - "scripts/fetch-git.mjs"
       - "browser/**"
       - ".github/workflows/checks.yml"
@@ -177,3 +176,20 @@ jobs:
       # not packaged here (that is a Chromium build), but it has to keep linking.
       - name: Build the browser host
         run: cargo build -p hook-host
+
+      # The engine and the sandbox are the two crates a standalone repository
+      # would take. Their tests need no window and no network: the provider is a
+      # scripted model, the sandbox is QuickJS.
+      - name: Test the engine crates
+        run: |
+          cargo test -p hook-code
+          cargo test -p hook-engine
+
+      # A native dependency in either crate would make the browser runtime
+      # impossible. `std::fs` compiles for wasm32 and fails at runtime; tokio,
+      # reqwest or a process would not compile at all, which is the check.
+      - name: Compile the engine crates for wasm32
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo check -p hook-code --target wasm32-unknown-unknown
+          cargo check -p hook-engine --target wasm32-unknown-unknown

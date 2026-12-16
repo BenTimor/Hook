@@ -96,8 +96,8 @@ that a chat does not have locally is fetched from the account by
 `pictures::load` — the local store first, then the Workspace service — so an id
 works on a machine that never saw the original.
 
-A direct coding agent gets the same tool through the bridge, and the same three
-doors (`bridge.rs::dispatch` → `turn::run_picture_tool`).
+A sub-agent gets the same tool through its own `EngineHost`; a picture it makes
+or opens is a message in the child conversation and syncs with it.
 
 ## What this does not do yet
 

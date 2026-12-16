@@ -680,12 +680,6 @@ export const api = {
       ? invoke<string[]>("remote_pin_folder", { deviceId, path, pinned })
       : mock.pinRemoteFolder(deviceId, path, pinned),
 
-  /** Answer a question a directly-driven coding agent is blocked on. */
-  answerCodingAgent: (chatId: string, answer: string): Promise<void> =>
-    isTauri()
-      ? invoke<void>("answer_coding_agent", { chatId, answer })
-      : mock.answerCodingAgent(),
-
   /** The same Workspace request the Workspace window uses, with its server checks. */
   wsRequest: async (
     method: "GET" | "POST" | "PATCH" | "DELETE",

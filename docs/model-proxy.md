@@ -4,8 +4,7 @@ The OpenAI-compatible proxy that keeps the provider key server-side, what it met
 
 ## Proxy and usage
 
-`/api/v1/chat/completions` is OpenAI-compatible, so the chat agent and pi use it
-unchanged. A request may name a `provider/model` ref from the catalogue, or name
+`/api/v1/chat/completions` is OpenAI-compatible, so the agent uses it unchanged. A request may name a `provider/model` ref from the catalogue, or name
 nothing at all — then the proxy serves `DEEPSEEK_MODEL` (the deployment's own
 model), injects the server key and `stream_options.include_usage`, and relays the
 SSE stream byte-for-byte. `/api/v1/models` lists every model the catalogue sells,
@@ -101,8 +100,9 @@ keeps a DeepSeek base and key in `DEEPSEEK_SEARCH_BASE_URL` and
 `DEEPSEEK_SEARCH_API_KEY`. Both fall back to the chat provider when unset.
 
 The tool returns titles, URLs, snippets and summaries, and tells the model to
-cite the URLs it uses. The chat agent calls it directly; coding agents get it
-from `hook-guard.mjs` using `HOOK_API_BASE` and `HOOK_API_TOKEN`. Queries support
+cite the URLs it uses. The chat agent and every sub-agent call it through the
+same in-process `web.search` host function; no guard process is involved.
+Queries support
 DeepSeek's operators (`site:`, `-site:`, `"exact phrase"`, `lang:`, `after:`,
 `before:`, `-term`).
 

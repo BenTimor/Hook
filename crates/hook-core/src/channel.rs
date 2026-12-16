@@ -166,8 +166,9 @@ impl ChannelBackend for LiveBackend {
         let list = self.state.store.list()?;
         let rows: Vec<Value> = list
             .iter()
-            // A conversation with a coding agent belongs to a folder and an
-            // engine on one computer; the dock is the chat agent's panel.
+            // A legacy direct coding chat was local to its computer. The boot
+            // migration removes the kind; the filter stays for a copy written
+            // by an older build before that migration ran.
             .filter(|meta| meta.kind.as_deref() != Some("coding"))
             .map(|meta| meta_json(meta, self.state.turns.is_busy(&meta.id), unsynced))
             .collect();
@@ -1217,6 +1218,7 @@ mod tests {
             id: "m1".into(),
             role: "assistant".into(),
             content: "Here it is.".into(),
+            origin: None,
             reasoning: Some("the file is in src".into()),
             reasoning_field: None,
             created_at: 1,

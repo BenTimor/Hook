@@ -71,7 +71,7 @@ required = true
 store_ids = { chat = "9NX9J93HP25M", workspace = "9P8M5Z8NPQNJ" }
 
 [model]
-# The single model id the proxy and the coding engine share. The proxy ignores
+# The single model id the proxy and the agent share. The proxy ignores
 # the name and forwards to the model configured on the server.
 name = "hook"
 
@@ -103,57 +103,16 @@ keep_turns = 3
 window = 0
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  Coding agents
+#  Model limits
 #
-#  The chat agent can launch pi inside a project folder. Each agent is spawned
-#  with your host pi's *auth only*: no extensions, skills, prompt templates or
-#  MCP servers load, and project-local pi config is ignored. The single policy
-#  it inherits is Hook's guard (bash needs an explicit timeout).
-
-# -----------------------------------------------------------------------------
-#  Coding agents
-#
-#  The chat agent can launch pi inside a project folder. Each agent is spawned
-#  with your host pi's *auth only*: no extensions, skills, prompt templates or
-#  MCP servers load, and project-local pi config is ignored. The single policy
-#  it inherits is Hook's guard (bash needs an explicit timeout).
-# -----------------------------------------------------------------------------
+#  `[coding]` keeps its historical name so an existing config still parses; it
+#  no longer launches anything. The one value the engine reads is the context
+#  window compaction measures against.
 
 [coding]
-# Context window advertised to the coding engine for the chat model.
-# The proxy's GET /models card advertises 1,048,576 by default; keep this in
-# step with HOOK_CONTEXT_WINDOW on the server. The deployment currently serves
-# deepseek-v4.1-flash through OpenCode Go, whose card says 1,000,000, and the
-# server sets HOOK_CONTEXT_WINDOW to match.
+# The model's context window. Keep this in step with HOOK_CONTEXT_WINDOW on the
+# server and the `/models` card; a smaller real window makes compaction late.
 context_window = 1000000
-
-# Output budget for one coding-agent turn. Thinking models spend part of it on
-# reasoning before writing anything, so a small cap makes them think until they
-# are cut off and stop with nothing done (the run then reports "hit its output
-# limit"). This is also an API limit - the provider rejects more than the
-# model's own maximum (the proxy advertises 393,216 by default, and that model's
-# card says 384,000, which is what HOOK_MAX_OUTPUT_TOKENS is set to). pi clamps it to whatever
-# room is left in the context window; 0 means "use the model maximum".
-max_output_tokens = 384000
-
-# Upper bound on how often coding-agent progress reaches the chat. Agents only
-# report when something is worth reading, and the chat agent may answer a batch
-# with silence; a batch flushes immediately when an agent finishes or asks.
-update_interval_seconds = 60
-# Passed to pi as --model. Empty = pi's own default model.
-model = ""
-# Passed to pi as --thinking: off | minimal | low | medium | high | xhigh | max
-# Set explicitly so the level is a number in this file rather than whatever pi's
-# default happens to be. This is the coding agent's own level: it does not
-# inherit [model] thinking. On deepseek-flash (what the proxy serves) `medium`,
-# `high` and `xhigh` are all its `high`, so this is pi's default tier spelled
-# out. A run is dozens of small turns, so a higher level slows every step.
-thinking = "high"
-# How many coding agents may run at the same time.
-max_concurrent = 3
-# Deadline limits (seconds) enforced on every bash call inside a coding agent.
-bash_max_timeout = 3600
-bash_min_timeout = 1
 
 [agent]
 # Leave empty to use Hook's built-in instructions for the chat agent.

@@ -375,26 +375,20 @@ function build(): Record<string, Chat> {
       hidden: true,
       toolCalls: [
         {
-          id: "call_c8_read",
-          name: "read",
-          arguments: '{"path":"src/pages/index.astro"}',
-        },
-        {
           id: "call_c8_build",
-          name: "bash",
-          arguments: '{"command":"pnpm build","timeout":120}',
+          name: "execute_code",
+          arguments: JSON.stringify({
+            machine: "This computer",
+            timeout: 120,
+            code: [
+              "const page = await fs.read({ path: 'src/pages/index.astro' });",
+              "const launch = page.content.replace('title=\"Site\"', 'title=\"Launch\"');",
+              "await fs.write({ path: 'src/pages/launch.astro', content: launch });",
+              "return await shell.run({ command: 'pnpm build', timeout_ms: 120000 });",
+            ].join("\n"),
+          }),
         },
       ],
-    },
-    {
-      id: "c8-t1",
-      role: "tool",
-      content:
-        "---\nimport Layout from '../layouts/Layout.astro';\n---\n<Layout title=\"Site\">…",
-      createdAt: now - 4 * 60_000 - 12_000,
-      status: "complete",
-      hidden: true,
-      toolCallId: "call_c8_read",
     },
     {
       id: "c8-t2",
@@ -1632,10 +1626,6 @@ export const mock = {
     };
     MOCK_REMOTE_PROJECTS.push(project);
     return clone(project);
-  },
-
-  async answerCodingAgent(): Promise<void> {
-    // Nothing is waiting in the browser preview.
   },
 
   async memoryList(): Promise<MemoryView> {

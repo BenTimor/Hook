@@ -3,7 +3,7 @@
 An agent can stop and ask. Not a message in the middle of an answer — a card in
 the conversation with written choices, a place for the reader's own words, and a
 note on every question. The turn parks until the answer arrives, and the model
-continues with it. The design follows `@juicesharp/rpiv-ask-user-question` for pi,
+continues with it. The design follows `@juicesharp/rpiv-ask-user-question`,
 adapted to a window instead of a terminal.
 
 ## What the model can ask for
@@ -108,11 +108,10 @@ An answer to a question whose turn has died is refused, and the card is marked
 - **The chat agent** (`turn.rs`): the tool is in `definitions()`, so the model
   sees it in every product. Stop reaches the wait through the turn's cancel
   token.
-- **A directly-driven coding agent** (a `coding` chat): `definitions()` is also
-  the list the guard relays over `bridge.rs`, so `ask_user_question` arrives as a
-  bridge tool and the HTTP call is what blocks. There is no turn token there; the
-  chat's stop path calls `question::close_chat`, and a killed engine drops the
-  connection, which drops the sender.
+- **A sub-agent:** the question is an ordinary `question` message in the child
+  conversation; the parent's `agents.wait` does not answer it. The person opens
+  the child from the tree or the history and answers with `answer_question`;
+  the child's own turn is parked on it.
 - **A controller** (phone, Workspace) looking at a conversation another machine
   owns: `answer_question` sends `question.answer` / `question.decline` over the
   relay, and the host that owns the turn applies it.
@@ -128,7 +127,6 @@ An answer to a question whose turn has died is refused, and the card is marked
 | The tool schema and its prompt section | `tools.rs` (`question_definition`), `turn.rs` (`## Asking the user`) |
 | The IPC commands | `commands.rs` (`answer_question`, `decline_question`) |
 | The relay methods | `remote.rs` (`question.answer`, `question.decline`) |
-| The bridge tool | `bridge.rs`, and `hook-guard.mjs` (which gives that one call no timeout) |
 | The card | `packages/chat/src/QuestionItem.tsx`, drawn by `Thread.tsx` as its own block |
 | The adapter, per product | `apps/chat/src/components/Thread.tsx`, `apps/mobile/src/components/Conversation.tsx`, `ChatTransport.answerQuestion` for the docks |
 

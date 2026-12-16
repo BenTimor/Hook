@@ -1463,59 +1463,6 @@ impl SyncEngine {
                             }
                         }
                     }
-                    "remoteChat" => {
-                        let id = change["id"].as_str().unwrap_or_default();
-                        let host = change["deviceId"].as_str().unwrap_or_default();
-                        if id.is_empty() || host.is_empty() {
-                            last = seq;
-                            continue;
-                        }
-                        // This is the machine's own stub coming back. The local
-                        // chat is the original; never turn it into a cache.
-                        if host == self.auth.device_id() {
-                            last = seq;
-                            continue;
-                        }
-                        if change["deleted"].as_bool() == Some(true) {
-                            let local = self.store.load(id).ok();
-                            if local.map(|chat| chat.meta.remote).unwrap_or(false) {
-                                self.store.remove_synced(id);
-                                chats_changed = true;
-                            }
-                        } else {
-                            let meta = ChatMeta {
-                                id: id.to_string(),
-                                title: change["title"].as_str().unwrap_or("Coding agent").to_string(),
-                                created_at: change["createdAt"].as_i64().unwrap_or(0),
-                                updated_at: change["updatedAt"].as_i64().unwrap_or(0),
-                                pinned: false,
-                                pinned_at: None,
-                                message_count: change["messageCount"].as_u64().unwrap_or(0)
-                                    as usize,
-                                preview: String::new(),
-                                source: None,
-                                source_id: None,
-                                source_updated_at: None,
-                                kind: Some(KIND_CODING.to_string()),
-                                project_path: None,
-                                session_id: None,
-                                device_id: Some(host.to_string()),
-                                device_name: change["deviceName"]
-                                    .as_str()
-                                    .map(str::to_string),
-                                remote: true,
-                                stub_state: change["state"].as_str().map(str::to_string),
-                                model: None,
-                            };
-                            match self.store.apply_stub(meta) {
-                                Ok(true) => chats_changed = true,
-                                Ok(false) => {}
-                                Err(error) => {
-                                    eprintln!("hook: could not apply a remote chat: {error}")
-                                }
-                            }
-                        }
-                    }
                     "project" => {
                         let id = change["id"].as_str().unwrap_or_default().to_string();
                         if change["deleted"].as_bool() == Some(true) {

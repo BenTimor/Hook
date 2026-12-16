@@ -940,6 +940,7 @@ fn build_chat(conversation: &Parsed) -> Chat {
         device_name: None,
         remote: false,
         stub_state: None,
+        agent: None,
         model: None,
     };
     if meta.created_at <= 0 {

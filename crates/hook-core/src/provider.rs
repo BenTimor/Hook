@@ -1063,10 +1063,8 @@ fn custom_config(
         temperature: None,
         max_tokens: base.model.max_tokens,
     };
-    // A coding agent must use the user's model, not the one this build was
-    // compiled to drive.
-    cfg.coding.model = None;
-    cfg.coding.thinking = None;
+    // The agent uses the user's model, not the one this build was compiled to
+    // drive.
     cfg
 }
 
@@ -1130,6 +1128,7 @@ mod tests {
 
     fn mock_config() -> HarnessConfig {
         HarnessConfig {
+            engine: crate::config::EngineSettings::default(),
             provider: ProviderConfig {
                 base_url: "http://127.0.0.1:8787/v1".to_string(),
                 api_key: "test-key".to_string(),
@@ -1520,7 +1519,7 @@ mod tests {
         assert_eq!(target.cfg.model.thinking_level(), None);
         assert!(target.cfg.provider.headers.is_empty());
         assert!(!target.cfg.provider.stream_usage);
-        assert_eq!(target.cfg.coding.model(), None, "the coding agent uses the user's model");
+        assert_eq!(target.cfg.model.name, "gpt-4o-mini", "the agent uses the user's model");
         // The model card is fetched from the same root.
         assert_eq!(
             custom_models_endpoint(&custom.base_url),

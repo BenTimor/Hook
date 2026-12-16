@@ -1,0 +1,132 @@
+//! The model boundary.
+//!
+//! The engine asks one question: given this system message, this history and
+//! this one tool, what does the model say next? Streaming, retries, provider
+//! JSON and credentials live behind this trait.
+
+use std::fmt;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde_json::Value;
+
+use crate::events::EventSink;
+use crate::message::Message;
+use hook_code::Cancellation;
+
+#[derive(Clone, Debug)]
+pub struct ToolSchema {
+    pub name: String,
+    pub description: String,
+    pub parameters: Value,
+}
+
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub system: String,
+    pub messages: Vec<Message>,
+    pub tools: Vec<ToolSchema>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    /// Input tokens the provider served from its cache, when it says.
+    pub cached_input_tokens: u64,
+}
+
+impl Usage {
+    pub fn add(&mut self, other: Usage) {
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+        self.cached_input_tokens = self
+            .cached_input_tokens
+            .saturating_add(other.cached_input_tokens);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopReason {
+    End,
+    ToolCall,
+    Length,
+    ContentFilter,
+}
+
+#[derive(Clone, Debug)]
+pub enum ModelError {
+    Cancelled,
+    Failed(String),
+    RateLimited {
+        message: String,
+        retry_after: Option<Duration>,
+    },
+}
+
+impl fmt::Display for ModelError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cancelled => f.write_str("the turn was stopped"),
+            Self::Failed(message) => f.write_str(message),
+            Self::RateLimited {
+                message,
+                retry_after,
+            } => match retry_after {
+                Some(delay) => write!(f, "{message} (retry after {}s)", delay.as_secs()),
+                None => f.write_str(message),
+            },
+        }
+    }
+}
+
+impl std::error::Error for ModelError {}
+
+#[derive(Clone, Debug)]
+pub struct Completion {
+    pub message: Message,
+    pub usage: Usage,
+    pub stop: StopReason,
+}
+
+impl Completion {
+    pub fn text(content: impl Into<String>) -> Self {
+        Self {
+            message: Message::assistant(content),
+            usage: Usage::default(),
+            stop: StopReason::End,
+        }
+    }
+
+    pub fn call(content: impl Into<String>, id: impl Into<String>, arguments: Value) -> Self {
+        Self {
+            message: Message::assistant_call(
+                content,
+                crate::message::ToolCall {
+                    id: id.into(),
+                    name: crate::tool::EXECUTE_CODE.into(),
+                    arguments,
+                },
+            ),
+            usage: Usage::default(),
+            stop: StopReason::ToolCall,
+        }
+    }
+
+    pub fn with_usage(mut self, usage: Usage) -> Self {
+        self.usage = usage;
+        self
+    }
+}
+
+#[async_trait]
+pub trait Model: Send + Sync {
+    /// Streams into `events` and returns the complete message. A cancelled turn
+    /// returns `ModelError::Cancelled`; the engine does not call again.
+    async fn complete(
+        &self,
+        request: &Request,
+        events: &dyn EventSink,
+        cancel: &Cancellation,
+    ) -> Result<Completion, ModelError>;
+}

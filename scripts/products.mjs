@@ -101,6 +101,8 @@ export function appInputs(product) {
     "harness.config.ci.toml",
     "public/favicon.svg",
     "crates/hook-core",
+    "crates/hook-engine",
+    "crates/hook-code",
     "packages/ui",
     "packages/chat",
     `${product.dir}/index.html`,
@@ -131,7 +133,6 @@ export function appInputs(product) {
     ...(product.id === "chat" ? ["apps/workspace/src"] : []),
     "scripts/app-source-hash.mjs",
     "scripts/fetch-git.mjs",
-    "scripts/fetch-pi-runtime.mjs",
     "scripts/products.mjs",
   ];
 }
@@ -142,7 +143,11 @@ export function appInputs(product) {
  * demand a version bump and a rebuild of every product that links the crate.
  */
 export function appExcludes() {
-  return ["crates/hook-core/tests"];
+  return [
+    "crates/hook-core/tests",
+    "crates/hook-engine/tests",
+    "crates/hook-code/tests",
+  ];
 }
 
 /** Absolute path inside a product directory. */

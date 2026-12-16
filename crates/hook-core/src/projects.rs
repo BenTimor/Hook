@@ -1033,7 +1033,7 @@ impl ProjectsStore {
         Ok(project)
     }
 
-    /// Add one line to the notes Hook keeps for coding agents in this project.
+    /// Add one line to the notes Hook keeps for agents in this project.
     ///
     /// The notes live in the repository itself, in a marked block inside
     /// `AGENTS.md`, because that is the file the coding agent already reads: the

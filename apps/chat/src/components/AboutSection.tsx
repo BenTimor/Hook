@@ -25,8 +25,6 @@ const TRADEMARK_URL = `${SOURCE_URL}/blob/main/TRADEMARK.md`;
 
 const BUNDLED = [
   { name: "Git for Windows (MinGit) 2.56.1", license: "GPL-2.0-only" },
-  { name: "Node.js 22", license: "MIT" },
-  { name: "pi coding agent 1.5.2", license: "MIT" },
 ];
 
 export function AboutSection({ version }: { version?: string }) {

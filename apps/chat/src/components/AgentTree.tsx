@@ -44,17 +44,16 @@ const ENDED_EARLY_STATES: ReadonlySet<string> = new Set([
 const RECENT_MS = 5 * 60_000;
 
 /**
- * The coding agents, in the sidebar's advanced mode: one folder per project,
- * each relevant run underneath it. It is a tree to watch, not to steer —
- * clicking a row opens the read-only inspector. Steering stays a conversation
- * with the chat agent, which is the whole point of Hook.
+ * The sub-agents, in the sidebar's advanced mode: one folder per conversation,
+ * each live child underneath it. It is a tree to watch, not to steer —
+ * clicking a row opens the read-only inspector; the child's own conversation is
+ * where its work continues.
  *
- * This is not a history list. Only runs that still have work appear, plus a run
- * that stopped in the open chat within the last few minutes (so a failure is
- * visible without opening a transcript first). Runs that finished
- * successfully never appear. Whatever is being inspected stays until the user
- * moves to another chat, so a run that finishes under the pointer does not
- * vanish from the tree.
+ * This is not a history list. Only children that still have work appear, plus a
+ * run that stopped in the open conversation within the last few minutes (so a
+ * failure is visible without opening a transcript first). Whatever is being
+ * inspected stays until the user moves to another chat, so a run that finishes
+ * under the pointer does not vanish from the tree.
  */
 export function AgentTree() {
   const agents = useChatStore((s) => s.agents.agents);
@@ -122,7 +121,7 @@ export function AgentTree() {
         onClick={() => setOpen((value) => !value)}
       >
         <ChevronDown className="agent-tree-chevron" strokeWidth={2} />
-        <span>Coding agents</span>
+        <span>Sub-agents</span>
         <span className="agent-tree-count">{listed}</span>
       </button>
 

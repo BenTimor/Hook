@@ -96,13 +96,11 @@ function AgentTask({
   agent,
   now,
   onStop,
-  onAnswer,
   defaultCollapsed = false,
 }: {
   agent: AgentSummary;
   now: number;
   onStop: () => void;
-  onAnswer: (answer: string) => void;
   defaultCollapsed?: boolean;
 }) {
   const live = isLiveAgent(agent);
@@ -131,7 +129,7 @@ function AgentTask({
   const chatTitle = useChatStore(
     (state) => state.chats.find((chat) => chat.id === agent.chatId)?.title,
   );
-  const heading = agent.planTitle || chatTitle || agent.title || agent.project;
+  const heading = agent.planTitle || agent.title || chatTitle || agent.project;
 
   const meta = [
     stateLabel(agent),
@@ -162,7 +160,7 @@ function AgentTask({
           <button
             className="agent-card-stop"
             title="Stop this work completely"
-            aria-label="Stop the coding agent"
+            aria-label="Stop the sub-agent"
             onClick={onStop}
           >
             <Square strokeWidth={2.6} fill="currentColor" />
@@ -170,31 +168,6 @@ function AgentTask({
           </button>
         )}
       </header>
-
-      {agent.question && (
-        <div className="agent-question">
-          <p className="agent-question-title">{agent.question.title}</p>
-          {agent.question.message && (
-            <p className="agent-question-detail">{agent.question.message}</p>
-          )}
-          {agent.question.method === "confirm" ? (
-            <div className="agent-question-actions">
-              <button onClick={() => onAnswer("yes")}>Yes</button>
-              <button onClick={() => onAnswer("no")}>No</button>
-            </div>
-          ) : agent.question.options.length > 0 ? (
-            <div className="agent-question-actions">
-              {agent.question.options.map((option) => (
-                <button key={option} onClick={() => onAnswer(option)}>
-                  {option}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <p className="agent-question-detail">Answer below, or stop the agent.</p>
-          )}
-        </div>
-      )}
 
       {!collapsed &&
         (total > 0 ? (
@@ -213,7 +186,7 @@ function AgentTask({
             })}
           </ol>
         ) : (
-          <div className="agent-plan-empty">Getting started…</div>
+          <div className="agent-plan-empty">{live ? "Working…" : "Finished."}</div>
         ))}
     </section>
   );
@@ -227,12 +200,12 @@ function AgentTask({
  * vanishes the moment the run settles. A question is drawn regardless.
  */
 function hasBoard(agent: AgentSummary): boolean {
-  return agent.plan.length > 0 || Boolean(agent.question) || !agent.direct;
+  return agent.plan.length > 0 || !agent.direct;
 }
 
 /**
  * The live task board above the composer. It is the user's window into the
- * coding agent: what it is doing, how far along it is, and the one button that
+ * sub-agent: what it is doing, how far along it is, and the one button that
  * stops it. It is derived entirely from `hook://agents`, so every chat gets it
  * for free and nothing has to be polled.
  */
@@ -240,7 +213,6 @@ export function AgentBoard() {
   const activeId = useChatStore((s) => s.activeId);
   const agents = useChatStore((s) => s.agents.agents);
   const stopChatAgents = useChatStore((s) => s.stopChatAgents);
-  const answerAgent = useChatStore((s) => s.answerAgent);
 
   const mine = useMemo(
     () => (activeId ? agents.filter((agent) => agent.chatId === activeId) : []),
@@ -282,7 +254,6 @@ export function AgentBoard() {
           // three full checklists would eat the conversation.
           defaultCollapsed={shown.length > 1 && index > 0}
           onStop={() => void stopChatAgents()}
-          onAnswer={(answer) => void answerAgent(answer)}
         />
       ))}
     </div>

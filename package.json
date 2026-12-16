@@ -29,7 +29,6 @@
     "mobile:android:build": "pnpm --dir apps/mobile run android:build",
     "mobile:ios": "pnpm --dir apps/mobile run ios",
     "mobile:ios:build": "pnpm --dir apps/mobile run ios:build",
-    "engine": "node scripts/fetch-pi-runtime.mjs apps/chat",
     "git": "node scripts/fetch-git.mjs apps/chat",
     "version:bump": "node scripts/bump-version.mjs",
     "release": "bash scripts/release.sh",
@@ -68,7 +67,6 @@
     "ws": "^8.23.0"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.5.2",
     "@tauri-apps/cli": "2.12.4",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",

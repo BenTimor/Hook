@@ -87,9 +87,9 @@ The token lives in `%APPDATA%\app.hook\account.json`, which every Hook product o
 the machine shares: signing in to one signs in all of them, and signing out of
 one signs out all of them. Each product keeps its own `auth.json` mirror so a
 downgrade still starts signed in. The chat agent sends the token
-as a bearer token; the bundled pi runtime receives it through `HOOK_API_TOKEN`
-and references it from its `models.json`. Signing out revokes the token on the
-server and closes live coding agents.
+as a bearer token. The token stays in the backend process; it is never written
+into a project or handed to a sandbox. Signing out revokes it on the server and
+cancels the live turns on this machine, sub-agents included.
 
 A phone signs in with its **own account sheet** instead. `GET /api/auth/config`
 answers the web client id (public, and it is in every page of the site), Android

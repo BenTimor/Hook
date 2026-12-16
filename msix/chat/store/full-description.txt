@@ -1,6 +1,6 @@
-HookChat is Hook on Windows: an AI chat app with coding agents.
+HookChat is Hook on Windows: an AI chat app with sub-agents.
 
-Chat with the model you choose - one of Hook's, paid from a prepaid balance, or an OpenAI-compatible endpoint you add with your own key - then hand real work to coding agents that can read, edit and run projects in a folder you choose. The coding engine runs on your own computer, not in the cloud. Your conversations and pictures are saved to your Hook account, so you can start on one computer and continue on another. Project folders stay on the computer that has them, and nothing in them is uploaded.
+Chat with the model you choose - one of Hook's, paid from a prepaid balance, or an OpenAI-compatible endpoint you add with your own key - then hand real work to sub-agents that can read, edit and run projects in a folder you choose. The agent engine runs on your own computer, not in the cloud. Your conversations and pictures are saved to your Hook account, so you can start on one computer and continue on another. Project folders stay on the computer that has them, and nothing in them is uploaded.
 
 WHAT YOU CAN DO
 
@@ -22,21 +22,21 @@ Hook knows who it is talking to: the agent is told the name of the account it an
 
 Keep long conversations healthy: when one grows large, Hook folds the older turns into a summary before the model reads it, so replies keep arriving instead of failing on a full context. Your messages stay where they are; only what the model reads is shortened.
 
-Create projects and brief a coding agent in plain language, and run it on any computer signed in to your account, not only the one in front of you. Watch a run live - its answer, its plan and the page it is building - then steer or stop it.
+Start a sub-agent in plain language on any computer signed in to your account, not only the one in front of you. Watch its conversation live - its answer and the page it is building - then stop it.
 
 A board, task, document, roadmap or brainstorm from HookWorkspace opens in the panel beside the chat, so a plan the agent built is something you read. A roadmap draws its milestones on a timeline, a brainstorm draws its central word with the ideas around it, and a board follows the view it was saved in: its filters, its hidden columns and its default view.
 
 A document can be a stack of A4 or Letter pages, set on the document's own settings line, with a page break where you want one; the editor draws the seams and Export as PDF cuts at them. A document can also hold a chart, a sketch or a diagram: the block keeps its data as text and draws it, showing its source again while the cursor is inside it.
 
-Start a direct coding chat on another computer. Its transcript, folder and engine stay there; this computer keeps a readable cache, and only a stub travels through your account. Open, steer, stop, rename or delete it from any device, and start it in any folder on that computer, not only in a project: the picker walks one level at a time and lists the folders you star first. A run outside a project is not uploaded at all.
+Start a sub-agent on another computer from a script sent there. Its conversation syncs, so you can read it from any device, and its host runs the work. Stop it from the tree, and delete its parent conversation to remove it. A folder outside a project stays that computer's own.
 
-Close the window and Hook keeps running in the tray, so its agents keep working; Quit stops them.
+Close the window and Hook keeps running in the tray, so its sub-agents keep working; Quit stops them.
 
-Turn on Advanced to see the model's thinking and every tool call with its arguments and result above each reply, and a running agent's transcript. Advanced also enables the command menu: type a slash in the message box to see the commands and insert one with the arrow keys, and /compact summarizes the conversation on demand, in an ordinary chat or one with a coding agent.
+Turn on Advanced to see the model's thinking and every tool call with its arguments and result above each reply, and a running agent's transcript. Advanced also enables the command menu: type a slash in the message box to see the commands and insert one with the arrow keys, and /compact summarizes the conversation on demand, in any chat or sub-agent.
 
 Let Hook remember how you like to work: pinned notes travel in every conversation, the rest is looked up when it matters, and you can edit or forget it in Settings.
 
-Attach a screenshot or an image and ask about it: Hook sends it to the model when that model can see pictures, and a coding agent can work from a picture in the chat or one already on this computer. Pictures you attach stay in the conversation, with Copy, Save, Save as and full screen.
+Attach a screenshot or an image and ask about it: Hook sends it to the model when that model can see pictures, and a sub-agent can work from a picture in the chat or one already on this computer. Pictures you attach stay in the conversation, with Copy, Save, Save as and full screen.
 
 Bring your ChatGPT or Claude history: import the export those services give you, and it becomes ordinary Hook conversations you can search and continue. Re-importing picks up what is new without duplicating anything.
 
@@ -48,7 +48,7 @@ Previews from another computer open through a short-lived link, so nothing needs
 
 YOUR WORK, ON EVERY COMPUTER
 
-Your chats and pictures are saved to your Hook account, on hookcode.io, so the same work is on every computer you sign in to. A direct coding chat is the exception: its transcript, folder and engine stay on the machine that owns it, and the account holds only a small stub so other devices can list and open it. Project folders are not uploaded at all: a project is a folder on the computer that has it, and the files an agent writes there - configuration and .env files included - stay on that computer. Deleting a conversation removes it on the next sync; ask us to delete the workspace or your account and we will remove the chats and pictures. Requests to Hook's models are relayed through hookcode.io to our provider; apart from the saved workspace we store no text, pictures, tool definitions or replies, except when you send a report. A request to your own provider never passes through us. We store what the service needs to run and be measured: account identifier, token counts, cache statistics, request status and cost in credits. See the privacy policy for the full picture.
+Your chats and pictures are saved to your Hook account, on hookcode.io, so the same work is on every computer you sign in to. A sub-agent's conversation is an ordinary chat and syncs like one; its metadata carries the parent conversation, task and state, never a folder path. Project folders are not uploaded at all: a project is a folder on the computer that has it, and the files an agent writes there - configuration and .env files included - stay on that computer. Deleting a conversation removes it on the next sync; ask us to delete the workspace or your account and we will remove the chats and pictures. Requests to Hook's models are relayed through hookcode.io to our provider; apart from the saved workspace we store no text, pictures, tool definitions or replies, except when you send a report. A request to your own provider never passes through us. We store what the service needs to run and be measured: account identifier, token counts, cache statistics, request status and cost in credits. See the privacy policy for the full picture.
 
 LIVE GENERATIVE AI
 
@@ -56,9 +56,9 @@ HookChat uses live generative AI. Every reply and every coding-agent step is pro
 
 BUILT FOR CODING
 
-Coding agents work inside a project folder with a bundled Node runtime, the pi coding agent and git. They read and edit files, run commands with timeouts, search the web and show a live preview. A project is a folder on the computer the run is on, and nothing in it is uploaded. It runs as a child process on the chosen computer and stops when you quit HookChat.
+Sub-agents work inside a project folder with the agent engine and git. They read and edit files, run commands with timeouts, search the web and show a live preview. A project is a folder on the computer the run is on, and nothing in it is uploaded. The engine runs in-process on the chosen computer and stops when you quit HookChat.
 
-An agent can look at a picture - a screenshot it took, an image on disk, or one you attached - and talk about what is in it; a direct coding chat takes pictures from the composer and writes its own checklist, so you see the plan while the run works.
+An agent can look at a picture - a screenshot it took, an image on disk, or one you attached - and talk about what is in it; a sub-agent's conversation takes pictures from the composer, so you can watch it work.
 
 A folder that is already your own git clone uses the git you have installed, with your credential helper and SSH keys, so a push from an agent works the way it does in your terminal.
 
@@ -66,7 +66,7 @@ A project can be deleted from the app, its folder included: it waits in the tras
 
 ADVANCED MODE
 
-Advanced is off by default. Turn it on in Settings to see the model's thinking and the tools it ran above each reply, list running coding agents with their transcripts, and open a conversation with a coding engine directly. It is a view of the work, not a different assistant: turning it off hides these details and deletes nothing.
+Advanced is off by default. Turn it on in Settings to see the model's thinking and the tools it ran above each reply, list running sub-agents with their transcripts, and open a sub-agent's conversation. It is a view of the work, not a different assistant: turning it off hides these details and deletes nothing.
 
 REQUIREMENTS
 

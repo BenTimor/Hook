@@ -42,44 +42,11 @@ does not extend to Hook's own source. If you redistribute a Hook build, you must
 keep `LICENSE.txt` and the `share/licenses` tree intact, and you must be able to
 supply MinGit's corresponding source, which is the upstream release above.
 
-### Node.js v22.21.1 (`node.exe`)
-
-- **License:** MIT, plus the third-party components listed in Node's own
-  `LICENSE` file
-- **Source:** https://nodejs.org/ (the build matching the developer's local
-  `node --version`)
-- **Fetched by:** `scripts/fetch-pi-runtime.mjs` (run `pnpm engine`)
-- **Installed at:** `apps/<product>/src-tauri/resources/pi-runtime/node.exe`
-
-The runtime is the developer's own Node binary copied into the bundle, used only
-to execute the coding engine below. It runs as a child process and is not linked
-into Hook.
-
-### @earendil-works/pi-coding-agent 1.5.2
-
-- **License:** MIT
-- **Source:** https://www.npmjs.com/package/@earendil-works/pi-coding-agent
-- **Fetched by:** `scripts/fetch-pi-runtime.mjs` (run `pnpm engine`)
-- **Installed at:** `apps/<product>/src-tauri/resources/pi-runtime/pi/`
-
-This is the coding engine Hook drives over RPC. It is unmodified upstream code.
-
-> **The npm package ships no `LICENSE` file.** It declares `"license": "MIT"`
-> and `"author"` in its `package.json` and nothing else, so its notice is
-> reconstructed from that metadata at build time and written into
-> `pi-runtime/THIRD-PARTY-LICENSES.txt`. If a future version adds a real
-> `LICENSE`, copy that instead: a reconstructed notice is the weakest form of
-> the attribution MIT asks for. Node's `LICENSE` (copied from beside the
-> executable) and jiti's are written into the same bundle, and
-> `fetch-pi-runtime.mjs` refuses to finish without them — `installed()` requires
-> all three, so a bundle built before this existed is rebuilt rather than
-> silently shipped without its notices.
-
 ## Linked libraries
 
 ### Rust crates
 
-The full dependency tree is pinned in `Cargo.lock` (501 crates). All of it is
+The full dependency tree is pinned in `Cargo.lock` (581 crates). All of it is
 permissively licensed: predominantly `MIT OR Apache-2.0`, plus BSD-3-Clause,
 ISC, Unicode-3.0, Zlib, Unlicense and a handful of `MPL-2.0` crates. There are
 **no** GPL or AGPL crates in the tree. `MPL-2.0` permits relicensing under the

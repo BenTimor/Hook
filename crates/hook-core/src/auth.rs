@@ -11,7 +11,8 @@
 //! The token is kept in a *shared* account file, `%APPDATA%\app.hook\account.json`,
 //! so signing in to one Hook product signs in all of them on this machine. Each
 //! product still mirrors the old per-app `auth.json` so a downgrade keeps working.
-//! The token is what the chat agent, the proxy and the bundled pi runtime present.
+//! The token is what the chat agent and the model proxy present. A project's git
+//! credential is separate and scoped to git.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -142,7 +143,7 @@ pub struct StoredSession {
     pub signed_in_at: i64,
     /// A git-only token minted from `token`. It can read and write this
     /// account's project repositories and nothing else, so it is the one
-    /// credential that may reach a coding agent's environment.
+    /// credential that may reach an agent's environment.
     #[serde(default)]
     pub git_token: Option<String>,
     /// `free`, `plus` or `pro` as last reported by the account service. Only

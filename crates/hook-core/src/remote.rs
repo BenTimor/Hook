@@ -11,6 +11,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -166,6 +167,21 @@ struct QuestionParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct CodeRunParams {
+    chat_id: String,
+    #[serde(default)]
+    user_initiated: bool,
+    code: String,
+    timeout_ms: u64,
+    max_output_bytes: usize,
+    max_output_lines: usize,
+    memory_bytes: usize,
+    stack_bytes: usize,
+    max_host_calls: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CodingCompactParams {
     chat_id: String,
     #[serde(default)]
@@ -197,13 +213,37 @@ pub async fn handle(
     params: Value,
 ) -> Result<Value, RpcFailure> {
     match method {
-        "agent.start" => start(state, decode(params)?),
-        "agent.status" => status(state, decode(params)?),
-        "agent.list" => list(state, decode(params)?),
-        "agent.steer" => steer(state, decode(params)?),
-        "agent.answer" => answer(state, decode(params)?),
-        "agent.stop" => stop(state, decode(params)?),
-        "agent.stopChat" => stop_chat(state, decode(params)?),
+        "agent.stop" => {
+            let id = params
+                .get("id")
+                .or_else(|| params.get("agentId"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            crate::subagents::stop(state, &id)
+                .map(|_| json!({ "stopped": true, "id": id }))
+                .map_err(|error| fail("stop_failed", error))
+        }
+        "code.run" => code_run(state, decode(params)?).await,
+        "question.answer" => {
+            let params: QuestionParams = decode(params)?;
+            let _ = state.store.load(&params.chat_id).map_err(|_| {
+                fail("unknown_chat", "No such conversation on this machine.")
+            })?;
+            crate::question::answer(state, &params.chat_id, &params.message_id, params.answers)
+                .map_err(|error| fail("answer_failed", error))?;
+            Ok(json!({ "chatId": params.chat_id }))
+        }
+        "question.decline" => {
+            let params: QuestionParams = decode(params)?;
+            let _ = state.store.load(&params.chat_id).map_err(|_| {
+                fail("unknown_chat", "No such conversation on this machine.")
+            })?;
+            crate::question::decline(state, &params.chat_id, &params.message_id)
+                .map_err(|error| fail("answer_failed", error))?;
+            Ok(json!({ "chatId": params.chat_id }))
+        }
         "projects.list" => projects(state),
         "projects.create" => projects_create(state, decode(params)?),
         "projects.delete" => projects_delete(state, decode(params)?),
@@ -214,19 +254,8 @@ pub async fn handle(
             decode::<BrowseParams>(params)?.path.as_deref(),
         ),
         "folders.pin" => folders_pin(state, decode(params)?),
-        "sessions.list" => sessions(state, decode(params)?),
-        "coding.create" => coding_create(state, decode(params)?),
-        "coding.fetch" => coding_fetch(state, decode(params)?),
-        "coding.send" => coding_send(state, decode(params)?),
-        "coding.stop" => coding_stop(state, decode(params)?),
-        "coding.compact" => coding_compact(state, decode(params)?),
-        "coding.answer" => coding_answer(state, decode(params)?),
         // The card a turn is parked on, answered from the device the user is
         // holding. The host owns the turn, so the host applies the answer.
-        "question.answer" => question_answer(state, decode(params)?),
-        "question.decline" => question_decline(state, decode(params)?),
-        "coding.rename" => coding_rename(state, decode(params)?),
-        "coding.delete" => coding_delete(state, decode(params)?),
         // A browser is a thing this machine has, so these run here and nowhere
         // else: the caller is a chat on another device (or another product on
         // this one) asking what the tabs hold, or doing something to a page.
@@ -252,6 +281,47 @@ pub async fn handle(
     }
 }
 
+/// Run one `execute_code` script for a controller. The script is the whole
+/// unit of work: it runs here, this machine's tools answer its calls, and the
+/// controller receives the execution record. The relay's 60-second RPC budget
+/// is why the sandbox is capped at 50 seconds here; the model's own timeout may
+/// be larger, and the error says which limit ended the run.
+async fn code_run(state: &Arc<AppState>, params: CodeRunParams) -> Result<Value, RpcFailure> {
+    use hook_code::CodeRuntime;
+
+    // The controller clamped these against its own build; a host still clamps
+    // them against its own, because a client is not a reason to lift a limit.
+    let settings = &state.cfg.engine;
+    let limits = hook_code::Limits {
+        timeout: Duration::from_millis(params.timeout_ms.clamp(1_000, 50_000)),
+        max_output_bytes: params.max_output_bytes.min(settings.max_output_bytes),
+        max_output_lines: params.max_output_lines.min(settings.max_output_lines),
+        memory_bytes: params.memory_bytes.min(settings.memory_bytes),
+        stack_bytes: params.stack_bytes.min(settings.stack_bytes),
+        max_host_calls: params.max_host_calls.min(settings.max_host_calls),
+    };
+    let request = hook_code::RunRequest {
+        code: params.code,
+        functions: crate::api::paths(),
+        limits,
+        cancel: hook_code::Cancellation::new(),
+    };
+    // The controller is watching this chat. Mark it so a child started from
+    // this script publishes its agent overview back over the relay; the child's
+    // transcript still travels by sync.
+    if !params.chat_id.trim().is_empty() {
+        mark_remote(state, &params.chat_id);
+    }
+    let host = crate::engine_turn::remote_host(
+        state.clone(),
+        params.chat_id,
+        params.user_initiated,
+    );
+    let execution = hook_code::QuickJsRuntime.run(request, host).await;
+    serde_json::to_value(execution)
+        .map_err(|error| fail("internal", format!("Could not encode the execution: {error}")))
+}
+
 /// The browser methods, answered from this machine's queue. Params are the
 /// tool's own: `tab`, `offset`, `limit`, `query`, `regex`, `code`, `method`,
 /// `params`, `timeout_ms`.
@@ -263,153 +333,6 @@ async fn browser(
     crate::browser::perform(state, op, params)
         .await
         .map_err(|message| fail("browser_unavailable", message))
-}
-
-fn start(state: &Arc<AppState>, params: StartParams) -> Result<Value, RpcFailure> {
-    let chat_id = params.chat_id.trim();
-    if chat_id.is_empty() {
-        return Err(fail("bad_params", "A start needs a chat id."));
-    }
-    if let Some(chat) = params.chat {
-        if chat.meta.id != chat_id {
-            return Err(fail(
-                "bad_params",
-                "The chat snapshot names a different conversation.",
-            ));
-        }
-        if chat.meta.is_local_only() {
-            return Err(fail(
-                "direct_on_machine",
-                "A direct coding chat is created on the machine that runs it.",
-            ));
-        }
-        merge_chat(state, chat).map_err(|error| fail("chat_not_saved", error))?;
-    }
-
-    let task = params.task.trim();
-    if task.is_empty() {
-        return Err(fail("bad_params", "The coding agent needs a task."));
-    }
-    let plan: Vec<String> = params
-        .plan
-        .into_iter()
-        .map(|step| step.trim().to_string())
-        .filter(|step| !step.is_empty())
-        .take(crate::agent::MAX_PLAN_STEPS)
-        .collect();
-
-    let info = match params
-        .folder
-        .as_deref()
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-    {
-        // A folder the chat agent named is one of the machine's folders, not the
-        // user's own conversation with the engine.
-        Some(folder) if params.managed => state.agents.start_in_folder(
-            chat_id,
-            folder,
-            task,
-            params.title.as_deref(),
-            params.resume_session.as_deref(),
-            &plan,
-        ),
-        Some(folder) => state.agents.start_direct(
-            chat_id,
-            folder,
-            task,
-            &[],
-            params.title.as_deref(),
-            params.resume_session.as_deref(),
-        ),
-        None => {
-            let project = params.project.trim();
-            if project.is_empty() {
-                return Err(fail(
-                    "bad_params",
-                    "Name a project, or a folder on this machine.",
-                ));
-            }
-            state.agents.start(
-                chat_id,
-                project,
-                task,
-                params.title.as_deref(),
-                params.resume_session.as_deref(),
-                &plan,
-            )
-        }
-    }
-    .map_err(|error| {
-        let code = if error.contains("slots are busy") {
-            "busy"
-        } else {
-            "start_failed"
-        };
-        fail(code, error)
-    })?;
-
-    mark_remote(state, chat_id);
-    publish_overview(state, chat_id);
-    serde_json::to_value(info).map_err(|error| fail("serialize", error.to_string()))
-}
-
-fn status(state: &Arc<AppState>, params: AgentParams) -> Result<Value, RpcFailure> {
-    let info = state
-        .agents
-        .get(params.agent_id.trim())
-        .ok_or_else(|| fail("unknown_agent", "No such coding agent on this machine."))?;
-    serde_json::to_value(info).map_err(|error| fail("serialize", error.to_string()))
-}
-
-fn list(state: &Arc<AppState>, params: ListParams) -> Result<Value, RpcFailure> {
-    let agents: Vec<Value> = state
-        .agents
-        .list()
-        .into_iter()
-        .filter(|agent| {
-            params
-                .chat_id
-                .as_deref()
-                .map(|chat| agent.chat_id == chat)
-                .unwrap_or(true)
-        })
-        .filter_map(|agent| serde_json::to_value(agent).ok())
-        .collect();
-    Ok(json!({ "agents": agents }))
-}
-
-fn steer(state: &Arc<AppState>, params: SteerParams) -> Result<Value, RpcFailure> {
-    let info = state
-        .agents
-        .steer(params.agent_id.trim(), &params.text, &[])
-        .map_err(|error| fail("steer_failed", error))?;
-    publish_overview(state, &info.chat_id);
-    serde_json::to_value(info).map_err(|error| fail("serialize", error.to_string()))
-}
-
-fn answer(state: &Arc<AppState>, params: AnswerParams) -> Result<Value, RpcFailure> {
-    let info = state
-        .agents
-        .answer(params.agent_id.trim(), &params.answer)
-        .map_err(|error| fail("answer_failed", error))?;
-    publish_overview(state, &info.chat_id);
-    serde_json::to_value(info).map_err(|error| fail("serialize", error.to_string()))
-}
-
-fn stop(state: &Arc<AppState>, params: AgentParams) -> Result<Value, RpcFailure> {
-    let info = state
-        .agents
-        .stop(params.agent_id.trim())
-        .map_err(|error| fail("stop_failed", error))?;
-    publish_overview(state, &info.chat_id);
-    serde_json::to_value(info).map_err(|error| fail("serialize", error.to_string()))
-}
-
-fn stop_chat(state: &Arc<AppState>, params: ChatParams) -> Result<Value, RpcFailure> {
-    let stopped = state.agents.stop_chat(params.chat_id.trim());
-    publish_overview(state, params.chat_id.trim());
-    Ok(json!({ "stopped": stopped }))
 }
 
 fn projects(state: &Arc<AppState>) -> Result<Value, RpcFailure> {
@@ -504,45 +427,6 @@ fn projects_restore(
     }))
 }
 
-fn sessions(state: &Arc<AppState>, params: SessionsParams) -> Result<Value, RpcFailure> {
-    let path = match params
-        .folder
-        .as_deref()
-        .map(str::trim)
-        .filter(|folder| !folder.is_empty())
-    {
-        Some(folder) => folder_path(folder)?,
-        None => {
-            let project = params.project.trim();
-            if project.is_empty() {
-                return Err(fail("bad_params", "Name a project or a folder."));
-            }
-            project_folder(state, project)?
-        }
-    };
-    let sessions: Vec<Value> = state
-        .agents
-        .sessions(&path.to_string_lossy())
-        .into_iter()
-        .map(|session| {
-            json!({
-                "session_id": session.id,
-                "title": session.title,
-                "preview": session.preview,
-            })
-        })
-        .collect();
-    Ok(json!({ "sessions": sessions }))
-}
-
-// ── direct coding chats ────────────────────────────────────────────────
-//
-// A direct chat is created on the host and never leaves it. The controller
-// learns only that it exists (the stub in sync) and asks this machine for the
-// transcript over the relay. These handlers are the host half of that.
-
-/// Resolve a project a controller named. A controller may only pick a project
-/// inside this machine's projects folder; it may not send an absolute path.
 fn project_folder(state: &Arc<AppState>, reference: &str) -> Result<PathBuf, RpcFailure> {
     if reference.is_empty()
         || Path::new(reference).is_absolute()
@@ -819,232 +703,6 @@ fn drives(budget: std::time::Duration) -> Vec<Value> {
     found
 }
 
-fn host_chat(state: &Arc<AppState>, chat: &Chat) -> Result<(), RpcFailure> {
-    if !chat.meta.is_coding() {
-        return Err(fail("not_coding", "That is not a coding-agent chat."));
-    }
-    if chat.meta.remote {
-        return Err(fail(
-            "not_owner",
-            "This machine only has a cached copy of that chat.",
-        ));
-    }
-    if let Some(device) = chat.meta.device_id.as_deref() {
-        if device != state.agents.device_id() {
-            return Err(fail(
-                "not_owner",
-                "That conversation belongs to another machine.",
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn coding_create(state: &Arc<AppState>, params: CodingCreateParams) -> Result<Value, RpcFailure> {
-    // A controller either picks one of the account's projects, or walks this
-    // machine's folders with `folders.browse` and names the path it reached.
-    let path = match params
-        .folder
-        .as_deref()
-        .map(str::trim)
-        .filter(|folder| !folder.is_empty())
-    {
-        Some(folder) => folder_path(folder)?,
-        None => {
-            let project = params.project.trim();
-            if project.is_empty() {
-                return Err(fail(
-                    "bad_params",
-                    "Name a project or a folder on this machine.",
-                ));
-            }
-            project_folder(state, project)?
-        }
-    };
-    let meta = crate::coding::create_on_host(state, &path.to_string_lossy())
-        .map_err(|error| fail("create_failed", error))?;
-    serde_json::to_value(meta).map_err(|error| fail("serialize", error.to_string()))
-}
-
-fn coding_fetch(state: &Arc<AppState>, params: ChatParams) -> Result<Value, RpcFailure> {
-    let chat_id = params.chat_id.trim();
-    let chat = state
-        .store
-        .load(chat_id)
-        .map_err(|_| fail("unknown_chat", "No such conversation on this machine."))?;
-    host_chat(state, &chat)?;
-    // From now on the live records are mirrored to this chat's subscribers.
-    mark_remote(state, chat_id);
-    let value = serde_json::to_value(&chat).map_err(|error| fail("serialize", error.to_string()))?;
-    Ok(json!({ "chat": value }))
-}
-
-fn coding_send(state: &Arc<AppState>, params: CodingSendParams) -> Result<Value, RpcFailure> {
-    let chat_id = params.chat_id.trim();
-    let text = params.text.trim();
-    if text.is_empty() {
-        return Err(fail("bad_params", "The coding agent needs a message."));
-    }
-    let message_id = params
-        .message_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|id| !id.is_empty() && id.len() <= 80)
-        .map(str::to_string);
-    let chat = state
-        .store
-        .load(chat_id)
-        .map_err(|_| fail("unknown_chat", "No such conversation on this machine."))?;
-    host_chat(state, &chat)?;
-    mark_remote(state, chat_id);
-    // A controller's message is text: a picture stays on the machine the user
-    // is sitting at (see `send_message`'s refusal for a cached coding chat).
-    crate::coding::send_with_id(state, chat_id, text, &[], message_id.as_deref())
-        .map_err(|error| fail("send_failed", error))?;
-    state.sync.wake();
-    Ok(json!({ "chatId": chat_id }))
-}
-
-fn coding_compact(state: &Arc<AppState>, params: CodingCompactParams) -> Result<Value, RpcFailure> {
-    let chat_id = params.chat_id.trim();
-    let chat = state
-        .store
-        .load(chat_id)
-        .map_err(|_| fail("unknown_chat", "No such conversation on this machine."))?;
-    host_chat(state, &chat)?;
-    let instructions = params
-        .instructions
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty());
-    crate::coding::compact(state, &chat, instructions)
-        .map_err(|error| fail("compact_failed", error))?;
-    Ok(json!({ "chatId": chat_id }))
-}
-
-fn coding_stop(state: &Arc<AppState>, params: ChatParams) -> Result<Value, RpcFailure> {
-    let chat_id = params.chat_id.trim();
-    let chat = state
-        .store
-        .load(chat_id)
-        .map_err(|_| fail("unknown_chat", "No such conversation on this machine."))?;
-    host_chat(state, &chat)?;
-    mark_remote(state, chat_id);
-    crate::coding::stop(state, chat_id);
-    Ok(json!({ "chatId": chat_id }))
-}
-
-/// Answer the question a turn is parked on, from the device the user is
-/// holding. The host owns the turn, so the host applies the answer; the
-/// controller only learns about it through the chat it is subscribed to.
-fn question_answer(state: &Arc<AppState>, params: QuestionParams) -> Result<Value, RpcFailure> {
-    let chat_id = params.chat_id.trim();
-    let chat = state
-        .store
-        .load(chat_id)
-        .map_err(|_| fail("unknown_chat", "No such conversation on this machine."))?;
-    host_chat(state, &chat)?;
-    mark_remote(state, chat_id);
-    crate::question::answer(state, chat_id, params.message_id.trim(), params.answers)
-        .map_err(|error| fail("answer_failed", error))?;
-    Ok(json!({ "chatId": chat_id }))
-}
-
-fn question_decline(state: &Arc<AppState>, params: QuestionParams) -> Result<Value, RpcFailure> {
-    let chat_id = params.chat_id.trim();
-    let chat = state
-        .store
-        .load(chat_id)
-        .map_err(|_| fail("unknown_chat", "No such conversation on this machine."))?;
-    host_chat(state, &chat)?;
-    mark_remote(state, chat_id);
-    crate::question::decline(state, chat_id, params.message_id.trim())
-        .map_err(|error| fail("answer_failed", error))?;
-    Ok(json!({ "chatId": chat_id }))
-}
-
-fn coding_answer(state: &Arc<AppState>, params: CodingAnswerParams) -> Result<Value, RpcFailure> {
-    let chat_id = params.chat_id.trim();
-    let answer = params.answer.trim();
-    if answer.is_empty() {
-        return Err(fail("bad_params", "The answer is empty."));
-    }
-    let chat = state
-        .store
-        .load(chat_id)
-        .map_err(|_| fail("unknown_chat", "No such conversation on this machine."))?;
-    host_chat(state, &chat)?;
-    mark_remote(state, chat_id);
-    crate::coding::answer(state, chat_id, answer)
-        .map_err(|error| fail("answer_failed", error))?;
-    Ok(json!({ "chatId": chat_id }))
-}
-
-fn coding_rename(state: &Arc<AppState>, params: CodingRenameParams) -> Result<Value, RpcFailure> {
-    let chat_id = params.chat_id.trim();
-    let title = params.title.trim();
-    if title.is_empty() {
-        return Err(fail("bad_params", "A chat needs a title."));
-    }
-    let chat = state
-        .store
-        .load(chat_id)
-        .map_err(|_| fail("unknown_chat", "No such conversation on this machine."))?;
-    host_chat(state, &chat)?;
-    let meta = state
-        .store
-        .rename(chat_id, title)
-        .map_err(|error| fail("rename_failed", error))?;
-    state.sync.wake();
-    serde_json::to_value(meta).map_err(|error| fail("serialize", error.to_string()))
-}
-
-/// Delete a direct coding chat because the controller asked for it.
-///
-/// The folder, the engine and the session live here, so the original can only
-/// be removed here; removing the controller's cache alone would be undone by
-/// the next stub sync. The stub tombstone is queued by the same local delete,
-/// which is what takes the chat off the other devices.
-fn coding_delete(state: &Arc<AppState>, params: ChatParams) -> Result<Value, RpcFailure> {
-    let chat_id = params.chat_id.trim();
-    let chat = state
-        .store
-        .load(chat_id)
-        .map_err(|_| fail("unknown_chat", "No such conversation on this machine."))?;
-    host_chat(state, &chat)?;
-    crate::session::delete_local_chat(state, chat_id)
-        .map_err(|error| fail("delete_failed", error))?;
-    Ok(json!({ "chatId": chat_id, "deleted": true }))
-}
-
-/// Merge a controller's copy of a conversation into this machine's store.
-///
-/// Messages are unioned by id, the same rule the server uses. The caller may be
-/// a phone whose last message has not reached sync yet; the host needs it now,
-/// because the run's progress notes will be answered by the chat agent here.
-fn merge_chat(state: &Arc<AppState>, mut incoming: Chat) -> Result<(), String> {
-    if state.store.load(&incoming.meta.id).is_err() {
-        state.store.create(&mut incoming)?;
-        return Ok(());
-    }
-    // The union happens on the copy that is on disk now, inside the chat's
-    // write lock: this machine's own turn may be writing it as it arrives.
-    state.store.update(&incoming.meta.id, |local| {
-        let known: HashSet<String> = local.messages.iter().map(|m| m.id.clone()).collect();
-        for message in &incoming.messages {
-            if !known.contains(&message.id) {
-                local.messages.push(message.clone());
-            }
-        }
-        if incoming.meta.updated_at > local.meta.updated_at {
-            local.meta.title = incoming.meta.title.clone();
-            local.meta.preview = incoming.meta.preview.clone();
-            local.meta.updated_at = incoming.meta.updated_at;
-        }
-    })?;
-    Ok(())
-}
-
 /// Remember that this chat is being watched from another device, so its live
 /// turn and agent events are mirrored to the relay.
 pub fn mark_remote(state: &AppState, chat_id: &str) {
@@ -1059,16 +717,6 @@ pub fn is_remote(state: &AppState, chat_id: &str) -> bool {
         .lock()
         .map(|chats| chats.contains(chat_id))
         .unwrap_or(false)
-}
-
-pub fn publish_overview(state: &AppState, chat_id: &str) {
-    let Ok(payload) = serde_json::to_value(state.agents.overview()) else {
-        return;
-    };
-    let _ = state.relay.publish(
-        chat_id,
-        json!({ "type": "agents", "overview": payload }),
-    );
 }
 
 #[cfg(test)]

@@ -99,22 +99,23 @@ renderer does not learn that the run is remote.
   back there, so two controllers sharing a device id cannot see each other's
   answers.
 - An unanswered RPC expires after 60 seconds and the caller gets `rpc_timeout`.
-- `agent.start`, `agent.steer`, `agent.answer`, `agent.stop`, `agent.status`,
-  `agent.list`, `projects.list`, `folders.browse`, `folders.pin`,
-  `sessions.list`, `coding.create`,
-  `coding.fetch`, `coding.send`, `coding.stop`, `coding.answer`,
-  `coding.rename`, `coding.delete`, `coding.compact`, `projects.create`,
-  `projects.delete`, `projects.restore`, `projects.trash`, `preview.open` are the
-  method names v1 uses.
-- `agent.start` takes `{chatId, project | folder, task, title, plan,
-  resumeSession, chat}`. A `folder` (a full path the controller reached through
-  `folders.browse`) is the user's own conversation with the engine — a direct
-  coding chat — unless the caller also sends `managed: true`. Then the host
-  starts an ordinary run the chat agent still drives, in a folder that is not a
-  project: no project id, so no account repository and no sync tools, and
-  nothing about it is uploaded. Either way the host resolves and validates the
-  path itself. `sessions.list` takes `{project}` or `{folder}` for the same
-  reason.
+- `code.run` is the one execution method: `{chatId, code, timeoutMs,
+  maxOutputBytes, maxOutputLines, memoryBytes, stackBytes, maxHostCalls,
+  userInitiated}`. It runs the whole script on the host with the host's tools,
+  caps the sandbox at 50 seconds, and returns the execution record. A sub-agent
+  started inside that script is created on the host; it is not a separate RPC.
+- `agent.stop` is `{id}` (or the older `{agentId}`) and stops a child
+  conversation the host is running.
+- `projects.list`, `projects.create`, `projects.delete`, `projects.restore`,
+  `projects.trash`, `folders.browse` and `folders.pin` are the project/folder
+  surface the chat agent uses. Project paths are resolved by the host; a
+  controller supplies a name or a path it reached through `folders.browse`.
+- `agent.start`, `agent.steer`, `agent.answer`, `agent.status`, `agent.list`,
+  `sessions.list` and every `coding.*` method are **historical**: phase 5
+  removed the `pi` supervisor and the direct coding chat. An older client that
+  sends one gets `unknown_method`; the server keeps the route only for old
+  clients. `question.answer` / `question.decline` remain for a question whose
+  turn is parked on a host, including a sub-agent's.
 - `browser.tabs`, `browser.read`, `browser.find`, `browser.eval` and
   `browser.cdp` are answered by a machine running Hook Browser. The first three
   read a tab; `browser.eval` runs a script there with the page helpers installed,
@@ -122,24 +123,10 @@ renderer does not learn that the run is remote.
   by *browser*, not by `can_host`, because a browser is a controller rather than
   a place agents run. Their own budgets are set to fit under the 60-second RPC
   timeout below: a protocol call waits 50 seconds, and a script is stopped at 40.
-- A `coding.*` method is handled by the machine that owns the direct coding
-  chat. `coding.fetch` returns the whole conversation and marks the chat as
-  watched, so its records are mirrored from then on. `coding.compact` asks the
-  host to fold the engine's session into a summary (`instructions` is optional
-  free text for what to keep); a run in progress is refused, because pi aborts
-  it before compacting. `coding.create` accepts
-  either a `project` (resolved inside the host's projects folder) or a `folder`
-  (a full path the controller reached through `folders.browse`): the host
-  resolves and validates the folder in both cases, and a folder outside the
-  projects directory is allowed. `coding.delete` removes the original on the
-  host — an owner's delete also queues the stub tombstone, which is what takes
-  the chat off every other device. `projects.create` creates a folder there from
-  a name and an optional description; the host chooses the path.
-  `projects.delete` takes `{project}` — the name `projects.list` showed — and
-  removes the account's row; the host moves the folder into its own trash.
-  `projects.trash` lists what that trash holds and `projects.restore` takes
-  `{project}` and puts it back, from the copy or from the project's repository,
-  inside the seven days Hook keeps it.
+- `projects.create` creates a folder on the host from a name and an optional
+  description; `projects.delete` takes the name `projects.list` showed and moves
+  the folder into the host's trash; `projects.trash` lists it and
+  `projects.restore` puts it back within seven days.
 - `folders.browse` walks the host's directories one level per call, so a
   controller can start a chat — or a run the chat agent drives — in a folder
   that is not one of the account's projects. `{path}` is a full path; an empty
@@ -210,24 +197,14 @@ gate as the socket.
 The server never stores chat content in these routes. A device row is a name, a
 shape, a version, a capability summary and a last-seen time.
 
-## Direct coding-chat stubs
+## Direct coding-chat stubs (historical)
 
-A direct coding chat is a conversation with an engine, not with Hook. Its
-transcript, folder and session stay on the machine that runs it. The account
-only needs to know that the chat exists, which host owns it, what it is called
-and whether it is running:
-
-| route | meaning |
-| --- | --- |
-| `POST /api/sync/remote-chats` | `{chats:[{id,title,createdAt,updatedAt,state,messageCount,deleted}]}`. The device on the token is the owner. A different device may not overwrite an existing stub. |
-| `GET /api/sync/changes` | Adds `kind:"remoteChat"` records with `deviceId`, `deviceName`, `title`, `state`, `messageCount`, `createdAt`, `updatedAt` and `deleted`. No `chat` body. |
-
-The stub is not a second copy of anything: it holds no message, no `projectPath`
-and no `sessionId`. The server refuses a full chat whose `meta.kind` is
-`"coding"`, so that rule cannot be forgotten by a client. A viewer asks the
-owner for the transcript with `coding.fetch` over the socket, caches it locally
-and never pushes it back. The cache is marked `remote`, which is also why the
-sync engine treats it as local-only.
+The `sync_remote_chats` route and the `remoteChat` change remain for clients
+from before phase 5. A new client never creates a stub: a sub-agent is an
+ordinary conversation and syncs in full, and a legacy direct chat is migrated
+locally at boot. The server still refuses a full chat whose `meta.kind` is
+`"coding"`, so an old client cannot upload one by accident; new clients never
+set that field.
 
 A stub push is best-effort: an account service that predates the route must not
 stop ordinary chats from syncing. The client logs the failure and tries again on

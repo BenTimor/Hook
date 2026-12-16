@@ -1,5 +1,11 @@
 # Remote control — what exists, what is missing, what is next
 
+> **Historical (phase 5).** `pi`, the direct coding chat and the `coding.*`
+> RPCs are gone. Current remote execution is `code.run` plus sub-agents and
+> `agent.stop`; see [`machines.md`](machines.md), [`relay-protocol.md`](relay-protocol.md)
+> and [`agent-engine.md`](agent-engine.md). The status below describes the
+> state before that removal.
+
 **Status:** foundation, remote chat-agent runs, remote direct coding chats and
 remote project creation are implemented, committed (`a169817`), pushed to `main`
 and deployed by the `Deploy waitlist` workflow. A live relay E2E passed against

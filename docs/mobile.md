@@ -120,9 +120,8 @@ It is the same code, not a second implementation:
   task or document as JSON, and `packages/chat/src/preview` draws it. The
   desktop puts that in a 440px column; a phone has nowhere to put a column, so
   the same components come up from the bottom. `preview_pages` is off locally
-  because the HTML page a coding agent writes is served from a project folder
-  this device does not have — which is exactly why `Capabilities` separates the
-  two. A page from a computer arrives over the relay as a ticket URL and is drawn
+  because the HTML page an agent writes is served from a project folder this
+  device does not have — which is exactly why `Capabilities` separates the two. A page from a computer arrives over the relay as a ticket URL and is drawn
   in the same sheet.
 - **Signing in is the device flow, unless the device has a sheet of its own.**
   The desktop asks for a code, opens the browser, and polls. A phone calls
@@ -228,12 +227,12 @@ new `Hook.app`, and launch it. If iOS says the developer is untrusted after
 a reinstall, approve it under **Settings → General → VPN & Device Management**.
 Nothing here publishes to TestFlight or the App Store.
 
-A phone cannot run a coding agent: iOS forbids executing a bundled interpreter
-and has no background execution to speak of, and Android only allows it through
-machinery (a userland in the app's storage, or a bundled node in the native
-library directory) that turns the app into a different product. Coding agents
-stay on a computer that is on; the phone is where you start them, read the
-progress, approve a question and steer them.
+A phone runs account-only code itself through the same engine and the QuickJS
+interpreter (`hook-code`), which iOS permits because it does not generate native
+code. It has no project folder, no shell and no local filesystem tool, so a
+script that needs one names a computer; the phone is where you read the result,
+answer a question and start work on a machine that is on. Sub-agent conversations
+sync to it like any other chat; their turns stay on the machine that runs them.
 
 ---
 

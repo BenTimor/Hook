@@ -173,7 +173,7 @@ What a choice means:
 - it is stored on **the chat** (`ChatMeta.model`), so a conversation keeps the
   model it started with even if the default moves;
 - it also becomes **this computer's default** (`Settings::model`), so the next
-  chat and the next coding agent start there;
+  chat and the next sub-agent start there;
 - a ref naming one of your own endpoints is sent to that endpoint with your key
   and costs nothing; a ref naming `deepseek/…` or `opencode/…` goes to Hook's
   proxy and is charged to credits.

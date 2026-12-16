@@ -1,0 +1,381 @@
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use hook_code::mock::MockRuntime;
+use hook_code::{
+    Cancellation, CodeRuntime, Execution, Host, HostContext, HostError, RunRequest,
+    ScriptErrorKind,
+};
+use hook_engine::{
+    Completion, Engine, EngineConfig, EngineError, EngineEvent, EventSink, FixedRuntime, Message,
+    NoopSink, ScriptedModel, TurnInput, TurnStop, Usage,
+};
+use serde_json::{json, Value};
+
+struct TestHost {
+    context: HostContext,
+}
+
+impl Host for TestHost {
+    fn call(&self, _name: &str, _args: &Value) -> Result<Value, HostError> {
+        Ok(Value::Null)
+    }
+
+    fn context(&self) -> HostContext {
+        self.context.clone()
+    }
+
+    fn accepts(&self, machine: &str) -> bool {
+        machine == self.context.machine
+    }
+}
+
+fn host() -> Arc<dyn Host> {
+    Arc::new(TestHost {
+        context: HostContext {
+            machine: "Ben's laptop".into(),
+            platform: "windows".into(),
+            directory: Some("C:\\Hook".into()),
+        },
+    })
+}
+
+fn engine(model: Arc<ScriptedModel>, runtime: Arc<dyn CodeRuntime>) -> Engine {
+    Engine::new(
+        model,
+        Arc::new(FixedRuntime(runtime)),
+        EngineConfig::default(),
+        "SYSTEM".into(),
+        vec!["fs.read".into()],
+    )
+}
+
+fn call(id: &str, code: &str) -> Completion {
+    Completion::call(
+        "",
+        id,
+        json!({
+            "machine": "Ben's laptop",
+            "code": code,
+            "timeout": 30
+        }),
+    )
+}
+
+fn input() -> TurnInput {
+    TurnInput {
+        messages: vec![Message::user("do the thing")],
+        cancel: Cancellation::new(),
+    }
+}
+
+#[derive(Default)]
+struct Events(Mutex<Vec<EngineEvent>>);
+
+impl EventSink for Events {
+    fn event(&self, event: EngineEvent) {
+        self.0.lock().unwrap().push(event);
+    }
+}
+
+#[test]
+fn a_question_is_answered_without_running_anything() {
+    let model = Arc::new(ScriptedModel::new(vec![Completion::text("The answer.")]));
+    let runtime = Arc::new(MockRuntime::new(Vec::new()));
+    let engine = engine(model.clone(), runtime.clone());
+
+    let outcome = futures::executor::block_on(engine.run(input(), host(), &NoopSink)).unwrap();
+
+    assert_eq!(outcome.stop, TurnStop::End);
+    assert_eq!(outcome.messages.len(), 1);
+    assert_eq!(outcome.messages[0].content, "The answer.");
+    assert!(runtime.requests().is_empty());
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].system, "SYSTEM");
+    assert_eq!(requests[0].tools.len(), 1);
+    assert_eq!(requests[0].tools[0].name, "execute_code");
+}
+
+#[test]
+fn a_script_runs_and_its_result_is_a_tool_message() {
+    let model = Arc::new(ScriptedModel::new(vec![
+        call("call-1", "return 42"),
+        Completion::text("Done."),
+    ]));
+    let runtime = Arc::new(MockRuntime::new(vec![Execution::ok(
+        Some(json!(42)),
+        "hello\n".into(),
+        String::new(),
+    )]));
+    let engine = engine(model.clone(), runtime.clone());
+    let events = Events::default();
+
+    let outcome = futures::executor::block_on(engine.run(input(), host(), &events)).unwrap();
+
+    assert_eq!(outcome.stop, TurnStop::End);
+    assert_eq!(outcome.messages.len(), 3);
+    assert_eq!(outcome.messages[1].role, hook_engine::Role::Tool);
+    let events = events.0.lock().unwrap();
+    let started = events
+        .iter()
+        .find_map(|event| match event {
+            EngineEvent::ToolStarted {
+                id,
+                name,
+                arguments,
+                machine,
+            } => Some((id, name, arguments, machine)),
+            _ => None,
+        })
+        .expect("a started event");
+    assert_eq!(started.0, "call-1");
+    assert_eq!(started.1, "execute_code");
+    assert_eq!(started.2["machine"], "Ben's laptop");
+    assert_eq!(started.3, "Ben's laptop");
+    let finished = events
+        .iter()
+        .find_map(|event| match event {
+            EngineEvent::ToolFinished { id, output, ok, .. } => Some((id, output, ok)),
+            _ => None,
+        })
+        .expect("a finished event");
+    assert_eq!(finished.0, "call-1");
+    assert!(finished.2);
+    assert!(finished.1.contains("hello"), "{}", finished.1);
+    let result = outcome.messages[1]
+        .tool_result
+        .as_ref()
+        .expect("a tool result");
+    assert!(!result.is_error);
+    assert!(result.content.contains("hello"), "{}", result.content);
+    assert!(result.content.contains("42"), "{}", result.content);
+    assert!(
+        result.content.contains("[ran on Ben's laptop · C:\\Hook]"),
+        "{}",
+        result.content
+    );
+
+    let runs = runtime.requests();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].code, "return 42");
+    assert_eq!(runs[0].limits.timeout.as_secs(), 30);
+    assert!(runs[0].functions.contains(&"fs.read".to_string()));
+}
+
+#[test]
+fn the_prefix_grows_only_by_appending() {
+    let model = Arc::new(ScriptedModel::new(vec![
+        call("call-1", "return 1"),
+        Completion::text("Done."),
+    ]));
+    let runtime = Arc::new(MockRuntime::new(vec![Execution::ok(None, String::new(), String::new())]));
+    let engine = engine(model.clone(), runtime);
+
+    futures::executor::block_on(engine.run(input(), host(), &NoopSink)).unwrap();
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].system, requests[1].system);
+    assert_eq!(requests[0].messages.len(), 1);
+    assert_eq!(requests[1].messages.len(), 3);
+    assert_eq!(requests[1].messages[0], requests[0].messages[0]);
+    assert_eq!(requests[1].messages[1].tool_calls[0].id, "call-1");
+}
+
+#[test]
+fn a_missing_timeout_is_refused_without_running_anything() {
+    let model = Arc::new(ScriptedModel::new(vec![
+        Completion::call(
+            "",
+            "call-1",
+            json!({ "machine": "Ben's laptop", "code": "return 1" }),
+        ),
+        Completion::text("I will name a timeout."),
+    ]));
+    let runtime = Arc::new(MockRuntime::new(Vec::new()));
+    let engine = engine(model, runtime.clone());
+
+    let outcome = futures::executor::block_on(engine.run(input(), host(), &NoopSink)).unwrap();
+
+    assert_eq!(outcome.messages.len(), 3);
+    let result = outcome.messages[1].tool_result.as_ref().unwrap();
+    assert!(result.is_error);
+    assert!(result.content.contains("timeout"), "{}", result.content);
+    assert!(result.content.contains("Nothing ran"), "{}", result.content);
+    assert!(runtime.requests().is_empty());
+}
+
+#[test]
+fn cancellation_before_the_first_round_returns_no_messages() {
+    let model = Arc::new(ScriptedModel::new(vec![Completion::text("never")]));
+    let runtime = Arc::new(MockRuntime::new(Vec::new()));
+    let engine = engine(model.clone(), runtime);
+
+    let mut input = input();
+    input.cancel.cancel();
+
+    let outcome = futures::executor::block_on(engine.run(input, host(), &NoopSink)).unwrap();
+    assert_eq!(outcome.stop, TurnStop::Cancelled);
+    assert!(outcome.messages.is_empty());
+    assert!(model.requests().is_empty());
+}
+
+struct CancellingRuntime {
+    cancel: Cancellation,
+}
+
+#[async_trait]
+impl CodeRuntime for CancellingRuntime {
+    async fn run(&self, _request: RunRequest, _host: Arc<dyn Host>) -> Execution {
+        self.cancel.cancel();
+        Execution::failed(ScriptErrorKind::Cancelled, "the turn was stopped")
+    }
+}
+
+#[test]
+fn a_script_stopped_mid_run_keeps_what_happened() {
+    let cancel = Cancellation::new();
+    let model = Arc::new(ScriptedModel::new(vec![call("call-1", "while (true) {}")]));
+    let runtime = Arc::new(CancellingRuntime {
+        cancel: cancel.clone(),
+    });
+    let engine = engine(model, runtime);
+
+    let input = TurnInput {
+        messages: vec![Message::user("go")],
+        cancel,
+    };
+    let outcome = futures::executor::block_on(engine.run(input, host(), &NoopSink)).unwrap();
+
+    assert_eq!(outcome.stop, TurnStop::Cancelled);
+    assert_eq!(outcome.messages.len(), 2);
+    assert!(outcome.messages[1].tool_result.as_ref().unwrap().is_error);
+}
+
+#[test]
+fn the_step_limit_is_part_of_the_outcome() {
+    let model = Arc::new(ScriptedModel::new(vec![call("call-1", "return 1")]));
+    let runtime = Arc::new(MockRuntime::new(vec![Execution::ok(None, String::new(), String::new())]));
+    let mut engine = engine(model, runtime);
+    engine.config.max_steps = 1;
+
+    let outcome = futures::executor::block_on(engine.run(input(), host(), &NoopSink)).unwrap();
+    assert_eq!(outcome.stop, TurnStop::StepLimit);
+    assert_eq!(outcome.messages.len(), 2);
+}
+
+#[test]
+fn output_overrides_are_clamped_to_the_configuration() {
+    let model = Arc::new(ScriptedModel::new(vec![
+        Completion::call(
+            "",
+            "call-1",
+            json!({
+                "machine": "Ben's laptop",
+                "code": "return 1",
+                "timeout": 30,
+                "max_output_bytes": 999_999_999u64,
+                "max_output_lines": 999_999_u64
+            }),
+        ),
+        Completion::text("done"),
+    ]));
+    let runtime = Arc::new(MockRuntime::new(vec![Execution::ok(None, String::new(), String::new())]));
+    let mut engine = engine(model, runtime.clone());
+    engine.config.max_output_bytes = 100;
+    engine.config.max_output_lines = 7;
+
+    futures::executor::block_on(engine.run(input(), host(), &NoopSink)).unwrap();
+
+    let runs = runtime.requests();
+    assert_eq!(runs[0].limits.max_output_bytes, 100);
+    assert_eq!(runs[0].limits.max_output_lines, 7);
+}
+
+#[test]
+fn a_failed_script_is_an_error_the_model_can_recover_from() {
+    let model = Arc::new(ScriptedModel::new(vec![
+        call("call-1", "const x: = 1"),
+        Completion::text("I fixed it."),
+    ]));
+    let runtime = Arc::new(MockRuntime::new(vec![Execution::failed(
+        ScriptErrorKind::Syntax,
+        "Unexpected token",
+    )]));
+    let engine = engine(model, runtime);
+
+    let outcome = futures::executor::block_on(engine.run(input(), host(), &NoopSink)).unwrap();
+
+    let result = outcome.messages[1].tool_result.as_ref().unwrap();
+    assert!(result.is_error);
+    assert!(
+        result.content.contains("Syntax error: Unexpected token"),
+        "{}",
+        result.content
+    );
+    assert!(
+        result.content.contains("[ran on Ben's laptop"),
+        "{}",
+        result.content
+    );
+}
+
+#[test]
+fn the_model_may_run_two_scripts_in_one_turn() {
+    let model = Arc::new(ScriptedModel::new(vec![
+        call("call-1", "return 1"),
+        call("call-2", "return 2"),
+        Completion::text("Both."),
+    ]));
+    let runtime = Arc::new(MockRuntime::new(vec![
+        Execution::ok(Some(json!(1)), String::new(), String::new()),
+        Execution::ok(Some(json!(2)), String::new(), String::new()),
+    ]));
+    let engine = engine(model.clone(), runtime.clone());
+
+    let outcome = futures::executor::block_on(engine.run(input(), host(), &NoopSink)).unwrap();
+
+    assert_eq!(outcome.messages.len(), 5);
+    assert_eq!(runtime.requests().len(), 2);
+    assert_eq!(model.requests().len(), 3);
+    assert_eq!(model.requests()[2].messages.len(), 5);
+}
+
+#[test]
+fn usage_is_summed_across_rounds() {
+    let first = call("call-1", "return 1").with_usage(Usage {
+        input_tokens: 10,
+        output_tokens: 2,
+        cached_input_tokens: 5,
+    });
+    let second = Completion::text("Done.").with_usage(Usage {
+        input_tokens: 20,
+        output_tokens: 3,
+        cached_input_tokens: 15,
+    });
+    let model = Arc::new(ScriptedModel::new(vec![first, second]));
+    let runtime = Arc::new(MockRuntime::new(vec![Execution::ok(None, String::new(), String::new())]));
+    let engine = engine(model, runtime);
+
+    let outcome = futures::executor::block_on(engine.run(input(), host(), &NoopSink)).unwrap();
+    assert_eq!(
+        outcome.usage,
+        Usage {
+            input_tokens: 30,
+            output_tokens: 5,
+            cached_input_tokens: 20,
+        }
+    );
+}
+
+#[test]
+fn the_model_failing_is_an_engine_error() {
+    let model = Arc::new(ScriptedModel::new(Vec::new()));
+    let runtime = Arc::new(MockRuntime::new(Vec::new()));
+    let engine = engine(model, runtime);
+
+    let error = futures::executor::block_on(engine.run(input(), host(), &NoopSink)).unwrap_err();
+    assert!(matches!(error, EngineError::Model { .. }), "{error:?}");
+}
