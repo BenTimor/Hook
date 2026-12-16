@@ -1,6 +1,6 @@
 # Hook
 
-An ecosystem for people who run open models: a chat app with coding agents, on
+An ecosystem for people who run open models: a chat app with an agent that can code, on
 your own keys or on prepaid credits, and the Workspace around the work. **Hook**
 is the chat; **Hook Workspace** — projects, boards, tasks and documents — is the
 second product; Hook also runs on a phone. On macOS, Hook's one window carries
@@ -31,21 +31,23 @@ computer; with the account left out, nothing leaves the machine at all.
 - **A chat that keeps the key server-side.** The desktop talks to Hook's proxy,
   never to a provider; the signed-in account's token is all the binary carries.
   Bring your own OpenAI-compatible endpoint and the app talks to it directly.
-- **Coding agents in a real folder.** The chat agent briefs `pi`, which reads
-  and edits a project, follows a checklist you can watch, asks when it is
-  blocked, and reports back in the conversation. The panel on the right shows the
-  page it is building.
+- **One agent, real work.** The same agent that answers can read and edit a
+  project on a machine you name, run TypeScript through `execute_code`, start
+  sub-agents, and show the code it ran inside a collapsible work fold. There is no
+  separate coding app or second engine to brief. The panel on the right shows the
+  page or board it is building.
 - **Hook Workspace.** Boards, tasks, documents written in a Markdown dialect,
   roadmaps and roles — all on the account, so the chat agent can do the same work
   on a machine where Workspace is not installed. On macOS it is also a switch
   inside Hook's window, not a separate download: the same Workspace UI and
   backend, one click from the conversation.
-- **The same conversation on a phone.** Hook on a phone runs the same `hook-core` turn
-  loop with the chat agent's hands in Workspace, and can start and steer work on
-  your computers.
-- **Local-first by default.** Chats and pictures are ordinary files on disk. A
-  paid account may sync them, and the server is the only merger; a free account
-  keeps them on the machine that made them.
+- **The same conversation on a phone.** Hook on a phone runs the same engine with
+  the agent's hands in Workspace. It can run account-only code on itself and
+  drive work on your computers; a sub-agent's turn stays on the machine that
+  owns it.
+- **Local-first by default.** Chats and pictures are ordinary files on disk. An
+  account may sync them, and the server is the only merger; a computer that
+  never signs in keeps everything on the machine that made it.
 
 ## See it
 
@@ -54,9 +56,9 @@ computer; with the account left out, nothing leaves the machine at all.
 Ten seconds of the real UI, driven against the mock backend (`pnpm dev`):
 [`hook-demo.mp4`](docs/assets/hook-demo.mp4) (218 KB) is the same recording.
 
-| Coding agents, advanced mode | A Workspace board beside the chat |
+| Sub-agents, advanced mode | A Workspace board beside the chat |
 | --- | --- |
-| ![The plan, the thinking fold and the agents tree](docs/assets/hook-advanced.png) | ![A board in the side panel](docs/assets/hook-preview.png) |
+| ![The plan, the thinking fold and the sub-agent tree](docs/assets/hook-advanced.png) | ![A board in the side panel](docs/assets/hook-preview.png) |
 
 | Hook on a phone | A document in the preview panel |
 | --- | --- |
@@ -66,7 +68,8 @@ Ten seconds of the real UI, driven against the mock backend (`pnpm dev`):
 
 Prerequisites: Node 20+, Rust stable and the native toolchain — MSVC plus the
 WebView2 runtime on Windows, Xcode Command Line Tools on macOS. The chat app
-builds on both; Hook Workspace remains Windows-only, and the phone app ships through the mobile stores.
+builds on both; Hook Workspace also builds on macOS, and the phone app ships
+through the mobile stores.
 
 ```bash
 cp harness.config.ci.toml harness.config.toml   # required before any cargo build
@@ -102,7 +105,7 @@ app are in [Getting started](docs/getting-started.md).
 
 | The rest | What it answers |
 | --- | --- |
-| [Coding agents](docs/coding-agents.md) · [Your machines](docs/machines.md) | A run's lifecycle, and running one on another computer |
+| [The agent engine](docs/agent-engine.md) · [Your machines](docs/machines.md) | The one loop, its `execute_code` API, and running work on another computer |
 | [Hook Workspace](docs/workspace.md) · [Hook on a phone](docs/mobile.md) | The other two products |
 | [Sync](docs/sync.md) · [Credits and models](docs/plans.md) | What travels, what merges, what costs money |
 | [Memory](docs/memory.md) · [Data layout](docs/data-layout.md) | What is remembered, and every file it is written to |
@@ -116,12 +119,12 @@ Everything, including the reference documents, is indexed in
 ## How it is put together
 
 One Rust crate (`crates/hook-core`) is the backend every product links: the
-assistant turn, tools, memory, the coding-engine supervisor, chats on disk, the
-sync engine, auth and the IPC surface. A product passes `Product` and
-`Capabilities` to `hook_core::builder`, and the chat agent's prompt and toolset
-are trimmed to what that product can honour — the shared packages
-(`packages/ui`, `packages/chat`, `packages/markdown`) are the other half of "the
-same family", enforced by the build rather than by discipline.
+agent engine, tools, memory, chats on disk, the sync engine, auth and the IPC
+surface. A product passes `Product` and `Capabilities` to
+`hook_core::builder`; the system message and API are one universal pair, and a
+capability is data a function reports rather than a second prompt. The shared
+packages (`packages/ui`, `packages/chat`, `packages/markdown`) are the other half
+of "the same family", enforced by the build rather than by discipline.
 
 [Architecture](docs/architecture.md) has the crate map and the details.
 
@@ -130,7 +133,7 @@ same family", enforced by the build rather than by discipline.
 Hook is **AGPL-3.0-only** — use it, modify it and self-host it, personally or
 commercially. Running a modified version as a network service means publishing
 your changes. A fork must also rebrand: the names and the mark sit outside the
-code license, as do the bundled programs (MinGit, Node, `pi`). See
+code license, as do the bundled programs (MinGit). See
 [License](docs/license.md), [LICENSE](LICENSE), [NOTICE](NOTICE),
 [TRADEMARK.md](TRADEMARK.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 

@@ -189,11 +189,12 @@ bash.
 
 ## Where things live
 
-- `crates/hook-core/src/turn.rs` — the old assistant turn (model → JSON tools →
-  answer), the system prompt, streaming and cancellation. It is no longer
-  reached: `run_turn` hands every turn to `engine_turn.rs`, and the old loop's
-  tests were deleted with the loop in phase 5 of `docs/agent-engine.md`. Largest,
-  most delicate file (the old half).
+- `crates/hook-core/src/turn.rs` — the universal system prompt, streaming and
+  cancellation, plus the legacy `build_history` serializer and its tests. The old
+  JSON-tool loop is deleted and `run_turn` hands every turn to `engine_turn.rs`;
+  the legacy serializer is unreachable from any command and should be removed as
+  its remaining coverage is ported to `engine_history`. Largest, most delicate
+  file.
   Its request is **append-only**: the leading system message is the instructions
   and the API, both pure functions of the build, and everything volatile
   (sub-agent notes, memory frames, the live hint, window context) is a message
@@ -365,7 +366,7 @@ bash.
   in this machine's remote folder picker (`pinned_folders`: paths on this
   computer, so they are not account data). The key is never in the account
   file; it reaches the other products only through `server/provider.mjs`, which
-  keeps it encrypted for a paid account whose sync switch is on.
+  keeps it encrypted for a signed-in account whose sync switch is on.
 - `server/plans.mjs` — what is left of plans: the sync gate (`syncRefusal`, still
   read by `sync.mjs`, `git.mjs`, `provider.mjs` and the proxy) and the old
   free-plan helpers the desktop still asks about. Nothing new belongs here: the
@@ -1246,7 +1247,7 @@ Changing one side of a boundary is the most common way to break this repo.
   OpenCode endpoints are recognized by their parsed `opencode.ai` host (including
   subdomains), independently of the provider's display name. `provider.rs` adds
   `x-opencode-session` with an opaque hash stable per chat and a Hook User-Agent;
-  compaction uses that same chat id. Coding agents use the same hash through
+  compaction uses that same chat id. Agents use the same hash through
   `$HOOK_OPENCODE_SESSION` in `models.json`, set per process rather than written
   into the shared file. Other providers receive neither OpenCode header.
 - **Using Hook without an account:** `settings.rs` (`local_only`) → `auth.rs`
@@ -1288,10 +1289,10 @@ Changing one side of a boundary is the most common way to break this repo.
   (`send_message` returns the chat id) and emits the same `StreamEvent`s, so the
   window needs no branch of its own. Commands are advanced-mode only and the
   backend refuses them even when a stale window offers one (the window's gating
-  is cosmetic). `/compact` runs
-  `turn::kick_compact` for a model chat and `coding::compact` for a direct one
-  (a live pi over `compact`; a settled one started again on its session), and a
-  remote cached chat sends `coding.compact` to its owner.
+  is cosmetic). `/compact` runs `turn::kick_compact` on the conversation; every
+  turn, sub-agent or not, compacts through the same engine. A synced child whose
+  turn lives on another machine is refused by `send_message` before a command
+  runs, so the owner's engine is never bypassed.
 - **New chat-agent function (code mode):** one schema (in `tools.rs`,
   `local_tools.rs`, `workspace.rs`, `memory.rs` or `pictures.rs`), one path in
   `api::path_for_tool` (and the reverse in `tool_for_path`), and one
@@ -1587,9 +1588,10 @@ Changing one side of a boundary is the most common way to break this repo.
 - **Phone product change:** `apps/mobile/src` (the phone's chrome and
   `mobile.css`) → `packages/chat` if the shared surface needs a prop → the
   Capabilities it passes in `apps/mobile/src-tauri/src/lib.rs`. A phone has no
-  project folder, so `projects`, `coding_agents` and `preview_pages` stay off
-  and the prompt sections that describe them are trimmed — do not add a phone
-  branch to a component that already lives in `packages/chat`. Store builds
+  project folder, so `projects`, `coding_agents` and `preview_pages` stay off:
+  `fs`, `shell` and `cwd` return "this machine has no project folder" and the
+  phone is never advertised as a host. The prompt and API stay universal — do not
+  add a phone branch to a component that already lives in `packages/chat`. Store builds
   come from Xcode and Gradle, never from `pnpm release`; `scripts/products.mjs`
   marks the product `kind: "mobile"` for that reason.
   `plugins/mobile-shell` also owns `pick_images`, the phone's native Camera

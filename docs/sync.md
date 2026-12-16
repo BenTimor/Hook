@@ -30,7 +30,7 @@ Several independent mechanisms are at work:
   after sign-in, window focus, a finished turn or a sub-agent note. Settings
   has the account switch, a small status line and a manual nudge for support.
 - **Code — switched off.** Hook used to keep one bare repository per project on
-  the account (`/api/git/<project id>.git`), so a coding agent pulled before it
+  the account (`/api/git/<project id>.git`), so an agent pulled before it
   started and pushed when it finished and a project begun on one computer
   arrived on the next. **It does not any more**: the account hosts no project
   repositories, so a project is only the folder on the computer that has it.

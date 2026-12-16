@@ -9,8 +9,8 @@ Prerequisites, the dev loop, a build, the outputs it leaves, and the two traps t
 Prerequisites: Node 20+, Rust stable, and the platform's native toolchain:
 MSVC plus the WebView2 runtime on Windows, Xcode Command Line Tools on macOS
 (`xcode-select --install`; it also provides the system `git`). Hook's chat app
-builds natively on both; Hook Workspace and Hook on a phone remain Windows/mobile-only
-for now.
+and Hook Workspace build natively on both; the phone app ships through the
+mobile stores.
 
 ```bash
 cp harness.config.ci.toml harness.config.toml   # production proxy config
@@ -64,7 +64,7 @@ pnpm app:portable  # portable folder for the chat app, zipped (Windows)
 
 pnpm workspace:dev         # Hook Workspace, local backend
 pnpm workspace:app         # Hook Workspace, production backend
-pnpm workspace:app:build   # Hook Workspace NSIS installer
+pnpm workspace:app:build   # Workspace: NSIS on Windows, unsigned .app/.dmg on macOS
 ```
 
 Both apps share one Cargo workspace, so `cargo build` output lands in `target/`
@@ -72,8 +72,8 @@ at the repo root; the Tauri CLI still runs per app (`apps/chat`, `apps/workspace
 
 Outputs for the chat app on Windows:
 
-- `target/release/bundle/nsis/Hook_<version>_x64-setup.exe` — installer,
-  ~78 MB (`pnpm release` copies it to `release/Hook-<version>-setup.exe`)
+- `target/release/bundle/nsis/Hook_<version>_x64-setup.exe` — installer
+  (`pnpm release` copies it to `release/Hook-<version>-setup.exe`)
 - `release/Hook-<version>-portable.zip` — `Hook.exe` + `resources\git`, no
   install
 

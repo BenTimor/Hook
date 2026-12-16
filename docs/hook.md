@@ -16,7 +16,7 @@ chose is remembered for the next time Settings opens.
 Management screens are one click away instead of being always open: a model
 provider is added or edited from **Models**, the project list from **Devices &
 Projects**, and an import starts from **Data & Sync**. Provider and model
-settings — and everything about the coding engine — stay compiled into the
+settings — and everything about the agent engine — stay compiled into the
 build.
 
 **Appearance** is this computer's palette, not the account's: a dark window in

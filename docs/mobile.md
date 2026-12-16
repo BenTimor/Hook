@@ -12,15 +12,14 @@ Workspace — and nothing that needs a folder on a disk.
 It is the same code, not a second implementation:
 
 - **The backend is `hook-core` with `Capabilities::mobile()`.** Workspace tools,
-  memory, `web_search` and `search_past_chats` are on. `coding_agents`,
-  `projects` and `preview_pages` are off, and the prompt sections that describe
-  them — `## Projects` and `## Preview panel` — are removed before the model sees
-  them, so the agent is never told to open a folder it cannot reach. The
-  `## Coding agents` section stays, with one added line: this device is a
-  controller, so it starts and steers work on a computer but never runs an agent
-  itself.
-- **The turn runs on the device.** The same `turn.rs` loop, the same tools, the
-  same `/api/v1` endpoint. Nothing server-side was added to make this work, and
+  memory, `web.search`, `chats.search` and the machine list are on. `projects`,
+  `preview_pages` and `coding_agents` are off: the phone has no project folder,
+  no shell or filesystem tool, and is not advertised as a host. The system
+  message and API are universal, so an `fs`/`shell`/`cwd` call returns "this
+  machine has no project folder" instead of the section disappearing. The same
+  engine still runs account-only code on the device.
+- **The turn runs on the device.** The same `engine_turn.rs` over
+  `hook-engine`, the same `execute_code` API and the same `/api/v1` endpoint;
   there is no second system prompt to keep in step. The trade is that iOS
   suspends the app: a reply that is still streaming when the screen locks is
   persisted as it stands and finishes as an error you can retry, rather than
@@ -68,12 +67,13 @@ It is the same code, not a second implementation:
   same `ws_request` command the Workspace window uses and draws a plain list; a
   row opens the shared `TaskPreview` sheet. It is read-only, invents no data and
   needs no new endpoint. **Show my tasks** opens it.
-- **Coding agents are an Advanced action, here as on the desktop.** The **Code on
-  <machine>** chip on the home screen, the drawer's coding-agent rows and the
-  conversation that would show one all follow the account's advanced mode. With
-  it off the chat agent is the way in: it has the agent tools and the machine
-  list, so it decides whether a machine is needed and starts the run itself. A
-  phone does not offer a second, simpler path into the same agent.
+- **Advanced mode is the same account setting as on the desktop.** It shows the
+  thinking and the `execute_code` code box; with it off the simple view draws
+  only answers. There is no Code-on chip and no coding-agent row: a sub-agent is
+  started inside an agent's `execute_code`, syncs to the phone like any other
+  conversation, and its turn stays on the computer that owns it. A parent
+  conversation on the phone can name that computer for the next script; the
+  child's synced copy is read-only here.
 - **The Android back gesture is navigation, not close.** `src/lib/back.ts`
   keeps a small layer stack: a report dialog or a rename dialog closes first,
   then a sheet, then the drawer, then the thread. Only the home screen lets the

@@ -10,7 +10,7 @@ sets `local_only` in that product's `settings.json` and opens the window with no
 session at all. From then on the window behaves like a signed-in one whose
 account service is asleep:
 
-- chats, projects, memory, coding agents and the preview are local files and a
+- chats, projects, memory, the agent and the preview are local files and a
   local process, so they work;
 - sync and the relay idle on their own — both are gated on a token that is not
   there, so a local window has no way to upload anything;
@@ -58,10 +58,10 @@ family's centre of gravity:
   window passes `Product` and `Capabilities` to `hook_core::builder`; a product
   with no window — Hook Browser's host, `crates/hook-host` — links the same crate
   with `default-features = false` and calls `hook_core::start`. Either way the
-  chat agent's prompt and toolset are trimmed to what that product can honour.
-  Hook Workspace, for example, has no preview panel, so its agent is never told
-  about one; the browser's host has no project folder, so it is never told about
-  one either.
+  system message and API are one universal pair; a capability is data the agent
+  reads from `machines.list`, not a second prompt. A product with no preview
+  panel or project folder makes the corresponding function return a clear error
+  instead of changing the request every host would cache separately.
 - **Capability behind the API first.** Anything a product can do is an endpoint
   before it is a button, which is what makes a second product usable through
   the chat agent alone — even when it is not installed.

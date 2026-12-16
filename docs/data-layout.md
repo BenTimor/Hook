@@ -39,10 +39,10 @@ same crate without a window, uses `$XDG_DATA_HOME` (or
   settings.json            projects folder, memory switch, the light/dark
                            palette, the advanced-mode fallback, and a personal
                            model endpoint and key if
-                           one was entered (0600 on Unix). A paid account with
+                           one was entered (0600 on Unix). An account with
                            cloud sync on also has one encrypted copy on the
                            account, so the other products adopt it.
-  projects.json            the notes the chat agent keeps about projects
+  projects.json            the notes the agent keeps about projects
   auth.json                a mirror of the shared account, so a downgrade works
   device.json              this installation's id (git tokens rotate per device;
                            machine names and presence live on the account)

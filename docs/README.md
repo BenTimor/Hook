@@ -12,7 +12,7 @@ obvious fix is sometimes wrong.
 | Document | What it answers |
 | --- | --- |
 | [Getting started](getting-started.md) | Prerequisites, `pnpm app`, the mock provider, a build, and the outputs it leaves |
-| [Configure](configure.md) | `harness.config.toml`: the provider, the model, `[coding]`, `[memory]`, `[compact]` |
+| [Configure](configure.md) | `harness.config.toml`: the provider, the model, `[engine]`, `[coding]` (context window), `[memory]`, `[compact]` |
 | [Using Hook](hook.md) | The Settings dialog, advanced mode (thinking, tool calls, commands, compaction), the keyboard |
 
 ## Products
@@ -31,7 +31,7 @@ obvious fix is sometimes wrong.
 
 | Document | What it answers |
 | --- | --- |
-| [Architecture](architecture.md) | The crate map, the two kinds of conversation, streaming, cancellation, persistence |
+| [Architecture](architecture.md) | The crate map, the one agent and its child conversations, streaming, cancellation, persistence |
 | [Where the data lives](data-layout.md) | Every file under `%APPDATA%` (or `~/Library/Application Support`), and what a debug build does differently |
 | [Sync between computers](sync.md) | What travels, what merges, what never leaves the machine |
 | [Credits, models and your own provider](plans.md) | No plans: prepaid credits, the model catalogue and its prices, a personal endpoint, using Hook with no account at all |
@@ -69,7 +69,7 @@ obvious fix is sometimes wrong.
 | --- | --- |
 | [Document Markdown](document-markdown.md) | The Workspace dialect: rules, scope, what stays literal — the same file the model reads |
 | [Relay protocol](relay-protocol.md) | The WebSocket contract between a controller and a host |
-| [Remote control status](remote-control-status.md) | What exists today, what is left, and the decisions behind it |
+| [Remote control status](remote-control-status.md) | **Historical.** The handoff written before phase 5; the current relay is in [Relay protocol](relay-protocol.md) and [Your machines](machines.md) |
 | [The agent engine](agent-engine.md) | One agent, one `execute_code` tool; phases 0–5 are built, including sub-agents and the `pi` removal; the browser runtime is next |
 | [Browser architecture](browser-architecture.md) | Hook Browser: designed, not built |
 | [Browser POC plan](browser-poc-plan.md) | The build order behind that design |

@@ -254,7 +254,7 @@ page.
 - **The target rule is the family's own.** `can_host` means "can run agent work",
   and a browser is a controller, so `server/relay.mjs` lets `browser.*` target a
   device whose capabilities include `browser`. Without that, the only machine
-  that could answer a page read would be one that runs coding agents.
+  that could answer a page read would be one that runs agent work.
 
 `list_machines` reports `can_read_pages` per device, and always includes this
 computer when this process hosts a browser — a tab is local work and does not

@@ -58,7 +58,7 @@ channel does not: see
 "Update now" on the direct channel downloads an installer, checks it against the
 published SHA-256, and hands it to the NSIS installer in passive update mode
 (`/P /UPDATE /R`); the installer replaces Hook and starts it again, with chats,
-projects and the coding engine staying on disk. **hookcode.io no longer serves
+projects and the agent's data staying on disk. **hookcode.io no longer serves
 that download.** Windows installs and updates through the Microsoft Store, so
 `/api/download/*` is gone and a direct build's update answers "This build
 updates through the Microsoft Store." The updater still honours an absolute
@@ -89,7 +89,7 @@ writes `target/release/bundle/macos/Hook.app` and
 `target/release/bundle/dmg/Hook_<version>_<arch>.dmg`. The bundle is ad-hoc /
 unsigned, so it runs on the machine that built it; it is not a distributable
 artifact. `tauri.macos.conf.json` selects the `app` and `dmg` targets, keeps the
-native traffic lights (overlay title bar), and bundles no coding engine — the
+native traffic lights (overlay title bar), and bundles no engine resources — the
 agent runs in-process. macOS uses the system `git` from Command Line Tools
 instead of MinGit.
 

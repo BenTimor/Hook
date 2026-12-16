@@ -27,7 +27,9 @@ Phases 0–5 are in the tree.
 The engine is the only path. The old JSON-tool loop, `pi`, `agent.rs`,
 `coding.rs`, `bridge.rs`, `guard.rs` and `runtime.rs` are deleted; the legacy
 `ChatMeta` fields are read only by a boot migration that turns old direct chats
-into ordinary conversations.
+into ordinary conversations. `turn.rs::build_history` remains as an unreachable
+serializer with its tests; it should go once that coverage is ported to
+`engine_history`.
 
 Not built: git and preview functions, and the browser Worker runtime.
 
@@ -495,9 +497,10 @@ so this is a move.
   `ToolStarted` carries the call (id, name, arguments, machine) and that
   `ToolFinished` carries the shaped output, which is what the live code box
   reads.
-- **Sub-agents** share the engine tests; the tree, inspector and note/wake path
-  are exercised through their stored child conversations. A live two-machine
-  spawn is not covered end to end yet.
+- **Sub-agents** share the engine tests. The tree and inspector read stored
+  child conversations, and the `needs_input` state a parked question shows is
+  unit-tested. The spawn → note → wake path and a live two-machine spawn are not
+  covered end to end yet.
 - **The sandbox** is tested with fixed scripts: two host calls, a filtered
   result, a syntax error, a runtime error, a timeout, cancellation, both output
   caps and a source-mapped line.

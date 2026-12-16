@@ -41,7 +41,7 @@ The upstream is any OpenAI-compatible gateway that `DEEPSEEK_BASE_URL` names.
 One of them needs more than a key: a gateway that routes each request by a
 session header (OpenCode Go answers `400 MissingSessionID` without one) names
 that header in `DEEPSEEK_SESSION_HEADER`, and the proxy sends it with the
-conversation's id — the chat, else the coding-agent run, else the account.
+conversation's id — the chat, else the account.
 
 A reply is not cut short by a clock. There is no overall or idle deadline on a
 turn and no limit on how many tool round-trips it may take: a model that thinks
@@ -76,7 +76,7 @@ pair, not from a guess. Analyse it with:
 ./scripts/waitlist-admin.sh --usage          # per account
 ./scripts/waitlist-admin.sh --usage-plans    # per plan (the plan stored on each request)
 ./scripts/waitlist-admin.sh --usage-chats    # per conversation
-./scripts/waitlist-admin.sh --usage-agents   # per coding-agent run
+./scripts/waitlist-admin.sh --usage-agents   # per sub-agent conversation
 ```
 
 Rows are stored with UTC timestamps; the tables print them in Israel time
@@ -88,11 +88,11 @@ restarting anything.
 
 ## Web search
 
-Both agents have a `web_search` tool. It calls `/api/v1/search` on Hook's proxy,
-which forwards to DeepSeek's standalone Search API (`/v1/tools/search`) with the
-server key. DeepSeek's built-in `deepseek_web_search` **server tool** cannot be
-combined with the agents' own function tools yet, so this uses the same search
-engine behind an ordinary tool instead.
+The agent's `web.search` function calls `/api/v1/search` on Hook's proxy, which
+forwards to DeepSeek's standalone Search API (`/v1/tools/search`) with the server
+key. DeepSeek's built-in `deepseek_web_search` **server tool** cannot be combined
+with the agent's own function tools yet, so this uses the same search engine
+behind an ordinary function instead.
 
 Search is a second upstream, not a feature of the chat model: a deployment that
 points `DEEPSEEK_BASE_URL` at a model gateway with no search API (OpenCode Go)
@@ -101,7 +101,7 @@ keeps a DeepSeek base and key in `DEEPSEEK_SEARCH_BASE_URL` and
 
 The tool returns titles, URLs, snippets and summaries, and tells the model to
 cite the URLs it uses. The chat agent and every sub-agent call it through the
-same in-process `web.search` host function; no guard process is involved.
+same in-process `web.search` host function; no separate process is involved.
 Queries support
 DeepSeek's operators (`site:`, `-site:`, `"exact phrase"`, `lang:`, `after:`,
 `before:`, `-term`).

@@ -5,7 +5,7 @@ either **brings its own provider and key** — and pays that provider directly,
 with Hook never seeing the request — or **spends prepaid credits** on the models
 Hook serves itself. Both can be true at once, for different chats.
 
-Nothing else is sold. Cloud sync, remote control, the relay, coding agents and
+Nothing else is sold. Cloud sync, remote control, the relay, sub-agents and
 syncing a personal endpoint between machines belong to **every signed-in
 account**; the only thing that turns them off is the account's own switch. The
 `plan` column survives on `waitlist_signups` as a **label** — `planOf()` still

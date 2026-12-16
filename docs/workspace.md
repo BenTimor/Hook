@@ -482,17 +482,17 @@ rows written before this rule are adopted when the service starts.
   window, the 380px dock, Hook Browser's dock and the phone answer the same
   way.
 - **Previews.** `workspace_preview` puts a task, board, document, roadmap or brainstorm in the preview
-  panel. It is a second kind of preview next to the HTML page a coding agent can
-  show, and the panel renders it directly instead of in an iframe. A roadmap
+  panel. It is a second kind of preview next to the HTML page an agent can show,
+  and the panel renders it directly instead of in an iframe. A roadmap
   draws its milestones on a vertical timeline. A brainstorm
   shows its central word with the ideas around it, or the ideas as a list when
   the panel is too narrow for a ring. A board preview defaults to the whole
   board; the agent may name a `view` or narrow it with its own `filters`; the
   panel shows the view's name and "N of M tasks", so a partial answer is never
-  mistaken for the whole board. Either kind of conversation opens it: the chat
-  agent's turn and a directly-driven coding agent both call
+  mistaken for the whole board. Every conversation opens it through the same
+  `EngineHost`: the agent's turn and a sub-agent's turn both call
   `turn::workspace_tool`, which is the tool plus the panel half, so a preview
-  asked for from a coding chat appears exactly as it does from the chat agent.
+  asked for from either appears exactly as it does from the chat agent.
 - **Folders are rows, not a client feature.** A folder carries a name, an
   optional parent and a position; a board, a document, a roadmap or a
   brainstorm carries a `folderId`. Deleting a folder deletes what it holds ׳’ג‚¬ג€ nested folders, boards with their

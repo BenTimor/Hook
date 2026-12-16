@@ -185,8 +185,8 @@ Workspace is online but not a host, and the UI must not offer it as a target.
 
 ## REST
 
-All routes are under `/api`, need an app token, and use the same paid + sync-on
-gate as the socket.
+All routes are under `/api`, need an app token, and use the same signed-in +
+sync-on gate as the socket.
 
 | route | meaning |
 | --- | --- |

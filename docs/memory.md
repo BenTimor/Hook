@@ -45,16 +45,16 @@ Every provider Hook talks to caches a request by its longest common prefix with
 an earlier one. Anything that rewrites the *beginning* of a request throws away
 the whole cached conversation; appending keeps it.
 
-Hook used to put the coding-agent notes, the live-agent hint and the window
+Hook used to put the sub-agent notes, the live-agent hint and the window
 context into the single leading system message. Every note that arrived
-mid-conversation therefore invalidated the entire prefix — during coding
+mid-conversation therefore invalidated the entire prefix — during long
 sessions, which are the expensive ones. Now:
 
 - the leading system message is the instructions and nothing else, so it is
   byte-identical for the life of a chat;
-- coding-agent notes and memory frames are ordinary hidden `system` messages,
-  appended when they happen and **replayed in place** by `engine_history`, so the
-  sequence only ever grows;
+- sub-agent completion notes and memory frames are ordinary hidden `system`
+  messages, appended when they happen and **replayed in place** by
+  `engine_history`, so the sequence only ever grows;
 - the live-agent hint and "what the user is looking at" are one trailing frame
   rebuilt per request, because changing the *last* thing costs nothing.
 
@@ -70,7 +70,7 @@ than injected per turn:
   ("no longer true"), and the later line wins by position.
 
 `Message.kind` (`memory`) is what keeps a frame from being mistaken for a
-coding-agent note when the prompt asks "is anything waiting?". The revision a
+sub-agent note when the prompt asks "is anything waiting?". The revision a
 frame was written at is in its own first line (`[memory rev 12]`), so the
 state travels with the conversation and syncs with it.
 

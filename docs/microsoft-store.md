@@ -85,7 +85,7 @@ setting, not something the site decides; Microsoft checks the account there.
 ## Build the package
 
 ```bash
-pnpm app:msix               # chat: fetch the engine, build Hook.exe, package it
+pnpm app:msix               # chat: fetch Git, build Hook.exe, package it
 pnpm workspace:app:msix     # Workspace: the same, from apps/workspace
 ```
 
@@ -93,7 +93,6 @@ pnpm workspace:app:msix     # Workspace: the same, from apps/workspace
 | --- | --- | --- |
 | File | `release/HookChat-<version>-x64.msix` | `release/HookWorkspace-<version>-x64.msix` |
 | Version | `0.6.8.0` | `0.1.10.0` |
-| Size | 87.4 MB | 87.3 MB |
 | Contents | `Hook.exe` + `resources/git` + 46 icon assets | `Hook Workspace.exe` + the same resources and icons |
 
 CI does not package the Store build: it is made here, on demand, from the commit
@@ -177,7 +176,7 @@ loses the element, the namespace, a placeholder the packager fills, or the
 
 ## Store policy 11.16: live generative AI
 
-HookChat's replies and coding-agent steps, and anything Workspace's chat writes,
+HookChat's replies and sub-agent steps, and anything Workspace's chat writes,
 are created live by a model, so the Store requires four things — all but the
 Partner Center declarations are handled by the app:
 

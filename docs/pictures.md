@@ -36,7 +36,7 @@ recorded since the first sync.
 | Where | What it holds | Who can read it |
 | --- | --- | --- |
 | `<product data>/pictures/<id>.<ext>` | every picture this computer holds, from this account | this machine |
-| the account's media (`/api/sync/media/<sha256>`) | the pictures a chat shows, uploaded by the sync engine | the account, when its plan and sync switch allow it |
+| the account's media (`/api/sync/media/<sha256>`) | the pictures a chat shows, uploaded by the sync engine | the account, when its sync switch allows it |
 | the Workspace service (`ws_pictures`, `waitlist-data/workspace/pictures/`) | the pictures a **document** shows | the members of the document's project |
 
 The local folder has no index file: the name is the content, so a picture
