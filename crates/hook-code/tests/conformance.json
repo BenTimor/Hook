@@ -1,0 +1,212 @@
+{
+  "$comment": [
+    "One table, two runners. The native test runs every case through QuickJS",
+    "(crates/hook-code/tests/conformance.rs) and the browser test runs the same",
+    "cases through packages/sandbox/src/sandbox.ts, on the source hook-code's own",
+    "wrapper produced. A rule that changes in one sandbox and not the other fails",
+    "here instead of surprising a model on a different machine.",
+    "",
+    "Only what the *sandbox* owns is compared. Host-call caps, the deadline and a",
+    "Stop are the driver's (they are in tests/sandbox.rs), and the call record is",
+    "built by the runtime, not the script's side.",
+    "",
+    "A syntax error's message is not compared: it is the parser's own wording",
+    "(oxc on one side, sucrase on the other). Its kind and line are the contract."
+  ],
+  "cases": [
+    {
+      "code": "const { rows } = await fs.rows({});\nconst even = rows.filter((row: { n: number }) => row.n % 2 === 0).slice(0, 3);\nfor (const row of even) console.log(row.name);\nreturn { count: even.length, first: even[0].name };",
+      "expect": {
+        "calls": [
+          "fs.rows"
+        ],
+        "stdout": "row-0\nrow-2\nrow-4\n",
+        "value": {
+          "count": 3,
+          "first": "row-0"
+        }
+      },
+      "functions": [
+        "fs.rows"
+      ],
+      "name": "awaits a call, filters a typed array and logs what it kept",
+      "ok": {
+        "fs.rows": {
+          "rows": [
+            {
+              "n": 0,
+              "name": "row-0"
+            },
+            {
+              "n": 1,
+              "name": "row-1"
+            },
+            {
+              "n": 2,
+              "name": "row-2"
+            },
+            {
+              "n": 3,
+              "name": "row-3"
+            },
+            {
+              "n": 4,
+              "name": "row-4"
+            },
+            {
+              "n": 5,
+              "name": "row-5"
+            },
+            {
+              "n": 6,
+              "name": "row-6"
+            },
+            {
+              "n": 7,
+              "name": "row-7"
+            },
+            {
+              "n": 8,
+              "name": "row-8"
+            },
+            {
+              "n": 9,
+              "name": "row-9"
+            }
+          ]
+        }
+      },
+      "prefix_len": 1111,
+      "source": "(async()=>{const __raw=globalThis.__hook_call;delete globalThis.__hook_call;const __out=globalThis.__hook_out;delete globalThis.__hook_out;const __sleep=globalThis.__hook_sleep;delete globalThis.__hook_sleep;const __fmt=(v)=>{if(typeof v==='string')return v;if(v instanceof Error)return v.stack||String(v);if(typeof v==='undefined')return 'undefined';try{const s=JSON.stringify(v);return s===undefined?String(v):s}catch(e){return String(v)}};const __emit=(stream)=>(...args)=>{__out(stream,args.map(__fmt).join(' '))};const console={log:__emit('stdout'),info:__emit('stdout'),debug:__emit('stdout'),warn:__emit('stderr'),error:__emit('stderr')};const __call=async(name,args)=>{let s;try{s=JSON.stringify(args===undefined?{}:args)}catch(e){throw new TypeError('arguments must be JSON-serializable: '+e.message)}const r=JSON.parse(await __raw(name,s));if(!r.ok){const e=new Error(r.error.message);e.name=r.error.kind;e.code=r.error.code||'';e.lastCall=r.error.call||name;e.hook=r.error;throw e}return r.value};const sleep=async(ms)=>{await __sleep(Number(ms)||0)};const fs={};fs[\"rows\"]=(a)=>__call(\"fs.rows\",a);{const { rows } = await fs.rows({});\nconst even = rows.filter((row: { n: number }) => row.n % 2 === 0).slice(0, 3);\nfor (const row of even) console.log(row.name);\nreturn { count: even.length, first: even[0].name };\n}})()"
+    },
+    {
+      "code": "const a = await fs.read({ path: \"a\" });\nconst b = await fs.other({ path: \"b\" });\nreturn a.n + b.n;",
+      "expect": {
+        "calls": [
+          "fs.read",
+          "fs.other"
+        ],
+        "value": 42
+      },
+      "functions": [
+        "fs.read",
+        "fs.other"
+      ],
+      "name": "awaits two host calls in order",
+      "ok": {
+        "fs.other": {
+          "n": 22
+        },
+        "fs.read": {
+          "n": 20
+        }
+      },
+      "prefix_len": 1149,
+      "source": "(async()=>{const __raw=globalThis.__hook_call;delete globalThis.__hook_call;const __out=globalThis.__hook_out;delete globalThis.__hook_out;const __sleep=globalThis.__hook_sleep;delete globalThis.__hook_sleep;const __fmt=(v)=>{if(typeof v==='string')return v;if(v instanceof Error)return v.stack||String(v);if(typeof v==='undefined')return 'undefined';try{const s=JSON.stringify(v);return s===undefined?String(v):s}catch(e){return String(v)}};const __emit=(stream)=>(...args)=>{__out(stream,args.map(__fmt).join(' '))};const console={log:__emit('stdout'),info:__emit('stdout'),debug:__emit('stdout'),warn:__emit('stderr'),error:__emit('stderr')};const __call=async(name,args)=>{let s;try{s=JSON.stringify(args===undefined?{}:args)}catch(e){throw new TypeError('arguments must be JSON-serializable: '+e.message)}const r=JSON.parse(await __raw(name,s));if(!r.ok){const e=new Error(r.error.message);e.name=r.error.kind;e.code=r.error.code||'';e.lastCall=r.error.call||name;e.hook=r.error;throw e}return r.value};const sleep=async(ms)=>{await __sleep(Number(ms)||0)};const fs={};fs[\"other\"]=(a)=>__call(\"fs.other\",a);fs[\"read\"]=(a)=>__call(\"fs.read\",a);{const a = await fs.read({ path: \"a\" });\nconst b = await fs.other({ path: \"b\" });\nreturn a.n + b.n;\n}})()"
+    },
+    {
+      "code": "const a = 1;\nconst b: = 2;",
+      "expect": {
+        "errorKind": "Syntax",
+        "errorLine": 2
+      },
+      "functions": [],
+      "name": "a syntax error points at the line the model wrote",
+      "prefix_len": 1063,
+      "source": "(async()=>{const __raw=globalThis.__hook_call;delete globalThis.__hook_call;const __out=globalThis.__hook_out;delete globalThis.__hook_out;const __sleep=globalThis.__hook_sleep;delete globalThis.__hook_sleep;const __fmt=(v)=>{if(typeof v==='string')return v;if(v instanceof Error)return v.stack||String(v);if(typeof v==='undefined')return 'undefined';try{const s=JSON.stringify(v);return s===undefined?String(v):s}catch(e){return String(v)}};const __emit=(stream)=>(...args)=>{__out(stream,args.map(__fmt).join(' '))};const console={log:__emit('stdout'),info:__emit('stdout'),debug:__emit('stdout'),warn:__emit('stderr'),error:__emit('stderr')};const __call=async(name,args)=>{let s;try{s=JSON.stringify(args===undefined?{}:args)}catch(e){throw new TypeError('arguments must be JSON-serializable: '+e.message)}const r=JSON.parse(await __raw(name,s));if(!r.ok){const e=new Error(r.error.message);e.name=r.error.kind;e.code=r.error.code||'';e.lastCall=r.error.call||name;e.hook=r.error;throw e}return r.value};const sleep=async(ms)=>{await __sleep(Number(ms)||0)};{const a = 1;\nconst b: = 2;\n}})()"
+    },
+    {
+      "code": "const answer = 1;\nthrow new Error('boom');",
+      "expect": {
+        "errorKind": "Runtime",
+        "errorLine": 2,
+        "errorMessageIncludes": "boom",
+        "hasStack": true
+      },
+      "functions": [],
+      "name": "a runtime error carries its stack and its line",
+      "prefix_len": 1063,
+      "source": "(async()=>{const __raw=globalThis.__hook_call;delete globalThis.__hook_call;const __out=globalThis.__hook_out;delete globalThis.__hook_out;const __sleep=globalThis.__hook_sleep;delete globalThis.__hook_sleep;const __fmt=(v)=>{if(typeof v==='string')return v;if(v instanceof Error)return v.stack||String(v);if(typeof v==='undefined')return 'undefined';try{const s=JSON.stringify(v);return s===undefined?String(v):s}catch(e){return String(v)}};const __emit=(stream)=>(...args)=>{__out(stream,args.map(__fmt).join(' '))};const console={log:__emit('stdout'),info:__emit('stdout'),debug:__emit('stdout'),warn:__emit('stderr'),error:__emit('stderr')};const __call=async(name,args)=>{let s;try{s=JSON.stringify(args===undefined?{}:args)}catch(e){throw new TypeError('arguments must be JSON-serializable: '+e.message)}const r=JSON.parse(await __raw(name,s));if(!r.ok){const e=new Error(r.error.message);e.name=r.error.kind;e.code=r.error.code||'';e.lastCall=r.error.call||name;e.hook=r.error;throw e}return r.value};const sleep=async(ms)=>{await __sleep(Number(ms)||0)};{const answer = 1;\nthrow new Error('boom');\n}})()"
+    },
+    {
+      "code": "await fs.read({ path: 'x' });",
+      "deny": {
+        "fs.read": {
+          "message": "this machine has no filesystem"
+        }
+      },
+      "expect": {
+        "calls": [
+          "fs.read"
+        ],
+        "errorKind": "Host",
+        "errorLastCall": "fs.read",
+        "errorMessageIncludes": "no filesystem"
+      },
+      "functions": [
+        "fs.read"
+      ],
+      "name": "a refused host call is a host error the model can read",
+      "prefix_len": 1111,
+      "source": "(async()=>{const __raw=globalThis.__hook_call;delete globalThis.__hook_call;const __out=globalThis.__hook_out;delete globalThis.__hook_out;const __sleep=globalThis.__hook_sleep;delete globalThis.__hook_sleep;const __fmt=(v)=>{if(typeof v==='string')return v;if(v instanceof Error)return v.stack||String(v);if(typeof v==='undefined')return 'undefined';try{const s=JSON.stringify(v);return s===undefined?String(v):s}catch(e){return String(v)}};const __emit=(stream)=>(...args)=>{__out(stream,args.map(__fmt).join(' '))};const console={log:__emit('stdout'),info:__emit('stdout'),debug:__emit('stdout'),warn:__emit('stderr'),error:__emit('stderr')};const __call=async(name,args)=>{let s;try{s=JSON.stringify(args===undefined?{}:args)}catch(e){throw new TypeError('arguments must be JSON-serializable: '+e.message)}const r=JSON.parse(await __raw(name,s));if(!r.ok){const e=new Error(r.error.message);e.name=r.error.kind;e.code=r.error.code||'';e.lastCall=r.error.call||name;e.hook=r.error;throw e}return r.value};const sleep=async(ms)=>{await __sleep(Number(ms)||0)};const fs={};fs[\"read\"]=(a)=>__call(\"fs.read\",a);{await fs.read({ path: 'x' });\n}})()"
+    },
+    {
+      "code": "try {\n  await fs.read({ path: \"x\" });\n} catch (error) {\n  return \"recovered: \" + error.message;\n}",
+      "deny": {
+        "fs.read": {
+          "message": "not a file"
+        }
+      },
+      "expect": {
+        "calls": [
+          "fs.read"
+        ],
+        "value": "recovered: not a file"
+      },
+      "functions": [
+        "fs.read"
+      ],
+      "name": "a script can catch a host error and adapt",
+      "prefix_len": 1111,
+      "source": "(async()=>{const __raw=globalThis.__hook_call;delete globalThis.__hook_call;const __out=globalThis.__hook_out;delete globalThis.__hook_out;const __sleep=globalThis.__hook_sleep;delete globalThis.__hook_sleep;const __fmt=(v)=>{if(typeof v==='string')return v;if(v instanceof Error)return v.stack||String(v);if(typeof v==='undefined')return 'undefined';try{const s=JSON.stringify(v);return s===undefined?String(v):s}catch(e){return String(v)}};const __emit=(stream)=>(...args)=>{__out(stream,args.map(__fmt).join(' '))};const console={log:__emit('stdout'),info:__emit('stdout'),debug:__emit('stdout'),warn:__emit('stderr'),error:__emit('stderr')};const __call=async(name,args)=>{let s;try{s=JSON.stringify(args===undefined?{}:args)}catch(e){throw new TypeError('arguments must be JSON-serializable: '+e.message)}const r=JSON.parse(await __raw(name,s));if(!r.ok){const e=new Error(r.error.message);e.name=r.error.kind;e.code=r.error.code||'';e.lastCall=r.error.call||name;e.hook=r.error;throw e}return r.value};const sleep=async(ms)=>{await __sleep(Number(ms)||0)};const fs={};fs[\"read\"]=(a)=>__call(\"fs.read\",a);{try {\n  await fs.read({ path: \"x\" });\n} catch (error) {\n  return \"recovered: \" + error.message;\n}\n}})()"
+    },
+    {
+      "code": "console.log('ok');\nconsole.warn('careful');\nconsole.error('bad');\nconsole.info('also ok');\nreturn 1;",
+      "expect": {
+        "stderr": "careful\nbad\n",
+        "stdout": "ok\nalso ok\n",
+        "value": 1
+      },
+      "functions": [],
+      "name": "warn and error go to stderr, log and info to stdout",
+      "prefix_len": 1063,
+      "source": "(async()=>{const __raw=globalThis.__hook_call;delete globalThis.__hook_call;const __out=globalThis.__hook_out;delete globalThis.__hook_out;const __sleep=globalThis.__hook_sleep;delete globalThis.__hook_sleep;const __fmt=(v)=>{if(typeof v==='string')return v;if(v instanceof Error)return v.stack||String(v);if(typeof v==='undefined')return 'undefined';try{const s=JSON.stringify(v);return s===undefined?String(v):s}catch(e){return String(v)}};const __emit=(stream)=>(...args)=>{__out(stream,args.map(__fmt).join(' '))};const console={log:__emit('stdout'),info:__emit('stdout'),debug:__emit('stdout'),warn:__emit('stderr'),error:__emit('stderr')};const __call=async(name,args)=>{let s;try{s=JSON.stringify(args===undefined?{}:args)}catch(e){throw new TypeError('arguments must be JSON-serializable: '+e.message)}const r=JSON.parse(await __raw(name,s));if(!r.ok){const e=new Error(r.error.message);e.name=r.error.kind;e.code=r.error.code||'';e.lastCall=r.error.call||name;e.hook=r.error;throw e}return r.value};const sleep=async(ms)=>{await __sleep(Number(ms)||0)};{console.log('ok');\nconsole.warn('careful');\nconsole.error('bad');\nconsole.info('also ok');\nreturn 1;\n}})()"
+    },
+    {
+      "code": "for (let i = 0; i < 100; i += 1) console.log('x'.repeat(100));",
+      "expect": {
+        "stdoutBytesAtMost": 200,
+        "stdoutLinesAtMost": 5,
+        "truncated": true
+      },
+      "functions": [],
+      "limits": {
+        "max_host_calls": 100,
+        "max_output_bytes": 200,
+        "max_output_lines": 5,
+        "timeout_ms": 10000
+      },
+      "name": "output is capped while the script runs",
+      "prefix_len": 1063,
+      "source": "(async()=>{const __raw=globalThis.__hook_call;delete globalThis.__hook_call;const __out=globalThis.__hook_out;delete globalThis.__hook_out;const __sleep=globalThis.__hook_sleep;delete globalThis.__hook_sleep;const __fmt=(v)=>{if(typeof v==='string')return v;if(v instanceof Error)return v.stack||String(v);if(typeof v==='undefined')return 'undefined';try{const s=JSON.stringify(v);return s===undefined?String(v):s}catch(e){return String(v)}};const __emit=(stream)=>(...args)=>{__out(stream,args.map(__fmt).join(' '))};const console={log:__emit('stdout'),info:__emit('stdout'),debug:__emit('stdout'),warn:__emit('stderr'),error:__emit('stderr')};const __call=async(name,args)=>{let s;try{s=JSON.stringify(args===undefined?{}:args)}catch(e){throw new TypeError('arguments must be JSON-serializable: '+e.message)}const r=JSON.parse(await __raw(name,s));if(!r.ok){const e=new Error(r.error.message);e.name=r.error.kind;e.code=r.error.code||'';e.lastCall=r.error.call||name;e.hook=r.error;throw e}return r.value};const sleep=async(ms)=>{await __sleep(Number(ms)||0)};{for (let i = 0; i < 100; i += 1) console.log('x'.repeat(100));\n}})()"
+    }
+  ],
+  "defaults": {
+    "limits": {
+      "max_host_calls": 100,
+      "max_output_bytes": 65536,
+      "max_output_lines": 2000,
+      "timeout_ms": 10000
+    }
+  }
+}

@@ -1,13 +1,35 @@
-//! The universal API.
+//! The universal API and the universal prompt.
 //!
-//! Every function Hook can offer, as one list. The list is the same on every
-//! host and in every product: a function a machine cannot serve returns a clear
-//! error, and the prompt never changes shape with the device. The `.d.ts` this
-//! module generates is the part of the system message that tells the model what
-//! it may call inside `execute_code`.
+//! Everything in this crate is a **pure function of the build**: the list of
+//! functions, the `.d.ts` that describes them, and the instructions above it.
+//! That is the whole reason it is a crate of its own rather than part of
+//! `hook-core`: a product that cannot link `hook-core` — a browser tab running
+//! the engine in wasm — still has to produce the *same* system message, because
+//! the request prefix is what providers cache and what makes a conversation
+//! portable between machines.
 //!
-//! The tool schemas stay where they are. This module only renames them into
-//! namespaced paths (`list_machines` -> `machines.list`) and prints them.
+//! What is here is only the description. The code that runs a function, the
+//! policy that can refuse it and the machine that answers it all stay in
+//! `hook-core`, next to the data they touch.
+
+// The universal API.
+//
+// Every function Hook can offer, as one list. The list is the same on every
+// host and in every product: a function a machine cannot serve returns a clear
+// error, and the prompt never changes shape with the device. The `.d.ts` this
+// module generates is the part of the system message that tells the model what
+// it may call inside `execute_code`.
+//
+// The schemas live in `schemas`, as data, because they are part of a message
+// every product must produce identically. This module only renames them into
+// namespaced paths (`list_machines` -> `machines.list`) and prints them.
+
+pub mod schemas;
+
+mod prompt;
+
+pub use prompt::{system_prompt, DEFAULT_SYSTEM_PROMPT};
+
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -71,7 +93,7 @@ const FIXED: &[(&str, &str)] = &[
 ];
 
 pub fn path_for_tool(tool: &str) -> Option<String> {
-    if crate::local_tools::handles(tool) {
+    if schemas::local::handles(tool) {
         return Some(tool.to_string());
     }
     if let Some((_, path)) = FIXED.iter().find(|(name, _)| *name == tool) {
@@ -87,7 +109,7 @@ pub fn path_for_tool(tool: &str) -> Option<String> {
 }
 
 pub fn tool_for_path(path: &str) -> Option<String> {
-    if crate::local_tools::handles(path) {
+    if schemas::local::handles(path) {
         return Some(path.to_string());
     }
     if let Some((tool, _)) = FIXED.iter().find(|(_, candidate)| *candidate == path) {
@@ -108,27 +130,27 @@ pub fn functions() -> Vec<Function> {
     let mut out: Vec<Function> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
 
-    for value in crate::local_tools::definitions() {
+    for value in schemas::local::definitions() {
         add(&mut out, &mut seen, &value);
     }
-    for value in crate::subagents::definitions() {
+    for value in schemas::subagents::definitions() {
         add(&mut out, &mut seen, &value);
     }
-    if let Some(list) = crate::tools::definitions().as_array() {
+    if let Some(list) = schemas::tools::definitions().as_array() {
         for value in list {
             add(&mut out, &mut seen, value);
         }
     }
-    for value in crate::tools::browser_definitions() {
+    for value in schemas::tools::browser_definitions() {
         add(&mut out, &mut seen, &value);
     }
-    for value in crate::memory::definitions() {
+    for value in schemas::memory::definitions() {
         add(&mut out, &mut seen, &value);
     }
-    for value in crate::workspace::definitions() {
+    for value in schemas::workspace::definitions() {
         add(&mut out, &mut seen, &value);
     }
-    for value in crate::pictures::definitions() {
+    for value in schemas::pictures::definitions() {
         add(&mut out, &mut seen, &value);
     }
 
@@ -438,15 +460,15 @@ mod tests {
     use super::*;
 
     fn all_definitions() -> Vec<Value> {
-        let mut out = crate::local_tools::definitions();
-        out.extend(crate::subagents::definitions());
-        if let Some(list) = crate::tools::definitions().as_array() {
+        let mut out = schemas::local::definitions();
+        out.extend(schemas::subagents::definitions());
+        if let Some(list) = schemas::tools::definitions().as_array() {
             out.extend(list.iter().cloned());
         }
-        out.extend(crate::tools::browser_definitions());
-        out.extend(crate::memory::definitions());
-        out.extend(crate::workspace::definitions());
-        out.extend(crate::pictures::definitions());
+        out.extend(schemas::tools::browser_definitions());
+        out.extend(schemas::memory::definitions());
+        out.extend(schemas::workspace::definitions());
+        out.extend(schemas::pictures::definitions());
         out
     }
 
@@ -565,5 +587,31 @@ mod tests {
     #[test]
     fn a_summary_never_closes_the_comment() {
         assert!(!summary("a */ b").contains("*/"));
+    }
+}
+
+
+#[cfg(test)]
+mod stability {
+    /// A digest of the declaration, and through it of the API.
+    ///
+    /// This is a wire format in the only sense that matters: a model reads it in
+    /// the request prefix, providers cache the request against it, and a browser
+    /// instance has to produce the same bytes as a desktop or the cache is lost
+    /// and the two products disagree about what exists. A deliberate change
+    /// updates the number; an accidental one fails here first.
+    #[test]
+    fn the_declaration_does_not_change_by_accident() {
+        let text = super::declaration();
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in text.as_bytes() {
+            hash ^= *byte as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        assert_eq!(
+            (text.len(), format!("{hash:016x}")),
+            (17356, String::from("d2f48913f801ae5a")),
+            "the declaration changed; if that is intended, update this digest"
+        );
     }
 }

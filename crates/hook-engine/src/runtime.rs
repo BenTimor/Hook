@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use hook_code::CodeRuntime;
 
-pub trait RuntimeBook: Send + Sync {
+pub trait RuntimeBook: hook_code::MaybeSend {
     fn runtime_for(&self, machine: &str) -> Arc<dyn CodeRuntime>;
 }
 

@@ -97,6 +97,8 @@ test("the project's own packages are exempt", () => {
   // Their AGPL is the point; flagging them would make the gate unusable.
   for (const name of [
     "hook-core@0.2.1",
+    "hook-api@0.1.0",
+    "hook-web@0.1.0",
     "hook@0.4.0",
     "hook-workspace@0.1.8",
     "hook-mobile@0.1.0",

@@ -38,8 +38,21 @@ async function* streamChat(req: Request): AsyncGenerator<Delta> {
 Handle those three and the rest is styling.`;
 
 const server = http.createServer((req, res) => {
+  // A browser tab is a first-class Hook product (`pnpm web:dev`), and it reaches
+  // this endpoint from its own origin, so a preflight has to be answered and
+  // every response has to say who may read it. A dev-only mock with `*` is the
+  // honest scope for that.
+  const cors = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+  };
+  if (req.method === "OPTIONS") {
+    res.writeHead(204, cors).end();
+    return;
+  }
   if (req.method !== "POST") {
-    res.writeHead(404).end();
+    res.writeHead(404, cors).end();
     return;
   }
   let body = "";
@@ -81,6 +94,7 @@ const server = http.createServer((req, res) => {
     );
 
     res.writeHead(200, {
+      ...cors,
       "content-type": "text/event-stream",
       "cache-control": "no-cache",
       connection: "keep-alive",
@@ -106,6 +120,73 @@ const server = http.createServer((req, res) => {
     };
 
     // Round one: ask for a tool instead of answering.
+    //
+    // The engine has exactly one tool, `execute_code`, and a script that reaches a
+    // host function is the path a browser tab has to prove: the Worker strips
+    // types, runs it, and every host call crosses back into Rust. The second host
+    // call is `fs.read`, which a tab refuses on purpose -- the refusal is a
+    // sentence the model reads, so it belongs in the loop too.
+    if (toolsOffered && toolResults.length === 0 && /\b(run code|script|sandbox)\b/i.test(userText)) {
+      const code = [
+        "const doubled = [1, 2, 3].map((n) => n * 2);",
+        'console.log("doubled", doubled.join(","));',
+        'let refusal = "";',
+        "try {",
+        '  await fs.read({ path: "notes.txt" });',
+        "} catch (error) {",
+        "  refusal = error.message;",
+        "}",
+        'return { doubled, refusal, title: "Doubling three numbers" };',
+      ].join("\n");
+      write({
+        choices: [
+          {
+            index: 0,
+            delta: {
+              role: "assistant",
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "call_mock_code",
+                  type: "function",
+                  function: { name: "execute_code", arguments: "" },
+                },
+              ],
+            },
+          },
+        ],
+      });
+      const args = JSON.stringify({
+        machine: "tab",
+        title: "Doubling three numbers",
+        code,
+        timeout: 20000,
+      });
+      const halfCode = Math.ceil(args.length / 2);
+      const codeParts = [args.slice(0, halfCode), args.slice(halfCode)];
+      let codeStep = 0;
+      const pumpCode = () => {
+        if (codeStep < codeParts.length) {
+          write({
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  tool_calls: [{ index: 0, function: { arguments: codeParts[codeStep++] } }],
+                },
+              },
+            ],
+          });
+          setTimeout(pumpCode, 45);
+          return;
+        }
+        write({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] });
+        finish();
+      };
+      setTimeout(pumpCode, 60);
+      return;
+    }
+
     if (toolsOffered && toolResults.length === 0 && /\b(project|projects|create)\b/i.test(userText)) {
       const wantsCreate = /\bcreate\b/i.test(userText);
       const call = wantsCreate

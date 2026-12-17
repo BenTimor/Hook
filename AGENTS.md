@@ -69,6 +69,9 @@ packages/chat/src/preview/
 packages/markdown/  the document dialect: one registry of rules, the parser the
                      live editor, the read view and a chat reply share, and the
                      deletion repair (direction is part of the Markdown).
+packages/sandbox/   the browser half of `hook-code`: a Worker that strips types
+                     with `sucrase`, evaluates a script the Rust wrapper already
+                     assembled, and reports the same `Execution` QuickJS would.
 ```
 
 `server/` and `waitlist/` deliberately stay at the repo root: they are one deploy
@@ -114,6 +117,10 @@ pnpm test:release
 # read-only renderer (pure functions over Markdown, no window needed)
 pnpm test:markdown
 
+# The browser sandbox against the shared conformance table. Needs no Rust:
+# the wrapped source of every case is in `crates/hook-code/tests/conformance.json`
+pnpm test:sandbox
+
 # Workspace: editor updates, stable ordering and serialized board-view saves
 pnpm test:workspace
 
@@ -143,6 +150,12 @@ pnpm browser:test
 
 # Offline chat against a fake OpenAI-compatible endpoint on :8787
 pnpm mock
+
+# Hook Web: the engine in a browser tab (`apps/web`). `web:wasm` needs the
+# wasm32 target and `wasm-bindgen-cli` at the version pinned in Cargo.lock.
+pnpm web:wasm                     # cargo build + wasm-bindgen -> apps/web/public/wasm
+pnpm web:dev                       # the tab on :1430, against `pnpm mock` or your own endpoint
+pnpm web:build                     # static output in apps/web/dist
 ```
 
 The `:dev` app commands (`pnpm app:dev`, `pnpm workspace:dev`) run
@@ -214,19 +227,74 @@ bash.
   process, network or tokio. `hook-code` owns the TypeScript transform (`oxc`),
   the QuickJS sandbox, the one `Host::call` boundary, output limits, timeouts
   and error shaping; it must not name a Hook tool. Both compile for
-  `wasm32-unknown-unknown` (the CI check) with a stub runtime. The model gets
+  `wasm32-unknown-unknown` (the CI check), as does `hook-api` — the third crate
+  that has to reach a browser. On wasm the sandbox is a browser
+  Worker: `wire.rs` is the protocol, `wrapper.rs` assembles the source (so the
+  API and the bindings are Rust-only), and `packages/sandbox` is the far side —
+  strip the types, evaluate, capture, shape. `tests/conformance.json` runs the
+  same scripts through both sandboxes, and a table entry's `source` is checked
+  against `wrapper.rs` by the native test, so the two sides cannot be fed
+  different scripts. Regenerate it with
+  `cargo run -p hook-code --example conformance-bundle -- --write`. The model gets
   one tool, `execute_code`: `machine`, `title`, `code`, `timeout` (required, no
   ceiling) and optional output caps. `title` is the model's name for the run,
   three to eight words: it is the code card's heading and the status line while
   it runs. A script gets a fresh context and no ambient authority.
-- `crates/hook-core/src/api.rs` — the universal API: every tool Hook has, as a
-  namespaced path (`list_machines` → `machines.list`), the generated `.d.ts`
-  that is the API half of the system message, and the host dispatch back to the
-  tool name. It is the same on every product; a function a machine cannot serve
-  returns a clear error instead of being removed. The per-function `machine`
-  argument is stripped: the whole script runs on the machine named on
-  `execute_code`, and `EngineHost` puts that name back only for the old
-  dispatcher.
+- `crates/hook-web/` — Hook in a browser tab. The loop is the real `hook-engine`,
+  the API and prompt are `hook-api`, and a script runs in `hook-code`'s
+  `WorkerRuntime`, so a tab is a machine with the phone's abilities. The two
+  things a page has are behind traits and that is deliberate: `model::Transport`
+  sends one request and streams bytes (`fetch` in a page, a recorded stream in a
+  test) and the host's backend answers the API (IndexedDB locally, HTTP to the
+  account when signed in). Everything that decides what a model sees —
+  `hook_engine::history` for the request prefix, `sse.rs` for the framing and the
+  deltas — is therefore testable with no browser at all; `cargo test -p hook-web`
+  is where it is. Nothing here names a filesystem.
+  `host.rs::route` is the rule that keeps a tab from being a smaller API that
+  drifts: every path in `hook_api::paths()` has an answer (local, one HTTP call,
+  or a refusal with the sentence the model reads), and
+  `every_function_has_an_answer` fails when a new function appears without one.
+  `session.rs` is one turn: the memory frame goes in above the message that
+  caused it, the history is `hook_engine`'s, the model is `HttpModels` (the
+  person's own endpoint first, then Hook's catalogue with a session), and the
+  outcome is written back through the store.
+  **The threading bounds are `hook_code::MaybeSend`.** A desktop's host must be
+  `Send + Sync`; a page's host holds values that belong to its one thread. Rather
+  than two traits, the bound is declared per target once, and `Host::call_future`
+  is the async seam a page answers (its default is `call`). The Worker runtime
+  awaits it; QuickJS blocks inside `call`.
+  **The two things a browser found that no check could** (they are the reason
+  `pnpm web:dev` is worth running before touching anything here): a wasm export
+  named `memory` makes the whole module fail to instantiate, and the Worker wire
+  is JSON *text* in both directions — `packages/sandbox/src/worker.ts` parses and
+  stringifies, because `worker.rs` posts a string and parses one back.
+- `apps/web/` — Hook in a browser tab. The UI is `packages/chat`'s `Thread` and
+  `Composer` in a rail-and-thread frame; everything that decides an answer is
+  `crates/hook-web` compiled to wasm. The page's half is four small modules:
+  `lib/storage.ts` (one IndexedDB store, one key per document),
+  `lib/api.ts` (the service root and a token in `localStorage` — signed out is
+  the default and sends nothing), `lib/sandbox.ts` (`new Worker(new URL(...))`,
+  the one form Vite can bundle) and `lib/session.ts`, which is the single seam
+  where Rust is told what the page has. `public/wasm/` is generated by
+  `pnpm web:wasm` and not committed; `lib/engine.ts` declares the surface the
+  page may call, so a typecheck never needs a build. **Signing in is a pasted
+  token and a reload**: a session is decided once at boot, as the account file is
+  on a desktop.
+- `crates/hook-api/` — the universal API and the universal prompt: every tool
+  Hook has, as a namespaced path (`list_machines` → `machines.list`), the schemas
+  in `src/schemas/`, the generated `.d.ts` that is the API half of the system
+  message, and `DEFAULT_SYSTEM_PROMPT`. It is a crate of its own because it has
+  no I/O: a product that cannot link `hook-core` — a browser tab running the
+  engine in wasm — must still produce the *same* system message, or the request
+  prefix (the thing providers cache) differs between products and the
+  append-only rule in `docs/agent-engine.md` is broken. `hook-core` re-exports it
+  as `crate::api`, so every call site reads as it did. It is the same on every
+  product; a function a machine cannot serve returns a clear error instead of
+  being removed. The per-function `machine` argument is stripped: the whole
+  script runs on the machine named on `execute_code`, and `EngineHost` puts that
+  name back only for the old dispatcher. `stability::the_declaration_does_not_
+  change_by_accident` is a digest of the declaration: a deliberate change updates
+  it, an accidental one fails.
 - `crates/hook-core/src/engine_turn.rs` — the desktop half: `engine_history`
   (store → engine messages, including compaction, memory frames, tool pairs and
   the newest pictures), `ProviderModel` (engine `Model` over
@@ -339,6 +407,12 @@ bash.
   same computer is the host.
   `Capabilities::browser()` is Hook Browser's host: the phone's shape in its own
   folder (`%APPDATA%\app.hook.browser`) — a controller, never a host.
+  `Capabilities::web()` is a browser tab, and it is `mobile()` exactly: both call
+  one `account_in_a_page()`, so they cannot drift. A tab has no project folder,
+  so `fs`, `shell` and `cwd` answer "this machine has no project folder"
+  (`engine_turn.rs`) instead of being served from an invented one. The browser is
+  not a filesystem; OPFS is storage a product may use internally, never an API
+  the agent can see.
 - `crates/hook-core/src/{boot,events,rt,state,session}.rs` — the backend without
   a window. `boot::start(StartOptions)` builds the state for both a Tauri product
   and `hook-host`: the stores, the account, sync, the agent supervisor, the
@@ -1307,8 +1381,9 @@ Changing one side of a boundary is the most common way to break this repo.
   turn, sub-agent or not, compacts through the same engine. A synced child whose
   turn lives on another machine is refused by `send_message` before a command
   runs, so the owner's engine is never bypassed.
-- **New chat-agent function (code mode):** one schema (in `tools.rs`,
-  `local_tools.rs`, `workspace.rs`, `memory.rs` or `pictures.rs`), one path in
+- **New chat-agent function (code mode):** one schema (in
+  `crates/hook-api/src/schemas/` — `local.rs`, `tools.rs`, `workspace.rs`,
+  `memory.rs`, `subagents.rs` or `pictures.rs`), one path in
   `api::path_for_tool` (and the reverse in `tool_for_path`), and one
   implementation: `local_tools::execute` for a machine-local function, or
   `tools::run`/`execute_async` for a Hook tool. The API section of the prompt is
@@ -1368,7 +1443,7 @@ Changing one side of a boundary is the most common way to break this repo.
   why `pull_provider` reads that list before deciding it has nothing to adopt.
 - **Remote control / a new machine operation:** `docs/relay-protocol.md` →
   `server/{devices,relay}.mjs` (+ `server/api.mjs` migrations) →
-  `crates/hook-core/src/{devices,relay,remote}.rs` → `api.rs` (the function in
+  `crates/hook-core/src/{devices,relay,remote}.rs` → `hook-api` (the function in
   the universal API) and the prompt's **Machines** section → `commands.rs` +
   `generate_handler!` → `bridge.ts` / `types.ts` / `mock.ts` →
   `MachinesSection` and the agent board. A controller sends an RPC; the host

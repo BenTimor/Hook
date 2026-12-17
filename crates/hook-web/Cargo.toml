@@ -1,0 +1,58 @@
+[package]
+name = "hook-web"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77"
+publish = false
+license = "AGPL-3.0-only"
+description = "Hook in a browser tab: the real engine loop, with the network and the store behind traits"
+
+# A browser instance has to run the loop where the person is, because "works with
+# the computer off" is the whole point. `hook-core` cannot go to wasm (tokio full,
+# reqwest + rustls, Tauri), so this crate pairs the *real* `hook-engine` with three
+# pieces a page can have:
+#
+#   - a `Model` over a byte stream the host supplies (fetch, or a test's fake)
+#   - a `Host` over a `Backend` the host supplies (IndexedDB locally, HTTP to the
+#     account when signed in)
+#   - `hook-code`'s `WorkerRuntime`, which runs a script in a Worker
+#
+# The API and the prompt come from `hook-api`, so a tab sends the same request
+# prefix as the desktop. Nothing here names a filesystem: `fs`, `shell` and `cwd`
+# are refused with the phone's answer, because a tab has no project folder.
+#
+# Everything in this crate is portable on purpose. The browser-only halves are
+# added later as thin adapters, so the parts that decide what a model sees can be
+# tested without a browser.
+[lib]
+# A page loads this as a module, so the build produces a `.wasm` as well as the
+# rlib the tests link against.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hook-api = { path = "../hook-api" }
+hook-code = { path = "../hook-code" }
+hook-engine = { path = "../hook-engine" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+async-trait = "0.1"
+futures-util = "0.3"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+  "Window",
+  "Headers",
+  "Request",
+  "RequestInit",
+  "Response",
+  "ReadableStream",
+  "ReadableStreamDefaultReader",
+  "Worker",
+] }
+
+[dev-dependencies]
+futures = "0.3"
+tokio = { version = "1", features = ["macros", "rt"] }

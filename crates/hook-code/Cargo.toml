@@ -10,9 +10,9 @@ description = "The code-mode sandbox: TypeScript in, host calls out, an executio
 # This crate knows nothing about Hook. It runs a script against a `Host` and
 # reports what happened; the host decides what a function means.
 #
-# The interpreter is native-only for now. `hook-code` still compiles for
-# `wasm32-unknown-unknown`, with a stub runtime that says so, because the browser
-# runtime (a Worker) lands on top of the same `CodeRuntime` trait.
+# Two implementations, one sandbox: QuickJS in-process for every native product,
+# and a browser Worker for the web. `wire.rs` is the protocol they share, and
+# `conformance.json` runs the same scripts through both.
 [features]
 default = []
 
@@ -20,6 +20,9 @@ default = []
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 async-trait = "0.1"
+# The message channel between the sandbox and its driver. Both runtimes use it:
+# QuickJS sends its result back from its own thread, a Worker sends every
+# message from the page's event loop.
 futures-channel = { version = "0.3", features = ["std"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -37,6 +40,25 @@ oxc = { version = "0.38", default-features = false, features = [
   "sourcemap",
 ] }
 
+# The browser runtime: a Worker runs the script, so the Rust side needs to post
+# messages to it, await the answers and give up at a deadline. Everything else
+# about the sandbox — the transform, the limits, the error shapes — is JavaScript
+# on the far side, driven by `wire.rs`.
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+futures-util = "0.3"
+web-sys = { version = "0.3", features = [
+  "DedicatedWorkerGlobalScope",
+  "Event",
+  "EventTarget",
+  "MessageEvent",
+  "Window",
+  "Worker",
+] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 # `rquickjs-sys` ships pre-generated bindings for Apple, Windows and Linux but
 # not Android, so Android generates them from the bundled header with bindgen.
@@ -47,3 +69,4 @@ rquickjs = { version = "0.8", features = ["bindgen"] }
 
 [dev-dependencies]
 futures = "0.3"
+serde_json = "1"

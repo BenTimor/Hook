@@ -408,6 +408,10 @@ pub fn get() -> Result<&'static HarnessConfig, String> {
         .map_err(|e| e.to_string())
 }
 
+// The replay rule belongs with the serializer that uses it; this keeps the
+// `config::ReasoningEcho` path every caller already writes.
+pub use hook_engine::ReasoningEcho;
+
 impl ProviderConfig {
     /// Full chat-completions URL. Tolerates a `base_url` that already includes the path.
     pub fn endpoint(&self) -> String {
@@ -455,15 +459,6 @@ impl ProviderConfig {
     }
 }
 
-/// How reasoning from previous assistant turns is replayed to the provider.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReasoningEcho {
-    Off,
-    /// Use the field this message was streamed in, falling back to
-    /// `reasoning_content` for messages stored before the field was recorded.
-    Auto,
-    Fixed(String),
-}
 
 impl ProviderConfig {
     pub fn reasoning_echo(&self) -> ReasoningEcho {
@@ -477,21 +472,6 @@ impl ProviderConfig {
     }
 }
 
-impl ReasoningEcho {
-    /// Field name to use for one assistant message, if any.
-    pub fn field_for(&self, recorded: Option<&str>) -> Option<String> {
-        match self {
-            ReasoningEcho::Off => None,
-            ReasoningEcho::Fixed(name) => Some(name.clone()),
-            ReasoningEcho::Auto => Some(
-                recorded
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or("reasoning_content")
-                    .to_string(),
-            ),
-        }
-    }
-}
 
 impl ModelConfig {
     /// `None` means "send no reasoning parameter at all".

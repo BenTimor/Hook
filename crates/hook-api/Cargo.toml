@@ -1,0 +1,22 @@
+[package]
+name = "hook-api"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77"
+publish = false
+license = "AGPL-3.0-only"
+description = "The universal API and the universal prompt: a pure function of the build, for every host"
+
+# This crate is deliberately tiny and has no I/O. It is what makes the same
+# system message reachable from a product that cannot link `hook-core` — the
+# browser's wasm instance — without a second copy of the schemas to keep in step.
+#
+# The code that *runs* a function, the policy that may refuse it and the machine
+# that answers it all stay in `hook-core`.
+#
+# Compiling for wasm32 is a CI check, like `hook-engine` and `hook-code`.
+[dependencies]
+serde_json = "1"
+
+[dev-dependencies]
+serde_json = "1"

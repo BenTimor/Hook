@@ -1,0 +1,178 @@
+/* Hook in a tab: a rail of conversations and one conversation. The thread, the
+   composer and the message surface are `packages/chat`, so this file is the
+   frame around them and nothing else. */
+
+.hook-web {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  height: 100vh;
+  background: var(--canvas, #f5efe5);
+  color: var(--ink, #1f1c18);
+}
+
+.hook-web-rail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-inline-end: 1px solid var(--line, rgba(0, 0, 0, 0.08));
+  padding: 12px;
+  gap: 10px;
+}
+
+.hook-web-new {
+  width: 100%;
+}
+
+.hook-web-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hook-web-list li {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  border-radius: 8px;
+}
+
+.hook-web-list li.active {
+  background: var(--accent-soft, rgba(0, 0, 0, 0.06));
+}
+
+.hook-web-list li > button:first-child {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px;
+  background: none;
+  border: 0;
+  text-align: start;
+  cursor: pointer;
+  color: inherit;
+}
+
+.hook-web-title,
+.hook-web-preview {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hook-web-preview {
+  font-size: 12px;
+  opacity: 0.6;
+}
+
+.hook-web-delete {
+  background: none;
+  border: 0;
+  padding: 0 8px;
+  cursor: pointer;
+  color: inherit;
+  opacity: 0;
+}
+
+.hook-web-list li:hover .hook-web-delete,
+.hook-web-list li.active .hook-web-delete {
+  opacity: 0.55;
+}
+
+.hook-web-foot {
+  display: flex;
+  gap: 8px;
+}
+
+.hook-web-main {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.hook-web-main > .thread {
+  flex: 1;
+  min-height: 0;
+}
+
+.hook-web-error {
+  margin: 0;
+  padding: 8px 16px;
+  color: var(--danger, #a12a1f);
+  font-size: 13px;
+}
+
+.hook-web-settings {
+  padding: 24px;
+  max-width: 640px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hook-web-settings h2 {
+  margin: 18px 0 0;
+  font-size: 15px;
+}
+
+.hook-web-settings label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.hook-web-settings input[type="text"],
+.hook-web-settings input[type="password"],
+.hook-web-settings input:not([type]) {
+  padding: 8px 10px;
+}
+
+.hook-web-check {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.hook-web-settings button {
+  align-self: flex-start;
+}
+
+.muted {
+  opacity: 0.7;
+  font-size: 13px;
+  line-height: 1.5;
+  margin: 0;
+}
+
+.hook-web.fatal {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 48px;
+  gap: 12px;
+}
+
+@media (max-width: 720px) {
+  .hook-web {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .hook-web-rail {
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--line, rgba(0, 0, 0, 0.08));
+    max-height: 40vh;
+  }
+}

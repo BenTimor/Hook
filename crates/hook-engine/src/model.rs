@@ -7,7 +7,6 @@
 use std::fmt;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::events::EventSink;
@@ -119,8 +118,9 @@ impl Completion {
     }
 }
 
-#[async_trait]
-pub trait Model: Send + Sync {
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+pub trait Model: hook_code::MaybeSend {
     /// Streams into `events` and returns the complete message. A cancelled turn
     /// returns `ModelError::Cancelled`; the engine does not call again.
     async fn complete(

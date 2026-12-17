@@ -25,7 +25,8 @@ use hook_engine::{
 };
 use serde_json::{json, Value};
 
-use crate::config::{self, HarnessConfig, ReasoningEcho};
+use crate::config::{self, HarnessConfig};
+use hook_engine::history::{arguments_text, provider_assistant, provider_history, ReasoningEcho};
 use crate::provider::{self, CancelToken, Chunk, ModelKey, Outcome, ProviderTarget};
 use crate::state::AppState;
 use crate::store::{
@@ -501,14 +502,6 @@ fn error_turn(state: &Arc<AppState>, chat_id: &str, message: String) -> TurnResu
     result
 }
 
-fn arguments_text(value: &Value) -> String {
-    if let Value::String(text) = value {
-        if serde_json::from_str::<Value>(text).is_ok() {
-            return text.clone();
-        }
-    }
-    serde_json::to_string(value).unwrap_or_else(|_| "{}".into())
-}
 
 /// A status line is one line: the model may send a sentence, never a row of
 /// newlines that would push the conversation up.
@@ -794,109 +787,6 @@ impl Model for ProviderModel {
     }
 }
 
-fn provider_history(
-    system: &str,
-    messages: &[EngineMessage],
-    echo: &ReasoningEcho,
-    require_reasoning: bool,
-) -> Vec<Value> {
-    let mut history = vec![json!({ "role": "system", "content": system })];
-    for message in messages {
-        match message.role {
-            Role::System | Role::Compaction => {
-                history.push(json!({ "role": "system", "content": message.content }));
-            }
-            Role::User => {
-                if message.images.is_empty() {
-                    history.push(json!({ "role": "user", "content": message.content }));
-                } else {
-                    let mut parts = vec![json!({ "type": "text", "text": message.content })];
-                    for image in &message.images {
-                        parts.push(json!({
-                            "type": "image_url",
-                            "image_url": { "url": image.data_url }
-                        }));
-                    }
-                    history.push(json!({ "role": "user", "content": parts }));
-                }
-            }
-            Role::Assistant => {
-                if let Some(entry) = provider_assistant(message, echo, require_reasoning) {
-                    history.push(entry);
-                }
-            }
-            Role::Tool => {
-                if let Some(result) = &message.tool_result {
-                    history.push(json!({
-                        "role": "tool",
-                        "tool_call_id": result.call_id,
-                        "content": message.content,
-                    }));
-                }
-            }
-        }
-    }
-    history
-}
-
-fn provider_assistant(
-    message: &EngineMessage,
-    echo: &ReasoningEcho,
-    require_reasoning: bool,
-) -> Option<Value> {
-    let empty_text = message.content.trim().is_empty();
-    if empty_text && message.tool_calls.is_empty() {
-        return None;
-    }
-
-    let mut object = serde_json::Map::new();
-    object.insert("role".into(), json!("assistant"));
-    object.insert(
-        "content".into(),
-        if empty_text {
-            Value::Null
-        } else {
-            json!(message.content)
-        },
-    );
-    if !message.tool_calls.is_empty() {
-        object.insert(
-            "tool_calls".into(),
-            Value::Array(
-                message
-                    .tool_calls
-                    .iter()
-                    .map(|call| {
-                        json!({
-                            "id": call.id,
-                            "type": "function",
-                            "function": {
-                                "name": call.name,
-                                "arguments": arguments_text(&call.arguments),
-                            }
-                        })
-                    })
-                    .collect(),
-            ),
-        );
-    }
-    if let Some(field) = echo.field_for(message.reasoning_field.as_deref()) {
-        match message
-            .reasoning
-            .as_deref()
-            .filter(|text| !text.trim().is_empty())
-        {
-            Some(reasoning) => {
-                object.insert(field, json!(reasoning));
-            }
-            None if require_reasoning => {
-                object.insert(field, json!(""));
-            }
-            None => {}
-        }
-    }
-    Some(Value::Object(object))
-}
 
 struct EngineSink {
     state: Arc<AppState>,

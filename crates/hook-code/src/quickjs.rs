@@ -5,7 +5,6 @@
 //! JavaScript built-ins. Every API function funnels through one Rust call.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -14,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use futures_channel::oneshot;
 use rquickjs::{CaughtError, Context, Ctx, Function, Object, Promise, Runtime, Value as JsValue};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::output::Output;
 use crate::transform;
@@ -22,6 +21,8 @@ use crate::types::{
     clip, Cancellation, CodeRuntime, Execution, Host, HostCall, HostError, HostErrorKind, RunRequest,
     ScriptError, ScriptErrorKind,
 };
+use crate::wire::HostResponse;
+use crate::wrapper::wrap;
 
 /// How much of one host value is kept in the execution record. The record is for
 /// maintainers; a file read does not need to be stored twice.
@@ -30,7 +31,8 @@ const RECORD_VALUE_BYTES: usize = 8 * 1024;
 #[derive(Clone, Debug, Default)]
 pub struct QuickJsRuntime;
 
-#[async_trait::async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl CodeRuntime for QuickJsRuntime {
     async fn run(&self, request: RunRequest, host: Arc<dyn Host>) -> Execution {
         let (tx, rx) = oneshot::channel();
@@ -234,27 +236,32 @@ fn run_in_context(
             ctx.clone(),
             move |name: String, args_json: String| -> String {
                 if cancel.is_cancelled() {
-                    return envelope(HostError::cancelled().at(name));
+                    return HostResponse::Err {
+                        error: HostError::cancelled().at(name),
+                    }
+                    .encode();
                 }
                 if Instant::now() >= deadline {
-                    return envelope(
-                        HostError::new(HostErrorKind::Failed, "the execution deadline passed")
+                    return HostResponse::Err {
+                        error: HostError::new(HostErrorKind::Failed, "the execution deadline passed")
                             .with_code("timeout")
                             .at(name),
-                    );
+                    }
+                    .encode();
                 }
 
                 let used = count.get() + 1;
                 count.set(used);
                 if used > max_calls {
-                    return envelope(
-                        HostError::new(
+                    return HostResponse::Err {
+                        error: HostError::new(
                             HostErrorKind::Failed,
                             format!("this execution reached its host-call limit of {max_calls}"),
                         )
                         .with_code("host_call_limit")
                         .at(name),
-                    );
+                    }
+                    .encode();
                 }
 
                 *last.borrow_mut() = Some(name.clone());
@@ -276,34 +283,36 @@ fn run_in_context(
                 let response = match outcome {
                     Ok(Ok(value)) => {
                         record.result = Some(clip(&value, RECORD_VALUE_BYTES));
-                        json!({ "ok": true, "value": value })
+                        HostResponse::Ok { value }.encode()
                     }
                     Ok(Err(error)) => {
                         record.error = Some(error.clone());
-                        json!({ "ok": false, "error": error })
+                        HostResponse::Err { error }.encode()
                     }
                     Err(_) => {
                         let error = HostError::failed("the host call panicked").at(name.clone());
                         record.error = Some(error.clone());
-                        json!({ "ok": false, "error": error })
+                        HostResponse::Err { error }.encode()
                     }
                 };
                 recorded.borrow_mut().push(record);
 
                 if cancel.is_cancelled() {
-                    return envelope(HostError::cancelled().at(name));
+                    return HostResponse::Err {
+                        error: HostError::cancelled().at(name),
+                    }
+                    .encode();
                 }
                 if Instant::now() >= deadline {
-                    return envelope(
-                        HostError::new(HostErrorKind::Failed, "the execution deadline passed")
+                    return HostResponse::Err {
+                        error: HostError::new(HostErrorKind::Failed, "the execution deadline passed")
                             .with_code("timeout")
                             .at(name),
-                    );
+                    }
+                    .encode();
                 }
 
-                serde_json::to_string(&response).unwrap_or_else(|_| {
-                    "{\"ok\":false,\"error\":{\"kind\":\"failed\",\"message\":\"could not encode the host result\"}}".into()
-                })
+                response
             },
         )?;
         globals.set("__hook_call", raw)?;
@@ -476,11 +485,6 @@ fn js_to_json<'js>(ctx: &Ctx<'js>, value: JsValue<'js>) -> Option<Value> {
     }
 }
 
-fn envelope(error: HostError) -> String {
-    serde_json::to_string(&json!({ "ok": false, "error": error }))
-        .unwrap_or_else(|_| "{\"ok\":false}".into())
-}
-
 fn cancelled_error(timeout: Duration) -> ScriptError {
     let _ = timeout;
     ScriptError::new(ScriptErrorKind::Cancelled, "the turn was stopped")
@@ -509,133 +513,6 @@ fn seconds(duration: Duration) -> String {
         format!("{value:.1}")
     }
 }
-
-/// The wrapper, the bindings and the user's code on one line.
-///
-/// Keeping the user's first line on line 1 is what makes a stack trace point at
-/// the line the model wrote. The prefix is long, so line-1 columns are shifted
-/// back by the caller.
-fn wrap(request: &RunRequest) -> Result<(String, usize), ScriptError> {
-    let mut tree = ApiNode::default();
-    for path in &request.functions {
-        let segments: Vec<&str> = path.split('.').collect();
-        if segments.is_empty()
-            || segments.len() > 3
-            || segments.iter().any(|segment| !is_identifier(segment))
-        {
-            return Err(ScriptError::new(
-                ScriptErrorKind::Internal,
-                format!("invalid API path: {path}"),
-            ));
-        }
-        tree.insert(&segments, path);
-    }
-
-    let mut source = String::with_capacity(request.code.len() + 8 * 1024);
-    source.push_str("(async()=>{");
-    source.push_str(
-        "const __raw=globalThis.__hook_call;delete globalThis.__hook_call;\
-         const __out=globalThis.__hook_out;delete globalThis.__hook_out;\
-         const __sleep=globalThis.__hook_sleep;delete globalThis.__hook_sleep;",
-    );
-    source.push_str(
-        "const __fmt=(v)=>{if(typeof v==='string')return v;if(v instanceof Error)return v.stack||String(v);\
-         if(typeof v==='undefined')return 'undefined';try{const s=JSON.stringify(v);\
-         return s===undefined?String(v):s}catch(e){return String(v)}};\
-         const __emit=(stream)=>(...args)=>{__out(stream,args.map(__fmt).join(' '))};\
-         const console={log:__emit('stdout'),info:__emit('stdout'),debug:__emit('stdout'),\
-         warn:__emit('stderr'),error:__emit('stderr')};",
-    );
-    source.push_str(
-        "const __call=(name,args)=>{let s;try{s=JSON.stringify(args===undefined?{}:args)}\
-         catch(e){throw new TypeError('arguments must be JSON-serializable: '+e.message)}\
-         const r=JSON.parse(__raw(name,s));if(!r.ok){const e=new Error(r.error.message);\
-         e.name=r.error.kind;e.code=r.error.code||'';e.lastCall=r.error.call||name;\
-         e.hook=r.error;throw e}return Promise.resolve(r.value)};\
-         const sleep=(ms)=>{__sleep(Number(ms)||0);return Promise.resolve()};",
-    );
-    tree.render(&mut source);
-    // The user's code sits in its own block so a `const console` in the script
-    // shadows ours instead of colliding with it.
-    source.push('{');
-    let prefix_len = source.len();
-    source.push_str(&request.code);
-    source.push_str("\n}})()");
-    Ok((source, prefix_len))
-}
-
-#[derive(Default)]
-struct ApiNode {
-    children: BTreeMap<String, ApiNode>,
-    leaf: bool,
-}
-
-impl ApiNode {
-    fn insert(&mut self, segments: &[&str], full: &str) {
-        match segments.split_first() {
-            Some((head, rest)) if rest.is_empty() => {
-                let node = self.children.entry((*head).to_string()).or_default();
-                node.leaf = true;
-                let _ = full;
-            }
-            Some((head, rest)) => {
-                self.children
-                    .entry((*head).to_string())
-                    .or_default()
-                    .insert(rest, full);
-            }
-            None => {}
-        }
-    }
-
-    fn render(&self, out: &mut String) {
-        for (name, node) in &self.children {
-            if node.leaf && node.children.is_empty() {
-                out.push_str(&format!(
-                    "const {name}=(a)=>__call({},a);",
-                    json_string(name)
-                ));
-                continue;
-            }
-
-            out.push_str(&format!("const {name}={{}};"));
-            for (child, child_node) in &node.children {
-                render_member(out, name, child, child_node, name);
-            }
-        }
-    }
-}
-
-fn render_member(out: &mut String, expr: &str, name: &str, node: &ApiNode, path: &str) {
-    let full = format!("{path}.{name}");
-    if node.leaf && node.children.is_empty() {
-        out.push_str(&format!(
-            "{expr}[{}]=(a)=>__call({},a);",
-            json_string(name),
-            json_string(&full)
-        ));
-        return;
-    }
-
-    out.push_str(&format!("{expr}[{}]={{}};", json_string(name)));
-    for (child, child_node) in &node.children {
-        render_member(out, &format!("{expr}[{}]", json_string(name)), child, child_node, &full);
-    }
-}
-
-fn json_string(value: &str) -> String {
-    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into())
-}
-
-fn is_identifier(value: &str) -> bool {
-    let mut chars = value.chars();
-    match chars.next() {
-        Some(first) if first.is_ascii_alphabetic() || first == '_' || first == '$' => {}
-        _ => return false,
-    }
-    chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
-}
-
 fn parse_stack(stack: &str) -> Option<(u32, u32)> {
     for line in stack.lines().take(8) {
         let bytes = line.as_bytes();
@@ -682,19 +559,5 @@ mod tests {
     #[test]
     fn ignores_a_url_in_a_message() {
         assert_eq!(parse_stack("Error: see https://example.com/a"), None);
-    }
-
-    #[test]
-    fn renders_a_nested_api() {
-        let mut tree = ApiNode::default();
-        tree.insert(&["fs", "read"], "fs.read");
-        tree.insert(&["workspace", "tasks", "list"], "workspace.tasks.list");
-        tree.insert(&["set_title"], "set_title");
-        let mut out = String::new();
-        tree.render(&mut out);
-        assert!(out.contains("const fs={}"), "{out}");
-        assert!(out.contains("fs[\"read\"]"), "{out}");
-        assert!(out.contains("workspace[\"tasks\"][\"list\"]"), "{out}");
-        assert!(out.contains("const set_title="), "{out}");
     }
 }

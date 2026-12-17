@@ -7,6 +7,7 @@
 
 pub mod engine;
 pub mod events;
+pub mod history;
 pub mod message;
 pub mod model;
 pub mod runtime;
@@ -15,6 +16,7 @@ pub mod tool;
 
 pub use engine::{Engine, EngineConfig, EngineError, TurnInput, TurnOutcome, TurnStop};
 pub use events::{EngineEvent, EventSink, NoopSink};
+pub use history::ReasoningEcho;
 pub use hook_code::Cancellation;
 pub use message::{ImagePart, Message, Role, ToolCall, ToolResult};
 pub use model::{Completion, Model, ModelError, Request, StopReason, ToolSchema, Usage};

@@ -6,7 +6,6 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use async_trait::async_trait;
 use hook_code::Cancellation;
 
 use crate::events::{EngineEvent, EventSink};
@@ -31,7 +30,8 @@ impl ScriptedModel {
     }
 }
 
-#[async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl Model for ScriptedModel {
     async fn complete(
         &self,

@@ -110,6 +110,13 @@ jobs:
       - name: Test the greeting catalog
         run: pnpm test:greetings
 
+      # The browser sandbox is the same contract as QuickJS, so it is held to the
+      # same table (`crates/hook-code/tests/conformance.json`). It needs no Rust
+      # toolchain: the wrapped source each case runs is in the table, and the
+      # native test fails if it ever stops being what `wrapper.rs` produces.
+      - name: Test the browser sandbox
+        run: pnpm test:sandbox
+
       # The browser tooling drives a Chromium checkout that CI does not have, so
       # what is tested here is the part that decides a rebase's fate: the pin and
       # version parsers, the patch-series reader and the overlay rule that stops a
@@ -182,14 +189,22 @@ jobs:
       # scripted model, the sandbox is QuickJS.
       - name: Test the engine crates
         run: |
+          cargo test -p hook-api
+          cargo test -p hook-web
           cargo test -p hook-code
           cargo test -p hook-engine
 
-      # A native dependency in either crate would make the browser runtime
+      # A native dependency in any of them would make the browser runtime
       # impossible. `std::fs` compiles for wasm32 and fails at runtime; tokio,
       # reqwest or a process would not compile at all, which is the check.
       - name: Compile the engine crates for wasm32
         run: |
           rustup target add wasm32-unknown-unknown
+          cargo check -p hook-api --target wasm32-unknown-unknown
+          cargo check -p hook-web --target wasm32-unknown-unknown
           cargo check -p hook-code --target wasm32-unknown-unknown
           cargo check -p hook-engine --target wasm32-unknown-unknown
+          # A link, not just a check: Hook Web is loaded as a module, and the
+          # export table is where a duplicate name (a `memory` function beside
+          # wasm's own memory) makes the whole instance uninstantiable.
+          cargo build -p hook-web --target wasm32-unknown-unknown --release

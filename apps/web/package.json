@@ -1,0 +1,32 @@
+{
+  "name": "@hook/web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "description": "Hook in a browser tab: the real engine in wasm, and nothing that needs an account to start talking",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@hook/chat": "workspace:*",
+    "@hook/markdown": "workspace:*",
+    "@hook/sandbox": "workspace:*",
+    "@hook/ui": "workspace:*",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "@fontsource-variable/inter": "catalog:",
+    "@fontsource-variable/instrument-sans": "catalog:",
+    "@fontsource-variable/jetbrains-mono": "catalog:"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "@vitejs/plugin-react": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:"
+  }
+}

@@ -5,21 +5,33 @@ The crate map, the one agent and its sub-agents, streaming, cancellation, persis
 ![Architecture: four products on shared packages and one Rust core, talking to one account service](assets/architecture.svg)
 
 ```
+crates/hook-web/src/           Hook in a browser tab: the real loop, a model
+  model.rs      over an injected Transport, SSE framing, Capabilities::web()
+  sse.rs
+  host.rs       the routing table: every API path, answered here, over HTTP,
+                or refused with the sentence the model reads
+  session.rs    one turn, one store, the memory frame, the model it resolves
+  store.rs      what a tab keeps (chats, settings, drafts) -- not a filesystem
+  memory.rs     what it remembers, and the frame a chat is told about it
+  web.rs        the wasm surface (wasm32 only): boot, send, stop, history
+crates/hook-api/src/           the universal API and prompt: no I/O, so a
+  lib.rs        browser can build them too. Paths, the .d.ts, the digest test
+  schemas/      one file per family: what each tool takes and returns
+  prompt.rs     DEFAULT_SYSTEM_PROMPT, then the API it heads
 crates/hook-core/src/          the backend every product links
   config.rs     include_str! the TOML, expose typed config
   provider.rs   OpenAI-compatible SSE client + streamed tool_calls
   store.rs      atomic JSON persistence, pin/delete/restore/search
-  api.rs        the universal API: paths, the generated .d.ts, tool dispatch
   engine_turn.rs  the desktop half of the engine: provider adapter, host,
                   store write-back, compaction, and the machine book
   local_tools.rs  fs, shell and cwd — host functions, not sandbox powers
-  turn.rs       the universal system prompt, the turn driver, streaming,
-                cancellation and compaction's entry points
+  turn.rs       the turn driver, streaming, cancellation and compaction's
+                entry points; the prompt itself is `hook-api`
   subagents.rs  the `agents.*` functions, child conversations, completion
                 notes and parent wakes; the tree and inspector read these chats
   compact.rs    folding a long conversation into a summary
   slash.rs      the composer's commands (a registry, the parser, the runner)
-  tools.rs      tool schemas and implementations; api.rs renames them
+  tools.rs      tool implementations; hook-api declares them
   update.rs     release index, update policy, checksum-checked installer
   settings.rs   projects folder, memory switch, light/dark palette,
                 advanced-mode fallback, the personal endpoint and its change

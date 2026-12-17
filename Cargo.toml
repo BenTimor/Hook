@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "crates/hook-core",
+    "crates/hook-api",
+    "crates/hook-web",
     "crates/hook-engine",
     "crates/hook-code",
     "crates/hook-host",

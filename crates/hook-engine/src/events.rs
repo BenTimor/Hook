@@ -34,7 +34,7 @@ pub enum EngineEvent {
     Usage(Usage),
 }
 
-pub trait EventSink: Send + Sync {
+pub trait EventSink: hook_code::MaybeSend {
     fn event(&self, event: EngineEvent);
 }
 

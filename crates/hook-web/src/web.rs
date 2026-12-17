@@ -1,0 +1,590 @@
+//! The wasm surface: what a page calls.
+//!
+//! Everything here is a thin adapter. The rules live in `session.rs`, `host.rs`
+//! and `model.rs`, which are plain Rust and tested without a browser; this file
+//! only moves values across the wasm boundary and starts the Worker the sandbox
+//! runs in.
+//!
+//! **The contract with the page** is one object, passed to [`HookWeb::boot`]:
+//!
+//! ```js
+//! {
+//!   machine: "tab",                  // the name a tool result carries
+//!   base: "https://hookcode.io",     // the service root
+//!   token: "…" | null,               // the session, when signed in
+//!   workerUrl: "/sandbox-worker.js", // @hook/sandbox's worker entry
+//!   http(method, path, bodyJson) -> Promise<json|null>,
+//!   load(key) -> Promise<json|null>,
+//!   save(key, json) -> Promise<void>,
+//!   note(text) -> void,              // the turn's status line
+//!   event(json) -> void              // one delta, as it arrives
+//! }
+//! ```
+//!
+//! Storage and the account call are the page's because that is where IndexedDB
+//! and the session cookie live. **Fetching the model is not**: it is `web-sys`
+//! here, so the request the model reads is built and streamed by Rust.
+
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use js_sys::{Function, Promise, Reflect};
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::{future_to_promise, JsFuture};
+use wasm_bindgen::JsCast;
+use web_sys::{ReadableStreamDefaultReader, Worker};
+
+use hook_code::{CodeRuntime, HostImage};
+use hook_engine::events::{EngineEvent, EventSink};
+use hook_engine::model::Usage;
+
+use crate::host::{Backend, HttpCall};
+use crate::model::{ByteStream, HttpRequest, Transport};
+use crate::session::WebSession;
+use crate::store::Endpoint;
+
+/// One page, one boot.
+struct Page {
+    machine: String,
+    base: String,
+    token: Option<String>,
+    http: Function,
+    load: Function,
+    save: Function,
+    note: Function,
+    event: Function,
+    /// Makes a fresh sandbox Worker. The page owns this because only it can
+    /// write the `new Worker(new URL(…), { type: "module" })` Vite can see and
+    /// bundle; a URL string would be invisible to the build.
+    worker: Option<Function>,
+    worker_url: String,
+}
+
+thread_local! {
+    /// The booted page, so `Backend` and `Transport` can be plain structs.
+    static PAGE: RefCell<Option<Page>> = const { RefCell::new(None) };
+    /// Pictures a host call opened, drained after each execution.
+    static IMAGES: RefCell<Vec<HostImage>> = const { RefCell::new(Vec::new()) };
+}
+
+fn page() -> Result<(), String> {
+    PAGE.with(|slot| {
+        if slot.borrow().is_some() {
+            Ok(())
+        } else {
+            Err("Hook Web has not booted yet.".into())
+        }
+    })
+}
+
+fn with_page<T>(f: impl FnOnce(&Page) -> T) -> Result<T, String> {
+    PAGE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(f)
+            .ok_or_else(|| "Hook Web has not booted yet.".to_string())
+    })
+}
+
+fn js_error(value: JsValue) -> String {
+    value
+        .as_string()
+        .or_else(|| {
+            Reflect::get(&value, &JsValue::from_str("message"))
+                .ok()
+                .and_then(|message| message.as_string())
+        })
+        .unwrap_or_else(|| "the page reported an error".into())
+}
+
+fn parsed(value: JsValue) -> Result<Option<serde_json::Value>, String> {
+    if value.is_null() || value.is_undefined() {
+        return Ok(None);
+    }
+    let text = value.as_string().unwrap_or_else(|| {
+        js_sys::JSON::stringify(&value)
+            .map(|text| text.as_string().unwrap_or_default())
+            .unwrap_or_default()
+    });
+    if text.trim().is_empty() || text == "null" {
+        return Ok(None);
+    }
+    serde_json::from_str(&text).map(Some).map_err(|error| error.to_string())
+}
+
+async fn call(promise: Result<JsValue, JsValue>) -> Result<JsValue, String> {
+    let promise = promise.map_err(js_error)?;
+    let promise: Promise = promise.dyn_into().map_err(|_| "the page did not return a promise")?;
+    JsFuture::from(promise).await.map_err(js_error)
+}
+
+/// The account and the tab's storage, as the page implements them.
+struct PageBackend;
+
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+impl Backend for PageBackend {
+    async fn http(&self, request: HttpCall) -> Result<serde_json::Value, String> {
+        let body = request
+            .body
+            .map(|body| body.to_string())
+            .unwrap_or_else(|| "null".into());
+        let answer = with_page(|page| {
+            page.http.call3(
+                &JsValue::NULL,
+                &JsValue::from_str(request.method),
+                &JsValue::from_str(&request.path),
+                &JsValue::from_str(&body),
+            )
+        })?
+        .map_err(js_error)?;
+        // The page's function is async: what comes back is a promise, not the
+        // answer. Awaiting it here is what makes a stored document visible to
+        // Rust at all — without it every `load` read an empty object.
+        let answer = call(Ok(answer)).await?;
+        Ok(parsed(answer)?.unwrap_or(serde_json::Value::Null))
+    }
+
+    async fn load(&self, key: &str) -> Result<Option<serde_json::Value>, String> {
+        let promise = with_page(|page| page.load.call1(&JsValue::NULL, &JsValue::from_str(key)))?
+            .map_err(js_error)?;
+        let answer = call(Ok(promise)).await?;
+        parsed(answer)
+    }
+
+    async fn save(&self, key: &str, value: &serde_json::Value) -> Result<(), String> {
+        let promise = with_page(|page| {
+            page.save.call2(
+                &JsValue::NULL,
+                &JsValue::from_str(key),
+                &JsValue::from_str(&value.to_string()),
+            )
+        })?
+        .map_err(js_error)?;
+        if promise.is_undefined() || promise.is_null() {
+            return Ok(());
+        }
+        call(Ok(promise)).await.map(|_| ())
+    }
+
+    fn token(&self) -> Option<String> {
+        with_page(|page| page.token.clone()).ok().flatten()
+    }
+
+    fn note(&self, text: &str) {
+        let _ = with_page(|page| {
+            page.note.call1(&JsValue::NULL, &JsValue::from_str(text))
+        });
+    }
+
+    fn take_images(&self) -> Vec<HostImage> {
+        IMAGES.with(|images| std::mem::take(&mut *images.borrow_mut()))
+    }
+}
+
+/// `fetch`, reading the body as it arrives.
+///
+/// It lives here rather than in the page's JavaScript so the request the model
+/// reads is built and streamed by Rust: the page supplies a session, not an
+/// opinion about the wire.
+struct FetchTransport;
+
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+impl Transport for FetchTransport {
+    async fn post(&self, request: HttpRequest) -> Result<ByteStream, String> {
+        let window = web_sys::window().ok_or_else(|| "there is no window".to_string())?;
+        let headers = web_sys::Headers::new().map_err(js_error)?;
+        for (name, value) in &request.headers {
+            headers.append(name, value).map_err(js_error)?;
+        }
+        let init = web_sys::RequestInit::new();
+        init.set_method("POST");
+        init.set_headers(&headers);
+        init.set_body(&JsValue::from_str(&request.body));
+
+        let built = web_sys::Request::new_with_str_and_init(&request.url, &init).map_err(js_error)?;
+        let response = JsFuture::from(window.fetch_with_request(&built))
+            .await
+            .map_err(js_error)?;
+        let response: web_sys::Response = response
+            .dyn_into()
+            .map_err(|_| "fetch did not return a response".to_string())?;
+        if !response.ok() {
+            let status = response.status();
+            // The provider explains itself in the body, and that sentence is
+            // what a person needs to see rather than "HTTP 400".
+            let text = JsFuture::from(response.text().map_err(js_error)?)
+                .await
+                .ok()
+                .and_then(|text| text.as_string())
+                .unwrap_or_default();
+            let detail = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .pointer("/error/message")
+                        .or_else(|| value.get("message"))
+                        .and_then(|message| message.as_str())
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| text.chars().take(300).collect());
+            return Err(if detail.trim().is_empty() {
+                format!("The endpoint answered {status}.")
+            } else {
+                format!("The endpoint answered {status}: {detail}")
+            });
+        }
+
+        let body = response
+            .body()
+            .ok_or_else(|| "the endpoint sent no body".to_string())?;
+        let reader: ReadableStreamDefaultReader = body
+            .get_reader()
+            .dyn_into()
+            .map_err(|_| "the body cannot be read".to_string())?;
+        Ok(Box::pin(futures_util::stream::unfold(
+            Some(reader),
+            |reader| async move {
+                let reader = reader?;
+                let read = reader.read();
+                let chunk = match JsFuture::from(read).await {
+                    Ok(chunk) => chunk,
+                    Err(error) => return Some((Err(js_error(error)), None)),
+                };
+                let done = Reflect::get(&chunk, &JsValue::from_str("done"))
+                    .ok()
+                    .and_then(|done| done.as_bool())
+                    .unwrap_or(true);
+                if done {
+                    return None;
+                }
+                let value = Reflect::get(&chunk, &JsValue::from_str("value"))
+                    .ok()
+                    .and_then(|value| value.dyn_into::<js_sys::Uint8Array>().ok());
+                match value {
+                    Some(bytes) => Some((Ok(bytes.to_vec()), Some(reader))),
+                    None => None,
+                }
+            },
+        )))
+    }
+}
+
+/// Forwards the turn to the page, one event at a time.
+struct PageEvents;
+
+impl EventSink for PageEvents {
+    fn event(&self, event: EngineEvent) {
+        let json = match event_json(&event) {
+            Some(json) => json,
+            None => return,
+        };
+        let _ = with_page(|page| page.event.call1(&JsValue::NULL, &JsValue::from_str(&json)));
+    }
+}
+
+/// The same names the desktop's stream uses, so one renderer draws both.
+fn event_json(event: &EngineEvent) -> Option<String> {
+    let value = match event {
+        EngineEvent::TextDelta(text) => serde_json::json!({ "kind": "text", "text": text }),
+        EngineEvent::ReasoningDelta(text) => {
+            serde_json::json!({ "kind": "reasoning", "text": text })
+        }
+        EngineEvent::ToolStarted {
+            id,
+            name,
+            arguments,
+            machine,
+            title,
+        } => serde_json::json!({
+            "kind": "tool_started",
+            "id": id,
+            "name": name,
+            "machine": machine,
+            "title": title,
+            "arguments": arguments,
+        }),
+        EngineEvent::ToolFinished {
+            id,
+            output,
+            ok,
+            duration_ms,
+            error,
+        } => serde_json::json!({
+            "kind": "tool_finished",
+            "id": id,
+            "output": output,
+            "ok": ok,
+            "duration_ms": duration_ms,
+            "error": error,
+        }),
+        EngineEvent::Usage(Usage {
+            input_tokens,
+            output_tokens,
+            cached_input_tokens,
+        }) => serde_json::json!({
+            "kind": "usage",
+            "input": input_tokens,
+            "output": output_tokens,
+            "cached": cached_input_tokens,
+        }),
+    };
+    Some(value.to_string())
+}
+
+/// Builds the session. `config` is the object described in this module's
+/// documentation; the returned promise resolves to the chat list, which is what
+/// a first paint needs.
+#[wasm_bindgen]
+pub fn boot(config: JsValue) -> Promise {
+        future_to_promise(async move {
+            let field = |name: &str| Reflect::get(&config, &JsValue::from_str(name));
+            let function = |name: &str| -> Result<Function, String> {
+                field(name)
+                    .map_err(js_error)?
+                    .dyn_into::<Function>()
+                    .map_err(|_| format!("`{name}` must be a function"))
+            };
+            let text = |name: &str| -> Option<String> {
+                field(name).ok().and_then(|value| value.as_string())
+            };
+
+            let page = Page {
+                machine: text("machine").unwrap_or_else(|| "tab".into()),
+                base: text("base").unwrap_or_else(|| "https://hookcode.io".into()),
+                token: text("token").filter(|token| !token.trim().is_empty()),
+                http: function("http")?,
+                load: function("load")?,
+                save: function("save")?,
+                note: function("note").unwrap_or_else(|_| Function::new_no_args("")),
+                event: function("event").unwrap_or_else(|_| Function::new_no_args("")),
+                worker: function("worker").ok(),
+                worker_url: text("workerUrl").unwrap_or_else(|| "/sandbox-worker.js".into()),
+            };
+            let machine = page.machine.clone();
+            let base = page.base.clone();
+            let token = page.token.clone();
+            PAGE.with(|slot| *slot.borrow_mut() = Some(page));
+
+            // The closure captures nothing: it reads the booted page, so it is
+            // `Send + Sync` on every target and the same runtime serves both.
+            let runtime: Arc<dyn CodeRuntime> = Arc::new(hook_code::WorkerRuntime::new(|| {
+                let (factory, url) = with_page(|page| (page.worker.clone(), page.worker_url.clone()))?;
+                match factory {
+                    Some(factory) => factory
+                        .call0(&JsValue::NULL)
+                        .map_err(js_error)?
+                        .dyn_into::<Worker>()
+                        .map_err(|_| "the worker factory did not return a Worker".to_string()),
+                    None => Worker::new(&url).map_err(js_error),
+                }
+            }));
+
+            let models = Arc::new(crate::HttpModels {
+                transport: Arc::new(FetchTransport),
+                base,
+                token,
+            });
+            let session = Arc::new(WebSession::new(
+                Arc::new(PageBackend),
+                runtime,
+                models,
+                machine,
+            ));
+            let chat_id = session
+                .chat_list()
+                .await
+                .map_err(|error| JsValue::from_str(&error))?;
+            SESSIONS.with(|slot| {
+                slot.borrow_mut().replace(session);
+            });
+        Ok(JsValue::from_str(&chat_id.to_string()))
+    })
+}
+
+// The booted session. A page boots once, so this is a singleton rather than a
+// handle the app has to thread through every call.
+thread_local! {
+    static SESSIONS: RefCell<Option<Arc<WebSession>>> = const { RefCell::new(None) };
+}
+
+fn session() -> Result<Arc<WebSession>, String> {
+    SESSIONS.with(|slot| {
+        slot.borrow()
+            .clone()
+            .ok_or_else(|| "Hook Web has not booted yet.".to_string())
+    })
+}
+
+fn promise_of<T: serde::Serialize + 'static>(work: impl std::future::Future<Output = Result<T, String>> + 'static) -> Promise {
+    future_to_promise(async move {
+        let value = work.await.map_err(|error| JsValue::from_str(&error))?;
+        serde_json::to_string(&value)
+            .map(|text| JsValue::from_str(&text))
+            .map_err(|error| JsValue::from_str(&error.to_string()))
+    })
+}
+
+/// Runs one turn. Resolves to a summary; the deltas arrive through `event`.
+#[wasm_bindgen]
+pub fn send(chat_id: Option<String>, text: String) -> Promise {
+    future_to_promise(async move {
+        let session = session().map_err(|error| JsValue::from_str(&error))?;
+        let summary = session
+            .send(chat_id.as_deref(), &text, &PageEvents)
+            .await
+            .map_err(|error| JsValue::from_str(&error))?;
+        let value = serde_json::json!({
+            "chat_id": summary.chat_id,
+            "stop": summary.stop,
+            "messages": summary.messages,
+            "error": summary.error,
+            "usage": {
+                "input": summary.usage.input_tokens,
+                "output": summary.usage.output_tokens,
+                "cached": summary.usage.cached_input_tokens,
+            },
+        });
+        Ok(JsValue::from_str(&value.to_string()))
+    })
+}
+
+/// Stops the running turn. Safe to call when nothing is running.
+#[wasm_bindgen]
+pub fn stop() {
+    if let Ok(session) = session() {
+        session.stop();
+    }
+}
+
+/// The chat list, newest first.
+#[wasm_bindgen(js_name = chatList)]
+pub fn chat_list() -> Promise {
+    promise_of(async move {
+        let session = session()?;
+        session.chat_list().await
+    })
+}
+
+/// One conversation, as the thread draws it.
+#[wasm_bindgen]
+pub fn history(chat_id: String) -> Promise {
+    promise_of(async move {
+        let session = session()?;
+        session.history(&chat_id).await
+    })
+}
+
+#[wasm_bindgen(js_name = deleteChat)]
+pub fn delete_chat(chat_id: String) -> Promise {
+    promise_of(async move {
+        let session = session()?;
+        session.delete_chat(&chat_id).await.map(|_| ())
+    })
+}
+
+#[wasm_bindgen(js_name = setChatModel)]
+pub fn set_chat_model(chat_id: String, model: Option<String>) -> Promise {
+    promise_of(async move {
+        let session = session()?;
+        session
+            .set_model(&chat_id, model.as_deref())
+            .await
+            .map(|_| ())
+    })
+}
+
+#[wasm_bindgen]
+pub fn settings() -> Promise {
+    promise_of(async move {
+        let session = session()?;
+        session.settings().await
+    })
+}
+
+#[wasm_bindgen(js_name = saveSettings)]
+pub fn save_settings(json: String) -> Promise {
+    promise_of(async move {
+        let session = session()?;
+        let settings: crate::Settings = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        session.save_settings(&settings).await.map(|_| ())
+    })
+}
+
+/// The endpoint the person typed in, which is the signed-out path to a model.
+#[wasm_bindgen(js_name = setEndpoint)]
+pub fn set_endpoint(json: String) -> Promise {
+    promise_of(async move {
+        let session = session()?;
+        let mut settings = session.settings().await?;
+        settings.endpoint = if json.trim().is_empty() || json == "null" {
+            None
+        } else {
+            Some(serde_json::from_str::<Endpoint>(&json).map_err(|error| error.to_string())?)
+        };
+        if let Some(model) = settings
+            .endpoint
+            .as_ref()
+            .and_then(|endpoint| endpoint.models.first().cloned())
+        {
+            settings.model = Some(model);
+        }
+        session.save_settings(&settings).await
+    })
+}
+
+/// The memories, for a settings panel.
+///
+/// Not `memory`: a wasm module exports its linear memory under that name, and a
+/// second `memory` export makes the whole instance uninstantiable
+/// ("Duplicate export name 'memory'"). The browser found that; a check does not.
+#[wasm_bindgen(js_name = memoryEntries)]
+pub fn memory_entries() -> Promise {
+    promise_of(async move {
+        let session = session()?;
+        let memory = session.memory().await?;
+        Ok(serde_json::json!({
+            "entries": memory.live().collect::<Vec<_>>(),
+            "rev": memory.rev,
+        }))
+    })
+}
+
+#[wasm_bindgen(js_name = setDraft)]
+pub fn set_draft(chat_id: String, text: String) -> Promise {
+    promise_of(async move {
+        let session = session()?;
+        session.set_draft(&chat_id, &text).await.map(|_| ())
+    })
+}
+
+#[wasm_bindgen]
+pub fn draft(chat_id: String) -> Promise {
+    promise_of(async move {
+        let session = session()?;
+        session.draft(&chat_id).await
+    })
+}
+
+/// What this tab would send to the account, as a person can read it.
+#[wasm_bindgen]
+pub fn footprint() -> Promise {
+    promise_of(async move {
+        let session = session()?;
+        session.footprint().await
+    })
+}
+
+/// Forget everything this tab kept.
+#[wasm_bindgen]
+pub fn wipe() -> Promise {
+    promise_of(async move {
+        let session = session()?;
+        session.wipe().await.map(|_| ())
+    })
+}
+
+/// Whether the page is booted, so the app can paint before it asks.
+#[wasm_bindgen(js_name = isBooted)]
+pub fn is_booted() -> bool {
+    page().is_ok()
+}

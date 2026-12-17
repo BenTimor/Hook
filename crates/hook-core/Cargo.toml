@@ -40,6 +40,7 @@ tokio-tungstenite = { version = "0.29.0", features = ["rustls-tls-webpki-roots"]
 base64 = "0.23.1"
 async-trait = "0.1"
 hook-engine = { path = "../hook-engine" }
+hook-api = { path = "../hook-api" }
 hook-code = { path = "../hook-code" }
 
 # "Export as PDF" (pdf.rs) draws the window through WebView2's own

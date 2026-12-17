@@ -101,6 +101,7 @@ export function appInputs(product) {
     "harness.config.ci.toml",
     "public/favicon.svg",
     "crates/hook-core",
+    "crates/hook-api",
     "crates/hook-engine",
     "crates/hook-code",
     "packages/ui",

@@ -1673,16 +1673,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "hook-api"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "hook-code"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "futures",
  "futures-channel",
+ "futures-util",
+ "js-sys",
  "oxc",
  "rquickjs",
  "serde",
  "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -1693,6 +1705,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "futures-util",
+ "hook-api",
  "hook-code",
  "hook-engine",
  "objc2",
@@ -1745,6 +1758,25 @@ dependencies = [
  "tauri-plugin-google-signin",
  "tauri-plugin-mobile-shell",
  "tauri-plugin-opener",
+]
+
+[[package]]
+name = "hook-web"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "futures-util",
+ "hook-api",
+ "hook-code",
+ "hook-engine",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "tokio",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

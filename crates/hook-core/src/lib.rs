@@ -26,8 +26,12 @@
 //! Both pass a [`Product`] and a set of [`Capabilities`]. A capability trims the
 //! prompt and the toolset; it never changes the data model.
 
+/// The universal API: the function list, its `.d.ts` and the instructions
+/// above it. A crate of its own because a product that cannot link this one
+/// still has to produce the same system message.
+pub use hook_api as api;
+
 mod analytics;
-mod api;
 mod auth;
 mod boot;
 mod browser;
@@ -227,6 +231,22 @@ impl Capabilities {
     /// exists and shows boards, tasks and documents, because those arrive over
     /// the API.
     pub const fn mobile() -> Self {
+        Self::account_in_a_page()
+    }
+
+    /// Hook in a browser tab: the phone's shape, for the phone's reason.
+    ///
+    /// A tab has no project folder, so `fs`, `shell` and `cwd` answer "this
+    /// machine has no project folder" instead of being served from somewhere
+    /// invented. What it does have — Workspace, memory, pictures, the other
+    /// machines and its own sandbox — is the phone's list exactly, so the two
+    /// are built from one constructor and cannot drift.
+    pub const fn web() -> Self {
+        Self::account_in_a_page()
+    }
+
+    /// A device with an account and no filesystem.
+    const fn account_in_a_page() -> Self {
         Self {
             preview_pages: false,
             preview_workspace: true,
@@ -578,6 +598,38 @@ pub fn shutdown(state: &AppState) {
 mod tests {
     use super::dev_data_dir;
     use std::path::Path;
+
+    /// A tab is a phone that runs in a page: same account, same Workspace, same
+    /// absence of a filesystem. If these two ever differ, one of the products
+    /// gained an ability the other lost without anyone deciding it.
+    #[test]
+    fn a_browser_tab_can_do_exactly_what_a_phone_can() {
+        let web = super::Capabilities::web();
+        let mobile = super::Capabilities::mobile();
+        assert_eq!(
+            (
+                web.preview_pages,
+                web.preview_workspace,
+                web.coding_agents,
+                web.remote_agents,
+                web.workspace_tools,
+                web.projects,
+                web.browser,
+            ),
+            (
+                mobile.preview_pages,
+                mobile.preview_workspace,
+                mobile.coding_agents,
+                mobile.remote_agents,
+                mobile.workspace_tools,
+                mobile.projects,
+                mobile.browser,
+            ),
+        );
+        // The point of the shape: no project folder, so `fs`/`shell`/`cwd` are
+        // refused rather than served from something invented.
+        assert!(!web.projects, "a tab has no filesystem to serve");
+    }
 
     /// The dev folder has to sit *below* the roaming folder that holds the
     /// products, not beside `app.hook.chat`: `auth.rs` and `memory.rs` take the

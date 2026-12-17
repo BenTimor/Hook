@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f5efe5" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Hook</title>
+    <!--
+      The sandbox runs the model's TypeScript in a Worker, so that Worker needs
+      `script-src 'unsafe-eval'`. It is granted to the worker's own resource and
+      to nothing else: the page itself never evaluates a string.
+      `wasm-unsafe-eval` is what lets the engine's `.wasm` instantiate.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src *; worker-src 'self' blob:; font-src 'self' data:"
+    />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

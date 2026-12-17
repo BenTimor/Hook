@@ -4,6 +4,8 @@
 //! and an execution is a record of what a script did.
 
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -175,14 +177,49 @@ pub struct HostImage {
     pub caption: String,
 }
 
+/// The threading bound a trait needs on a host that has threads.
+///
+/// A native product hands a host to another thread, so its implementations have
+/// to be `Send + Sync`. A page has one thread and values that belong to it, so
+/// demanding that there would make a browser's own host impossible to write --
+/// and the answer would be a second, laxer trait, which is exactly the
+/// divergence this crate exists to prevent. One name, and the target decides the
+/// bound; the rules inside stay identical.
+#[cfg(not(target_arch = "wasm32"))]
+pub trait MaybeSend: Send + Sync {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Send + Sync + ?Sized> MaybeSend for T {}
+
+#[cfg(target_arch = "wasm32")]
+pub trait MaybeSend {}
+#[cfg(target_arch = "wasm32")]
+impl<T: ?Sized> MaybeSend for T {}
+
+/// A host call in flight.
+#[cfg(not(target_arch = "wasm32"))]
+pub type HostFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Value, HostError>> + Send + 'a>>;
+#[cfg(target_arch = "wasm32")]
+pub type HostFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, HostError>> + 'a>>;
+
 /// Everything a script can reach.
 ///
 /// The implementation lives outside this crate: it holds the credentials, the
 /// policy and the machine the script was sent to. A call is synchronous from
 /// the script's point of view — the runtime runs on its own thread — so this
 /// trait stays free of an async runtime.
-pub trait Host: Send + Sync {
+pub trait Host: MaybeSend {
     fn call(&self, name: &str, args: &Value) -> Result<Value, HostError>;
+
+    /// The same call, answered as a future.
+    ///
+    /// A host on a thread of its own blocks inside [`Host::call`]. A page has
+    /// one thread, where blocking would deadlock the window, so a host that
+    /// needs the network overrides this instead and the worker runtime awaits
+    /// it. The default is `call`, so a host that does not care writes nothing.
+    fn call_future<'a>(&'a self, name: &'a str, args: &'a Value) -> HostFuture<'a> {
+        Box::pin(async move { self.call(name, args) })
+    }
 
     /// Used to tag the tool result in the transcript. The model needs to know
     /// which computer answered, especially after the person switched devices.
@@ -392,15 +429,20 @@ pub struct RunRequest {
 /// The sandbox.
 ///
 /// The native implementation evaluates on its own thread and blocks that
-/// thread while a host call is in flight; the browser implementation will
-/// drive a Worker. The loop does not know the difference.
-#[async_trait::async_trait]
-pub trait CodeRuntime: Send + Sync {
+/// thread while a host call is in flight; the browser implementation drives a
+/// Worker and awaits the same calls. The loop does not know the difference.
+///
+/// The future is `Send` everywhere it can be. A Worker is a page object and a
+/// `JsValue` is deliberately not `Send`, so the browser's future cannot be —
+/// which is why the bound is declared per target rather than dropped for
+/// everyone: a native runtime still has to be usable from a spawned task.
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+pub trait CodeRuntime: MaybeSend {
     async fn run(&self, request: RunRequest, host: Arc<dyn Host>) -> Execution;
 }
 
 /// A short, safe rendering of a JSON value for the execution record.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn clip(value: &Value, max_bytes: usize) -> Value {
     let text = serde_json::to_string(value).unwrap_or_default();
     if text.len() <= max_bytes {

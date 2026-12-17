@@ -1,11 +1,15 @@
 # The agent engine
 
-> **Status: phases 0–5 are built.** The engine replaces `pi` and collapses the
-> chat agent and the coding agent into one loop; the desktop turn runs on it,
-> and sub-agents are ordinary child conversations with their own tree and
-> inspector. `pi`, its guard, bridge, supervisor, session driver and runtime are
-> gone. The browser Worker runtime is phase 6; the phases at the end say what is
-> done and what is not.
+> **Status: phases 0–5 are built, and phase 6 runs in a tab.** The engine replaces
+> `pi` and collapses the chat agent and the coding agent into one loop; the
+> desktop turn runs on it, and sub-agents are ordinary child conversations with
+> their own tree and inspector. `pi`, its guard, bridge, supervisor, session
+> driver and runtime are gone. A script runs in a browser Worker as well as in
+> QuickJS, and `pnpm web:dev` opens a tab that is a real Hook: the same loop, the
+> same prompt, the same API, its own storage, and — verified in a browser — a
+> script that logs, returns a value and has `fs` refused. What is still open is
+> addressing a browser as a *machine*. The phases at the end say what is done and
+> what is not.
 
 ## Built so far
 
@@ -15,7 +19,7 @@ Phases 0–5 are in the tree.
 | --- | --- |
 | The loop, messages, model/runtime traits, events, cancellation | `crates/hook-engine` |
 | The `oxc` transform, the QuickJS sandbox, host calls, limits, source-mapped errors | `crates/hook-code` |
-| The universal API and its `.d.ts` | `crates/hook-core/src/api.rs` |
+| The universal API and its `.d.ts` | `crates/hook-api` (re-exported as `hook_core::api`) |
 | The desktop turn: provider adapter, host, persistence, compaction | `crates/hook-core/src/engine_turn.rs` |
 | `fs`, `shell`, `cwd` | `crates/hook-core/src/local_tools.rs` |
 | Machine targeting over the relay (`code.run`, 50 s) | `engine_turn.rs`, `remote.rs` |
@@ -23,6 +27,7 @@ Phases 0–5 are in the tree.
 | One universal system message | `turn.rs::system_prompt` + `api::declaration` |
 | The code box | `packages/chat/src/WorkSteps.tsx`, `chat.css` |
 | The agent tree and inspector, now fed by sub-agent conversations | `apps/chat/src/components/{AgentTree,AgentInspector}.tsx` |
+| The browser sandbox: the Worker, the wire protocol, and the one table both runtimes are held to | `crates/hook-code/src/{wire,worker,wrapper}.rs`, `packages/sandbox` |
 
 The engine is the only path. The old JSON-tool loop, `pi`, `agent.rs`,
 `coding.rs`, `bridge.rs`, `guard.rs` and `runtime.rs` are deleted; the legacy
@@ -31,7 +36,9 @@ into ordinary conversations. `turn.rs::build_history` remains as an unreachable
 serializer with its tests; it should go once that coverage is ported to
 `engine_history`.
 
-Not built: git and preview functions, and the browser Worker runtime.
+Not built: git and preview functions, and the browser's own wiring. The sandbox
+runs in a Worker, but nothing addresses a browser as a machine yet — that is the
+rest of phase 6.
 
 ## The question
 
@@ -74,7 +81,7 @@ functions.
 | Agent model | **One agent.** No chat/coding split, no `ChatMeta.kind`, no second prompt. A conversation has a working directory per machine; that is state, not a kind. |
 | Tool surface | **One model tool: `execute_code`.** The model writes TypeScript; the functions it calls are Hook's tools. No JSON tool-call fallback. |
 | Language | **TypeScript**, type-stripped with `oxc` before it runs. |
-| Runtime | A `CodeRuntime` trait. Native and mobile: QuickJS (`rquickjs`, interpreter — iOS forbids JIT). Web: a Worker. Tests and CI: a scripted mock. |
+| Runtime | A `CodeRuntime` trait. Native and mobile: QuickJS (`rquickjs`, interpreter — iOS forbids JIT). Web: a Worker. Tests and CI: a scripted mock. The two real ones are one sandbox in two places, and `tests/conformance.json` is what keeps them one. |
 | Host boundary | The sandbox has no ambient filesystem, network or process. Every host access is an injected function behind one `call(name, args)`. Credentials stay in the host, never in the sandbox. The machine named on `execute_code` is the one that runs the script and answers its calls. |
 | Prompt | **One universal system message**: behaviour and the full API, identical on every host and in every product. Nothing about the device is in it. See **Prompt layering**. |
 | Machine | `execute_code` names the machine the whole script runs on, always explicitly, by a name from `machines.list()`. There is no "here": a word that means a different computer depending on who reads it is the ambiguity this design removes. |
@@ -196,6 +203,37 @@ the machine that answered.
    value are what the model sees; nothing else is. That is how intermediate data
    stays out of the context window.
 
+### One sandbox, two runtimes
+
+There are two implementations, and only one of them knows anything:
+
+| Piece | Whose it is |
+| --- | --- |
+| The API, the bindings, the prologue | `wrapper.rs`, in Rust. The browser receives the **wrapped source** and never parses a binding, so adding a function to the API touches no JavaScript at all. |
+| Policy, argument validation, dispatch | `Host::call`, in Rust, on both machines. A host call in a Worker is one message, and the answer is the very same envelope the native sandbox builds — which is why a script's `try`/`catch` behaves identically. |
+| Memory and stack ceilings | QuickJS only. A browser's heap is not ours to cap, so a runaway gets the deadline and a terminated Worker instead. |
+| Strip the types, evaluate, capture the console, shape the outcome | `packages/sandbox`. This is the whole of the second implementation. |
+
+`wire.rs` is the protocol: `run`, then `call`/`return` for each host call, then
+`done`. One execution owns one channel — a Worker is created for a script and
+terminated when it ends — which is how "nothing survives between executions
+except what the host persisted" stays true without a reset step. It is also the
+only way to stop a script that never yields: `while (true) {}` blocks a Worker's
+own event loop, so no timer inside it can ever fire.
+
+Two spellings cross that wire and neither is a style choice. `ScriptErrorKind`
+has no rename rule, so a kind travels as `"Timeout"`; `HostErrorKind` is
+snake_case, so a refused call travels as `"denied"` and a script reads it as
+`error.name`. `Execution` is already deserialized from another machine in
+`engine_turn.rs`, so the first spelling is a wire format between Hook builds:
+changing it would break a conversation with a host running an older Hook.
+
+`crates/hook-code/tests/conformance.json` is the table both are held to. Each
+entry's `source` is the output of `wrapper.rs`, the native test fails if it ever
+stops being that, and `pnpm test:sandbox` runs the same entries through the
+Worker sandbox. A rule that changes on one side and not the other fails on one
+side or the other; there is no quiet divergence.
+
 The execution record is returned to the caller. Writing it to a file under
 `<product data>/logs/` — the code, both streams, every host call with its
 arguments and timing, the limits in force and the outcome — **is not built yet**.
@@ -249,6 +287,15 @@ whether the file it saw is the one on this laptop.
 The API is **universal**: every function exists in every build, and the generated
 `.d.ts` is part of the system message. It is identical on a phone, a laptop, the
 browser and a host, so the same conversation has one prefix wherever it is read.
+
+It is a crate of its own (`crates/hook-api`) for that reason. The prefix rule
+forbids a product from advertising a different API, and a browser tab runs the
+engine in wasm where `hook-core` cannot be linked at all — so the list, the
+schemas and the instructions have to be buildable without any I/O. `hook-core`
+re-exports the crate as `crate::api` and keeps the code that *runs* a function,
+where the data is. `stability::the_declaration_does_not_change_by_accident`
+pins a digest of the declaration, so a change to what models are offered is
+deliberate and visible rather than a side effect.
 
 A function is a list entry:
 
@@ -419,8 +466,51 @@ answer travels back by `question.answer`.
 
 In Hook Browser the runtime is a Worker; from another device the browser's host
 is just another machine name. The same engine crate, a different `CodeRuntime`.
-That runtime is not built yet: `hook-code` compiles for wasm32 with a stub that
-says so.
+The runtime exists now (see **The sandbox**); addressing it as a machine does
+not: a script that names the browser should arrive through `BrowserTasks` and be
+answered by the page, and today it would be run by the host process instead.
+
+## Hook Web: the tab as an instance
+
+A tab runs the loop where the person is, because "it works with my computer off"
+is the point of a web build. That is why `crates/hook-web` exists and why it
+contains the *real* `hook-engine` rather than a second one:
+
+| Piece | Where |
+| --- | --- |
+| The loop, `execute_code`, events, cancellation | `hook-engine`, unchanged |
+| The API and the prompt | `hook-api`, so the prefix matches every other product |
+| The request and the streamed answer | `hook-web::model` over an injected `Transport` |
+| SSE framing, deltas, tool-call accumulation | `hook-web::sse` |
+| Running a script | `hook-code`'s `WorkerRuntime` and `packages/sandbox` |
+| The abilities | `Capabilities::web()` — `mobile()` exactly |
+| IndexedDB, the session, the Worker's URL | the page (`apps/web/src/lib`) |
+
+Run it with `pnpm web:dev` (:1430) against `pnpm mock` on :8787 — the mock
+answers a message containing "run code" with an `execute_code` call, so the
+sandbox path is exercised without a token or a bill.
+
+**A tab is not a filesystem.** `fs`, `shell` and `cwd` answer "this machine has
+no project folder", the same sentence the phone and Hook Browser's host return
+(`engine_turn.rs`), because a tab genuinely has no folder the person can open.
+Storage the product needs for itself — chats, settings, memory, drafts, picture
+bytes — is IndexedDB behind the store, never an API surface: OPFS is available to
+a browser, and using it would create a second `fs.*` whose answers differ from
+the desktop's for the same path. That is the drift the universal API exists to
+prevent.
+
+**The two browser-specific pieces are traits, on purpose.** `Transport` sends one
+request and streams bytes; a page implements it with `fetch`, a test with a
+recorded stream. The host's backend answers the universal API; a page implements
+it over IndexedDB and HTTP, a test over a map. Everything that decides what a
+model sees — the history serializer, the framing, the deltas — is therefore in
+plain Rust with tests, and `cargo test -p hook-web` runs without a browser.
+
+**The model adapter is not a second serializer.** `hook_engine::history` builds
+the request from `Message`s the same way for the desktop and the tab. It moved out
+of `hook-core` precisely for this: two serializers is how a cached prefix quietly
+stops matching, and the prefix is what makes a conversation portable between a
+phone, a laptop and a tab.
 
 ## What gets deleted
 
@@ -490,8 +580,31 @@ the working directory) and drops remote caches without tombstoning the owner's
 chat. *Exit:* `cargo test` needs no Node, no `pi` binary or guard is shipped, and
 the documents that describe the old split are rewritten or marked historical.
 
-**Phase 6 — the browser. Not built.** The Worker runtime, addressed as a
-machine. *Exit:* `pnpm browser:check` runs a code execution through the channel.
+**Phase 6 — the browser. The sandbox and the tab's engine are built; the
+machine is not.** `hook-code`'s wasm32 target is a real runtime: `worker.rs`
+drives a Worker over `wire.rs`, the wrapper is assembled in Rust, and
+`packages/sandbox` strips, evaluates and shapes — held to QuickJS by one
+conformance table. `crates/hook-web` is the tab's half of the engine: the real
+loop, a model adapter over an injected transport (so `fetch` is the only
+browser-specific part and the framing is tested without one), and
+`Capabilities::web()`, which is the phone's shape because a tab has the phone's
+absence of a filesystem. The tab is built and runs: `apps/web` is a conversation, and the pieces below it
+are `crates/hook-web` (host routing, storage, one turn), `packages/sandbox` (the
+Worker) and `hook-code`'s `WireRuntime`. **What the browser caught that no check
+could** is worth keeping in mind for the next change here: a wasm export named
+`memory` makes the module uninstantiable, and the Worker wire is JSON text in
+both directions while `sandbox.ts` is object-shaped. Left: addressing a browser
+as a machine (a script naming it should leave `BrowserTasks` and be answered by
+the page, with mojom and `hook_page_handler` plumbing for its host calls), and
+sign-in that is not a pasted token — a device flow or a redirect, which needs the
+service's CORS policy. *Exit:* `pnpm browser:check` runs a code execution through
+the channel.
+
+**What a tab can and cannot do is one table**, `hook-web::host::route`, and it is
+checked against `hook_api::paths()`: every function in the universal API has an
+answer — this tab answers it, the account service answers it, or the model is
+told why not. A new function fails the test until someone decides. That is the
+anti-drift rule this repo keeps relearning, made mechanical.
 
 **Phase 7 — extract (optional). Not built.** Move `hook-engine` and
 `hook-code` to their own repository as a submodule. Nothing in them names Hook,
@@ -512,6 +625,12 @@ so this is a move.
 - **The sandbox** is tested with fixed scripts: two host calls, a filtered
   result, a syntax error, a runtime error, a timeout, cancellation, both output
   caps and a source-mapped line.
+- **The two sandboxes against each other** is `tests/conformance.json`, run by
+  `cargo test -p hook-code` for QuickJS and by `pnpm test:sandbox` for the Worker.
+  The table carries the wrapped source so the browser side needs no Rust
+  toolchain, and the native test refuses a table whose source is stale. The
+  deadline, Stop, the host-call cap and the call record are the *runtime's*, not a
+  sandbox's, so they stay in `tests/sandbox.rs`.
 - **The provider adapter** is tested against a local SSE server: a tool call, a
   real `MockRuntime` round and a final answer (`engine_turn::integration_tests`).
 - **The generator** is tested for stability, shape and path round-trips; a
@@ -521,9 +640,20 @@ so this is a move.
   byte-level snapshot of the provider request is still open.
 - **Token accounting** is still open: a small harness over three stored
   conversations, comparing the old request with the code-mode one.
-- **wasm32** is a compile check in CI for both crates.
+- **Hook Web** is tested in plain Rust: `cargo test -p hook-web` covers the SSE
+  framing, the request body, a streamed answer, a tool call that ends the round,
+  cancellation, a connect failure, the host's routing table (every API path has
+  an answer), the refused filesystem, memory, the title rule, one turn through
+  the real `Engine`, and a stored conversation round-tripping its tool call ids.
+  The wasm surface is a **compile** check (`cargo build -p hook-web --target
+  wasm32-unknown-unknown`), and `pnpm web:dev` is the only thing that runs it.
+- **A browser pass is not optional for the tab.** Two defects that no check
+  could see were found this way and are documented above; the pass is: boot,
+  save an endpoint, send a message, send "run code", reload and check both
+  conversations are there.
+- **wasm32** is a compile check in CI for the engine crates and `hook-web`.
 - Nothing above touches the network; `pnpm mock` is for the one integration
-  test that needs a provider.
+  test that needs a provider, and for the browser pass.
 
 ## Open questions
 
