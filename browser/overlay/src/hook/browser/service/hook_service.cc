@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "base/functional/bind.h"
+#include "base/json/json_writer.h"
 #include "base/strings/stringprintf.h"
 #include "base/time/time.h"
 #include "chrome/browser/profiles/profile.h"
@@ -45,7 +46,43 @@ base::DictValue TabsAnswer() {
   return answer;
 }
 
+// The answer a host gets when the browser is running but no Hook page is open:
+// the sandbox is a Worker, a Worker needs a document, and this is a browser with
+// none of ours in it. It is a `no_page` answer rather than an error, because the
+// host can fall back to its own sandbox and the model should not be told a
+// script failed when it merely had nowhere to run.
+base::DictValue NoPageAnswer() {
+  base::DictValue answer;
+  answer.Set("ok", false);
+  answer.Set("no_page", true);
+  answer.Set("error",
+             "Hook has no page open in this browser to run a script. Open the "
+             "Hook panel or a Hook tab and try again.");
+  return answer;
+}
+
 }  // namespace
+
+CodeRunnerDesk::CodeRunnerDesk() = default;
+CodeRunnerDesk::~CodeRunnerDesk() = default;
+
+void CodeRunnerDesk::Register(mojo::PendingRemote<mojom::CodeRunner> runner) {
+  // The newest page wins, and a page that goes away leaves nothing bound: the
+  // next run is answered "no page" instead of vanishing into a dead pipe.
+  runner_.reset();
+  runner_.Bind(std::move(runner));
+}
+
+bool CodeRunnerDesk::Run(const std::string& task_id,
+                         const std::string& request) {
+  // Connected, not merely bound: a page that was navigated away leaves a bound
+  // remote on a dead pipe, and a run sent there is one the host waits out.
+  if (!runner_.is_connected()) {
+    return false;
+  }
+  runner_->Run(task_id, request);
+  return true;
+}
 
 // static
 BrowserService* BrowserService::For(Profile* profile) {
@@ -68,6 +105,13 @@ BrowserService* BrowserService::For(Profile* profile) {
 BrowserService::BrowserService(Profile* profile) : profile_(profile) {}
 
 BrowserService::~BrowserService() = default;
+
+CodeRunnerDesk* BrowserService::code() {
+  if (!code_) {
+    code_ = std::make_unique<CodeRunnerDesk>();
+  }
+  return code_.get();
+}
 
 HookChannel* BrowserService::channel() {
   if (!channel_) {
@@ -261,6 +305,25 @@ void BrowserService::RunTask(const base::DictValue& task) {
               }
             },
             self, task_id));
+    return;
+  }
+
+  if (*op == "run") {
+    // A script the host queued for this browser. The page runs it, because the
+    // sandbox is a Worker and a Worker needs a document; the answer arrives
+    // later, through `PageHandler::FinishRun`, on the same task id.
+    const base::DictValue* request = task.FindDict("request");
+    std::string text;
+    if (!request || !base::JSONWriter::Write(*request, &text)) {
+      base::DictValue answer;
+      answer.Set("ok", false);
+      answer.Set("error", "The run carried no request.");
+      Answer(*id, std::move(answer));
+      return;
+    }
+    if (!code()->Run(*id, text)) {
+      Answer(*id, NoPageAnswer());
+    }
     return;
   }
 

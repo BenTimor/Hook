@@ -152,11 +152,19 @@ test("a preconnect to Google is not a fetch", () => {
 
 // --all: the matrix has to be a plan, not a list of flags in a README, and the two
 // checks that depend on each other have to say so instead of quietly passing.
-test("the matrix runs both sign-in states and both halves of the channel", () => {
+test("the matrix runs both sign-in states, the sandbox and both halves of the channel", () => {
   const quiet = matrixPlan({ channelAlive: false });
   assert.deepEqual(
     quiet.map((check) => check.name),
-    ["a plain launch", "the surfaces", "signed out", "signed in", "its own host", "the channel"],
+    [
+      "a plain launch",
+      "the surfaces",
+      "signed out",
+      "signed in",
+      "the sandbox",
+      "its own host",
+      "the channel",
+    ],
   );
   const states = quiet.filter((check) => check.argv.includes("--signin-state")).map((check) => check.argv.join(" "));
   assert.deepEqual(states, ["--signin-state out", "--signin-state in --components"]);
@@ -164,6 +172,16 @@ test("the matrix runs both sign-in states and both halves of the channel", () =>
   for (const flag of ["--side-panel", "--newtab", "--codecs", "--no-google"]) {
     assert.ok(surfaces.argv.includes(flag), `${flag} is in the shared launch`);
   }
+  // The sandbox check publishes its own descriptor, so another product's host
+  // answering does not stand in its way; only a browser host owns that file.
+  const sandbox = (plan) => plan.find((check) => check.name === "the sandbox");
+  assert.equal(sandbox(quiet).skip, null);
+  assert.ok(sandbox(quiet).argv.includes("--code"));
+  assert.equal(sandbox(matrixPlan({ channelAlive: true, channelProduct: "chat" })).skip, null);
+  assert.match(
+    sandbox(matrixPlan({ channelAlive: true, channelProduct: "browser" })).skip,
+    /publishes that descriptor/,
+  );
 });
 
 test("an answering channel skips the launch check and runs the channel check, never both", () => {

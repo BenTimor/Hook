@@ -18,6 +18,8 @@ import type { ChatMessage } from "@hook/chat";
 
 import { parse, type ChatHistory, type ChatRow, type EngineEvent, type Settings, type TurnSummary } from "./lib/engine";
 import { boot, signIn } from "./lib/session";
+import { pollDeviceFlow, startDeviceFlow, type DeviceFlow } from "./lib/signin";
+import { token } from "./lib/api";
 import { erase } from "./lib/storage";
 
 type Engine = Awaited<ReturnType<typeof boot>>["engine"];
@@ -329,6 +331,125 @@ function toChatMessage(message: {
   };
 }
 
+/**
+ * Signing in, without leaving the page.
+ *
+ * `apps/web/src/lib/signin.ts` is the flow; this is the three states a person
+ * sees — a code to approve, a wait, and a session. Signing in reloads, because
+ * the engine reads the token once at boot: a session is decided once, exactly as
+ * the account file is on a desktop.
+ */
+function Account() {
+  const [flow, setFlow] = useState<DeviceFlow | null>(null);
+  const [state, setState] = useState<"idle" | "waiting" | "expired" | "failed">("idle");
+  const [message, setMessage] = useState("");
+  const signedIn = Boolean(token());
+
+  // One timer, owned by the effect, so leaving the panel stops asking. The
+  // service's own `interval` is what the wait follows: it is the server's rate
+  // limit expressed as a number, and a faster loop would be told to slow down.
+  useEffect(() => {
+    if (!flow || state !== "waiting") return;
+    let live = true;
+    let timer = 0;
+    const ask = async () => {
+      try {
+        const answer = await pollDeviceFlow(flow.deviceCode);
+        if (!live) return;
+        if (answer.status === "approved" && answer.token) {
+          signIn(answer.token);
+          return;
+        }
+        if (answer.status === "expired" || answer.status === "claimed") {
+          setState("expired");
+          return;
+        }
+        timer = window.setTimeout(ask, flow.interval * 1000);
+      } catch (failure) {
+        if (!live) return;
+        setState("failed");
+        setMessage(String(failure));
+      }
+    };
+    timer = window.setTimeout(ask, flow.interval * 1000);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [flow, state]);
+
+  const start = async () => {
+    setState("idle");
+    setMessage("");
+    try {
+      setFlow(await startDeviceFlow());
+      setState("waiting");
+    } catch (failure) {
+      setState("failed");
+      setMessage(String(failure));
+    }
+  };
+
+  if (signedIn) {
+    return (
+      <>
+        <p className="muted">This tab is signed in.</p>
+        <button onClick={() => signIn(null)}>Sign out</button>
+      </>
+    );
+  }
+
+  return (
+    <div className="hook-web-account">
+      {state === "idle" ? <button onClick={() => void start()}>Sign in</button> : null}
+
+      {state === "waiting" && flow ? (
+        <>
+          <p className="muted">
+            Enter this code where you approve devices, or open the link. This page is
+            waiting &mdash; nothing is sent until you approve.
+          </p>
+          <p className="hook-web-code" aria-label="Your sign-in code">
+            {flow.userCode}
+          </p>
+          {flow.verificationUrl ? (
+            <p>
+              <a href={flow.verificationUrl} target="_blank" rel="noreferrer">
+                Open the approval page
+              </a>
+            </p>
+          ) : null}
+          <p className="muted" aria-live="polite">
+            Waiting for approval&hellip;
+          </p>
+          <button
+            onClick={() => {
+              setState("idle");
+              setFlow(null);
+            }}
+          >
+            Cancel
+          </button>
+        </>
+      ) : null}
+
+      {state === "expired" ? (
+        <>
+          <p className="muted">That code expired before it was approved.</p>
+          <button onClick={() => void start()}>Try again</button>
+        </>
+      ) : null}
+
+      {state === "failed" ? (
+        <>
+          <p className="hook-web-error">Sign-in failed. {message}</p>
+          <button onClick={() => void start()}>Try again</button>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 function SettingsPanel({
   settings,
   onSave,
@@ -421,17 +542,10 @@ function SettingsPanel({
 
       <h2>Account</h2>
       <p className="muted">
-        Signed out, this tab keeps everything here and sends nothing to hookcode.io. A token
-        adds Hook's own models, Workspace and the machines on your account.
+        Signed out, this tab keeps everything here and sends nothing to hookcode.io. Signing
+        in adds Hook&rsquo;s own models, Workspace and the machines on your account.
       </p>
-      <button
-        onClick={() => {
-          const value = window.prompt("Paste an account token, or leave it empty to sign out:");
-          if (value !== null) signIn(value);
-        }}
-      >
-        Sign in or out
-      </button>
+      <Account />
 
       <h2>Data</h2>
       <p className="muted">

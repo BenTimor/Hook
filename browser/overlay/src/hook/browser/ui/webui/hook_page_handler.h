@@ -67,6 +67,13 @@ class HookPageHandler : public mojom::PageHandler {
   void StopMessage(const std::string& id) override;
   void ObserveChat(const std::string& id,
                    mojo::PendingRemote<mojom::ChatObserver> observer) override;
+  void RegisterCodeRunner(
+      mojo::PendingRemote<mojom::CodeRunner> runner) override;
+  void RunCall(const std::string& run_id,
+               const std::string& name,
+               const std::string& args,
+               RunCallCallback callback) override;
+  void FinishRun(const std::string& task_id, const std::string& answer) override;
   void GetSignIn(GetSignInCallback callback) override;
   void StartSignIn(StartSignInCallback callback) override;
   void CancelSignIn() override;
@@ -88,6 +95,10 @@ class HookPageHandler : public mojom::PageHandler {
                     std::optional<base::DictValue> body,
                     const std::string& error);
 
+  // The profile's service: the channel and the code-runner desk. `Channel()` is
+  // the shortcut for its channel; a page that runs no scripts never asks for the
+  // desk.
+  BrowserService* Service();
   // The channel client, made on first use (it needs the page's profile). It is
   // the profile's, shared with the page-read poller: one descriptor, one token,
   // one reconnect.

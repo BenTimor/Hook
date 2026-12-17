@@ -176,3 +176,17 @@
     max-height: 40vh;
   }
 }
+
+/* The sign-in code: a person reads it off this screen and types it somewhere
+   else, so it is set like something to copy rather than like a sentence. */
+.hook-web-code {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 1.6rem;
+  letter-spacing: 0.12em;
+  text-align: center;
+  padding: 0.6rem 0;
+  margin: 0.2rem 0;
+  border: 1px dashed var(--line, rgba(120, 100, 70, 0.35));
+  border-radius: 8px;
+  user-select: all;
+}

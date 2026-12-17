@@ -9,6 +9,8 @@
 #include <vector>
 
 #include "base/functional/bind.h"
+#include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_util.h"
@@ -34,6 +36,23 @@ struct HookPageHandler::Observation {
 };
 
 namespace {
+
+// What a script call is told when the page has no browser context, or when the
+// call could not be made: the envelope shape a script catches, so the script sees
+// a failed call instead of a promise that never settles. `why` is the channel's
+// own sentence, so a person reading the script's error has the actual reason
+// rather than "it did not work".
+std::string NoAnswer(const std::string& why) {
+  base::DictValue error;
+  error.Set("kind", "unavailable");
+  error.Set("message", why.empty() ? "Hook is not answering on this computer."
+                                   : "Hook is not answering on this computer: " + why);
+  base::DictValue envelope;
+  envelope.Set("ok", false);
+  envelope.Set("error", std::move(error));
+  return base::WriteJson(envelope).value_or(
+      R"({"ok":false,"error":{"kind":"unavailable","message":"Hook is not answering."}})");
+}
 
 mojom::ChatSummaryPtr ToSummary(const base::DictValue& row) {
   mojom::ChatSummaryPtr summary = mojom::ChatSummary::New();
@@ -167,6 +186,14 @@ HookPageHandler::~HookPageHandler() = default;
 void HookPageHandler::Bind(mojo::PendingReceiver<mojom::PageHandler> receiver) {
   receiver_.reset();
   receiver_.Bind(std::move(receiver));
+}
+
+BrowserService* HookPageHandler::Service() {
+  if (!service_ && web_contents_) {
+    service_ = BrowserService::For(
+        Profile::FromBrowserContext(web_contents_->GetBrowserContext()));
+  }
+  return service_;
 }
 
 HookChannel* HookPageHandler::Channel() {
@@ -515,6 +542,76 @@ void HookPageHandler::OnStreamEnd(int id, const std::string& error) {
                 [id](const std::unique_ptr<Observation>& entry) {
                   return entry->id == id;
                 });
+}
+
+void HookPageHandler::RegisterCodeRunner(
+    mojo::PendingRemote<mojom::CodeRunner> runner) {
+  // The browser's own page is the only place a Worker can exist, so a page that
+  // can run one says so. A browser with the panel closed has no runner and the
+  // host falls back to its own sandbox (`hook-core/src/browser_run.rs`).
+  if (BrowserService* service = Service()) {
+    service->code()->Register(std::move(runner));
+  }
+}
+
+void HookPageHandler::RunCall(const std::string& run_id,
+                              const std::string& name,
+                              const std::string& args,
+                              RunCallCallback callback) {
+  HookChannel* channel = Channel();
+  if (!channel) {
+    std::move(callback).Run(NoAnswer("this page has no browser context"));
+    return;
+  }
+  base::DictValue body;
+  body.Set("name", name);
+  // The arguments travel as the JSON text the script produced, so the host
+  // validates the same bytes the script wrote rather than a re-encode of them.
+  base::Value parsed = base::JSONReader::Read(args, base::JSON_ALLOW_TRAILING_COMMAS)
+                            .value_or(base::Value());
+  body.Set("args", std::move(parsed));
+  channel->Post(
+      base::StringPrintf("/browser/runtime/%s/call", run_id.c_str()),
+      std::move(body),
+      base::BindOnce(
+          [](RunCallCallback done, std::optional<base::DictValue> reply,
+             const std::string& error) {
+            if (!reply) {
+              std::move(done).Run(NoAnswer(error));
+              return;
+            }
+            // The route's `ok` is the request; `answer` is the script's own
+            // envelope, which the page hands to the script unread.
+            const base::Value* answer = reply->Find("answer");
+            if (!answer) {
+              std::move(done).Run(NoAnswer("the answer was missing"));
+              return;
+            }
+            std::string text;
+            if (!base::JSONWriter::Write(*answer, &text)) {
+              std::move(done).Run(NoAnswer("its answer could not be read"));
+              return;
+            }
+            std::move(done).Run(std::move(text));
+          },
+          std::move(callback)));
+}
+
+void HookPageHandler::FinishRun(const std::string& task_id,
+                                const std::string& answer) {
+  HookChannel* channel = Channel();
+  if (!channel) {
+    return;
+  }
+  std::optional<base::Value> parsed =
+      base::JSONReader::Read(answer, base::JSON_ALLOW_TRAILING_COMMAS);
+  if (!parsed || !parsed->is_dict()) {
+    return;
+  }
+  channel->Post(
+      base::StringPrintf("/browser/tasks/%s", task_id.c_str()),
+      std::move(*parsed).TakeDict(),
+      base::BindOnce([](std::optional<base::DictValue>, const std::string&) {}));
 }
 
 void HookPageHandler::GetSignIn(GetSignInCallback callback) {

@@ -1,6 +1,6 @@
 # The agent engine
 
-> **Status: phases 0–5 are built, and phase 6 runs in a tab.** The engine replaces
+> **Status: phases 0–5 are built, and phase 6 is built.** The engine replaces
 > `pi` and collapses the chat agent and the coding agent into one loop; the
 > desktop turn runs on it, and sub-agents are ordinary child conversations with
 > their own tree and inspector. `pi`, its guard, bridge, supervisor, session
@@ -465,10 +465,21 @@ the chat and the title is the chat's, so both reach the phone through sync; the
 answer travels back by `question.answer`.
 
 In Hook Browser the runtime is a Worker; from another device the browser's host
-is just another machine name. The same engine crate, a different `CodeRuntime`.
-The runtime exists now (see **The sandbox**); addressing it as a machine does
-not: a script that names the browser should arrive through `BrowserTasks` and be
-answered by the page, and today it would be run by the host process instead.
+is just another machine name. The same engine crate, a different `CodeRuntime`:
+`hook-core/src/browser_run.rs` queues the script through the same `BrowserTasks`
+a page read uses, the page runs it in `packages/sandbox`, and each API call comes
+back on `POST /browser/runtime/<id>/call` to be answered by the `Host` that
+started the run. So a script's `fs.read` is refused by the browser product's
+capabilities, in Rust, not by JavaScript.
+
+`pnpm browser:check --code` is the exit: a fake host queues three cases from
+`crates/hook-code/tests/conformance.json`, the page runs them, and the value,
+stdout, stderr and error kind must be the ones QuickJS produces. What it caught
+that no other check could is worth keeping: the channel reads a top-level
+`{"ok":false}` as "this request was refused", so a script's own envelope has to
+travel *inside* the route's (`{ok:true, answer:…}`) — and a `chrome://` page
+needs a name on the `trusted-types` allowlist before it can build a Worker at
+all, or `eval` inside one.
 
 ## Hook Web: the tab as an instance
 
@@ -580,25 +591,35 @@ the working directory) and drops remote caches without tombstoning the owner's
 chat. *Exit:* `cargo test` needs no Node, no `pi` binary or guard is shipped, and
 the documents that describe the old split are rewritten or marked historical.
 
-**Phase 6 — the browser. The sandbox and the tab's engine are built; the
-machine is not.** `hook-code`'s wasm32 target is a real runtime: `worker.rs`
-drives a Worker over `wire.rs`, the wrapper is assembled in Rust, and
+**Phase 6 — the browser. Built.** `hook-code`'s wasm32 target is a real runtime:
+`worker.rs` drives a Worker over `wire.rs`, the wrapper is assembled in Rust, and
 `packages/sandbox` strips, evaluates and shapes — held to QuickJS by one
 conformance table. `crates/hook-web` is the tab's half of the engine: the real
 loop, a model adapter over an injected transport (so `fetch` is the only
 browser-specific part and the framing is tested without one), and
 `Capabilities::web()`, which is the phone's shape because a tab has the phone's
-absence of a filesystem. The tab is built and runs: `apps/web` is a conversation, and the pieces below it
-are `crates/hook-web` (host routing, storage, one turn), `packages/sandbox` (the
-Worker) and `hook-code`'s `WireRuntime`. **What the browser caught that no check
-could** is worth keeping in mind for the next change here: a wasm export named
-`memory` makes the module uninstantiable, and the Worker wire is JSON text in
-both directions while `sandbox.ts` is object-shaped. Left: addressing a browser
-as a machine (a script naming it should leave `BrowserTasks` and be answered by
-the page, with mojom and `hook_page_handler` plumbing for its host calls), and
-sign-in that is not a pasted token — a device flow or a redirect, which needs the
-service's CORS policy. *Exit:* `pnpm browser:check` runs a code execution through
-the channel.
+absence of a filesystem. `apps/web` is the conversation, over `hook-web` (host
+routing, storage, one turn) and the same Worker.
+
+The browser is a machine as well. `browser_run.rs` hands a script to the page
+over `BrowserTasks`, `hook.mojom`'s `CodeRunner` carries it there, the page runs
+it in the Worker, and `hook_page_handler` plumbs every call back to the host that
+started the run — so a browser script's `fs.read` is refused by the product's
+capabilities, in Rust. `pnpm browser:check --code` runs three cases from the
+conformance table through the channel and holds the browser to QuickJS's answers.
+What a browser pass caught here is worth keeping in mind for the next change:
+a `chrome://` page needs a name on the `trusted-types` allowlist before it can
+build a Worker *or* `eval` inside one, and the channel reads a top-level
+`{"ok":false}` as "this request was refused", so a script's envelope has to travel
+inside the route's.
+
+Signing a tab in is the device flow (`apps/web/src/lib/signin.ts`): the code, the
+link, a poll, and the token once it is approved — the same flow the desktop uses,
+because it is the one flow a page can finish with no redirect URI and no client
+secret. `server/cors.mjs` is what lets the tab reach the service at all: the site's
+origin and whatever `HOOK_WEB_ORIGINS` names, no `*` (any page on the web would
+otherwise be able to start a flow whose code someone could be talked into
+approving), and no cookies, so nothing is reachable by ambient authority.
 
 **What a tab can and cannot do is one table**, `hook-web::host::route`, and it is
 checked against `hook_api::paths()`: every function in the universal API has an

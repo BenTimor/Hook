@@ -28,12 +28,17 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use hook_code::{Host, HostCall, HostError, HostErrorKind, HostResponse, Limits};
 use serde_json::{json, Value};
 
 use crate::state::{lock, AppState};
+
+/// How much of one call's arguments and result is kept in the execution record.
+/// The same figure `hook-code`'s two runtimes use.
+const RECORD_VALUE_BYTES: usize = 8 * 1024;
 
 /// How much of a page the browser sends back in one read. A long documentation
 /// page fits; a feed does not, which is what `offset` is for.
@@ -86,11 +91,48 @@ struct Queued {
     task: Value,
 }
 
+/// The same clip `hook-code` applies to a recorded call: a file read does not
+/// need to be stored twice, and the record is for maintainers.
+fn clip_value(value: &Value, max_bytes: usize) -> Value {
+    let text = serde_json::to_string(value).unwrap_or_default();
+    if text.len() <= max_bytes {
+        return value.clone();
+    }
+    let clipped: String = text.chars().take(max_bytes).collect();
+    Value::String(format!("{clipped}… ({} bytes)", text.len()))
+}
+
+/// One script the browser is running for this process.
+///
+/// The sandbox is in the page, so a host call cannot be answered where it is
+/// made: it arrives on the channel (`POST /browser/runtime/<id>/call`), is
+/// looked up here, and is answered by the host that started the run — the same
+/// `Host` a local script would have used. That is what keeps a script's
+/// behaviour the same whichever side of the window it runs on.
+struct RunDesk {
+    host: Arc<dyn Host>,
+    cancel: hook_code::Cancellation,
+    started: Instant,
+    deadline: Instant,
+    max_calls: usize,
+    /// One row per call, reserved before the host is asked so the cap cannot be
+    /// raced by a page that posts two calls at once.
+    calls: Mutex<Vec<HostCall>>,
+}
+
+impl RunDesk {
+    fn over(&self) -> bool {
+        self.cancel.is_cancelled() || Instant::now() >= self.deadline
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     queue: VecDeque<Queued>,
     /// Tools waiting on an answer, by task id.
     waiting: HashMap<String, tokio::sync::oneshot::Sender<Value>>,
+    /// Scripts running in the page, by run id.
+    runs: HashMap<String, Arc<RunDesk>>,
     last_poll: Option<Instant>,
 }
 
@@ -117,6 +159,18 @@ impl BrowserTasks {
     /// `ask`, with a budget of its own: reading a page is quick, and a script
     /// the model wrote is not.
     pub async fn ask_with(&self, op: Value, wait: Duration) -> Result<Value, String> {
+        let (id, receiver) = self.leave(op);
+        self.wait(&id, receiver, wait).await
+    }
+
+    /// Leaves a task for the browser and returns its id and the channel its
+    /// answer arrives on.
+    ///
+    /// Split from [`BrowserTasks::wait`] because a script run has to know its id
+    /// *before* it waits: the id is what a host call from the page names, and a
+    /// page that called an API function before the id existed could not reach the
+    /// host that started it.
+    pub fn leave(&self, op: Value) -> (String, tokio::sync::oneshot::Receiver<Value>) {
         let id = format!("page{}", self.next_id.fetch_add(1, Ordering::Relaxed) + 1);
         let mut task = op;
         if let Some(object) = task.as_object_mut() {
@@ -132,12 +186,21 @@ impl BrowserTasks {
             });
         }
         self.wake.notify_one();
+        (id, receiver)
+    }
 
+    /// Waits for the browser's answer to one task.
+    pub async fn wait(
+        &self,
+        id: &str,
+        receiver: tokio::sync::oneshot::Receiver<Value>,
+        wait: Duration,
+    ) -> Result<Value, String> {
         match tokio::time::timeout(wait, receiver).await {
             Ok(Ok(answer)) => Ok(answer),
             Ok(Err(_)) => Err("The browser dropped that request.".into()),
             Err(_) => {
-                self.forget(&id);
+                self.forget(id);
                 Err(if self.attached() {
                     "Hook Browser did not answer in time. Try again, or check that its window is not frozen.".into()
                 } else {
@@ -181,6 +244,141 @@ impl BrowserTasks {
         }
     }
 
+    /// Announces a script the page is about to run, so its host calls have
+    /// somewhere to land. The ticket deregisters it when the run is over.
+    pub fn park(
+        self: &Arc<Self>,
+        id: &str,
+        host: Arc<dyn Host>,
+        limits: &Limits,
+        cancel: hook_code::Cancellation,
+    ) -> RunTicket {
+        let started = Instant::now();
+        let desk = Arc::new(RunDesk {
+            host,
+            cancel,
+            started,
+            deadline: started + limits.timeout,
+            max_calls: limits.max_host_calls,
+            calls: Mutex::new(Vec::new()),
+        });
+        lock(&self.inner).runs.insert(id.to_string(), desk);
+        RunTicket {
+            tasks: self.clone(),
+            id: id.to_string(),
+        }
+    }
+
+    /// One API call a script in the page made, answered by the host that started
+    /// the run.
+    ///
+    /// The envelope is the one both sandboxes return, so a script's `try`/`catch`
+    /// behaves the same here as in QuickJS: `{"ok":true,"value":…}` or
+    /// `{"ok":false,"error":{…}}`. A call that names a run this process has
+    /// already forgotten is told so rather than left hanging.
+    pub async fn call_future(self: &Arc<Self>, run_id: &str, name: &str, args: &Value) -> Value {
+        let desk = match lock(&self.inner).runs.get(run_id) {
+            Some(desk) => desk.clone(),
+            None => {
+                return HostResponse::Err {
+                    error: HostError::new(
+                        HostErrorKind::Failed,
+                        "this script is no longer running",
+                    )
+                    .with_code("run_finished")
+                    .at(name),
+                }
+                .value()
+            }
+        };
+
+        if desk.cancel.is_cancelled() {
+            return HostResponse::Err {
+                error: HostError::cancelled().at(name),
+            }
+            .value();
+        }
+        if Instant::now() >= desk.deadline {
+            return HostResponse::Err {
+                error: HostError::new(HostErrorKind::Failed, "the execution deadline passed")
+                    .with_code("timeout")
+                    .at(name),
+            }
+            .value();
+        }
+
+        // The cap is enforced by reserving the row first: a page can post two
+        // calls before either is answered, and counting afterwards would let
+        // both through.
+        let index = {
+            let mut calls = lock(&desk.calls);
+            if calls.len() >= desk.max_calls {
+                return HostResponse::Err {
+                    error: HostError::new(
+                        HostErrorKind::Failed,
+                        format!(
+                            "this execution reached its host-call limit of {}",
+                            desk.max_calls
+                        ),
+                    )
+                    .with_code("host_call_limit")
+                    .at(name),
+                }
+                .value();
+            }
+            calls.push(HostCall {
+                name: name.to_string(),
+                args: clip_value(args, RECORD_VALUE_BYTES),
+                result: None,
+                error: None,
+                started_ms: desk.started.elapsed().as_millis() as u64,
+                duration_ms: 0,
+            });
+            calls.len() - 1
+        };
+
+        let asked = Instant::now();
+        let outcome = desk.host.call_future(name, args).await;
+        let elapsed = asked.elapsed().as_millis() as u64;
+
+        let response = match outcome {
+            Ok(value) => {
+                let clipped = clip_value(&value, RECORD_VALUE_BYTES);
+                let mut calls = lock(&desk.calls);
+                if let Some(row) = calls.get_mut(index) {
+                    row.result = Some(clipped);
+                    row.duration_ms = elapsed;
+                }
+                HostResponse::Ok { value }
+            }
+            Err(error) => {
+                let mut calls = lock(&desk.calls);
+                if let Some(row) = calls.get_mut(index) {
+                    row.error = Some(error.clone());
+                    row.duration_ms = elapsed;
+                }
+                HostResponse::Err { error }
+            }
+        };
+
+        // A turn stopped while a call was in flight: the script is about to be
+        // abandoned, so it is told rather than given an answer it will not use.
+        if desk.over() {
+            return HostResponse::Err {
+                error: if desk.cancel.is_cancelled() {
+                    HostError::cancelled()
+                } else {
+                    HostError::new(HostErrorKind::Failed, "the execution deadline passed")
+                        .with_code("timeout")
+                }
+                .at(name),
+            }
+            .value();
+        }
+
+        response.value()
+    }
+
     /// Whether a browser has polled recently.
     pub fn attached(&self) -> bool {
         lock(&self.inner)
@@ -189,10 +387,42 @@ impl BrowserTasks {
             .unwrap_or(false)
     }
 
-    fn forget(&self, id: &str) {
+    pub(crate) fn forget(&self, id: &str) {
         let mut inner = lock(&self.inner);
         inner.waiting.remove(id);
+        inner.runs.remove(id);
         inner.queue.retain(|row| row.id != id);
+    }
+}
+
+/// A script in flight. Dropping it deregisters the run, so a page that answers
+/// late finds nothing and a turn that finished cannot leak its host.
+pub struct RunTicket {
+    tasks: Arc<BrowserTasks>,
+    id: String,
+}
+
+impl RunTicket {
+    /// The calls the run made, and the end of it.
+    ///
+    /// Taken before the ticket drops, because dropping the ticket removes the
+    /// desk — and the record with it.
+    pub fn take_calls(self) -> Vec<HostCall> {
+        let calls = {
+            let inner = lock(&self.tasks.inner);
+            inner
+                .runs
+                .get(&self.id)
+                .map(|desk| std::mem::take(&mut *lock(&desk.calls)))
+                .unwrap_or_default()
+        };
+        calls
+    }
+}
+
+impl Drop for RunTicket {
+    fn drop(&mut self) {
+        lock(&self.tasks.inner).runs.remove(&self.id);
     }
 }
 

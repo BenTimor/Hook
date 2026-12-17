@@ -214,9 +214,18 @@ The routes are on the same channel and the same token:
 | route | what it is |
 | --- | --- |
 | `GET /chats/<id>/events` | one turn, as it is written: server-sent events, `started` with the conversation the first time a reply appears, `delta` with only the text that grew, `done` with the authoritative list. The browser process holds this open and pushes each frame to the page over mojom (`ChatObserver`), so the dock neither polls nor redraws a transcript it already has. A host that does not know the route answers 404, and the transport falls back to asking for the chat the old way — an older Hook, never a silent panel |
-| `GET /browser/tasks` | the browser asking for work; held open for a few seconds when there is none, so an idle browser is one request per hold. Every poll is also the heartbeat a tool reads to say "Hook Browser is running" instead of "that machine is offline" |
-| `POST /browser/tasks/<id>` | the answer: the tab list, a page's text and headings, or one protocol command's `result` |
+| `GET /browser/tasks` | the browser asking for work; held open for a few seconds when there is none, so an idle browser is one request per hold. Every poll is also the heartbeat a tool reads to say "Hook Browser is running" instead of "that machine is offline". A `run` task is a script `execute_code` named this browser for: the browser hands it to a Hook page (`CodeRunner`), which runs it in the same Worker sandbox Hook Web uses |
+| `POST /browser/tasks/<id>` | the answer: the tab list, a page's text and headings, one protocol command's `result`, or a script's execution |
+| `POST /browser/runtime/<id>/call` | a script running in the page calling an API function. Answered by the host that queued the run, in the same `{ok, value \| error}` envelope the native sandbox builds, so a `try`/`catch` behaves the same in a Worker as in QuickJS. The route's own `ok` says the request was served; the script's envelope is inside `answer` — a top-level `{"ok":false}` means "refused request" to the channel's client, and a refused `fs.read` is an answer, not a broken route |
 | `GET /settings` | the dock asking how to draw a turn (`{ advancedMode }`). Append-only: a host that does not know the route is an older Hook, and the panel keeps the simple view instead of failing to draw |
+
+A script's sandbox is a Worker, and a Worker needs a document, so the browser
+process is only the wire: `hook/browser/service/hook_service.cc` finds the page
+that registered a `CodeRunner`, hands the run over, and posts the page's answer
+back to `/browser/tasks/<id>`. No page open means the host is told `no_page` and
+falls back to its own sandbox for that run (`crates/hook-core/src/browser_run.rs`)
+— a closed panel is not a broken machine. `pnpm browser:check --code` is what
+holds all of this to the conformance table's answers.
 
 The poller is `hook/browser/service/hook_service.cc`, one per profile, started by
 `hook/browser/startup/hook_extra_parts.cc` at browser startup (one line in

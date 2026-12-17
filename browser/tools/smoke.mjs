@@ -44,14 +44,14 @@
  */
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import WebSocket from "ws";
 
-import { bold, fail, ok, parseArgs, srcDir, step, treeRoot, warn } from "./lib.mjs";
+import { bold, fail, ok, parseArgs, repoRoot, srcDir, step, treeRoot, warn } from "./lib.mjs";
 
 const PAGE = "chrome://hook/";
 const PANEL = "chrome://hook-panel/";
@@ -67,6 +67,7 @@ const SWITCHES = [
   "newtab",
   "host",
   "no-google",
+  "code",
 ];
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -367,6 +368,284 @@ async function screenshot(client, path, target) {
   }
 }
 
+// ------------------------------------------------------- the sandbox check --
+//
+// `--code` proves the browser is a machine a chat can send a script to: the host
+// queues one, the browser hands it to a page, the page runs it in a Worker, every
+// API call comes back over the channel, and the answer returns to the host.
+//
+// There is no signed-in Hook and no model in that sentence, so there is none in
+// this check either: a fake host serves the handful of routes the browser uses
+// (`crates/hook-core/src/channel.rs`), and the script it queues is a case from
+// `crates/hook-code/tests/conformance.json` — the table both other sandboxes are
+// held to. The same value, the same stdout and the same error kind are asserted
+// here as in `cargo test -p hook-code` and `pnpm test:sandbox`.
+
+const CODE_CASES = [
+  // A host call, its answer, a value and a line of output.
+  "awaits a call, filters a typed array and logs what it kept",
+  // A refusal: the envelope the script catches, from the host that refused it.
+  "a refused host call is a host error the model can read",
+  // Both output streams, which is the one place a browser and QuickJS could
+  // quietly differ.
+  "warn and error go to stderr, log and info to stdout",
+];
+
+function conformanceTable() {
+  // The table is the repository's, not the checkout's: it is the contract between
+  // this sandbox and the two in `crates/hook-code`.
+  const candidates = [join(repoRoot, "crates", "hook-code", "tests", "conformance.json")];
+  for (const file of candidates) {
+    if (!existsSync(file)) continue;
+    try {
+      return JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * A host that asks for scripts, and nothing else.
+ *
+ * The descriptor goes where the browser looks for its own host
+ * (`browser-channel.browser.json`), and any file already there is put back when
+ * the check ends: a killed Hook leaves one behind, and deleting it would be this
+ * check tidying up after somebody else's crash.
+ */
+async function startCodeHost(root) {
+  const table = conformanceTable();
+  if (!table) {
+    console.error(fail("no crates/hook-code/tests/conformance.json; run this from the repo."));
+    return null;
+  }
+  const cases = CODE_CASES.map((name) => table.cases.find((entry) => entry.name === name));
+  if (cases.some((entry) => !entry)) {
+    console.error(fail(`the conformance table has no case named one of: ${CODE_CASES.join(" / ")}`));
+    return null;
+  }
+
+  const tasks = cases.map((entry, index) => ({
+    id: `code${index + 1}`,
+    entry,
+    task: {
+      id: `code${index + 1}`,
+      op: "run",
+      request: {
+        source: entry.source,
+        prefix_len: entry.prefix_len,
+        limits: entry.limits ?? table.defaults.limits,
+      },
+    },
+    calls: [],
+    answer: null,
+    failure: "",
+  }));
+  for (const run of tasks) {
+    run.settled = new Promise((done) => {
+      run.done = done;
+    });
+  }
+
+  const token = `smoke-${Math.random().toString(36).slice(2)}`;
+  const byId = new Map(tasks.map((run) => [run.id, run]));
+  // Nothing is handed over until the page that would run it is up: a run queued
+  // before its panel loads would be answered "no page", which is the truth but
+  // not what this check is about.
+  let booted = false;
+  let inFlight = false;
+  let next = 0;
+
+  const seen = [];
+  const json = (res, status, body) => {
+    const text = JSON.stringify(body);
+    res.writeHead(status, {
+      "content-type": "application/json",
+      "content-length": Buffer.byteLength(text),
+    });
+    res.end(text);
+  };
+
+  const server = createServer(async (req, res) => {
+    const parts = new URL(req.url ?? "/", "http://127.0.0.1").pathname.split("/").filter(Boolean);
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const raw = Buffer.concat(chunks).toString("utf8");
+    let body = {};
+    try {
+      body = raw ? JSON.parse(raw) : {};
+    } catch {
+      return json(res, 400, { ok: false, error: "The body was not JSON." });
+    }
+
+    // `/health` is the one route without the token, exactly as the host has it.
+    if (parts.length === 1 && parts[0] === "health") {
+      return json(res, 200, { ok: true, product: "browser", version: "smoke" });
+    }
+    seen.push(`${req.method} ${req.url} ${req.headers.authorization === `Bearer ${token}` ? "" : "(bad token)"}`);
+    if (req.headers.authorization !== `Bearer ${token}`) {
+      return json(res, 403, { ok: false, error: "Sign in to use this route." });
+    }
+
+    if (parts[0] === "settings") return json(res, 200, { ok: true, advancedMode: false });
+    if (parts[0] === "auth" && parts[1] === "status") {
+      return json(res, 200, { ok: true, signIn: { signedIn: true, state: "signed_in" } });
+    }
+    if (parts[0] === "chats" && parts.length === 1) {
+      // The dock's first request. Its code runner is registered before this —
+      // `serveCode` runs before the page connects.
+      booted = true;
+      return json(res, 200, { ok: true, chats: [] });
+    }
+
+    if (parts[0] === "browser" && parts[1] === "tasks" && parts.length === 2) {
+      // One at a time, and only once the page is up: a run handed over before its
+      // runner registered is answered "no page", and a second one while the first
+      // is still running would make a failure ambiguous.
+      const ready = booted && !inFlight && next < tasks.length;
+      const run = ready ? tasks[next++] : null;
+      if (run) inFlight = true;
+      return json(res, 200, { ok: true, task: run ? run.task : null });
+    }
+
+    // One API call from the script, answered by this "host".
+    if (parts[0] === "browser" && parts[1] === "runtime" && parts[3] === "call") {
+      const run = byId.get(parts[2]);
+      const name = body.name ?? "";
+      if (run) run.calls.push(name);
+      // The route's `ok` is about the request; the script's own envelope is
+      // `answer`, because a top-level `{"ok":false}` is what the channel reads as
+      // "this request was refused" (`crates/hook-core/src/channel.rs`).
+      const deny = run?.entry.deny?.[name];
+      if (deny) {
+        return json(res, 200, {
+          ok: true,
+          answer: { ok: false, error: { kind: "denied", message: deny.message, function: name } },
+        });
+      }
+      return json(res, 200, {
+        ok: true,
+        answer: { ok: true, value: run?.entry.ok?.[name] ?? null },
+      });
+    }
+
+    // The end of a run.
+    if (parts[0] === "browser" && parts[1] === "tasks" && parts.length === 3) {
+      const run = byId.get(parts[2]);
+      if (run) {
+        if (body?.ok === true) run.answer = body.execution;
+        else run.failure = body?.error ?? "the run failed";
+        inFlight = false;
+        run.done();
+      }
+      return json(res, 200, { ok: true });
+    }
+
+    return json(res, 404, { ok: false, error: "No such route." });
+  });
+
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const port = server.address().port;
+
+  const dir = sharedDir();
+  if (!dir) {
+    console.error(fail("no app.hook folder to publish a channel in."));
+    server.close();
+    return null;
+  }
+  mkdirSync(dir, { recursive: true });
+  const descriptorPath = join(dir, "browser-channel.browser.json");
+  const replaced = existsSync(descriptorPath) ? readFileSync(descriptorPath, "utf8") : null;
+  writeFileSync(
+    descriptorPath,
+    JSON.stringify({ port, token, pid: process.pid, product: "browser", version: "smoke" }),
+  );
+
+  const stop = () => {
+    server.close();
+    try {
+      if (replaced === null) unlinkSync(descriptorPath);
+      else writeFileSync(descriptorPath, replaced);
+    } catch {
+      // A descriptor that cannot be put back reads as "not answering" either way.
+    }
+  };
+
+  return {
+    port,
+    stop,
+    runs: tasks,
+    seen,
+    /** When the dock first asked the host for something, or false. */
+    async waitForBooted(within) {
+      const deadline = Date.now() + within;
+      while (Date.now() < deadline) {
+        if (booted) return true;
+        await sleep(200);
+      }
+      return booted;
+    },
+    /** Every script the page was asked to run, held to the table's answer. */
+    async check() {
+      const failures = [];
+      for (const run of tasks) {
+        await Promise.race([
+          run.settled,
+          sleep(30000).then(() => {
+            run.failure = "the browser never answered the run";
+            run.done();
+          }),
+        ]);
+        const where = `[${run.entry.name}]`;
+        if (run.failure) {
+          failures.push(`${where} ${run.failure}`);
+          continue;
+        }
+        const expect = run.entry.expect;
+        const got = run.answer ?? {};
+        if (expect.calls && JSON.stringify(run.calls) !== JSON.stringify(expect.calls)) {
+          failures.push(
+            `${where} host calls were ${JSON.stringify(run.calls)}, expected ${JSON.stringify(expect.calls)}`,
+          );
+        }
+        if (expect.value !== undefined) {
+          const actual = JSON.stringify(got.value ?? null);
+          const wanted = JSON.stringify(expect.value);
+          if (actual !== wanted) failures.push(`${where} value ${actual}, expected ${wanted}`);
+        }
+        if (expect.stdout !== undefined && (got.stdout ?? "") !== expect.stdout) {
+          failures.push(
+            `${where} stdout ${JSON.stringify(got.stdout ?? "")}, expected ${JSON.stringify(expect.stdout)}`,
+          );
+        }
+        if (expect.stderr !== undefined && (got.stderr ?? "") !== expect.stderr) {
+          failures.push(
+            `${where} stderr ${JSON.stringify(got.stderr ?? "")}, expected ${JSON.stringify(expect.stderr)}`,
+          );
+        }
+        if (expect.errorKind !== undefined) {
+          const kind = got.error?.kind ?? "(no error)";
+          if (kind !== expect.errorKind) {
+            failures.push(`${where} error kind ${kind}, expected ${expect.errorKind}`);
+          }
+          if (
+            expect.errorMessageIncludes &&
+            !(got.error?.message ?? "").includes(expect.errorMessageIncludes)
+          ) {
+            failures.push(
+              `${where} error message ${JSON.stringify(got.error?.message ?? "")} does not include ${JSON.stringify(expect.errorMessageIncludes)}`,
+            );
+          }
+        } else if (got.error) {
+          failures.push(`${where} failed where it should have succeeded: ${got.error.message}`);
+        }
+      }
+      return failures;
+    },
+  };
+}
+
 // ---------------------------------------------------------------------- main --
 
 export async function main(argv) {
@@ -382,6 +661,7 @@ export async function main(argv) {
   const newTabCheck = flags.get("newtab") === true;
   const componentsCheck = flags.get("components") === true;
   const hostCheck = flags.get("host") === true;
+  const codeCheck = flags.get("code") === true;
   const noGoogle = flags.get("no-google") === true;
   const media = typeof flags.get("media") === "string" ? flags.get("media") : null;
   // `--mse` appends the same file to a MediaSource instead of playing it. It needs
@@ -402,6 +682,36 @@ export async function main(argv) {
   if (!existsSync(binary)) {
     console.error(fail(`no browser at ${binary}; run node browser/tools/build.mjs first.`));
     return 1;
+  }
+
+  // The sandbox check needs a host that asks for a script. Standing one up here
+  // — rather than needing a signed-in Hook with a model — is what lets the check
+  // prove the seam on any machine: the routes it serves are the ones
+  // `hook-core/src/channel.rs` serves, and the script is the conformance table's
+  // own, so the browser is held to the same answer as QuickJS and Hook Web.
+  let code = null;
+  if (codeCheck) {
+    // Another product's host answering is fine: the browser reads descriptors in
+    // preference order and ours (`browser-channel.browser.json`) is first. A
+    // browser host answering is not — that file would be its, and this check
+    // would be overwriting a live channel.
+    for (const descriptor of readDescriptors()) {
+      const health = await descriptorAlive(descriptor);
+      if (health?.product === "browser") {
+        console.error(
+          fail(
+            `Hook Browser's own host is already answering on ${descriptor.port}; ` +
+              `--code needs that descriptor.`,
+          ),
+        );
+        return 1;
+      }
+      if (health) {
+        console.log(`    another host is answering (${health.product}); ours takes precedence`);
+      }
+    }
+    code = await startCodeHost(root);
+    if (!code) return 1;
   }
 
   const profile = mkdtempSync(join(tmpdir(), "hook-smoke-"));
@@ -547,6 +857,20 @@ export async function main(argv) {
     console.log(JSON.stringify(report, null, 2));
 
     if (!report.title) failures.push("the page has no title");
+
+    // ---- the sandbox, through a host that asked for a script ----------------
+    if (codeCheck) {
+      if (!(await code.waitForBooted(20000))) {
+        failures.push("no page asked the host for anything, so no code runner was registered");
+      } else {
+        const runs = await code.check();
+        failures.push(...runs);
+        if (runs.length) console.log(`    requests: ${code.seen.join(", ")}`);
+        if (!runs.length) {
+          console.log(`    sandbox: ${code.runs.length} scripts ran in the page`);
+        }
+      }
+    }
 
     // A signed-out page has one job: the card, and no conversation surface. A
     // signed-in page has the tab list and the dock. The switch is the only thing
@@ -1082,6 +1406,7 @@ window.__play = async (ms) => {
     }
     client.close();
   } finally {
+    code?.stop();
     stop();
     await sleep(500);
     if (hostPid) {
@@ -1147,7 +1472,7 @@ window.__play = async (ms) => {
  * falls, the skipped check stays in the list and says why: a check that vanishes
  * from a summary reads as one that passed.
  */
-export function matrixPlan({ channelAlive }) {
+export function matrixPlan({ channelAlive, channelProduct = null }) {
   return [
     { name: "a plain launch", why: "the seam page, the dock, the composer", argv: [], skip: null },
     {
@@ -1167,6 +1492,17 @@ export function matrixPlan({ channelAlive }) {
       why: "the gate lets a page through, and the updater's allowlist",
       argv: ["--signin-state", "in", "--components"],
       skip: null,
+    },
+    {
+      name: "the sandbox",
+      why: "a script the host asked for runs in the page's Worker",
+      argv: ["--code"],
+      // Another product's host is fine (this check publishes its own descriptor,
+      // and the browser prefers it); a browser host owns that file.
+      skip:
+        channelProduct === "browser"
+          ? "Hook Browser's own host is answering, and this check publishes that descriptor"
+          : null,
     },
     {
       name: "its own host",
@@ -1205,7 +1541,10 @@ async function runMatrix(argv) {
     if (answering) break;
   }
 
-  const plan = matrixPlan({ channelAlive: Boolean(answering) });
+  const plan = matrixPlan({
+    channelAlive: Boolean(answering),
+    channelProduct: answering?.product ?? null,
+  });
   const runnable = plan.filter((check) => !check.skip).length;
   step(`the whole check matrix: ${runnable} launches, ${plan.length - runnable} skipped`);
   if (answering) {

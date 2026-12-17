@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import express from "express";
 import { balanceMicros, grant } from "./credits.mjs";
+import { corsForWeb, webOrigins } from "./cors.mjs";
 import { createProxyRouter } from "./deepseek.mjs";
 import { createPlatform } from "./platform.mjs";
 import { hashToken } from "./tokens.mjs";
@@ -997,6 +998,77 @@ test("approved users can sign in a device, use the proxy, see usage, download an
     api.close();
     if (dirname(resolve(directory)) !== resolve(tmpdir()))
       throw new Error("Unexpected test cleanup directory");
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+// The web product is the only client that lives in a browser, so it is the only
+// one for which an `Origin` means anything. Everything a tab needs is answered,
+// and nothing else is — a page the allowlist does not name gets no headers, and
+// it is the browser that then refuses to hand it the answer.
+test("only the web product's origins may read this service cross-origin", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "hook-cors-"));
+  const server = createServer(express());
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const env = { WAITLIST_ORIGIN: origin };
+    const app = express();
+    app.use("/api", corsForWeb(env));
+    app.get("/api/answer", (_req, res) => res.json({ hello: "world" }));
+    const own = createServer(app);
+    await new Promise((done) => own.listen(0, "127.0.0.1", done));
+    const root = `http://127.0.0.1:${own.address().port}`;
+    try {
+      // The site itself, and the tab's dev server when the site is local.
+      const origins = webOrigins(env);
+      assert.ok(origins.has(origin), "the site");
+      assert.ok(origins.has("http://127.0.0.1:1430"), "the dev server");
+
+      // A preflight from an allowed origin is answered, with the headers the
+      // engine's own requests need.
+      const preflight = await fetch(`${root}/api/answer`, {
+        method: "OPTIONS",
+        headers: { origin, "access-control-request-method": "POST" },
+      });
+      assert.equal(preflight.status, 204);
+      assert.equal(preflight.headers.get("access-control-allow-origin"), origin);
+      assert.match(preflight.headers.get("access-control-allow-headers"), /authorization/);
+      assert.equal(preflight.headers.get("vary"), "Origin");
+      // No cookies: the token is a bearer header the page keeps itself, which is
+      // what keeps this from being reachable by ambient authority.
+      assert.equal(preflight.headers.get("access-control-allow-credentials"), null);
+
+      const allowed = await fetch(`${root}/api/answer`, { headers: { origin } });
+      assert.equal(allowed.headers.get("access-control-allow-origin"), origin);
+
+      // A page the allowlist does not name: no headers, so the browser refuses
+      // the answer. The route still ran — a native client is indistinguishable
+      // from a browser's fetch at this layer, and it must keep working.
+      const stranger = await fetch(`${root}/api/answer`, {
+        headers: { origin: "https://evil.example" },
+      });
+      assert.equal(stranger.headers.get("access-control-allow-origin"), null);
+      assert.equal(stranger.status, 200);
+      const strangerPreflight = await fetch(`${root}/api/answer`, {
+        method: "OPTIONS",
+        headers: { origin: "https://evil.example", "access-control-request-method": "POST" },
+      });
+      assert.equal(strangerPreflight.headers.get("access-control-allow-origin"), null);
+
+      // A named extra origin is honoured, and only exactly: a path or a trailing
+      // slash in the configuration must not silently never match.
+      const extra = webOrigins({
+        WAITLIST_ORIGIN: origin,
+        HOOK_WEB_ORIGINS: "https://app.hookcode.io, https://Other.Example/path/",
+      });
+      assert.ok(extra.has("https://app.hookcode.io"));
+      assert.ok(extra.has("https://other.example"), "an origin, not a URL");
+    } finally {
+      await new Promise((done) => own.close(done));
+    }
+  } finally {
+    await new Promise((done) => server.close(done));
     rmSync(directory, { recursive: true, force: true });
   }
 });

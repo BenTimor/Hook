@@ -100,6 +100,28 @@ struct SignInView {
   string message;
 };
 
+// A script the host asked this browser to run, run by a page.
+//
+// The sandbox is a Worker, and a Worker belongs to a document, so the script runs
+// on a Hook page rather than in the browser process — where there is no document
+// to put one in and where a model's code has no business running anyway. The
+// browser process is only the wire: it hands the request over
+// (`CodeRunner::Run`) and posts the answer back to the host
+// (`PageHandler::FinishRun`).
+//
+// A run's API calls are separate, out-of-band calls the page makes on its own
+// `PageHandler` (`RunCall`): a script that awaits `fs.read` must not block the
+// run's answer, and the two directions of one mojom interface cannot interleave.
+interface CodeRunner {
+  // `task_id` is the host's id for this run; `request` is the JSON it queued
+  // (`{source, prefix_len, limits}`, `hook-code/src/wire.rs`).
+  //
+  // No reply: a page that is torn down mid-run cannot answer a callback, and the
+  // host's own budget is what ends that wait. A page that ran the script answers
+  // with `PageHandler::FinishRun`.
+  Run(string task_id, string request);
+};
+
 // What a running turn sends the page, while it runs. One frame is one line of
 // the host's stream (`stream_chat` in `crates/hook-core/src/channel.rs`):
 // `{"kind":"delta",...}`, `{"kind":"done",...}`, and so on — the same shape
@@ -152,6 +174,20 @@ interface PageHandler {
   // dropped when the turn ends or the page goes away, which is what closes the
   // request.
   ObserveChat(string id, pending_remote<ChatObserver> observer);
+
+  //
+  // Code the host asked this browser to run (`CodeRunner`). Registering is what
+  // makes the browser a machine a chat can send a script to; the last page to
+  // register answers, because the side panel and a tab are both Hook.
+  RegisterCodeRunner(pending_remote<CodeRunner> runner);
+  // One API call a script in this page made, answered by the host that started
+  // the run. `answer` is the `{ok, value | error}` envelope a script catches —
+  // the page hands it to the script and never decides what it means.
+  RunCall(string run_id, string name, string args) => (string answer);
+  // The end of a run. `answer` is the body the host is waiting for on
+  // `POST /browser/tasks/<task_id>`: `{"ok":true,"execution":…}` or
+  // `{"ok":false,"error":…}`.
+  FinishRun(string task_id, string answer);
 
   // The sign-in card: the account file, plus the running app's answer when there
   // is one. Every call re-reads the file, so a page that has just watched an

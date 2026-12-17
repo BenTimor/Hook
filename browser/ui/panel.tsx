@@ -21,6 +21,7 @@ import { ChatDock } from "../../packages/chat/src/ChatDock";
 import { SignInCard, type SignInCardProps } from "@hook/ui";
 import "@hook/ui/tokens.css";
 
+import { serveCode } from "./code";
 import { activeTab, hookHandler, type HookPageHandler } from "./mojom";
 import { channelTransport, localTransport } from "./transport";
 import "./panel.css";
@@ -225,6 +226,12 @@ async function boot(): Promise<void> {
     draw(localTransport(NO_APP));
     return;
   }
+
+  // Before connecting, and not gated on a session: a script the host queues for
+  // this browser should have somewhere to run whatever the dock is showing.
+  // Registering is what makes this page the browser's sandbox; a page that never
+  // registers is a browser the host answers with its own.
+  void serveCode();
 
   // A side panel entry stays hidden until its page says it is ready; in a tab
   // this is a no-op. Said before connecting, or the panel would stay hidden for

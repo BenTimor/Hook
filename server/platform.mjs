@@ -2,6 +2,7 @@ import { Router } from "express";
 import { createWaitlistApi } from "./api.mjs";
 import { createAuthRouter } from "./auth.mjs";
 import { createCatalogueRouter } from "./catalogue.mjs";
+import { corsForWeb } from "./cors.mjs";
 import { createCreditsRouter } from "./credits.mjs";
 import { createDevicesRouter, createPresence } from "./devices.mjs";
 import { createProxyRouter } from "./deepseek.mjs";
@@ -43,6 +44,11 @@ export function createPlatform(env, { verifyGoogle } = {}) {
     });
     next();
   });
+
+  // Before any route, so a preflight is answered rather than 404ed. Only the web
+  // product's origins get headers, and it is the browser that enforces them
+  // (`cors.mjs` has the reasoning, including why there are no cookies here).
+  router.use(corsForWeb(env));
 
   router.use("/waitlist", waitlist.router);
   // Mints a ticket for a preview on `*.preview.hookcode.io`. The page requests

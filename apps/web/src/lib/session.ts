@@ -39,9 +39,13 @@ export async function boot(): Promise<{ session: Session; engine: Awaited<Return
 }
 
 /**
- * A token was pasted or cleared: the engine reads it once at boot, so signing in
- * means a reload. That is the same rule the account file follows on a desktop —
- * a session is decided once, not per request.
+ * A sign-in finished, or the person signed out: the engine reads the token once
+ * at boot, so either one means a reload. That is the same rule the account file
+ * follows on a desktop — a session is decided once, not per request.
+ *
+ * Called by `Account` (`App.tsx`) when `pollDeviceFlow` comes back approved, so
+ * the code path is the same as the desktop's: the token arrives from the service,
+ * never from a person typing it.
  */
 export function signIn(value: string | null): void {
   if (value && value.trim()) {

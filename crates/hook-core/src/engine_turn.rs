@@ -232,9 +232,21 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
             },
         );
     }
+    // On Hook Browser's host the sandbox that runs a script is the browser's own
+    // page (`browser_run.rs`): the same `@hook/sandbox` Hook Web runs, with every
+    // API call answered back here. A browser with no page open falls back to the
+    // local sandbox for that run, so a script never fails for want of a window.
+    let local_runtime: Arc<dyn CodeRuntime> = if state.capabilities.browser {
+        Arc::new(crate::browser_run::BrowserRuntime::new(
+            state.browser.clone(),
+            Arc::new(hook_code::QuickJsRuntime),
+        ))
+    } else {
+        Arc::new(hook_code::QuickJsRuntime)
+    };
     let runtime: Arc<dyn RuntimeBook> = Arc::new(MachineBook {
         local: local_machine_name(&state),
-        local_runtime: Arc::new(hook_code::QuickJsRuntime),
+        local_runtime,
         remote,
     });
     let host: Arc<dyn Host> = Arc::new(EngineHost::new(

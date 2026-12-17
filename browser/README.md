@@ -89,6 +89,24 @@ flag runs alone. Every run passes `--hook-no-host` unless it asks for `--host`, 
 no check leaves a Hook process behind — which also means `--host` needs a machine
 where none is running, and says so instead of passing quietly.
 
+## The sandbox bundle
+
+The pak carries one script, so the sandbox Worker is not a second resource: the
+Worker's own bundle is built by a nested Vite build and inlined into `panel.mjs`
+as a string (`browser/ui/vite.config.ts`, `sandboxWorker`), and the page turns it
+into a blob at run time (`browser/ui/code.ts`).
+
+Two `chrome://` rules decide that shape. `require-trusted-types-for 'script'` is
+Chromium's default for WebUI, and it refuses `new Worker(blobUrl)` — so the URL
+comes from a TrustedScriptURL policy named `hook-sandbox`, and the data source
+allowlists that name. The same directive refuses `eval`/`new Function` inside the
+Worker, so the Worker makes a policy of its own for `createScript`
+(`browser/ui/sandbox.worker.ts`) and the sandbox's `evaluate` goes through it. The
+`'unsafe-eval'` that lets either of those work is in the data source's CSP too.
+
+Vite's `?worker&inline` is not usable here for exactly that reason: its generated
+helper constructs the Worker itself, where no policy can be put in front of it.
+
 ## The dock bundle
 
 `browser/ui/` is the panel's own little Vite project: `panel.tsx` mounts

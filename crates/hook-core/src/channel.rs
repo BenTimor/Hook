@@ -80,6 +80,15 @@ pub trait ChannelBackend: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Option<Value>> + Send + '_>>;
     /// The browser's answer to one task, by id.
     fn browser_answer(&self, id: &str, body: &Value);
+    /// One API call a script running in the browser page made, answered by the
+    /// host that started the run. The reply is the `{ok, value | error}`
+    /// envelope a script catches, so a page never decides what a call means.
+    fn browser_call(
+        &self,
+        run: &str,
+        name: &str,
+        args: &Value,
+    ) -> Pin<Box<dyn Future<Output = Value> + Send + '_>>;
     /// The account, as `auth_signer` sees it: the pending code while the device
     /// flow waits, and `signed_in` once it has been approved.
     fn sign_in_state(&self) -> Value;
@@ -214,6 +223,19 @@ impl ChannelBackend for LiveBackend {
 
     fn browser_answer(&self, id: &str, body: &Value) {
         self.state.browser.answer(id, body.clone());
+    }
+
+    fn browser_call(
+        &self,
+        run: &str,
+        name: &str,
+        args: &Value,
+    ) -> Pin<Box<dyn Future<Output = Value> + Send + '_>> {
+        let run = run.to_string();
+        let name = name.to_string();
+        let args = args.clone();
+        let tasks = self.state.browser.clone();
+        Box::pin(async move { tasks.call_future(&run, &name, &args).await })
     }
 
     fn sign_in_state(&self) -> Value {
@@ -855,6 +877,35 @@ async fn handle(
             backend.browser_answer(id, &body);
             respond(&mut stream, 200, &json!({ "ok": true })).await
         }
+        // A script the host left in the queue is running in the browser's page,
+        // and it has called an API function. The answer is the host's — this is
+        // the route that keeps a script's policy in the process that holds it,
+        // and the page's sandbox merely waiting on it.
+        ("POST", ["browser", "runtime", id, "call"]) => {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+            let name = body
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let args = body.get("args").cloned().unwrap_or(Value::Null);
+            if name.is_empty() {
+                respond(
+                    &mut stream,
+                    400,
+                    &json!({ "ok": false, "error": "The call did not name a function." }),
+                )
+                .await
+            } else {
+                // Nested on purpose. A script's envelope is `{ok, value | error}`,
+                // the same shape a *route* uses for its own refusal — and the
+                // channel's client reads a top-level `{"ok":false}` as "the request
+                // was refused" and hands the page nothing. The answer therefore
+                // travels inside the route's own `ok`, and the page unwraps it.
+                let answer = backend.browser_call(id, &name, &args).await;
+                respond(&mut stream, 200, &json!({ "ok": true, "answer": answer })).await
+            }
+        }
         // One turn, as it is written: the dock holds this response open and is
         // pushed each change, instead of asking for the whole conversation every
         // third of a second (`stream_chat`).
@@ -957,6 +1008,32 @@ mod tests {
         }
 
         fn browser_answer(&self, _id: &str, _body: &Value) {}
+
+        fn browser_call(
+            &self,
+            run: &str,
+            name: &str,
+            args: &Value,
+        ) -> Pin<Box<dyn Future<Output = Value> + Send + '_>> {
+            // The fake host refuses what a browser cannot do and echoes what it
+            // can, which is exactly what the real one answers a page.
+            let run = run.to_string();
+            let name = name.to_string();
+            let args = args.clone();
+            Box::pin(async move {
+                if run.is_empty() {
+                    return json!({ "ok": false, "error": { "kind": "failed", "message": "no run" } });
+                }
+                if name.starts_with("fs.") {
+                    return json!({ "ok": false, "error": {
+                        "kind": "denied",
+                        "message": "this machine has no project folder",
+                        "function": name,
+                    }});
+                }
+                json!({ "ok": true, "value": { "called": name, "args": args } })
+            })
+        }
 
         fn send(&self, id: &str, text: &str, _context: &str) -> Result<(), String> {
             if id != "c1" {
@@ -1148,6 +1225,70 @@ mod tests {
         let (status, body) = get(port, "/chats", Some(&token)).await;
         assert_eq!(status, 403);
         assert!(body["error"].as_str().unwrap_or_default().contains("Sign in"));
+    }
+
+    #[tokio::test]
+    async fn a_script_in_the_page_asks_the_host_to_answer_its_calls() {
+        let (port, token) = serve(Fake::new());
+
+        // Signed out, a page cannot borrow the host's policy and tools.
+        let (status, _) = call(
+            port,
+            "POST",
+            "/browser/runtime/run1/call",
+            None,
+            Some(r#"{"name":"progress.note","args":{}}"#),
+        )
+        .await;
+        assert_eq!(status, 403);
+
+        // A call the machine can serve comes back as the envelope a script
+        // catches, not as a bare value.
+        let (status, body) = call(
+            port,
+            "POST",
+            "/browser/runtime/run1/call",
+            Some(&token),
+            Some(r#"{"name":"progress.note","args":{"text":"reading"}}"#),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["ok"], true, "the route succeeded");
+        // The script's envelope travels inside it: a top-level `{ok:false}` is
+        // the channel's own "request refused", which is a different thing.
+        assert_eq!(body["answer"]["ok"], true);
+        assert_eq!(body["answer"]["value"]["called"], "progress.note");
+        assert_eq!(body["answer"]["value"]["args"]["text"], "reading");
+
+        // A refusal is data for the script, so it is a 200 as well: the page
+        // hands the script the reason and the script decides.
+        let (status, body) = call(
+            port,
+            "POST",
+            "/browser/runtime/run1/call",
+            Some(&token),
+            Some(r#"{"name":"fs.read","args":{"path":"a.txt"}}"#),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["ok"], true, "a refusal is an answer, not a failed route");
+        assert_eq!(body["answer"]["ok"], false);
+        assert_eq!(body["answer"]["error"]["kind"], "denied");
+        assert!(body["answer"]["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no project folder"));
+
+        // And a call that names nothing is a bug in the page, not a tool call.
+        let (status, _) = call(
+            port,
+            "POST",
+            "/browser/runtime/run1/call",
+            Some(&token),
+            Some(r#"{"args":{}}"#),
+        )
+        .await;
+        assert_eq!(status, 400);
     }
 
     #[tokio::test]

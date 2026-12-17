@@ -27,12 +27,39 @@
 #include "base/supports_user_data.h"
 #include "base/timer/timer.h"
 #include "base/values.h"
+#include "hook/common/hook.mojom.h"
+#include "mojo/public/cpp/bindings/pending_remote.h"
+#include "mojo/public/cpp/bindings/remote.h"
 
 class Profile;
 
 namespace hook {
 
 class HookChannel;
+
+// The page that runs scripts for this browser, if one is open.
+//
+// A script's sandbox is a Worker, so it lives on a page and not here; this is
+// what finds that page. It is one object per profile for the same reason the
+// queue is: a run arrives with the side panel closed as often as open, and the
+// answer is "no page" rather than a crash.
+class CodeRunnerDesk {
+ public:
+  CodeRunnerDesk();
+  ~CodeRunnerDesk();
+  CodeRunnerDesk(const CodeRunnerDesk&) = delete;
+  CodeRunnerDesk& operator=(const CodeRunnerDesk&) = delete;
+
+  // Takes over from whatever page ran the last script.
+  void Register(mojo::PendingRemote<mojom::CodeRunner> runner);
+  bool available() const { return runner_.is_connected(); }
+  // Hands one run to the page. False when no page is open to take it, in which
+  // case nothing has been sent.
+  bool Run(const std::string& task_id, const std::string& request);
+
+ private:
+  mojo::Remote<mojom::CodeRunner> runner_;
+};
 
 class BrowserService : public base::SupportsUserData::Data {
  public:
@@ -44,6 +71,9 @@ class BrowserService : public base::SupportsUserData::Data {
 
   // The channel the page handler also uses.
   HookChannel* channel();
+
+  // Where a script the host queued is run.
+  CodeRunnerDesk* code();
 
   // Begins polling for page work. Idempotent; called at browser startup and by
   // `channel()`, so a browser that missed the startup call still serves reads.
@@ -62,6 +92,7 @@ class BrowserService : public base::SupportsUserData::Data {
 
   raw_ptr<Profile> profile_;
   std::unique_ptr<HookChannel> channel_;
+  std::unique_ptr<CodeRunnerDesk> code_;
   base::OneShotTimer timer_;
   base::OneShotTimer watchdog_;
   bool polling_ = false;

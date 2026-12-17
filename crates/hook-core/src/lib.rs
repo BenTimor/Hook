@@ -35,6 +35,7 @@ mod analytics;
 mod auth;
 mod boot;
 mod browser;
+mod browser_run;
 mod channel;
 #[cfg(feature = "desktop")]
 mod commands;

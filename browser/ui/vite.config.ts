@@ -19,7 +19,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { build, defineConfig } from "vite";
 import type { Plugin } from "vite";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -61,9 +61,55 @@ function inlineCss(): Plugin {
   };
 }
 
+/**
+ * The sandbox worker, as a string inside `panel.mjs`.
+ *
+ * A WebUI resource is a path in the pak, and the pak carries one script
+ * (`inlineDynamicImports` below is the same rule for dynamic imports). Vite's own
+ * `?worker&inline` would end in `new Worker(dataUrl)` from inside its generated
+ * helper — where the page cannot put a TrustedScriptURL policy in front of it, and
+ * `chrome://` requires one. So the worker is built separately, inlined as a string
+ * the page owns, and turned into a blob at run time (`code.ts`).
+ */
+function sandboxWorker(): Plugin {
+  const ID = "virtual:hook-sandbox-worker";
+  const RESOLVED = "\u0000" + ID;
+  return {
+    name: "hook-sandbox-worker",
+    resolveId(id) {
+      return id === ID ? RESOLVED : null;
+    },
+    async load(id) {
+      if (id !== RESOLVED) return null;
+      const result = await build({
+        configFile: false,
+        root: here,
+        logLevel: "silent",
+        // The worker is a classic script: IIFE output needs no import support,
+        // and the sandbox has no dynamic import of its own.
+        build: {
+          write: false,
+          minify: true,
+          target: "es2022",
+          lib: {
+            entry: resolve(here, "sandbox.worker.ts"),
+            formats: ["iife"],
+            name: "hookSandbox",
+            fileName: () => "worker.js",
+          },
+        },
+      });
+      const output = Array.isArray(result) ? result[0].output : result.output;
+      const chunk = output.find((file) => file.type === "chunk");
+      if (!chunk) throw new Error("the sandbox worker produced no chunk");
+      return `export default ${JSON.stringify(chunk.code)};`;
+    },
+  };
+}
+
 export default defineConfig({
   root: here,
-  plugins: [react(), inlineCss()],
+  plugins: [sandboxWorker(), react(), inlineCss()],
   // Library mode does not substitute `process.env.NODE_ENV` the way an app
   // build does, and React reads it: without this the bundle throws
   // "process is not defined" the moment it loads in a WebUI (there is no

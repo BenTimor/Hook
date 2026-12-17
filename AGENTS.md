@@ -869,6 +869,14 @@ bash.
   FAQ. `waitlist/prerender.tsx` uses those facts to render the site, JSON-LD,
   sitemap and llms.txt at build time. `public/robots.txt` carries crawler policy.
   `waitlist/content.json` holds the shared onboarding copy and interest definitions.
+- `server/cors.mjs` — cross-origin access for the web product, which is the only
+  client that lives in a browser: `WAITLIST_ORIGIN` plus `HOOK_WEB_ORIGINS`
+  (comma list) and the tab's dev server when the site is local. No `*`, because
+  the flow it enables is the device flow and any page on the web could then start
+  one; no `Access-Control-Allow-Credentials`, because the token is a bearer header
+  the page keeps itself, which is what keeps the service unreachable by ambient
+  authority. An origin that is not named gets no headers — the request still runs
+  (a native client looks the same), and the browser refuses the answer.
 - `server/platform.mjs` — mounts signup (the `waitlist_signups` row and its
   `/api/waitlist` routes keep that name; signing up creates an approved `free`
   account, and a first native Google sign-in does too, so there is no waitlist

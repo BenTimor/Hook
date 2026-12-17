@@ -79,6 +79,16 @@ interface MojomModule {
   }) => {
     $: { bindNewPipeAndPassRemote(): unknown; close?(): void };
   };
+  /**
+   * Generated for `interface CodeRunner`: the page's half of a script the host
+   * asked this browser to run. Absent on a build that predates it, which is why
+   * `serveCode` checks for it.
+   */
+  CodeRunnerReceiver?: new (impl: {
+    run(taskId: string, request: string): void;
+  }) => {
+    $: { bindNewPipeAndPassRemote(): unknown; close?(): void };
+  };
 }
 
 export interface SignInView {
@@ -117,6 +127,22 @@ export interface HookPageHandler {
    * of this page had no such method; `streamChat` checks for it.
    */
   observeChat(id: string, observer: unknown): void;
+  /**
+   * Registers this page as the browser's code runner (`CodeRunner`), so a script
+   * the host queues for this browser runs in the sandbox this page starts.
+   */
+  registerCodeRunner(runner: unknown): void;
+  /**
+   * One API call a script made, answered by the host. `args` and `answer` are
+   * JSON text, so the host validates the bytes the script wrote.
+   */
+  runCall(
+    runId: string,
+    name: string,
+    args: string,
+  ): Promise<{ answer: string }>;
+  /** The end of a run; `answer` is the body the host is waiting for. */
+  finishRun(taskId: string, answer: string): void;
   getSignIn(): Promise<SignInView>;
   startSignIn(): Promise<{ view: SignInView; error: string }>;
   cancelSignIn(): Promise<void>;
