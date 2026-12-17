@@ -647,6 +647,18 @@ it changed, or a theme save would flip the phone's view) and the personal endpoi
 the key typed here belongs to this tab). Chats are not the only synced thing: memory
 entries travel the same way.
 
+**A turn is live because a message says so.** `turns.ts` only draws the work
+fold — the reasoning as it arrives and each script's card while it runs — for a
+turn whose last assistant message is `status: "streaming"`. The desktop gets that
+message from its store, which the engine writes before the first token. A tab has
+no store in between, so `apps/web` appends the placeholder itself when a turn
+starts, and freezes the round's reasoning and narration into `streamSteps` when
+`tool_started` arrives (that order is what keeps a second round's thinking below
+the first code card instead of growing the block above it). Without the
+placeholder the thread has no live turn to attach anything to and the whole turn
+appears at once when it is stored — which is exactly how it looked before this
+was fixed.
+
 **The tab's Settings is the desktop's Settings.** `apps/web` renders
 `@hook/ui`'s `SettingsLayout` with the same page group and the same controls
 (`ThemeChoice`, `Switch`, `.provider-field`, `.text-input`, `.btn`), and imports
@@ -708,8 +720,11 @@ so this is a move.
   could see were found this way and are documented above; the pass is: boot,
   send a message, send "run code", reload and check both conversations are
   there, then — signed in against a stub of the account service — open Settings,
-  check the catalogue lists a model with its price, and watch a conversation
-  arrive from the account and one leave for it.
+  check the catalogue lists a model with its price, watch a conversation arrive
+  from the account and one leave for it, and send a message that makes the model
+  think and then run a script: the fold must be open with the reasoning inside it
+  *before* the answer, and a code card named by the model's title while the script
+  runs.
 - **wasm32** is a compile check in CI for the engine crates and `hook-web`.
 - Nothing above touches the network; `pnpm mock` is for the one integration
   test that needs a provider, and for the browser pass.

@@ -24,7 +24,7 @@ import {
   modelPrice,
   type ShellSuggestion,
 } from "@hook/chat";
-import type { ChatMessage, ShellChat, ShellHit } from "@hook/chat";
+import type { ChatMessage, ShellChat, ShellHit, StreamStep } from "@hook/chat";
 import { HookMark } from "@hook/ui";
 import {
   Code2,
@@ -64,6 +64,17 @@ interface State {
   messages: ChatMessage[];
   streamText: string;
   streamReasoning: string;
+  /**
+   * Finished pieces of the running turn, in order: the thinking and narration
+   * that led to a script, then the script's own card.
+   *
+   * The desktop gets these from its store, which freezes the live reasoning into
+   * a step whenever a script starts; a tab has no store in between, so the page
+   * does it as the events arrive. Without them the thread has nothing to draw
+   * while a script runs, and the code the model wrote appears only once the turn
+   * is stored.
+   */
+  streamSteps: StreamStep[];
   activity: string[];
   note: string | null;
   busy: boolean;
@@ -75,6 +86,7 @@ const EMPTY: State = {
   messages: [],
   streamText: "",
   streamReasoning: "",
+  streamSteps: [],
   activity: [],
   note: null,
   busy: false,
@@ -205,14 +217,52 @@ export function App() {
           return { ...current, streamText: current.streamText + event.text };
         case "reasoning":
           return { ...current, streamReasoning: current.streamReasoning + event.text };
-        case "tool_started":
+        case "tool_started": {
+          // The round's thinking ends here, and the script is the next finished
+          // step. Freezing them in this order is what keeps a second round's
+          // reasoning *below* the first code card instead of growing the block
+          // above it — the same rule the desktop store follows.
+          const reasoning = current.streamReasoning.trim();
+          const text = current.streamText.trim();
           return {
             ...current,
+            streamText: "",
+            streamReasoning: "",
+            streamSteps: [
+              ...current.streamSteps,
+              ...(reasoning
+                ? [{ kind: "reasoning" as const, text: current.streamReasoning }]
+                : []),
+              ...(text ? [{ kind: "text" as const, text: current.streamText }] : []),
+              {
+                kind: "tool" as const,
+                id: event.id,
+                name: event.name,
+                // The shared thread parses the arguments as a JSON string, which
+                // is what the desktop's event carries; `hook-web` hands over the
+                // engine's value, so it is stringified here once.
+                arguments:
+                  typeof event.arguments === "string"
+                    ? event.arguments
+                    : JSON.stringify(event.arguments ?? {}),
+                machine: event.machine,
+                running: true,
+              },
+            ],
             note: event.title || current.note,
             activity: [...current.activity, `Running code on ${event.machine}`],
           };
+        }
         case "tool_finished":
-          return { ...current, activity: [] };
+          return {
+            ...current,
+            activity: [],
+            streamSteps: current.streamSteps.map((step) =>
+              step.kind === "tool" && step.id === event.id
+                ? { ...step, output: event.output, isError: !event.ok, running: false }
+                : step,
+            ),
+          };
         case "usage":
           return current;
       }
@@ -254,6 +304,13 @@ export function App() {
     const text = draft.trim();
     if (!current || !text || state.busy) return;
 
+    // A placeholder assistant message, `streaming`, is what makes this a live
+    // turn: `turns.ts` draws the work fold — the reasoning now, and each code
+    // card as a script starts — into the turn that is still arriving. The
+    // desktop gets the same placeholder from its store, which the engine writes
+    // before the first token. Without it the thread has no turn to attach the
+    // live text or the live steps to, and everything appears only at the end.
+    const live = `live-${Date.now()}`;
     setState((now) => ({
       ...now,
       busy: true,
@@ -261,10 +318,12 @@ export function App() {
       activity: [],
       streamText: "",
       streamReasoning: "",
+      streamSteps: [],
       messages: [
         ...now.messages,
         // The question is drawn immediately; the reply fills in below it.
-        { id: `local-${Date.now()}`, role: "user", content: text },
+        { id: `${live}-user`, role: "user", content: text },
+        { id: `${live}-reply`, role: "assistant", content: "", status: "streaming" },
       ],
     }));
     setDraft("");
@@ -287,6 +346,13 @@ export function App() {
       setState((now) => ({
         ...now,
         busy: false,
+        // The placeholder is not a message: a turn that never started must not
+        // leave a spinner behind.
+        messages: now.messages.filter((message) => !message.id.startsWith("live-")),
+        streamText: "",
+        streamReasoning: "",
+        streamSteps: [],
+        activity: [],
         error: error instanceof Error ? error.message : String(error),
       }));
     }
@@ -663,6 +729,7 @@ export function App() {
                 messages={state.messages}
                 streamText={state.streamText || undefined}
                 streamReasoning={state.streamReasoning || undefined}
+                streamSteps={state.streamSteps}
                 activity={state.busy ? state.activity : undefined}
                 note={state.busy ? (state.note ?? undefined) : undefined}
                 showDetails={settings?.advanced ?? false}
