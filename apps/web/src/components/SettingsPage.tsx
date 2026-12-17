@@ -27,6 +27,7 @@ import {
   UserRound,
 } from "lucide-react";
 import { SettingsLayout, Switch, ThemeChoice } from "@hook/ui";
+import { modelPrice } from "@hook/chat";
 import type { SettingsPage as Page, Theme } from "@hook/ui";
 
 import type { Catalogue, CatalogueModel, Endpoint, Settings } from "../lib/engine";
@@ -229,14 +230,10 @@ function ModelsPage({
   );
 }
 
-/** ` — $0.14 / 1M in · $0.28 / 1M out`, when the catalogue carries a price. */
+/** ` — $0.30 in · $1.20 out / 1M`, the same money format the picker uses. */
 function priceLabel(model: CatalogueModel): string {
-  const input = model.pricing?.input;
-  const output = model.pricing?.output;
-  if (typeof input !== "number" || typeof output !== "number") return "";
-  const per = model.pricing?.unit === 1000 ? "1k" : "1M";
-  const money = (micros: number) => `$${(micros / 1_000_000).toFixed(2)}`;
-  return ` — ${money(input)} / ${per} in · ${money(output)} / ${per} out`;
+  const rate = model.pricing?.peak ?? model.pricing?.offPeak;
+  return rate ? ` — ${modelPrice(rate)}` : "";
 }
 
 function EndpointForm({

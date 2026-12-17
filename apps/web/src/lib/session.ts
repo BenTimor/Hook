@@ -55,3 +55,31 @@ export function signIn(value: string | null): void {
   }
   location.reload();
 }
+
+/**
+ * The conversation that was open, so a refresh lands where the person was.
+ *
+ * `null` means the new-chat screen, and it is stored too: refreshing from home
+ * must not open the newest conversation, which is what a page that simply
+ * remembered "the last chat" did. This is device-local UI state — like the theme
+ * cache — and never syncs: what is open on someone's screen is not account data.
+ */
+const OPEN_KEY = "hook.web.open";
+
+export function readOpen(): string | null {
+  try {
+    const value = localStorage.getItem(OPEN_KEY);
+    return value && value.trim() ? value.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function rememberOpen(chatId: string | null): void {
+  try {
+    if (chatId) localStorage.setItem(OPEN_KEY, chatId);
+    else localStorage.removeItem(OPEN_KEY);
+  } catch {
+    // A browser that refuses storage simply starts on the new-chat screen.
+  }
+}

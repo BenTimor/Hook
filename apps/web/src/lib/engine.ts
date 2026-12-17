@@ -75,20 +75,42 @@ export interface SyncReport {
   changed: boolean;
 }
 
-/** Hook's catalogue as the picker draws it. */
+/**
+ * Hook's catalogue, exactly as `/api/providers` sends it.
+ *
+ * A price is **dollars per 1M tokens**, peak and off-peak, which is what
+ * `server/providers/*.json` publishes and what `@hook/chat`'s `modelPrice`
+ * formats — the one money format the app has, so the tab cannot print a price
+ * differently from the window.
+ */
+export interface CatalogueRate {
+  input: number;
+  output: number;
+  cachedInput?: number;
+}
+
 export interface CatalogueModel {
   id: string;
   name: string;
   ref: string;
   context?: number;
   maxOutput?: number;
-  vision?: boolean;
-  pricing?: { input?: number; output?: number; unit?: number };
+  /** Whether a picture can be handed to it, as the server decided. */
+  vision: boolean;
+  /** Published rates, or null when this model has none. */
+  pricing: { peak?: CatalogueRate; offPeak?: CatalogueRate } | null;
 }
 
 export interface CatalogueProvider {
   id: string;
   name: string;
+  /** Always on a served catalogue; the server fills in what it knows. */
+  pricing: {
+    capturedAt: string | null;
+    source: string | null;
+    note: string | null;
+    peakWindows: string[];
+  };
   models: CatalogueModel[];
 }
 

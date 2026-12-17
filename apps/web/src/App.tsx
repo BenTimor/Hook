@@ -17,8 +17,11 @@ import {
   ChatList,
   Composer,
   Hero,
+  ModelPicker,
   Thread,
   groupChats,
+  modelGroupsFrom,
+  modelPrice,
   type ShellSuggestion,
 } from "@hook/chat";
 import type { ChatMessage, ShellChat, ShellHit } from "@hook/chat";
@@ -40,12 +43,13 @@ import {
   type ChatHistory,
   type ChatHit,
   type ChatRow,
+  type Endpoint,
   type EngineEvent,
   type Settings,
   type SyncReport,
   type TurnSummary,
 } from "./lib/engine";
-import { boot, signIn } from "./lib/session";
+import { boot, readOpen, rememberOpen, signIn } from "./lib/session";
 import { token } from "./lib/api";
 import { erase } from "./lib/storage";
 import { applyTheme } from "@hook/ui";
@@ -100,6 +104,8 @@ export function App() {
   const [found, setFound] = useState<ChatHit[] | null>(null);
   const [focusKey, setFocusKey] = useState(0);
   const [catalogue, setCatalogue] = useState<Catalogue | null>(null);
+  /// The model the open conversation is answered by; `null` means the device's.
+  const [chatModel, setChatModel] = useState<string | null>(null);
   const [catalogueLoading, setCatalogueLoading] = useState(false);
   const [footprint, setFootprint] = useState<SettingsHandlers["footprint"]>(null);
   const [sync, setSync] = useState<SyncStatus>({ phase: token() ? "idle" : "off", at: 0 });
@@ -168,8 +174,13 @@ export function App() {
         // after the first paint, so a tab with nothing local still draws at once.
         void refreshFootprint(engine);
         if (token()) void refreshCatalogue(engine);
-        const last = session.chats[0];
-        if (last) void open(last.id);
+        // A reload lands where the person was: the conversation they had open,
+        // or the new-chat screen they were on. Nothing is opened by default —
+        // refreshing from home must not drop you into the newest chat.
+        const remembered = readOpen();
+        if (remembered && session.chats.some((chat) => chat.id === remembered)) {
+          void open(remembered);
+        }
       })
       .catch((error: unknown) => {
         if (!cancelled) setFatal(error instanceof Error ? error.message : String(error));
@@ -229,6 +240,8 @@ export function App() {
     const history = parse<ChatHistory>(await current.history(chatId));
     const rest = await current.draft(chatId);
     setDraft(rest);
+    setChatModel(history.model ?? null);
+    rememberOpen(chatId);
     setState({
       ...EMPTY,
       chatId,
@@ -260,6 +273,7 @@ export function App() {
     try {
       const summary = parse<TurnSummary>(await current.send(state.chatId, text));
       const history = parse<ChatHistory>(await current.history(summary.chat_id));
+      setChatModel(history.model ?? null);
       setState({
         ...EMPTY,
         chatId: summary.chat_id,
@@ -281,6 +295,33 @@ export function App() {
   const stop = useCallback(() => {
     engineRef.current?.stop();
   }, []);
+
+  /**
+   * Pick the model a reply is answered by.
+   *
+   * In a conversation it is that conversation's (`setChatModel`, which syncs);
+   * on the new-chat screen it is this device's default (`Settings.model`), the
+   * same pair the desktop keeps. The engine resolves it: a ref from Hook's
+   * catalogue goes to the proxy, `<provider>/<model>` from an own endpoint goes
+   * straight there with that key.
+   */
+  const chooseModel = useCallback(
+    async (ref: string | null) => {
+      const current = engineRef.current;
+      if (!current) return;
+      if (state.chatId) {
+        await current.setChatModel(state.chatId, ref);
+        setChatModel(ref);
+        kick();
+        return;
+      }
+      const next = { ...(settings ?? {}), model: ref };
+      await current.saveSettings(JSON.stringify(next));
+      setSettings(next);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [state.chatId, settings],
+  );
 
   const changeDraft = useCallback(
     (value: string) => {
@@ -334,6 +375,8 @@ export function App() {
         setPanel("none");
         setState(EMPTY);
         setDraft("");
+        setChatModel(null);
+        rememberOpen(null);
       } else if (key === "k") {
         event.preventDefault();
         searchRef.current?.focus();
@@ -348,7 +391,11 @@ export function App() {
     async (chatId: string) => {
       await engineRef.current?.deleteChat(chatId);
       setChats(parse<ChatRow[]>(await engineRef.current!.chatList()));
-      if (state.chatId === chatId) setState(EMPTY);
+      if (state.chatId === chatId) {
+        setState(EMPTY);
+        setChatModel(null);
+        rememberOpen(null);
+      }
       kick();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -435,6 +482,27 @@ export function App() {
 
   const title = chats.find((chat) => chat.id === state.chatId)?.title ?? "New chat";
 
+  // One list for both composers: this device's endpoint first, then Hook's
+  // catalogue — the order `modelGroupsFrom` gives the desktop's picker too.
+  const modelGroups = groupsFrom(catalogue, settings?.endpoint ?? null);
+  // What will actually answer: the conversation's own ref, or — for a chat that
+  // has none — this device's default, which is what the engine falls back to.
+  const chosenModel = chatModel ?? settings?.model ?? null;
+  const modelControl =
+    modelGroups.length > 0 ? (
+      <ModelPicker
+        value={chosenModel}
+        fallbackLabel={pickerFallback(modelGroups, catalogue)}
+        groups={modelGroups}
+        onPick={(ref) => void chooseModel(ref)}
+        footer={
+          signedIn
+            ? "Paid from credits, or free with your own key."
+            : "Your own endpoint — nothing leaves this browser."
+        }
+      />
+    ) : null;
+
   // The list draws `@hook/chat`'s rows: the same shape the desktop sidebar and
   // the dock use, so a row here cannot look different from a row there.
   const shellChats: ShellChat[] = chats.map((chat) => ({
@@ -469,6 +537,8 @@ export function App() {
                 setPanel("none");
                 setState(EMPTY);
                 setDraft("");
+                setChatModel(null);
+                rememberOpen(null);
                 setFocusKey((key) => key + 1);
               }}
             >
@@ -612,6 +682,7 @@ export function App() {
                   ready={engine !== null}
                   placeholder="Ask anything. The model runs in this tab."
                   hint={null}
+                  modelControl={modelControl}
                 />
               </div>
             </>
@@ -631,6 +702,7 @@ export function App() {
                   ready={engine !== null}
                   placeholder="Ask anything. The model runs in this tab."
                   hint={null}
+                  modelControl={modelControl}
                 />
               }
               suggestions={SUGGESTIONS}
@@ -644,6 +716,49 @@ export function App() {
       </main>
     </div>
   );
+}
+
+/** The names, prices and vision flags, in the two groups a tab has. */
+function groupsFrom(catalogue: Catalogue | null, endpoint: Endpoint | null) {
+  return modelGroupsFrom({
+    catalogue: catalogue
+      ? { providers: catalogue.providers }
+      : null,
+    providers: endpoint
+      ? [
+          {
+            id: "endpoint",
+            name: endpointName(endpoint.base_url),
+            model: endpoint.models[0] ?? "",
+            models: endpoint.models,
+          },
+        ]
+      : [],
+    price: modelPrice,
+    ownHint: "your endpoint",
+  });
+}
+
+/** `https://api.groq.com/openai/v1` → `api.groq.com`. */
+function endpointName(baseUrl: string): string {
+  try {
+    return new URL(baseUrl).host;
+  } catch {
+    return "Your endpoint";
+  }
+}
+
+/** What the button says before anything is chosen: the catalogue's default. */
+function pickerFallback(
+  groups: ReturnType<typeof modelGroupsFrom>,
+  catalogue: Catalogue | null,
+): string {
+  const fallback = catalogue?.default ?? null;
+  for (const group of groups) {
+    const found = group.models.find((model) => model.ref === fallback);
+    if (found) return found.name;
+  }
+  return "Choose a model";
 }
 
 /**
