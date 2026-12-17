@@ -13,10 +13,36 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { Composer, Thread } from "@hook/chat";
-import type { ChatMessage } from "@hook/chat";
+import {
+  ChatList,
+  Composer,
+  Hero,
+  Thread,
+  groupChats,
+  type ShellSuggestion,
+} from "@hook/chat";
+import type { ChatMessage, ShellChat, ShellHit } from "@hook/chat";
+import { HookMark } from "@hook/ui";
+import {
+  Code2,
+  FileText,
+  Lightbulb,
+  Plus,
+  Search,
+  Settings2,
+  Sparkles,
+  X,
+} from "lucide-react";
 
-import { parse, type ChatHistory, type ChatRow, type EngineEvent, type Settings, type TurnSummary } from "./lib/engine";
+import {
+  parse,
+  type ChatHistory,
+  type ChatHit,
+  type ChatRow,
+  type EngineEvent,
+  type Settings,
+  type TurnSummary,
+} from "./lib/engine";
 import { boot, signIn } from "./lib/session";
 import { pollDeviceFlow, startDeviceFlow, type DeviceFlow } from "./lib/signin";
 import { token } from "./lib/api";
@@ -46,6 +72,17 @@ const EMPTY: State = {
   error: null,
 };
 
+// The shortcut marks in the sidebar are the person's own keyboard: the desktop
+// window writes the same two, and a tab on a Mac should say ⌘.
+const MOD = /mac/i.test(navigator.platform) ? "⌘" : "Ctrl+";
+
+const SUGGESTIONS: ShellSuggestion[] = [
+  { icon: Lightbulb, label: "Explain a tricky concept simply" },
+  { icon: Code2, label: "Debug this snippet with me" },
+  { icon: FileText, label: "Draft release notes for v2" },
+  { icon: Sparkles, label: "Compare two approaches" },
+];
+
 export function App() {
   const [engine, setEngine] = useState<Engine | null>(null);
   const [chats, setChats] = useState<ChatRow[]>([]);
@@ -54,6 +91,10 @@ export function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [panel, setPanel] = useState<"none" | "settings">("none");
   const [fatal, setFatal] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [found, setFound] = useState<ChatHit[] | null>(null);
+  const [focusKey, setFocusKey] = useState(0);
+  const searchRef = useRef<HTMLInputElement>(null);
 
   // The turn's deltas arrive as window events, because Rust calls one function
   // and has no idea React exists. A ref keeps the handler from re-subscribing
@@ -195,6 +236,59 @@ export function App() {
     [state.chatId],
   );
 
+  // The same 130 ms the desktop waits: a search per keystroke would be a query a
+  // word, and this one reads every stored conversation.
+  useEffect(() => {
+    const needle = query.trim();
+    if (!needle) {
+      setFound(null);
+      return;
+    }
+    let live = true;
+    const timer = window.setTimeout(() => {
+      void engineRef.current
+        ?.searchChats(needle)
+        .then((json) => {
+          if (live) setFound(parse<ChatHit[]>(json));
+        })
+        .catch(() => {
+          if (live) setFound([]);
+        });
+    }, 130);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [query]);
+
+  // The desktop's shortcuts, because this is the same product: New chat, search,
+  // and Escape to stop a running turn.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const mod = event.metaKey || event.ctrlKey;
+      if (!mod) {
+        if (event.key === "Escape" && state.busy) {
+          event.preventDefault();
+          engineRef.current?.stop();
+        }
+        return;
+      }
+      const key = event.key.toLowerCase();
+      if (key === "n") {
+        event.preventDefault();
+        setPanel("none");
+        setState(EMPTY);
+        setDraft("");
+      } else if (key === "k") {
+        event.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.select();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [state.busy]);
+
   const remove = useCallback(
     async (chatId: string) => {
       await engineRef.current?.deleteChat(chatId);
@@ -217,91 +311,186 @@ export function App() {
     );
   }
 
+  const title = chats.find((chat) => chat.id === state.chatId)?.title ?? "New chat";
+
+  // The list draws `@hook/chat`'s rows: the same shape the desktop sidebar and
+  // the dock use, so a row here cannot look different from a row there.
+  const shellChats: ShellChat[] = chats.map((chat) => ({
+    id: chat.id,
+    title: chat.title,
+    updatedAt: chat.updated_at,
+    busy: state.busy && state.chatId === chat.id,
+  }));
+  const hits: ShellHit[] | null =
+    found === null
+      ? null
+      : found.map((hit) => ({
+          chat: { id: hit.id, title: hit.title, updatedAt: hit.updated_at },
+          snippet: hit.snippet,
+        }));
+
   return (
-    <div className="hook-web">
-      <aside className="hook-web-rail">
-        <button
-          className="hook-web-new"
-          onClick={() => {
-            setState(EMPTY);
-            setDraft("");
-          }}
-        >
-          New chat
-        </button>
-        <ul className="hook-web-list">
-          {chats.map((chat) => (
-            <li key={chat.id} className={chat.id === state.chatId ? "active" : undefined}>
-              <button onClick={() => void open(chat.id)}>
-                <span className="hook-web-title">{chat.title}</span>
-                <span className="hook-web-preview">{chat.preview}</span>
-              </button>
+    <div className="shell" data-maximized={false}>
+      <aside className="sidebar">
+        <div className="sidebar-head">
+          <div className="wordmark">
+            <HookMark />
+            Hook
+          </div>
+        </div>
+
+        <div className="sidebar-actions">
+          <div className="new-chat-row">
+            <button
+              className="nav-btn"
+              onClick={() => {
+                setPanel("none");
+                setState(EMPTY);
+                setDraft("");
+                setFocusKey((key) => key + 1);
+              }}
+            >
+              <Plus strokeWidth={2} />
+              New chat
+              <span className="kbd">{MOD}N</span>
+            </button>
+          </div>
+          <div className="search-field">
+            <Search strokeWidth={1.9} />
+            <input
+              ref={searchRef}
+              value={query}
+              placeholder="Search chats"
+              spellCheck={false}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setQuery("");
+                  event.currentTarget.blur();
+                }
+              }}
+            />
+            {query ? (
               <button
-                className="hook-web-delete"
-                title="Delete this conversation"
-                onClick={() => void remove(chat.id)}
+                className="icon-btn"
+                style={{ width: 18, height: 18 }}
+                onClick={() => {
+                  setQuery("");
+                  searchRef.current?.focus();
+                }}
               >
-                ×
+                <X strokeWidth={2} />
               </button>
-            </li>
-          ))}
-        </ul>
-        <div className="hook-web-foot">
-          <button onClick={() => setPanel(panel === "settings" ? "none" : "settings")}>
-            {panel === "settings" ? "Close settings" : "Settings"}
+            ) : (
+              <span className="kbd">{MOD}K</span>
+            )}
+          </div>
+        </div>
+
+        <div className="sidebar-scroll">
+          <ChatList
+            groups={groupChats(shellChats)}
+            activeId={state.chatId}
+            onSelect={(id) => void open(id)}
+            hits={hits}
+            actions={(chat) => ({
+              onDelete: () => void remove(chat.id),
+            })}
+          />
+        </div>
+
+        <div className="sidebar-foot">
+          <button
+            className="foot-btn"
+            title="Settings"
+            onClick={() => setPanel(panel === "settings" ? "none" : "settings")}
+          >
+            <Settings2 strokeWidth={1.9} />
+            Settings
           </button>
+          <span className="grow" />
         </div>
       </aside>
 
-      <main className="hook-web-main">
-        {panel === "settings" ? (
-          <SettingsPanel
-            key={settings ? "loaded" : "empty"}
-            settings={settings}
-            onSave={async (next) => {
-              await engineRef.current?.saveSettings(JSON.stringify(next));
-              setSettings(next);
-            }}
-            onEndpoint={async (text) => {
-              await engineRef.current?.setEndpoint(text);
-              setSettings(parse<Settings>(await engineRef.current!.settings()));
-            }}
-            onWipe={async () => {
-              await engineRef.current?.wipe();
-              await erase();
-              location.reload();
-            }}
-          />
-        ) : (
-          <>
-            <Thread
-              messages={state.messages}
-              streamText={state.streamText || undefined}
-              streamReasoning={state.streamReasoning || undefined}
-              activity={state.busy ? state.activity : undefined}
-              note={state.busy ? (state.note ?? undefined) : undefined}
-              showDetails={settings?.advanced ?? false}
-              finalOnly
+      <main className="pane">
+        <div className="pane-head">
+          <h1 className="pane-title">{panel === "settings" ? "Settings" : title}</h1>
+        </div>
+
+        <div className="pane-body">
+          {panel === "settings" ? (
+            <SettingsPanel
+              key={settings ? "loaded" : "empty"}
+              settings={settings}
+              onSave={async (next) => {
+                await engineRef.current?.saveSettings(JSON.stringify(next));
+                setSettings(next);
+              }}
+              onEndpoint={async (text) => {
+                await engineRef.current?.setEndpoint(text);
+                setSettings(parse<Settings>(await engineRef.current!.settings()));
+              }}
+              onWipe={async () => {
+                await engineRef.current?.wipe();
+                await erase();
+                location.reload();
+              }}
             />
-            {state.error ? <p className="hook-web-error">{state.error}</p> : null}
-            <Composer
-              layout="stacked"
-              value={draft}
-              onChange={changeDraft}
-              onSend={() => void send()}
-              onStop={stop}
-              busy={state.busy}
-              steer={false}
-              ready={engine !== null}
-              placeholder={
-                engine === null
-                  ? "Starting the engine…"
-                  : "Ask anything. The model runs in this tab."
+          ) : state.messages.length ? (
+            <>
+              <Thread
+                messages={state.messages}
+                streamText={state.streamText || undefined}
+                streamReasoning={state.streamReasoning || undefined}
+                activity={state.busy ? state.activity : undefined}
+                note={state.busy ? (state.note ?? undefined) : undefined}
+                showDetails={settings?.advanced ?? false}
+                finalOnly
+              />
+              <div className="composer-dock">
+                {state.error ? <p className="hook-web-error">{state.error}</p> : null}
+                <Composer
+                  layout="stacked"
+                  focusKey={focusKey}
+                  value={draft}
+                  onChange={changeDraft}
+                  onSend={() => void send()}
+                  onStop={stop}
+                  busy={state.busy}
+                  steer={false}
+                  ready={engine !== null}
+                  placeholder="Ask anything. The model runs in this tab."
+                  hint={null}
+                />
+              </div>
+            </>
+          ) : (
+            <Hero
+              blurb="Ask anything. The model runs in this tab, and every conversation stays in this browser."
+              composer={
+                <Composer
+                  layout="stacked"
+                  focusKey={focusKey}
+                  value={draft}
+                  onChange={changeDraft}
+                  onSend={() => void send()}
+                  onStop={stop}
+                  busy={state.busy}
+                  steer={false}
+                  ready={engine !== null}
+                  placeholder="Ask anything. The model runs in this tab."
+                  hint={null}
+                />
               }
-              hint={null}
+              suggestions={SUGGESTIONS}
+              onSuggestion={(label) => {
+                changeDraft(label);
+                setFocusKey((key) => key + 1);
+              }}
             />
-          </>
-        )}
+          )}
+        </div>
       </main>
     </div>
   );

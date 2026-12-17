@@ -1,9 +1,17 @@
+/**
+ * The desktop window's empty conversation: the shared hero, wired to this
+ * product's store.
+ *
+ * The greeting, the mark, the chips and the composer's place are `@hook/chat`'s
+ * `Hero`; what is here is the composer (the store adapter) and what a suggestion
+ * does in this window.
+ */
+
 import { Code2, FileText, Lightbulb, Sparkles } from "lucide-react";
 
-import { greeting } from "@hook/chat";
+import { Hero as ShellHero } from "@hook/chat";
 import { useChatStore } from "../store/useChatStore";
 import { Composer } from "./Composer";
-import { HookMark } from "@hook/ui";
 
 const SUGGESTIONS = [
   { icon: Lightbulb, label: "Explain a tricky concept simply" },
@@ -18,28 +26,14 @@ export function Hero() {
   const name = useChatStore((s) => s.auth?.name);
 
   return (
-    <div className="hero">
-      <div className="hero-inner">
-        <HookMark className="hero-mark" />
-        <h1>{greeting(name)}</h1>
-        <p>Ask anything. Every conversation is stored on this machine.</p>
-        <Composer />
-        <div className="chips">
-          {SUGGESTIONS.map(({ icon: Icon, label }) => (
-            <button
-              key={label}
-              className="chip"
-              onClick={() => {
-                setDraft(label);
-                focusComposer();
-              }}
-            >
-              <Icon strokeWidth={1.7} />
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-    </div>
+    <ShellHero
+      name={name}
+      composer={<Composer />}
+      suggestions={SUGGESTIONS}
+      onSuggestion={(label) => {
+        setDraft(label);
+        focusComposer();
+      }}
+    />
   );
 }

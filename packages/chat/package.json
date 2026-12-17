@@ -6,7 +6,9 @@
   "license": "AGPL-3.0-only",
   "description": "Hook's chat surface: Markdown, code blocks and the dock every Hook product embeds",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./window.css": "./src/window.css",
+    "./tailwind.css": "./src/tailwind.css"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit"
@@ -18,7 +20,8 @@
     "lucide-react": "catalog:",
     "react-markdown": "catalog:",
     "remark-gfm": "catalog:",
-    "shiki": "catalog:"
+    "shiki": "catalog:",
+    "@radix-ui/react-dropdown-menu": "catalog:"
   },
   "peerDependencies": {
     "react": "catalog:",

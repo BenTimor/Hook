@@ -3,9 +3,12 @@ import { createRoot } from "react-dom/client";
 
 import "@fontsource-variable/inter";
 import "@fontsource-variable/jetbrains-mono";
-import "./styles/tailwind.css";
+// The chat product's own stylesheet — the shell, the pane, the sidebar and the
+// chat surface's overrides — lives beside the chat components now, because Hook
+// Web is the same product and imports the same file.
+import "@hook/chat/tailwind.css";
 import "@hook/ui/tokens.css";
-import "./styles/index.css";
+import "@hook/chat/window.css";
 // The Workspace half is the Workspace product's own tree, so it brings its own
 // stylesheet. Its classes are namespaced (`ws-…`), and the one shared root
 // (`.shell`) only repeats the same flex layout.

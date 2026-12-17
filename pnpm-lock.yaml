@@ -427,6 +427,9 @@ importers:
       '@hook/ui':
         specifier: workspace:*
         version: link:../ui
+      '@radix-ui/react-dropdown-menu':
+        specifier: 'catalog:'
+        version: 2.2.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@tauri-apps/api':
         specifier: 'catalog:'
         version: 2.12.4

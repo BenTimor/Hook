@@ -65,6 +65,14 @@ export interface ChatRow {
   updated_at: number;
 }
 
+/** One search result: the conversation, and the line that matched. */
+export interface ChatHit {
+  id: string;
+  title: string;
+  updated_at: number;
+  snippet: string;
+}
+
 export interface Endpoint {
   base_url: string;
   models: string[];
@@ -85,6 +93,7 @@ interface EngineModule {
   send: (chatId: string | null, text: string) => Promise<string>;
   stop: () => void;
   chatList: () => Promise<string>;
+  searchChats: (query: string) => Promise<string>;
   history: (chatId: string) => Promise<string>;
   deleteChat: (chatId: string) => Promise<void>;
   setChatModel: (chatId: string, model?: string | null) => Promise<void>;

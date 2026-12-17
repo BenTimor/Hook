@@ -1,184 +1,60 @@
-/* Hook in a tab: a rail of conversations and one conversation. The thread, the
-   composer and the message surface are `packages/chat`, so this file is the
-   frame around them and nothing else. */
+/* Hook in a tab: only what the browser adds to the shared surface.
+ *
+ * The frame — `.shell`, `.sidebar`, `.pane`, the hero, the rows — is
+ * `@hook/chat/window.css`, the same file the desktop window loads, so this file
+ * has nothing to say about layout. What is left is the handful of things a tab
+ * has that a window does not: the sign-in card, the settings page that replaces
+ * the thread, and a few words of help.
+ */
 
-.hook-web {
-  display: grid;
-  grid-template-columns: 260px minmax(0, 1fr);
-  height: 100vh;
-  background: var(--canvas, #f5efe5);
-  color: var(--ink, #1f1c18);
+/* `.shell` is as tall as its parent, and the page is the window here. */
+html,
+body,
+#root {
+  height: 100%;
 }
 
-.hook-web-rail {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  border-inline-end: 1px solid var(--line, rgba(0, 0, 0, 0.08));
-  padding: 12px;
-  gap: 10px;
-}
-
-.hook-web-new {
-  width: 100%;
-}
-
-.hook-web-list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.hook-web-list li {
-  display: flex;
-  align-items: stretch;
-  gap: 2px;
-  border-radius: 8px;
-}
-
-.hook-web-list li.active {
-  background: var(--accent-soft, rgba(0, 0, 0, 0.06));
-}
-
-.hook-web-list li > button:first-child {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 8px;
-  background: none;
-  border: 0;
-  text-align: start;
-  cursor: pointer;
-  color: inherit;
-}
-
-.hook-web-title,
-.hook-web-preview {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.hook-web-preview {
-  font-size: 12px;
-  opacity: 0.6;
-}
-
-.hook-web-delete {
-  background: none;
-  border: 0;
-  padding: 0 8px;
-  cursor: pointer;
-  color: inherit;
-  opacity: 0;
-}
-
-.hook-web-list li:hover .hook-web-delete,
-.hook-web-list li.active .hook-web-delete {
-  opacity: 0.55;
-}
-
-.hook-web-foot {
-  display: flex;
-  gap: 8px;
-}
-
-.hook-web-main {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  min-width: 0;
-}
-
-.hook-web-main > .thread {
-  flex: 1;
-  min-height: 0;
-}
-
-.hook-web-error {
-  margin: 0;
-  padding: 8px 16px;
-  color: var(--danger, #a12a1f);
-  font-size: 13px;
-}
-
+/* The settings page takes the pane: it is the same surface a conversation is
+ * drawn on, so it scrolls the same way instead of being a modal. */
 .hook-web-settings {
-  padding: 24px;
-  max-width: 640px;
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  padding: 22px 26px 40px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
+  max-width: 720px;
 }
 
 .hook-web-settings h2 {
-  margin: 18px 0 0;
-  font-size: 15px;
+  margin: 18px 0 2px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted, rgba(31, 28, 24, 0.55));
 }
 
-.hook-web-settings label {
+.hook-web-settings label.hook-web-check {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 13px;
-}
-
-.hook-web-settings input[type="text"],
-.hook-web-settings input[type="password"],
-.hook-web-settings input:not([type]) {
-  padding: 8px 10px;
-}
-
-.hook-web-check {
-  flex-direction: row;
   align-items: center;
   gap: 8px;
 }
 
-.hook-web-settings button {
-  align-self: flex-start;
-}
-
 .muted {
-  opacity: 0.7;
-  font-size: 13px;
+  color: var(--muted, rgba(31, 28, 24, 0.62));
   line-height: 1.5;
+}
+
+.hook-web-error {
+  color: var(--danger, #b3261e);
   margin: 0;
+  padding: 0 2px 6px;
 }
 
-.hook-web.fatal {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  padding: 48px;
-  gap: 12px;
-}
-
-@media (max-width: 720px) {
-  .hook-web {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-
-  .hook-web-rail {
-    border-inline-end: 0;
-    border-block-end: 1px solid var(--line, rgba(0, 0, 0, 0.08));
-    max-height: 40vh;
-  }
-}
-
-/* The sign-in code: a person reads it off this screen and types it somewhere
-   else, so it is set like something to copy rather than like a sentence. */
+/* The sign-in code: read off this screen and typed somewhere else, so it is set
+ * like something to copy rather than like a sentence. */
 .hook-web-code {
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 1.6rem;
@@ -189,4 +65,26 @@
   border: 1px dashed var(--line, rgba(120, 100, 70, 0.35));
   border-radius: 8px;
   user-select: all;
+}
+
+.hook-web-account {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.hook-web-account a {
+  color: var(--accent, #2f6b46);
+}
+
+/* The page could not start at all: no engine, so no chrome to draw. */
+.hook-web.fatal {
+  display: block;
+  padding: 40px;
+}
+
+.hook-web.fatal h1 {
+  font-size: 1.2rem;
+  margin-bottom: 8px;
 }

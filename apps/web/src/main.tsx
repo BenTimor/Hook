@@ -4,7 +4,13 @@ import ReactDOM from "react-dom/client";
 import "@fontsource-variable/inter";
 import "@fontsource-variable/jetbrains-mono";
 import "@fontsource-variable/instrument-sans";
+// The chat product's own stylesheets, in the desktop window's order: the
+// reset, the design tokens, then the shell and the chat surface. Hook in a tab is
+// the same product, so it loads the same files — and that is what keeps the two
+// from drifting into two looks for one app.
+import "@hook/chat/tailwind.css";
 import "@hook/ui/tokens.css";
+import "@hook/chat/window.css";
 import "./styles.css";
 
 import { setPictureLoader } from "@hook/markdown";

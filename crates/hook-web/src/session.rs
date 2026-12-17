@@ -354,6 +354,37 @@ impl WebSession {
         Ok(crate::store::list(&self.chats().await?))
     }
 
+    /// Conversations whose messages match every word of `query`, newest first.
+    ///
+    /// The same search the desktop sidebar runs, from `store::search_chats`: it
+    /// answers as the tool does (`{ matches: [...] }`) and this reshapes each row
+    /// into what a row in the list draws — the conversation, and the line that
+    /// matched.
+    pub async fn search_chats(&self, query: &str) -> Result<serde_json::Value, String> {
+        let chats = self.chats().await?;
+        let found = crate::store::search_chats(&chats, &serde_json::json!({ "query": query }));
+        let rows: Vec<serde_json::Value> = found
+            .get("matches")
+            .and_then(serde_json::Value::as_array)
+            .map(|matches| {
+                matches
+                    .iter()
+                    .filter_map(|row| {
+                        let id = row.get("chat_id")?.as_str()?;
+                        let chat = chats.iter().find(|chat| chat.id == id)?;
+                        Some(serde_json::json!({
+                            "id": chat.id,
+                            "title": chat.display_title(),
+                            "updated_at": chat.updated_at,
+                            "snippet": row.get("text").cloned().unwrap_or_default(),
+                        }))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(serde_json::Value::Array(rows))
+    }
+
     /// One conversation, as the thread draws it.
     pub async fn history(&self, chat_id: &str) -> Result<serde_json::Value, String> {
         let chats = self.chats().await?;
