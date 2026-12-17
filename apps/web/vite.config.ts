@@ -1,6 +1,29 @@
+import { copyFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { defineConfig } from "vite";
+import type { Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * The product mark, from the one copy in the repository root's `public/`.
+ *
+ * `publicDir` is `apps/web/public`, which is where `pnpm web:wasm` writes the
+ * engine — Vite serves one public directory, so the shared favicon is copied into
+ * it before a build or a dev session instead of being committed twice.
+ */
+function sharedFavicon(): Plugin {
+  return {
+    name: "hook-shared-favicon",
+    buildStart() {
+      copyFileSync(resolve(here, "../../public/favicon.svg"), resolve(here, "public/favicon.svg"));
+    },
+  };
+}
 
 // Hook in a tab.
 //
@@ -8,7 +31,7 @@ import tailwindcss from "@tailwindcss/vite";
 // the sandbox Worker as its own file. `wasm-bindgen` writes into `src/wasm/`,
 // which `pnpm web:wasm` regenerates; it is a build artefact and is not committed.
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [sharedFavicon(), react(), tailwindcss()],
   server: {
     port: 1430,
     strictPort: true,

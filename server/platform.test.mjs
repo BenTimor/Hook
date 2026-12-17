@@ -1064,6 +1064,16 @@ test("only the web product's origins may read this service cross-origin", async 
       });
       assert.ok(extra.has("https://app.hookcode.io"));
       assert.ok(extra.has("https://other.example"), "an origin, not a URL");
+
+      // A production deployment serves the tab from its own subdomain, and does
+      // not have to name its own domain to keep its own sign-in working.
+      const production = webOrigins({ WAITLIST_ORIGIN: "https://hookcode.io" });
+      assert.ok(production.has("https://hookcode.io"));
+      assert.ok(production.has("https://chat.hookcode.io"));
+      assert.ok(
+        !production.has("http://chat.hookcode.io"),
+        "the tab is served over the same scheme as the site",
+      );
     } finally {
       await new Promise((done) => own.close(done));
     }

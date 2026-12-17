@@ -37,6 +37,7 @@ hookcode.io. `docs/plans.md` is the whole rule.
 | **Hook Workspace** (projects, boards, tasks, docs) | `apps/workspace/` | `pnpm workspace:dev` | `pnpm workspace:app:build` | `pnpm release` |
 | **Hook** (phone: chat + Workspace, no local agents) | `apps/mobile/` | `pnpm mobile:android` / `pnpm mobile:ios` | `pnpm mobile:build` | App Store Connect / Play Console |
 | Landing page | `waitlist/` | `pnpm waitlist:dev` → :5173 | `pnpm waitlist:build` → `dist-waitlist/` | `.github/workflows/deploy-waitlist.yml`, on a `deploy-*` tag |
+| **Hook Web** (chat in a tab, no install) | `apps/web/` | `pnpm web:dev` → :1430 | `pnpm web:build` → `apps/web/dist` | the same tag: `scripts/deploy-waitlist.sh` uploads it to **chat.hookcode.io** |
 | Account service | `server/` | `pnpm waitlist:start` | Docker image | `scripts/deploy-waitlist.sh` |
 
 Windows is the published desktop channel today. **Hook's chat app also runs and
@@ -870,8 +871,11 @@ bash.
   sitemap and llms.txt at build time. `public/robots.txt` carries crawler policy.
   `waitlist/content.json` holds the shared onboarding copy and interest definitions.
 - `server/cors.mjs` — cross-origin access for the web product, which is the only
-  client that lives in a browser: `WAITLIST_ORIGIN` plus `HOOK_WEB_ORIGINS`
-  (comma list) and the tab's dev server when the site is local. No `*`, because
+  client that lives in a browser: `WAITLIST_ORIGIN`, `https://chat.<site>` (where
+  the tab is served, so a deployment need not repeat its own domain), 
+  `HOOK_WEB_ORIGINS` (comma list) and the tab's dev server when the site is local.
+  In production the tab is same-origin anyway: `infra/chat.caddy` proxies `/api/*`
+  to the container, and `apps/web`'s service root is the page it is on. No `*`, because
   the flow it enables is the device flow and any page on the web could then start
   one; no `Access-Control-Allow-Credentials`, because the token is a bearer header
   the page keeps itself, which is what keeps the service unreachable by ambient

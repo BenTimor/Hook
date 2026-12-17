@@ -1,0 +1,58 @@
+# ============================================================
+# chat.hookcode.io — Hook in a browser tab (`apps/web`)
+#
+# Served from /srv/hook-web/chat, which scripts/deploy-waitlist.sh uploads from
+# apps/web/dist. The app is static: the engine is a `.wasm` module and the
+# sandbox a Worker, and both are files in that tree.
+#
+# `/api/*` is proxied to the same container as hookcode.io, so the tab talks to
+# its own origin. That is deliberate: the account service only names the origins
+# it answers cross-origin (`server/cors.mjs`), and a same-origin tab needs no
+# preflight for a single one of its requests — including the model stream, which
+# is an SSE response read token by token.
+#
+# **No Content-Security-Policy header here.** `apps/web/index.html` carries the
+# page's policy in a meta tag, and a header would be *intersected* with it rather
+# than replace it — so an over-strict header (the site's own forbids `eval` and
+# `wasm-unsafe-eval`) silently breaks the sandbox and the engine. The meta policy
+# grants `'unsafe-eval'` to the sandbox Worker and `'wasm-unsafe-eval'` to the
+# engine, and nothing else; if this ever needs to move into a header, it has to be
+# moved out of the file in the same change.
+# ============================================================
+
+chat.hookcode.io {
+	root * /srv/hook-web/chat
+
+	route {
+		@api path /api/*
+		reverse_proxy @api hook-waitlist:5173 {
+			# A model's answer arrives as server-sent events; buffering it turns a
+			# reply into a pause and then all of it at once.
+			flush_interval -1
+		}
+
+		encode zstd gzip
+
+		header {
+			X-Content-Type-Options "nosniff"
+			Referrer-Policy "no-referrer"
+			Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		}
+
+		# The shell revalidates, so a deploy is visible on the next load. Vite's
+		# build assets are content-hashed and immutable. The wasm-bindgen output
+		# keeps fixed names (`hook_web.js`, `hook_web_bg.wasm`), so it must
+		# revalidate: a cached engine beside a new shell is a page that boots an
+		# older API than the one it draws.
+		header Cache-Control "public, max-age=0, must-revalidate"
+		@hashed path /assets/*
+		header @hashed Cache-Control "public, max-age=31536000, immutable"
+
+		# The tab has one route, so the shell is named explicitly rather than
+		# reached by a directory guess. A missing file is a 404: falling back to
+		# index.html for everything would answer a `.wasm` request with HTML, which
+		# is a far more confusing failure than "not found".
+		try_files {path} {path}/index.html {path}.html =404
+		file_server
+	}
+}

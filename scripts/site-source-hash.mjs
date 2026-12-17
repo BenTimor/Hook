@@ -42,9 +42,13 @@ export function siteInputs() {
     "apps/chat/package.json",
     "apps/workspace/package.json",
     "apps/mobile/package.json",
+    // Members whose manifests the container's `pnpm install` resolves. Their
+    // source is not in the image; the manifests are, and the lockfile needs them.
+    "apps/web/package.json",
     "packages/ui/package.json",
     "packages/chat/package.json",
     "packages/markdown/package.json",
+    "packages/sandbox/package.json",
   ];
 }
 

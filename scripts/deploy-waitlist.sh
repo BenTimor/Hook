@@ -61,14 +61,23 @@ step() { printf '\n\033[1m→ %s\033[0m\n' "$1"; }
 ssh_do() { "$SSH_BIN" "${SSH_OPTS[@]}" "$HOST" "$@"; }
 
 if [ "${SKIP_BUILD:-0}" = 1 ]; then
-  step "Using prebuilt dist-waitlist/ (SKIP_BUILD=1)"
+  step "Using prebuilt dist-waitlist/ and apps/web/dist (SKIP_BUILD=1)"
   if [ ! -f dist-waitlist/index.html ]; then
     echo "  !! dist-waitlist/index.html missing — run pnpm waitlist:build first" >&2
     exit 1
   fi
+  if [ ! -f apps/web/dist/index.html ]; then
+    echo "  !! apps/web/dist/index.html missing — run pnpm web:build first" >&2
+    exit 1
+  fi
 else
-  step "Building"
+  step "Building the landing page"
   pnpm waitlist:build
+  # The tab is the engine compiled to wasm, so this needs the wasm32 target and
+  # `wasm-bindgen-cli` (pinned to Cargo.lock's version) on the machine that
+  # deploys, not on the server: the output is static files.
+  step "Building the tab (wasm + vite)"
+  pnpm web:build
 fi
 
 # The container only has to be rebuilt when something it runs changed. The
@@ -106,6 +115,16 @@ tar --owner=0 --group=0 --numeric-owner -czf - -C dist-waitlist . |
           find '$DIR/site.new' -mindepth 1 -maxdepth 1 -exec mv -t '$DIR/site/' {} + &&
           rmdir '$DIR/site.new'"
 
+step "Uploading apps/web/dist → $HOST:$DIR/chat"
+# Same shape as the site, and for the same reason: `$DIR/chat` is a bind mount, so
+# it is filled rather than replaced.
+tar --owner=0 --group=0 --numeric-owner -czf - -C apps/web/dist . |
+  ssh_do "rm -rf '$DIR/chat.new' && mkdir -p '$DIR/chat.new' && tar -xzf - -C '$DIR/chat.new' &&
+          mkdir -p '$DIR/chat' &&
+          find '$DIR/chat' -mindepth 1 -maxdepth 1 -exec rm -rf {} + &&
+          find '$DIR/chat.new' -mindepth 1 -maxdepth 1 -exec mv -t '$DIR/chat/' {} + &&
+          rmdir '$DIR/chat.new'"
+
 COMPOSE_CHANGED=0
 step "Syncing $DIR/docker-compose.yml"
 ssh_do "cat > '$DIR/docker-compose.yml.new'" < infra/docker-compose.yml
@@ -124,7 +143,7 @@ CADDY_CHANGED=0
 # bind mount would not see.
 step "Preparing $DIR/caddy"
 ssh_do "mkdir -p '$DIR/caddy'"
-for CADDY_FILE in Caddyfile hookcode.caddy preview.caddy; do
+for CADDY_FILE in Caddyfile hookcode.caddy preview.caddy chat.caddy; do
   step "Syncing $DIR/caddy/$CADDY_FILE"
   ssh_do "cat > '$DIR/caddy/$CADDY_FILE.new'" < "infra/$CADDY_FILE"
   if ssh_do "cmp -s '$DIR/caddy/$CADDY_FILE' '$DIR/caddy/$CADDY_FILE.new'"; then
@@ -367,6 +386,48 @@ check_site() {
 }
 check_site /
 check_site /api/waitlist/status
+# The tab is its own host: the shell, and the two files the page fetches before it
+# can draw anything — the engine's wasm-bindgen glue and the module itself. A 200
+# on `/` alone would pass for a deploy whose engine never uploaded.
+CHAT_FAILED=0
+probe_chat() {
+  local code
+  if code=$(curl -ksS --resolve "chat.$DOMAIN:443:127.0.0.1" -o /dev/null -w '%{http_code}' \
+       "https://chat.$DOMAIN$1" 2>/dev/null); then
+    printf '  %-28s → HTTP %s\n' "$1" "$code"
+  else
+    printf '  %-28s → no TLS yet (is chat.%s pointing here?)\n' "$1" "$DOMAIN"
+    CHAT_FAILED=1
+  fi
+}
+# A certificate for a host this box has never served is not instant, so the shell
+# is asked for a few seconds before anything is decided. After that: a host that
+# resolves but does not answer is a failed deploy; a host with no record at all is
+# a step this box cannot take, and says so instead of failing the site with it.
+chat_ready=0
+for _ in $(seq 1 15); do
+  if code=$(curl -ksS --resolve "chat.$DOMAIN:443:127.0.0.1" -o /dev/null -w '%{http_code}'        "https://chat.$DOMAIN/" 2>/dev/null) && [ "$code" = 200 ]; then
+    chat_ready=1
+    break
+  fi
+  sleep 2
+done
+if [ "$chat_ready" = 1 ]; then
+  printf '  %-28s → HTTP 200
+' "/"
+  probe_chat /wasm/hook_web.js
+  probe_chat /wasm/hook_web_bg.wasm
+  probe_chat /api/providers
+  [ "$CHAT_FAILED" = 0 ] || {
+    echo "  !! chat.$DOMAIN is up but not serving the engine" >&2
+    exit 1
+  }
+elif getent hosts "chat.$DOMAIN" >/dev/null 2>&1; then
+  echo "  !! chat.$DOMAIN resolves but is not answering 200" >&2
+  exit 1
+else
+  echo "  chat.$DOMAIN: no DNS record yet — point an A record at this box to serve the tab"
+fi
 probe /favicon.svg
 probe /api/releases
 probe /api/v1/models

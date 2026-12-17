@@ -61,6 +61,9 @@ services:
       # mount would keep reading the old one until the container was recreated.
       - ./caddy:/srv/hook-web/caddy:ro
       - ./site:/srv/hook-web/site:ro
+      # The web product (`apps/web/dist`): the tab's wasm, its Worker and its
+      # shell, served at chat.hookcode.io (infra/chat.caddy).
+      - ./chat:/srv/hook-web/chat:ro
       # The wildcard certificate and the ACME state that renews it.
       - ./preview:/srv/hook-web/preview:ro
       # Caddy's own certificates, keys and account state live in named volumes so

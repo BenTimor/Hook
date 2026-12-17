@@ -11,7 +11,13 @@
  * a page acquires by being loaded.
  */
 
-const SERVICE = (import.meta.env.VITE_HOOK_API as string | undefined) ?? "https://hookcode.io";
+// Where the account service is. A built tab is served by the host that answers
+// `/api` (`chat.hookcode.io` proxies it to the container), so its default is the
+// page it is already on: no origin, no preflight, and nothing to configure. The
+// dev server has no API behind it, so development points at the site unless
+// `VITE_HOOK_API` names somewhere else.
+const CONFIGURED = (import.meta.env.VITE_HOOK_API as string | undefined)?.trim();
+const SERVICE = CONFIGURED || (import.meta.env.DEV ? "https://hookcode.io" : "");
 const TOKEN_KEY = "hook.web.token";
 
 export function serviceRoot(): string {

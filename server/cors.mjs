@@ -52,6 +52,12 @@ export function webOrigins(env) {
     if (url.protocol === "http:" && LOCAL_HOSTS.has(url.hostname)) {
       origins.add(`http://127.0.0.1:${DEV_PORT}`);
       origins.add(`http://localhost:${DEV_PORT}`);
+    } else if (url.protocol === "https:") {
+      // The tab is a subdomain of the site (`chat.hookcode.io`), and a deployment
+      // that puts it there should not have to repeat its own domain in an
+      // environment variable to keep its own sign-in working. A deployment that
+      // serves it elsewhere names that origin in `HOOK_WEB_ORIGINS`.
+      origins.add(`https://chat.${url.hostname}`);
     }
   }
   for (const entry of String(env.HOOK_WEB_ORIGINS || "").split(",")) {

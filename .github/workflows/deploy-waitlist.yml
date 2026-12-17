@@ -77,7 +77,7 @@ jobs:
     name: Verify build & tests
     needs: gate
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
@@ -106,6 +106,42 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+      # The tab (`apps/web`) is the engine compiled to wasm, and it is deployed as
+      # static files beside the site — so the toolchain it needs lives here, on the
+      # runner, and never on the server. `web:wasm` calls `wasm-bindgen` from PATH
+      # and its version must match `Cargo.lock`'s `wasm-bindgen` exactly, or the
+      # generated module and the host glue disagree at run time; both are read from
+      # the lock file rather than written down twice.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install wasm-bindgen-cli at the pinned version
+        run: |
+          set -euo pipefail
+          version="$(awk '/^name = "wasm-bindgen"$/ {getline; gsub(/version = |"/, ""); print; exit}' Cargo.lock)"
+          if [ -z "$version" ]; then
+            echo "::error::Cargo.lock names no wasm-bindgen version"
+            exit 1
+          fi
+          echo "wasm-bindgen $version"
+          # The published binary, not `cargo install`: compiling the CLI is minutes
+          # of the deploy for a tool that only transforms a file we already built.
+          curl -fsSL -o /tmp/wasm-bindgen.tar.gz             "https://github.com/rustwasm/wasm-bindgen/releases/download/${version}/wasm-bindgen-${version}-x86_64-unknown-linux-musl.tar.gz"
+          tar -xzf /tmp/wasm-bindgen.tar.gz -C /tmp
+          install -m 755 "/tmp/wasm-bindgen-${version}-x86_64-unknown-linux-musl/wasm-bindgen" /usr/local/bin/wasm-bindgen
+          wasm-bindgen --version
+
+      - name: Build the tab
+        run: pnpm web:build
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-dist
+          path: apps/web/dist/
+          if-no-files-found: error
+          retention-days: 3
+
   deploy:
     name: Deploy to VPS
     needs: verify
@@ -119,6 +155,12 @@ jobs:
         with:
           name: dist-waitlist
           path: dist-waitlist
+
+      - name: Download the built tab
+        uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: apps/web/dist
 
       - name: Install SSH credentials
         env:

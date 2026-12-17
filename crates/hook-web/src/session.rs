@@ -100,7 +100,7 @@ impl Models for HttpModels {
             .to_string();
         Ok(Arc::new(WebModel {
             transport: self.transport.clone(),
-            url: format!("{}/v1/chat/completions", self.base.trim_end_matches('/')),
+            url: account_chat_url(&self.base),
             model,
             headers: vec![
                 ("Content-Type".to_string(), "application/json".to_string()),
@@ -111,6 +111,21 @@ impl Models for HttpModels {
             reasoning_param: None,
         }))
     }
+}
+
+/// Where Hook's own catalogue answers.
+///
+/// `/api` is part of the path, not of the base: the proxy is mounted under `/api`
+/// with every other account route (`server/platform.mjs`, and Caddy proxies
+/// `/api/*` to the container), while `base` is a service *root*. Getting this
+/// wrong is invisible until a signed-in tab tries to answer — it asks
+/// `https://hookcode.io/v1/chat/completions` and the site's own 404 comes back as
+/// the model's failure.
+///
+/// An empty base is the same-origin case: a built tab is served by the host that
+/// answers `/api` (`chat.hookcode.io`), so the path is all it needs.
+fn account_chat_url(base: &str) -> String {
+    format!("{}/api/v1/chat/completions", base.trim().trim_end_matches('/'))
 }
 
 /// `https://host/v1` and `https://host/v1/chat/completions` both end in one URL.
@@ -758,6 +773,22 @@ mod tests {
         ) -> Result<crate::model::ByteStream, String> {
             Err("no network in a test".into())
         }
+    }
+
+    #[test]
+    fn hook_s_own_models_answer_under_api() {
+        // The base is a service root; `/api` belongs to the path, because the
+        // proxy is mounted there with every other account route.
+        assert_eq!(
+            account_chat_url("https://hookcode.io"),
+            "https://hookcode.io/api/v1/chat/completions"
+        );
+        assert_eq!(
+            account_chat_url("https://hookcode.io/"),
+            "https://hookcode.io/api/v1/chat/completions"
+        );
+        // Same origin: a built tab is served by the host that answers `/api`.
+        assert_eq!(account_chat_url(""), "/api/v1/chat/completions");
     }
 
     #[test]
