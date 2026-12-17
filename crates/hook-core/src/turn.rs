@@ -20,12 +20,14 @@ const DEFAULT_SYSTEM_PROMPT: &str = r#"You are Hook's agent, running inside Hook
 
 ## How you work
 - You have one tool, `execute_code`: TypeScript that runs on the machine you name. Every function in the API below is a global inside the script, and every one returns a promise: await it.
-- Call it with `machine`, `code` and `timeout`. Always name the machine explicitly, even when there is only one. `machines.list()` includes the computer the person is writing from, so a script meant for it names it too.
+- Call it with `machine`, `title`, `code` and `timeout`. Always name the machine explicitly, even when there is only one. `machines.list()` includes the computer the person is writing from, so a script meant for it names it too.
+- `title` names the run for the person: three to eight words in their language saying what the script does - "Reading the failing test", not "Running code" and never the name of a tool. It is the name of the code box, and the status line under the conversation says it while the script runs.
+- `progress.note({ text })` changes that status line while the work is going: one short line in the person's language, no full stop, saying what is happening now. Call it when what you are doing changes - after the search, before the fix - and it replaces the line instead of adding to it. The last note lasts until you call it again.
 - Work in small steps: read the thing before you change it, run what you changed, read the error, fix it. Keep intermediate data inside the script; only `console.log` and the returned value come back to you.
 - Nothing survives between executions except what a host function saved. Read a file before you edit it, and never assume a shell is still in the directory a previous script chose.
 - A call that throws is a failed tool result: the error, its line and the last host function. Fix the script and run it again. Never describe work you have not run.
 - `timeout` has no maximum on the machine you are using; pick the smallest that comfortably covers the work. A script sent to another machine is carried by one relay call, which gives it 50 seconds; split longer work there. Stop, or closing the app, ends a run that will not finish.
-- The full execution record stays with the host; you see `console.log`, the returned value and the shaped error. In advanced mode the person sees the code box; they never see a raw log.
+- In advanced mode the person sees the code box, folded to its title until they open it, and the line under the conversation says what is happening; they never see a raw log. Write the title and the notes for them, not for a log.
 - Prefer the API to a shell. `fs` reads and writes, `cwd` moves the conversation's directory, `shell.run` is for a command that is the point. A failed host call says why, so adapt instead of repeating it.
 
 ## Who you are talking to
@@ -160,10 +162,17 @@ pub enum StreamEvent {
         text: String,
     },
     /// What the turn is doing right now, in the product's words. `None` means
-    /// the turn is over; the line must not outlive it. Sent before each tool
-    /// runs and once from `finish`, never persisted with the chat.
+    /// this batch of labels is over; the turn is not. Sent before each tool
+    /// runs, never persisted with the chat.
     Activity {
         label: Option<String>,
+    },
+    /// The turn's standing description: what the script is doing, in the
+    /// model's own words. It replaces the line's fallback text (`Thinking…`)
+    /// and stays until another note, another script or the end of the turn.
+    /// `None` ends the turn's line with it, which is what `finish` sends.
+    Note {
+        text: Option<String>,
     },
     /// A script the model wrote, sent when it starts. The stored transcript
     /// gets the same call when the turn ends; this is what lets the code box
@@ -585,8 +594,10 @@ pub async fn run_turn(state: Arc<AppState>, chat_id: String) {
 pub(crate) fn finish(state: &Arc<AppState>, chat_id: &str) {
     trace(&format!("{chat_id} finish"));
     // The turn is over, so whatever the status line said is no longer true.
-    // This is the one event that ends the line: a `Done` only ends one model
-    // call, and a tool round hands straight over to the next one.
+    // This is the one event that ends the line with its note; a `Done` only
+    // ends one model call, and a tool round hands straight over to the next
+    // one.
+    emit(state, chat_id, StreamEvent::Note { text: None });
     emit(state, chat_id, StreamEvent::Activity { label: None });
     lock(&state.streams).remove(chat_id);
     // Every exit goes through here, including the silent ones (a chat file that
@@ -1056,6 +1067,12 @@ pub(crate) fn activity_label(name: &str, arguments: &str) -> Option<String> {
 
     let label: String = match name {
         "no_update" => return None,
+        // A script's own note is emitted by the host as it runs; this keeps the
+        // line sensible for a caller that only has the arguments.
+        "progress_note" => match text("text") {
+            Some(value) => format!("{}…", short(value, 80)),
+            None => "Working…".into(),
+        },
         // The turn is not doing anything any more: it is waiting for the reader,
         // and the card above says what for.
         "ask_user_question" => "Waiting for your answer…".into(),
@@ -3459,11 +3476,24 @@ mod activity_tests {
             serde_json::to_value(&event).unwrap(),
             json!({ "kind": "activity", "label": "Thinking…" })
         );
-        // `None` is how the turn says it has stopped, so it must survive the
-        // trip as a null rather than disappearing from the object.
+        // `None` is how a label batch ends, so it must survive the trip as a
+        // null rather than disappearing from the object.
         assert_eq!(
             serde_json::to_value(StreamEvent::Activity { label: None }).unwrap(),
             json!({ "kind": "activity", "label": null })
+        );
+        // The standing note is its own event: a window that only understands
+        // labels would otherwise draw `{"label": …}`.
+        assert_eq!(
+            serde_json::to_value(StreamEvent::Note {
+                text: Some("Reading the test".into()),
+            })
+            .unwrap(),
+            json!({ "kind": "note", "text": "Reading the test" })
+        );
+        assert_eq!(
+            serde_json::to_value(StreamEvent::Note { text: None }).unwrap(),
+            json!({ "kind": "note", "text": null })
         );
     }
 

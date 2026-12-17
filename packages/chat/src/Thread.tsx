@@ -33,6 +33,12 @@ export interface ThreadProps<M extends ChatMessage> {
    */
   activity?: string[];
   /**
+   * The agent's standing description of the running turn: the script's title,
+   * then whatever `progress.note` said last. It replaces "Thinking…" until the
+   * next note or the end of the turn.
+   */
+  note?: string;
+  /**
    * Advanced mode: show the model's thinking and tool calls, and the coding
    * agents' work, instead of only the answers.
    */
@@ -76,6 +82,7 @@ export function Thread<M extends ChatMessage>({
   streamReasoning,
   streamSteps,
   activity,
+  note,
   showDetails,
   finalOnly = true,
   onRegenerate,
@@ -332,7 +339,6 @@ export function Thread<M extends ChatMessage>({
                       <WorkGroup
                         steps={part.steps}
                         live={part.live}
-                        attention={part.attention}
                       />
                     </div>
                   );
@@ -367,7 +373,7 @@ export function Thread<M extends ChatMessage>({
             </div>
           );
         })}
-        {showActivity ? <TurnActivity labels={activity} /> : null}
+        {showActivity ? <TurnActivity labels={activity} note={note} /> : null}
       </div>
       <div className="thread-jump" data-hidden={atBottom || undefined}>
         <button

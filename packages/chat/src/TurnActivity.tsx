@@ -10,16 +10,29 @@ const PENDING = 2;
 /**
  * What a running turn is doing, in one line.
  *
- * The labels come from the backend just before each tool runs. Tools arrive in
- * batches and some of them finish in a few milliseconds, so the pacing lives
- * here: every label gets a minimum time on screen, and when more than
- * `PENDING` are waiting the oldest are dropped instead of shown late. The line
- * may skip a step, but it never describes work that has already finished.
+ * The labels come from the backend as work happens. Tools arrive in batches
+ * and some of them finish in a few milliseconds, so the pacing lives here:
+ * every label gets a minimum time on screen, and when more than `PENDING` are
+ * waiting the oldest are dropped instead of shown late. The line may skip a
+ * step, but it never describes work that has already finished.
+ *
+ * `note` is the agent's own description of the turn, and it wins whenever it
+ * exists: the model knows what the script is doing better than the name of the
+ * function it just called. A script's title starts it, `progress.note` replaces
+ * it, and it sits there through the next thinking gap instead of falling back
+ * to "Thinking" — so the line never goes back to saying nothing.
  *
  * It renders as the place the reply will appear: the dots stay, the words
  * crossfade, and when text starts streaming the whole line gives way to it.
  */
-export function TurnActivity({ labels }: { labels: string[] }) {
+export function TurnActivity({
+  labels,
+  note,
+}: {
+  labels: string[];
+  note?: string;
+}) {
+  const standing = note?.trim() ?? "";
   const [index, setIndex] = useState(-1);
   const [thinking, setThinking] = useState(true);
   const shownAt = useRef(0);
@@ -65,6 +78,9 @@ export function TurnActivity({ labels }: { labels: string[] }) {
   }, [labels, index, thinking]);
 
   const label = index >= 0 && index < labels.length ? labels[index] : null;
+  // The note is the whole line while it exists; the paced labels are what the
+  // line says before the agent has described the work itself.
+  const text = standing || (thinking || !label ? "Thinking…" : label);
 
   return (
     <div className="activity" role="status">
@@ -73,7 +89,7 @@ export function TurnActivity({ labels }: { labels: string[] }) {
         <i />
         <i />
       </span>
-      <SwappingText text={thinking || !label ? "Thinking…" : label} />
+      <SwappingText text={text} />
     </div>
   );
 }

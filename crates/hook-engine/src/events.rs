@@ -19,6 +19,9 @@ pub enum EngineEvent {
         name: String,
         arguments: Value,
         machine: String,
+        /// The model's own name for this run, which the status line shows
+        /// instead of "Thinking" until the script says otherwise.
+        title: String,
     },
     ToolFinished {
         id: String,

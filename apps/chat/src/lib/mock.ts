@@ -379,6 +379,7 @@ function build(): Record<string, Chat> {
           name: "execute_code",
           arguments: JSON.stringify({
             machine: "This computer",
+            title: "Building the launch page",
             timeout: 120,
             code: [
               "const page = await fs.read({ path: 'src/pages/index.astro' });",

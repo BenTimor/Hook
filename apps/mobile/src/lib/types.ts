@@ -224,6 +224,7 @@ export type StreamEvent =
   | { kind: "delta"; text: string }
   | { kind: "reasoning"; text: string }
   | { kind: "activity"; label: string | null }
+  | { kind: "note"; text: string | null }
   | { kind: "tool"; id: string; name: string; arguments: string; machine: string }
   | { kind: "toolDone"; id: string; output: string; isError: boolean }
   | { kind: "done"; messages: Message[] }

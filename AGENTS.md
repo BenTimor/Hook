@@ -215,9 +215,10 @@ bash.
   the QuickJS sandbox, the one `Host::call` boundary, output limits, timeouts
   and error shaping; it must not name a Hook tool. Both compile for
   `wasm32-unknown-unknown` (the CI check) with a stub runtime. The model gets
-  one tool, `execute_code`: `machine`, `code`, `timeout` (required, no ceiling)
-  and optional output caps. A script gets a fresh context and no ambient
-  authority.
+  one tool, `execute_code`: `machine`, `title`, `code`, `timeout` (required, no
+  ceiling) and optional output caps. `title` is the model's name for the run,
+  three to eight words: it is the code card's heading and the status line while
+  it runs. A script gets a fresh context and no ambient authority.
 - `crates/hook-core/src/api.rs` — the universal API: every tool Hook has, as a
   namespaced path (`list_machines` → `machines.list`), the generated `.d.ts`
   that is the API half of the system message, and the host dispatch back to the
@@ -232,9 +233,11 @@ bash.
   `provider::stream_chat`, with reasoning echo), `EngineSink` (events →
   `StreamEvent`), `EngineHost` (tool calls back through `run_tool` and
   `local_tools`), `MachineBook` (local QuickJS, or a named relay host), and the
-  store write-back. A turn's first assistant placeholder is replaced by the
-  engine's first assistant message; a cancelled or failed turn leaves an
-  aborted/error message rather than a spinner.
+  store write-back. `EngineHost` also answers `progress.note` before any tool
+  runs: it is the conversation's status line, not a machine's work, so it needs
+  no capability and the phone answers it as a desktop does. A turn's first
+  assistant placeholder is replaced by the engine's first assistant message; a
+  cancelled or failed turn leaves an aborted/error message rather than a spinner.
 - `crates/hook-core/src/local_tools.rs` — `fs` (read/write/list/stat/mkdir/
   remove/rename), `shell.run` (cmd/sh, no stdin, `GIT_TERMINAL_PROMPT=0`,
   cancel-aware timeout) and `cwd.get`/`cwd.set`. Paths resolve against
@@ -445,7 +448,11 @@ bash.
 - `packages/chat/src/{Thread,MessageItem,TurnActivity,Composer}.tsx` — the
   conversation and the input, prop-driven and store-free. `TurnActivity` is the
   line that says what a running turn is doing ("Thinking…", "Searching the web
-  for …"); the store hands it the labels and it owns the pacing. `Thread` also
+  for …"); the store hands it the labels and the agent's own `note`, and it owns
+  the pacing. The note wins whenever it exists — a script's `title` starts it
+  and `progress.note` replaces it — so an agent that describes its work is what
+  the reader sees, and the line never falls back to "Thinking" under a script
+  that said what it was doing. `Thread` also
   owns the arrow back to the last message (`.thread-jump`): it is drawn only
   while the reader is up in history, and `onScrollDown` — a scroll the reader
   made, never one of our own pins — is how a phone knows to drop its keyboard.
@@ -1039,15 +1046,22 @@ Changing one side of a boundary is the most common way to break this repo.
   the bottom while it streams and takes the line being read with it. A fold the
   reader opened or closed by hand is never moved by the turn afterwards, and
   `Copy` takes the answer, not the reasoning. The `execute_code` card is **inside**
-  that one fold: the head says "N code runs" so the code is discoverable, and the
-  newest turn opens itself when it contains one; an older turn stays folded. The
+  that one fold: the head says "N code runs" so the code is discoverable, and
+  the card is its own fold named by the model's required `title` — closed until
+  the reader opens it, with the machine and, closed and finished, one line of
+  the output as its detail. Nothing keeps the outer fold open once the turn
+  ends: a turn that ran code folds away exactly like one that only thought, and
+  a fold the reader opened by hand stays open. The
   live event freezes the current thought into a step when a script starts, so the
   next round's thinking lands after that code card; the same card fills its output
-  when the script ends. The
+  when the script ends. The live steps belong to the running turn only —
+  `turns.ts` attaches them to the live block, never to the history above it. The
   activity line (`TurnActivity.tsx`, drawn by `Thread.tsx`) is the *empty*
   reply's place: a message that is merely streaming must not hide it, or a
   thinking model leaves a blank window for half a minute. Only text that is on
-  screen counts as "arriving". With Advanced off the thread draws only the
+  screen counts as "arriving". The line lives as long as the turn: a finished
+  tool clears its labels but not the turn, and `StreamEvent::Note { None }` from
+  `finish` is what ends it with the note. With Advanced off the thread draws only the
   turn's last message (`turns.ts`). The prompt's **Style** section always says the final message is
   the complete answer, independent of the mode, so the same reply works in both
   views. `Markdown.tsx` is the document dialect applied to an answer — the same

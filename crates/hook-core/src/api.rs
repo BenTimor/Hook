@@ -31,6 +31,7 @@ pub struct Function {
 /// `workspace.*` or `memory.*` namespace.
 const FIXED: &[(&str, &str)] = &[
     ("set_title", "set_title"),
+    ("progress_note", "progress.note"),
     ("ask_user_question", "ask"),
     ("no_update", "no_update"),
     ("web_search", "web.search"),
@@ -509,6 +510,8 @@ mod tests {
     fn the_declaration_has_the_expected_shape() {
         let text = declaration();
         assert!(text.contains("declare function set_title(args:"), "{text}");
+        assert!(text.contains("declare namespace progress"), "{text}");
+        assert!(text.contains("function note(args"), "{text}");
         assert!(text.contains("declare namespace agents"), "{text}");
         assert!(text.contains("declare namespace machines"), "{text}");
         assert!(text.contains("declare namespace fs"), "{text}");

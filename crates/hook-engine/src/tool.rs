@@ -11,9 +11,16 @@ use crate::model::ToolSchema;
 
 pub const EXECUTE_CODE: &str = "execute_code";
 
+/// The longest title the window is given. A model that overruns is cut rather
+/// than refused: the title is a label, not a fact the script depends on.
+const MAX_TITLE_CHARS: usize = 90;
+
 #[derive(Clone, Debug)]
 pub struct ExecuteCode {
     pub machine: String,
+    /// What this run is called in the conversation. Short, in the person's
+    /// language, and written by the model: it is the name of the code box.
+    pub title: String,
     pub code: String,
     pub timeout: Duration,
     pub max_output_bytes: Option<usize>,
@@ -48,6 +55,10 @@ progress and `return` for the value you want to see. Nothing survives between ex
 what the functions persist.\n\n\
 `machine` is required: a name from `machines.list()`. There is no implicit \"this computer\"; name \
 the machine the work should run on.\n\n\
+`title` is required: three to eight words naming this run, in the person's language. It is shown \
+above the code box and on the status line instead of `Thinking`, so say what the script does \
+(\"Reading the failing test\"), never that it is code.\n\n\
+Call `progress.note` inside a script that has several parts to say what it is doing at each one.\n\n\
 `timeout` is required, in seconds, at least 1. Pick the smallest timeout that comfortably covers \
 the work; there is no maximum. A call without it is refused.\n\n\
 Output is capped at 64 KB and 2,000 lines by default. Raise `max_output_bytes` or \
@@ -61,6 +72,10 @@ its line and the last host call, so you can fix it."
                 "machine": {
                     "type": "string",
                     "description": "The machine to run on, by a name from machines.list()."
+                },
+                "title": {
+                    "type": "string",
+                    "description": "A short name for this run, three to eight words, e.g. 'Reading the failing test'. Shown to the person; say what the script does, not that it is code."
                 },
                 "code": {
                     "type": "string",
@@ -79,7 +94,7 @@ its line and the last host call, so you can fix it."
                     "description": "Optional. Raise the output line cap for this call."
                 }
             },
-            "required": ["machine", "code", "timeout"],
+            "required": ["machine", "title", "code", "timeout"],
             "additionalProperties": false
         }),
     }
@@ -102,6 +117,18 @@ impl ExecuteCode {
                 )
             })?
             .to_string();
+
+        let title = object
+            .get("title")
+            .and_then(Value::as_str)
+            .map(one_line)
+            .filter(|title| !title.is_empty())
+            .ok_or_else(|| {
+                ToolError::new(
+                    "`title` is required: three to eight words naming this run, e.g. \"Reading the failing test\".",
+                )
+            })?;
+        let title = clip(title, MAX_TITLE_CHARS);
 
         let code = object
             .get("code")
@@ -134,12 +161,27 @@ impl ExecuteCode {
 
         Ok(Self {
             machine,
+            title,
             code,
             timeout,
             max_output_bytes,
             max_output_lines,
         })
     }
+}
+
+/// A title is one line: a newline would become a second row in the card.
+fn one_line(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn clip(value: String, max: usize) -> String {
+    if value.chars().count() <= max {
+        return value;
+    }
+    let mut clipped: String = value.chars().take(max.saturating_sub(1)).collect();
+    clipped.push('…');
+    clipped
 }
 
 fn optional_positive(value: Option<&Value>, name: &str) -> Result<Option<usize>, ToolError> {
@@ -169,33 +211,70 @@ mod tests {
     fn a_complete_call_parses() {
         let call = parse(json!({
             "machine": "Ben's laptop",
+            "title": "Checking the build",
             "code": "return 1",
             "timeout": 30
         }))
         .unwrap();
         assert_eq!(call.machine, "Ben's laptop");
+        assert_eq!(call.title, "Checking the build");
         assert_eq!(call.timeout, Duration::from_secs(30));
         assert_eq!(call.max_output_bytes, None);
     }
 
     #[test]
     fn a_missing_timeout_names_the_rule() {
-        let error = parse(json!({ "machine": "m", "code": "return 1" })).unwrap_err();
+        let error = parse(json!({ "machine": "m", "title": "t", "code": "return 1" })).unwrap_err();
         assert!(error.message.contains("timeout"), "{error}");
         assert!(error.message.contains("required"), "{error}");
     }
 
     #[test]
+    fn a_missing_title_is_refused() {
+        for title in [None, Some(""), Some("   \n ")] {
+            let mut arguments = json!({ "machine": "m", "code": "x", "timeout": 1 });
+            if let Some(title) = title {
+                arguments["title"] = json!(title);
+            }
+            let error = parse(arguments).unwrap_err();
+            assert!(error.message.contains("title"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_title_is_one_line_and_bounded() {
+        let call = parse(json!({
+            "machine": "m",
+            "title": "  Reading\n the   test  ",
+            "code": "x",
+            "timeout": 1
+        }))
+        .unwrap();
+        assert_eq!(call.title, "Reading the test");
+
+        let long = "a".repeat(MAX_TITLE_CHARS + 20);
+        let call = parse(json!({
+            "machine": "m",
+            "title": long,
+            "code": "x",
+            "timeout": 1
+        }))
+        .unwrap();
+        assert_eq!(call.title.chars().count(), MAX_TITLE_CHARS);
+        assert!(call.title.ends_with('…'));
+    }
+
+    #[test]
     fn a_zero_or_negative_timeout_is_refused() {
         for timeout in [0, -1] {
-            let error = parse(json!({ "machine": "m", "code": "x", "timeout": timeout })).unwrap_err();
+            let error = parse(json!({ "machine": "m", "title": "t", "code": "x", "timeout": timeout })).unwrap_err();
             assert!(error.message.contains("at least 1"), "{error}");
         }
     }
 
     #[test]
     fn a_missing_machine_is_refused_without_an_implicit_target() {
-        let error = parse(json!({ "code": "x", "timeout": 1 })).unwrap_err();
+        let error = parse(json!({ "title": "t", "code": "x", "timeout": 1 })).unwrap_err();
         assert!(error.message.contains("machines.list"), "{error}");
         assert!(error.message.contains("here"), "{error}");
     }
@@ -203,23 +282,23 @@ mod tests {
     #[test]
     fn output_overrides_must_be_positive_integers() {
         let error = parse(json!({
-            "machine": "m", "code": "x", "timeout": 1, "max_output_bytes": 0
+            "machine": "m", "title": "t", "code": "x", "timeout": 1, "max_output_bytes": 0
         }))
         .unwrap_err();
         assert!(error.message.contains("at least 1"), "{error}");
 
         let error = parse(json!({
-            "machine": "m", "code": "x", "timeout": 1, "max_output_lines": 1.5
+            "machine": "m", "title": "t", "code": "x", "timeout": 1, "max_output_lines": 1.5
         }))
         .unwrap_err();
         assert!(error.message.contains("positive integer"), "{error}");
     }
 
     #[test]
-    fn the_schema_requires_machine_code_and_timeout() {
+    fn the_schema_requires_machine_title_code_and_timeout() {
         let schema = schema();
         let required = schema.parameters["required"].as_array().unwrap();
-        for name in ["machine", "code", "timeout"] {
+        for name in ["machine", "title", "code", "timeout"] {
             assert!(required.iter().any(|value| value == name), "{name}");
         }
     }

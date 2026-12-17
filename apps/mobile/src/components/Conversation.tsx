@@ -24,6 +24,7 @@ export function Conversation() {
   const chats = useMobileChat((s) => s.chats);
   const streams = useMobileChat((s) => s.streams);
   const activity = useMobileChat((s) => s.activity);
+  const notes = useMobileChat((s) => s.notes);
   const preview = useMobileChat((s) => s.preview);
   const setPreviewOpen = useMobileChat((s) => s.setPreviewOpen);
   const back = useMobileChat((s) => s.back);
@@ -40,6 +41,7 @@ export function Conversation() {
 
   const stream = activeId ? streams[activeId] : undefined;
   const labels = activeId ? activity[activeId] : undefined;
+  const note = activeId ? notes[activeId] : undefined;
   const activeChat = chats.find((chat) => chat.id === activeId);
   const coding = activeChat?.kind === "coding";
   const hasPreview = Boolean(preview?.active && preview.chatId === activeId);
@@ -63,6 +65,7 @@ export function Conversation() {
         streamText={stream?.text}
         streamReasoning={stream?.reasoning}
         activity={labels}
+        note={note}
         showDetails={showDetails}
         finalOnly={!coding}
         onReport={setReporting}

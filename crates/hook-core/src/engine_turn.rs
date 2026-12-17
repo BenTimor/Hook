@@ -510,6 +510,18 @@ fn arguments_text(value: &Value) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "{}".into())
 }
 
+/// A status line is one line: the model may send a sentence, never a row of
+/// newlines that would push the conversation up.
+fn one_line(text: &str, max: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max {
+        return flat;
+    }
+    let mut clipped: String = flat.chars().take(max.saturating_sub(1)).collect();
+    clipped.push('…');
+    clipped
+}
+
 /// The stored chat as the engine reads it.
 ///
 /// This mirrors `build_history` in `turn.rs`, but for `engine::Message`: the
@@ -966,6 +978,7 @@ impl EventSink for EngineSink {
                 name,
                 arguments,
                 machine,
+                title,
             } => {
                 self.persist();
                 turn::emit(
@@ -975,14 +988,18 @@ impl EventSink for EngineSink {
                         id,
                         name,
                         arguments: arguments_text(&arguments),
-                        machine: machine.clone(),
+                        machine,
                     },
                 );
+                // The script's own name is what the line under the conversation
+                // says until the script names a step of its own. It replaces
+                // `Thinking` for the rest of the run, and survives the script
+                // so the next round does not go blank either.
                 turn::emit(
                     &self.state,
                     &self.chat_id,
-                    StreamEvent::Activity {
-                        label: Some(format!("Running code on {machine}…")),
+                    StreamEvent::Note {
+                        text: Some(title),
                     },
                 );
             }
@@ -1049,6 +1066,29 @@ impl EngineHost {
 
 impl Host for EngineHost {
     fn call(&self, path: &str, args: &Value) -> Result<Value, HostError> {
+        // The turn's status line belongs to the conversation, not to any
+        // machine: it needs no capability, and a phone answers it as a desktop
+        // does. A script says what it is doing in its own words and the line
+        // keeps them until the next note or the end of the turn.
+        if path == "progress.note" {
+            let text = args.get("text").and_then(Value::as_str).unwrap_or_default();
+            let note = one_line(text, 160);
+            if note.is_empty() {
+                return Err(HostError::failed(
+                    "`text` is required: one short line saying what the script is doing, e.g. \"Reading the failing test\".",
+                )
+                .at(path));
+            }
+            turn::emit(
+                &self.state,
+                &self.chat_id,
+                StreamEvent::Note {
+                    text: Some(note.clone()),
+                },
+            );
+            return Ok(json!({ "note": note }));
+        }
+
         // The filesystem, the shell and the working directory are this
         // machine's. They are checked before the tool dispatcher because they
         // have no entry in it: the code runtime is what replaced it.
@@ -1310,6 +1350,15 @@ mod tests {
     fn a_tool_payload_is_json_not_a_quoted_string() {
         assert_eq!(arguments_text(&json!({"path": "x"})), "{\"path\":\"x\"}");
     }
+
+    #[test]
+    fn a_status_note_is_one_bounded_line() {
+        assert_eq!(one_line("  Reading\n the   test ", 160), "Reading the test");
+        let long = "a".repeat(400);
+        let clipped = one_line(&long, 160);
+        assert_eq!(clipped.chars().count(), 160);
+        assert!(clipped.ends_with('…'));
+    }
 }
 
 /// The machine this process is running on, by the same name `machines.list`
@@ -1543,7 +1592,7 @@ mod integration_tests {
                         "type": "function",
                         "function": {
                             "name": "execute_code",
-                            "arguments": "{\"machine\":\"test\",\"code\":\"return 1\",\"timeout\":30}"
+                            "arguments": "{\"machine\":\"test\",\"title\":\"Checking it\",\"code\":\"return 1\",\"timeout\":30}"
                         }
                     }]
                 }

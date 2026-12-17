@@ -271,6 +271,21 @@ pub fn definitions() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "progress_note",
+                "description": "Say what the script is doing right now, in one short line the person reads under the conversation while they wait. Call it when what you are doing changes - the search is done, the fix is next - and it replaces the line instead of adding to it. The last note stays until you call it again or the turn ends. Write it for the person, in their language, as a short phrase without a full stop ('Checking the auth tests'); never a log line, a path, code or a tool name. It takes no machine: the script already runs on one.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "text": { "type": "string", "description": "One short line, e.g. 'Searching the project for the redirect'." }
+                    },
+                    "required": ["text"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "no_update",
                 "description": "Say nothing to the user for this progress batch. Use this when there is nothing worth interrupting them for: routine steps, 'still working', 'building now', 'I'll report back', a run that merely settled, no new picture, no milestone.",
                 "parameters": { "type": "object", "properties": {}, "additionalProperties": false }

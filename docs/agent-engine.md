@@ -85,7 +85,7 @@ functions.
 | Output | A default cap per execution; the model may raise it per call up to a configured hard cap. |
 | Timeout | Required on every `execute_code` call, as the bash tool's `timeout` is today. No ceiling on the machine running the script: Stop, or closing the app, ends a run that will not finish. A remote call is capped at 50 seconds by one relay RPC. |
 | Sync | Every conversation syncs. A user message records the device it was sent from, and a tool execution records the machine and directory it ran in, so a host switch is appended context and the transcript is honest about where each result came from. |
-| UI | The transcript stores the code and its output; `packages/chat` draws a box inside the turn's one work fold. The fold head counts code runs, and the newest turn opens itself when it has one; older turns stay folded. `EngineEvent::ToolStarted` freezes the live reasoning and narration behind that script, so the next thought lands after the code card; the stored message draws the same order after the turn. |
+| UI | The transcript stores the code and its output; `packages/chat` draws a card inside the turn's one work fold. Every call carries a required `title` (three to eight words, the model's own), which is the card's heading and what the status line says while it runs; `progress.note` replaces that line mid-script. The card is closed until the reader opens it, and the fold itself closes when the turn ends — nothing keeps it open because it ran code. `EngineEvent::ToolStarted` freezes the live reasoning and narration behind that script, so the next thought lands after the code card; the stored message draws the same order after the turn. |
 | Security | The boundary is respected from the first commit; hardening is a later project and is not in scope here. |
 | Sub-agents | `agents.spawn({ task, cwd?, title? })` starts another conversation of the same engine where the script runs, with its own task and working directory. `agents.list/send/wait/stop` drive it; a completion appends a note and wakes the parent. |
 | `pi` | Deleted in phase 5 with `agent.rs`, `coding.rs`, `bridge.rs`, `guard.rs`, `runtime.rs`, `hook-guard.mjs` and `resources/pi-runtime`. |
@@ -391,10 +391,16 @@ A machine is an execution target, not a vocabulary:
 const tasks = await workspace.tasks.list({ board: "Roadmap" });
 ```
 
-The call is `execute_code({ machine: "studio", code, timeout })`. The code travels
+The call is `execute_code({ machine: "studio", title, code, timeout })`. The code travels
 over the relay, runs in studio's runtime, and its result comes back tagged with
 studio. The model never sees an RPC. This replaces `resolve_machine` and the
 per-function `machine` argument on every agent and browser tool.
+
+The title is required and lives in the call's JSON, so the stored transcript
+keeps it: a card reopened a month later still says what that script did.
+`progress.note({ text })` is a host function with no machine of its own — it
+emits `StreamEvent::Note` for the chat, which is how a script says what it is
+doing without touching the conversation's data.
 
 The relay gives one RPC 60 seconds; `code.run` caps the sandbox at 50 and the
 error says which limit ended the run. Streaming a long remote run back frame by
@@ -457,11 +463,13 @@ a path, no function asks for a machine of its own, and the declaration is stable
 
 **Phase 3 — wire the turn. Built.** `run_turn` hands the turn to `engine_turn`;
 events map to `StreamEvent`; a tool result records the machine and directory that
-answered; `ToolStarted` carries the call so `WorkSteps` draws the code box inside
+answered; `ToolStarted` carries the call so `WorkSteps` draws the code card inside
 the turn's work fold while the script runs, and `ToolFinished` fills its output.
-The window freezes the live reasoning and narration into a step at each
-`ToolStarted`, so the live transcript has the same order as the stored one. The
-provider adapter is tested against a local SSE server with a real tool round.
+The card's title and the turn's standing note arrive as `StreamEvent::Note`, so
+the status line says what the agent says it is doing. The window freezes the
+live reasoning and narration into a step at each `ToolStarted`, so the live
+transcript has the same order as the stored one. The provider adapter is tested
+against a local SSE server with a real tool round.
 *Still open:* a manual pass
 with `pnpm mock` and the desktop window, and a Stop during a remote run leaves
 the remote script to its own 50-second limit.
@@ -494,8 +502,8 @@ so this is a move.
 - **The loop** is tested with a scripted model and a mock runtime: tool rounds,
   cancellation, a failed script, a model that calls nothing, a model that calls
   twice, and a machine the runtime cannot serve. The sink test also checks that
-  `ToolStarted` carries the call (id, name, arguments, machine) and that
-  `ToolFinished` carries the shaped output, which is what the live code box
+  `ToolStarted` carries the call (id, name, arguments, machine, title) and that
+  `ToolFinished` carries the shaped output, which is what the live code card
   reads.
 - **Sub-agents** share the engine tests. The tree and inspector read stored
   child conversations, and the `needs_input` state a parked question shows is

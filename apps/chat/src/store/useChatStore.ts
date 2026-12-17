@@ -56,8 +56,16 @@ interface ChatStore {
    * What each running turn is doing, oldest label first. The store only keeps
    * the record; `TurnActivity` paces it. A chat with an entry is running even
    * while no text is arriving, which is the whole point: a tool has the floor.
+   * A `null` activity event empties the labels and keeps the entry, because a
+   * finished script hands the turn to the next model call.
    */
   activity: Record<string, string[]>;
+  /**
+   * The agent's standing description of the running turn, in its own words:
+   * the script's title, then whatever `progress.note` said last. It replaces
+   * the status line's `Thinking…` and lives exactly as long as the turn.
+   */
+  notes: Record<string, string>;
   draft: string;
   /** Pictures staged for the next message in the active chat. */
   draftImages: DraftImage[];
@@ -285,6 +293,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
       messages: [],
       streams: {},
       activity: {},
+      notes: {},
       draft: "",
       draftImages: [],
       pendingNewChat: false,
@@ -379,10 +388,12 @@ export const useChatStore = create<ChatStore>((set, get) => {
               ),
             ),
             // A new turn opens the activity line with "Thinking"; the next
-            // model call of the same turn leaves what is already queued.
+            // model call of the same turn leaves what is already queued. A
+            // note cannot outlive the turn it described.
             activity: state.activity[chatId]
               ? state.activity
               : { ...state.activity, [chatId]: [] },
+            notes: state.activity[chatId] ? state.notes : without(state.notes, chatId),
             streams: streaming
               ? {
                   ...state.streams,
@@ -410,11 +421,32 @@ export const useChatStore = create<ChatStore>((set, get) => {
         set((state) => {
           const activity = { ...state.activity };
           if (label === null) {
-            delete activity[chatId];
+            // A script that finished hands the turn to the next model call.
+            // The labels go; the turn, and the note it is carrying, stay.
+            if (activity[chatId]) activity[chatId] = [];
           } else {
             activity[chatId] = [...(activity[chatId] ?? []), label];
           }
           return { activity };
+        });
+        break;
+      }
+      case "note": {
+        const text = event.text;
+        set((state) => {
+          if (text === null) {
+            // The turn is over: the note does not outlive it.
+            const activity = { ...state.activity };
+            delete activity[chatId];
+            return { activity, notes: without(state.notes, chatId) };
+          }
+          return {
+            // A note is proof of a running turn even before a label arrives.
+            activity: state.activity[chatId]
+              ? state.activity
+              : { ...state.activity, [chatId]: [] },
+            notes: { ...state.notes, [chatId]: text },
+          };
         });
         break;
       }
@@ -503,6 +535,9 @@ export const useChatStore = create<ChatStore>((set, get) => {
           return {
             streams,
             activity,
+            notes: last?.toolCalls?.length
+              ? state.notes
+              : without(state.notes, chatId),
             chats: upsertMeta(
               state.chats,
               cachedMeta(
@@ -531,6 +566,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
           return {
             streams,
             activity,
+            notes: without(state.notes, chatId),
             chats: upsertMeta(
               state.chats,
               cachedMeta(
@@ -567,6 +603,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
     messages: [],
     streams: {},
     activity: {},
+    notes: {},
     draft: "",
     draftImages: [],
     sidebarOpen: true,
@@ -1024,6 +1061,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
           chats: state.chats.filter((c) => c.id !== id),
           streams,
           activity,
+          notes: without(state.notes, id),
           ...(wasActive ? { activeId: null, messages: [], inspectAgentId: null } : {}),
         };
       });

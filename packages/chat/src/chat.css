@@ -2436,8 +2436,9 @@
   [data-theme="dark"] .model-row.is-active .model-row-name { color: var(--accent); }
 }
 
-/* Code mode: one tool, whose arguments are a program. It is its own box, not a
-   fold, and it scrolls inside so a long file cannot push the answer away. */
+/* Code mode: one tool, whose arguments are a program. It is its own fold inside
+   the turn's work fold, named by the model's title and closed until the reader
+   opens it — the code and its output are there to audit, not to scroll past. */
 .code-call {
   border: 1px solid var(--line-soft);
   border-radius: 10px;
@@ -2457,30 +2458,88 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  width: 100%;
   padding: 6px 9px;
-  border-bottom: 1px solid var(--line-soft);
+  text-align: start;
   color: var(--ink-soft);
   font-size: 12.3px;
+  cursor: pointer;
+  transition: background 120ms;
 }
 
-.code-call-head svg {
+.code-call-head:hover {
+  background: rgba(var(--ink-rgb), 0.03);
+}
+
+/* The rule belongs to the open card: a closed one is a single row. */
+.code-call[data-open="true"] .code-call-head {
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.code-call-icon {
+  display: grid;
+  place-items: center;
   flex: 0 0 auto;
-  width: 13px;
-  height: 13px;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: rgba(var(--ink-rgb), 0.05);
+  color: var(--ink-3);
+}
+
+.code-call-icon svg {
+  width: 12px;
+  height: 12px;
+}
+
+.code-call-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .code-call-title {
-  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--ink-2);
+  font-weight: 500;
+  letter-spacing: -0.002em;
 }
 
-.code-call-meta {
+.code-call-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-4);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.code-call[data-error="true"] .code-call-detail {
+  color: rgba(192, 57, 43, 0.85);
+}
+
+.code-call-chevron {
   flex: 0 0 auto;
-  font-size: 10.8px;
-  color: var(--ink-faint);
+  width: 12px;
+  height: 12px;
+  color: var(--ink-4);
+  transition: transform 160ms var(--ease);
+}
+
+.code-call[data-open="false"] .code-call-chevron,
+.code-call:not([data-open]) .code-call-chevron {
+  transform: rotate(-90deg);
+}
+
+.code-call-body {
+  display: flex;
+  flex-direction: column;
 }
 
 .code-call-code {

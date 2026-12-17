@@ -35,11 +35,12 @@ export interface DockMessage extends ChatMessage {
 }
 
 export interface DockEvent {
-  kind: "started" | "delta" | "reasoning" | "done" | "error" | "activity";
+  kind: "started" | "delta" | "reasoning" | "done" | "error" | "activity" | "note";
+  /** A delta's text, a note's standing description, or a start's nothing. */
   text?: string;
   message?: string;
   messages?: DockMessage[];
-  /** `null` ends the turn's status line; a string is the next thing it is doing. */
+  /** For `activity`: the next label, or `null` to end the batch. */
   label?: string | null;
 }
 
@@ -160,6 +161,9 @@ export function ChatDock({
   const [draft, setDraft] = useState("");
   const [draftImages, setDraftImages] = useState<DraftImage[]>([]);
   const [activity, setActivity] = useState<string[] | null>(null);
+  // The agent's standing description of the running turn, drawn instead of
+  // "Thinking…". It lives exactly as long as the turn.
+  const [note, setNote] = useState<string | null>(null);
   // A turn is running while the activity line exists, which outlives each
   // model call: the line is what keeps the panel honest during tools.
   const busy = activity !== null;
@@ -369,7 +373,21 @@ export function ChatDock({
           break;
         case "activity": {
           const label = event.label ?? null;
-          setActivity((current) => (label ? [...(current ?? []), label] : null));
+          // `null` ends one batch of labels, not the turn: a finished script
+          // hands the turn to the next model call.
+          setActivity((current) =>
+            label ? [...(current ?? []), label] : current === null ? null : [],
+          );
+          break;
+        }
+        case "note": {
+          // The backend sends the note in `text`, the same field a delta uses.
+          const text = event.text ?? null;
+          setNote(text);
+          setActivity((current) => {
+            if (text === null) return null;
+            return current ?? [];
+          });
           break;
         }
         case "delta":
@@ -388,7 +406,10 @@ export function ChatDock({
           const last = [...(event.messages ?? [])]
             .reverse()
             .find((message) => message.role === "assistant");
-          if (!last || !last.toolCalls?.length) setActivity(null);
+          if (!last || !last.toolCalls?.length) {
+            setActivity(null);
+            setNote(null);
+          }
           void refreshChats();
           break;
         }
@@ -397,6 +418,7 @@ export function ChatDock({
           setStreamReasoning("");
           setError(event.message ?? "The reply failed.");
           setActivity(null);
+          setNote(null);
           void refreshChats();
           break;
       }
@@ -627,6 +649,7 @@ export function ChatDock({
           messages={messages}
           streamReasoning={streamReasoning}
           activity={activity ?? undefined}
+          note={note ?? undefined}
           showDetails={showDetails}
           renderExtras={transport.readImage ? (message) => <MessageImages
             chatId={activeId ?? "pending"}

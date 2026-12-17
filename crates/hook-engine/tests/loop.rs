@@ -56,6 +56,7 @@ fn call(id: &str, code: &str) -> Completion {
         id,
         json!({
             "machine": "Ben's laptop",
+            "title": "Checking the thing",
             "code": code,
             "timeout": 30
         }),
@@ -126,7 +127,8 @@ fn a_script_runs_and_its_result_is_a_tool_message() {
                 name,
                 arguments,
                 machine,
-            } => Some((id, name, arguments, machine)),
+                title,
+            } => Some((id, name, arguments, machine, title)),
             _ => None,
         })
         .expect("a started event");
@@ -134,6 +136,7 @@ fn a_script_runs_and_its_result_is_a_tool_message() {
     assert_eq!(started.1, "execute_code");
     assert_eq!(started.2["machine"], "Ben's laptop");
     assert_eq!(started.3, "Ben's laptop");
+    assert_eq!(started.4, "Checking the thing");
     let finished = events
         .iter()
         .find_map(|event| match event {
@@ -190,7 +193,7 @@ fn a_missing_timeout_is_refused_without_running_anything() {
         Completion::call(
             "",
             "call-1",
-            json!({ "machine": "Ben's laptop", "code": "return 1" }),
+            json!({ "machine": "Ben's laptop", "title": "Checking the thing", "code": "return 1" }),
         ),
         Completion::text("I will name a timeout."),
     ]));
@@ -274,6 +277,7 @@ fn output_overrides_are_clamped_to_the_configuration() {
             "call-1",
             json!({
                 "machine": "Ben's laptop",
+                "title": "Checking the thing",
                 "code": "return 1",
                 "timeout": 30,
                 "max_output_bytes": 999_999_999u64,

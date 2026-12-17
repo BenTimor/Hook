@@ -55,32 +55,25 @@ export type WorkStep = ReasoningStep | TextStep | ToolStep;
  *
  * A click is the last word: once the reader has opened or closed the fold
  * themselves, nothing here moves it again, so a reply landing cannot slam shut
- * a block somebody is reading.
+ * a block somebody is reading. Nothing else keeps it open either — a turn that
+ * ran code folds away exactly like one that only thought.
  *
- * The fold is the only thing that collapses. What is inside it flows at its
- * full length — there is no inner scroll box to read a thought through, and a
- * closed fold still shows the first line of what is inside.
+ * The fold is the only thing that collapses here. What is inside it flows at
+ * its full length — there is no inner scroll box to read a thought through, and
+ * a closed fold still shows the first line of what is inside. A code box is its
+ * own fold (its title is the name of the run), closed until the reader opens
+ * it.
  */
 export function WorkGroup({
   steps,
   live,
-  attention,
   className,
 }: {
   steps: WorkStep[];
   live?: boolean;
-  /** The newest turn: a script opens it even after the answer lands. */
-  attention?: boolean;
   className?: string;
 }) {
-  const hasCode = steps.some(
-    (step) => step.kind === "tool" && step.name === "execute_code",
-  );
-  // A script is work the reader may want to audit, so the newest completed run
-  // that contains one starts open; an older one stays folded. It is still a
-  // fold: one click closes it, and a reader who closes it keeps it closed. A
-  // thinking-only run folds itself when the answer lands, as before.
-  const [open, setOpen] = useState(Boolean(live) || (hasCode && Boolean(attention)));
+  const [open, setOpen] = useState(Boolean(live));
   const wasLive = useRef(Boolean(live));
   const manual = useRef(false);
   const tools = steps.filter(
@@ -95,8 +88,8 @@ export function WorkGroup({
     const changed = nowLive !== wasLive.current;
     wasLive.current = nowLive;
     if (!changed || manual.current) return;
-    setOpen(nowLive || (hasCode && Boolean(attention)));
-  }, [live, hasCode, attention]);
+    setOpen(nowLive);
+  }, [live]);
 
   if (steps.length === 0) return null;
 
@@ -107,9 +100,9 @@ export function WorkGroup({
     parts.push(`${otherTools} tool call${otherTools === 1 ? "" : "s"}`);
   }
   const summary = parts.length ? parts.join(" · ") : `${steps.length} steps`;
-  // Closed, the fold says what is inside it: one line of the thinking, so it
-  // reads as a summary rather than a lid.
-  const preview = open ? "" : firstLine(steps);
+  // Closed, the fold says what is inside it: the latest script's own title,
+  // then one line of the thinking, so it reads as a summary rather than a lid.
+  const preview = open ? "" : (lastTitle(steps) || firstLine(steps));
 
   return (
     <section
@@ -178,6 +171,17 @@ export function ReasoningStepView({ step }: { step: ReasoningStep }) {
       <div className="work-thinking-body">{step.text}</div>
     </div>
   );
+}
+
+/** The name of the newest script in the fold, if it has one. */
+function lastTitle(steps: WorkStep[]): string {
+  for (let index = steps.length - 1; index >= 0; index -= 1) {
+    const step = steps[index];
+    if (step.kind !== "tool" || step.name !== "execute_code") continue;
+    const title = argRecord(step.args)?.title;
+    return typeof title === "string" ? oneLine(title, 140) : "";
+  }
+  return "";
 }
 
 /** The first line of what was thought (or said, for a turn that only narrated),
@@ -257,44 +261,68 @@ export function ToolStepView({ step }: { step: ToolStep }) {
   const record = argRecord(step.args);
 
   // Code mode has one tool, and its arguments are a program. Showing that as a
-  // JSON blob loses the thing the reader wants to see, so it gets its own box
-  // inside the turn's work fold: the machine, the code, and what came back. The
-  // box is not a second fold, and it scrolls internally so a long file cannot
-  // push the answer off the screen.
+  // JSON blob loses the thing the reader wants to see, so it gets its own card
+  // inside the turn's work fold: its title (the model names the run), the
+  // machine, and — behind one click — the code and what came back. The card is
+  // closed until the reader opens it; the title is the whole summary.
   if (step.name === "execute_code" && record) {
     const code = typeof record.code === "string" ? record.code : args;
-    const machine = typeof record.machine === "string" ? record.machine : "";
-    const timeout =
-      typeof record.timeout === "number" ? `${record.timeout}s` : "";
+    const machine = typeof record.machine === "string" ? record.machine.trim() : "";
+    const title = typeof record.title === "string" ? record.title.trim() : "";
+    // Closed and finished, the detail line says what came back instead of
+    // repeating that it finished: a taste of the output in one line. Open, the
+    // output is right there, so the line keeps to the machine.
+    const after = running
+      ? "running"
+      : step.isError
+        ? "failed"
+        : open
+          ? ""
+          : firstOutputLine(step.output);
+    const subtitle = [machine, after].filter(Boolean).join(" · ");
     return (
       <div
         className="code-call"
         data-error={step.isError ? "true" : undefined}
         data-running={running ? "true" : undefined}
+        data-open={open ? "true" : undefined}
       >
-        <div className="code-call-head">
-          <Terminal strokeWidth={1.8} aria-hidden="true" />
-          <span className="code-call-title">
-            {running ? "Running code" : "Ran code"}
-            {machine ? ` on ${machine}` : ""}
+        <button
+          type="button"
+          className="code-call-head"
+          aria-expanded={open}
+          title={open ? "Hide the code and its output" : "Show the code and its output"}
+          onClick={() => setOpen((value) => !value)}
+        >
+          <span className="code-call-icon" aria-hidden="true">
+            <Terminal strokeWidth={1.8} />
           </span>
-          <span className="code-call-meta">
-            TypeScript{timeout ? ` · ${timeout}` : ""}
+          <span className="code-call-heading">
+            <span className="code-call-title">
+              {title || (running ? "Running code" : "Ran code")}
+            </span>
+            {subtitle && <span className="code-call-detail">{subtitle}</span>}
           </span>
           {running && <span className="tool-call-spin" aria-label="Running" />}
-        </div>
-        <pre className="code-call-code" dir="ltr">
-          {code || "(no code)"}
-        </pre>
-        {output !== undefined || !running ? (
-          <div className="code-call-output">
-            <div className="code-call-label">
-              {step.isError ? "Error" : "Output"}
-            </div>
-            <pre dir="ltr">{output || "No output."}</pre>
+          <ChevronDown className="code-call-chevron" strokeWidth={2} />
+        </button>
+
+        {open && (
+          <div className="code-call-body">
+            <pre className="code-call-code" dir="ltr">
+              {code || "(no code)"}
+            </pre>
+            {output !== undefined || !running ? (
+              <div className="code-call-output">
+                <div className="code-call-label">
+                  {step.isError ? "Error" : "Output"}
+                </div>
+                <pre dir="ltr">{output || "No output."}</pre>
+              </div>
+            ) : (
+              <div className="code-call-running">Waiting for the script…</div>
+            )}
           </div>
-        ) : (
-          <div className="code-call-running">Waiting for the script…</div>
         )}
       </div>
     );
@@ -452,6 +480,18 @@ function prettyArgs(args: unknown): string {
     }
   }
   return String(args);
+}
+
+/** One line of a result, for the closed card: enough to see that it worked. A
+ * pretty-printed JSON's opening brace says nothing, so it is skipped. */
+function firstOutputLine(output: string | undefined): string {
+  if (!output) return "";
+  const line = output
+    .split("\n")
+    .map((part) => part.trim())
+    .find((part) => part && part !== "{" && part !== "[");
+  if (!line) return "";
+  return oneLine(line, 90);
 }
 
 function prettyOutput(output: string | undefined): string | undefined {

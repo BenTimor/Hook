@@ -209,6 +209,7 @@ impl Engine {
             name: tool_call.name.clone(),
             arguments: tool_call.arguments.clone(),
             machine: call.machine.clone(),
+            title: call.title.clone(),
         });
 
         let limits = self.resolve_limits(&call);

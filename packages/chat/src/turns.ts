@@ -22,8 +22,6 @@ export interface AnswerWorkPart {
   key: string;
   steps: WorkStep[];
   live: boolean;
-  /** The newest turn: a code run opens the fold instead of staying folded. */
-  attention?: boolean;
 }
 
 export type AnswerPart<M extends ChatMessage> =
@@ -202,18 +200,6 @@ export function buildBlocks<M extends ChatMessage>(
   }
   flush(true);
 
-  // A completed turn is flushed as soon as its final message is seen, so
-  // `isLast` is false by the time it lands. Mark the newest answer afterwards:
-  // its code fold is the one that opens itself; the older ones stay folded.
-  for (let index = blocks.length - 1; index >= 0; index -= 1) {
-    const block = blocks[index];
-    if (block.type !== "answer") continue;
-    const work = block.parts.find(
-      (part): part is AnswerWorkPart => part.kind === "work",
-    );
-    if (work) work.attention = true;
-    break;
-  }
   return blocks;
 }
 
@@ -319,28 +305,32 @@ function buildTurn<M extends ChatMessage>(
 
   // The live turn is a sequence of finished steps and one current thought.
   // The UI freezes a thought or a narration into `streamSteps` when a script
-  // starts, so a second round's thinking lands after the first code card.
-  for (const [index, step] of (options.streamSteps ?? []).entries()) {
-    if (step.kind === "tool") {
+  // starts, so a second round's thinking lands after the first code card. They
+  // belong to the turn that is running and never to the turns above it, or
+  // every historical fold would grow a copy of the live run.
+  if (live) {
+    for (const [index, step] of (options.streamSteps ?? []).entries()) {
+      if (step.kind === "tool") {
+        work.push({
+          kind: "tool",
+          id: step.id,
+          name: step.name,
+          args: parseArguments(step.arguments),
+          output: step.output,
+          isError: step.isError,
+          running: step.running !== false,
+        });
+        continue;
+      }
       work.push({
-        kind: "tool",
-        id: step.id,
-        name: step.name,
-        args: parseArguments(step.arguments),
-        output: step.output,
-        isError: step.isError,
-        running: step.running !== false,
+        kind: step.kind,
+        id: `${last.id}-live-${index}`,
+        text: step.text,
+        ...(step.kind === "reasoning"
+          ? { streaming: streaming && step.text === options.streamReasoning }
+          : {}),
       });
-      continue;
     }
-    work.push({
-      kind: step.kind,
-      id: `${last.id}-live-${index}`,
-      text: step.text,
-      ...(step.kind === "reasoning"
-        ? { streaming: streaming && step.text === options.streamReasoning }
-        : {}),
-    });
   }
   const currentReasoning = streaming
     ? (options.streamReasoning ?? "").trim()
@@ -361,7 +351,6 @@ function buildTurn<M extends ChatMessage>(
       key: `${last.id}-work`,
       steps: work,
       live,
-      attention: isLast,
     });
   }
   if (answer) parts.push(answer);

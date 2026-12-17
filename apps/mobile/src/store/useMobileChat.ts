@@ -44,6 +44,11 @@ interface MobileState {
   messages: Message[];
   streams: Record<string, Stream>;
   activity: Record<string, string[]>;
+  /**
+   * The agent's standing description of the running turn (the script's title,
+   * then `progress.note`), shown instead of `Thinking…` until the turn ends.
+   */
+  notes: Record<string, string>;
   draft: string;
   /** Bumped when a suggestion or a new chat should move the caret to the composer. */
   composerFocus: number;
@@ -153,6 +158,7 @@ export const useMobileChat = create<MobileState>((set, get) => ({
   messages: [],
   streams: {},
   activity: {},
+  notes: {},
   draft: "",
   composerFocus: 0,
   draftImages: [],
@@ -289,6 +295,7 @@ export const useMobileChat = create<MobileState>((set, get) => ({
               return {
                 streams,
                 activity,
+                notes: running ? state.notes : without(state.notes, chatId),
                 messages: mergeMessages(state.messages, remote.messages),
                 chats: upsert(state.chats, remote.meta),
               };
@@ -722,6 +729,7 @@ export const useMobileChat = create<MobileState>((set, get) => ({
           chats,
           streams: { ...state.streams, [chatId]: { text: "", reasoning: "" } },
           activity: { ...state.activity, [chatId]: [] },
+          notes: without(state.notes, chatId),
           ...(adopt
             ? {
                 activeId: chatId,
@@ -757,16 +765,31 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         return;
       case "activity": {
         const activity = { ...state.activity };
-        // `null` is the turn saying it has stopped, not an empty batch of
-        // labels: an empty array means "the turn started and has no tool yet",
-        // which is exactly the "Thinking…" line that must now go away.
+        // `null` ends a label batch, not the turn: a script that finished hands
+        // the turn to the next model call. Only `done`/`error` (and the note
+        // that ends the turn) clear the entry.
         if (event.label === null) {
-          delete activity[chatId];
+          if (activity[chatId]) activity[chatId] = [];
         } else {
           const labels = state.activity[chatId] ?? [];
           activity[chatId] = [...labels, event.label];
         }
         set({ activity });
+        return;
+      }
+      case "note": {
+        if (event.text === null) {
+          const activity = { ...state.activity };
+          delete activity[chatId];
+          set({ activity, notes: without(state.notes, chatId) });
+        } else {
+          set({
+            activity: state.activity[chatId]
+              ? state.activity
+              : { ...state.activity, [chatId]: [] },
+            notes: { ...state.notes, [chatId]: event.text },
+          });
+        }
         return;
       }
       case "done": {
@@ -784,6 +807,9 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         set({
           streams,
           activity,
+          notes: last?.toolCalls?.length
+            ? state.notes
+            : without(state.notes, chatId),
           ...(state.activeId === chatId
             ? { messages: mergeMessages(state.messages, event.messages) }
             : {}),
@@ -801,7 +827,7 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         delete streams[chatId];
         const activity = { ...state.activity };
         delete activity[chatId];
-        set({ streams, activity, error: event.message });
+        set({ streams, activity, notes: without(state.notes, chatId), error: event.message });
         return;
       }
     }
@@ -835,6 +861,14 @@ function cachedMeta(meta: ChatMeta, local: ChatMeta | undefined): ChatMeta {
     pinnedAt: local.pinnedAt,
     stubState: local.stubState,
   };
+}
+
+/** The record without one key, for a turn whose note just ended. */
+function without<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record;
+  const next = { ...record };
+  delete next[key];
+  return next;
 }
 
 /** Union a streamed turn into what is on screen; a remote turn may not carry a
