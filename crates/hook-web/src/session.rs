@@ -31,7 +31,7 @@ use hook_engine::{Engine, EngineConfig, FixedRuntime, TurnInput, TurnStop};
 use crate::host::{Backend, WebHost};
 use crate::memory::{self, Memory};
 use crate::model::{Transport, WebModel};
-use crate::store::{Chat, Endpoint, Settings, StoredMessage, CHATS_KEY, SETTINGS_KEY};
+use crate::store::{Chat, Endpoint, Message as StoredMessage, Settings, CHATS_KEY, SETTINGS_KEY};
 
 /// How a tab gets a model for a turn.
 ///
@@ -205,9 +205,9 @@ impl WebSession {
 
         let id = match chat_id.map(str::trim).filter(|id| !id.is_empty()) {
             Some(id) => id.to_string(),
-            None => format!("chat_{}", crate::now_ms()),
+            None => crate::next_id("chat"),
         };
-        let index = match chats.iter().position(|chat| chat.id == id) {
+        let index = match chats.iter().position(|chat| chat.id() == id) {
             Some(index) => index,
             None => {
                 chats.push(Chat::new(id.clone()));
@@ -219,11 +219,11 @@ impl WebSession {
         // the only place it can go without rewriting what a provider cached.
         let frame = memory.marker_frame();
         let mut chat = chats[index].clone();
-        if !memory.live().next().is_some() || chat.messages.iter().any(is_memory_frame) {
+        if memory.live().next().is_none() || chat.messages.iter().any(is_memory_frame) {
             // Nothing remembered, or this chat already has its frame.
         } else {
-            let mut message = StoredMessage::new("system", frame);
-            message.hidden = true;
+            let mut message = StoredMessage::hidden("system", frame);
+            message.kind = Some("memory".into());
             let at = chat
                 .messages
                 .iter()
@@ -235,7 +235,7 @@ impl WebSession {
 
         let cancel = Cancellation::new();
         *self.running.lock().expect("session poisoned") =
-            Some((chat.id.clone(), cancel.clone()));
+            Some((chat.id().to_string(), cancel.clone()));
 
         let engine = Engine::new(
             model,
@@ -247,7 +247,7 @@ impl WebSession {
         let host = Arc::new(WebHost::new(
             self.backend.clone(),
             self.machine.clone(),
-            chat.id.clone(),
+            chat.id().to_string(),
         ));
 
         let input = TurnInput {
@@ -259,10 +259,10 @@ impl WebSession {
         // A title the agent chose is stored by the host, because the host is
         // what answered `set_title`; it is adopted here so the list row and the
         // saved chat agree.
-        if let Ok(Some(stored)) = self.backend.load(&format!("chat/{}/title", chat.id)).await {
+        if let Ok(Some(stored)) = self.backend.load(&format!("chat/{}/title", chat.id())).await {
             if let Some(title) = stored.get("title").and_then(|value| value.as_str()) {
                 if !title.trim().is_empty() {
-                    chat.title = title.to_string();
+                    chat.meta.title = title.to_string();
                 }
             }
         }
@@ -277,7 +277,7 @@ impl WebSession {
                     // question, not a spinner: the reply is simply absent.
                 }
                 TurnSummary {
-                    chat_id: chat.id.clone(),
+                    chat_id: chat.id().to_string(),
                     stop: match done.stop {
                         TurnStop::End => "end",
                         TurnStop::Cancelled => "cancelled",
@@ -303,7 +303,7 @@ impl WebSession {
                     format!("The turn stopped: {message}"),
                 ));
                 TurnSummary {
-                    chat_id: chat.id.clone(),
+                    chat_id: chat.id().to_string(),
                     stop: "error".into(),
                     messages: chat.messages.len(),
                     usage: Usage::default(),
@@ -313,9 +313,11 @@ impl WebSession {
         };
 
         *self.running.lock().expect("session poisoned") = None;
-        chat.updated_at = crate::now_ms();
+        chat.touch();
+        let changed = chat.id().to_string();
         chats[index] = chat;
         self.save_chats(&chats).await?;
+        self.note_changes(&chats, &[changed]).await?;
         Ok(summary)
     }
 
@@ -336,6 +338,88 @@ impl WebSession {
     }
 
     // ---- storage -----------------------------------------------------------
+
+    /// The cursor and the unsent changes, in one document.
+    pub async fn sync_state(&self) -> Result<crate::sync::SyncState, String> {
+        crate::sync::Syncer {
+            backend: self.backend.as_ref(),
+        }
+        .state()
+        .await
+    }
+
+    pub async fn save_sync_state(&self, state: &crate::sync::SyncState) -> Result<(), String> {
+        crate::sync::Syncer {
+            backend: self.backend.as_ref(),
+        }
+        .save_state(state)
+        .await
+    }
+
+    /// Queues a conversation for the next push. Called wherever a chat changes,
+    /// rather than comparing stamps later: a conversation pulled from the account
+    /// must not come straight back as if this tab had written it.
+    async fn note_changes(&self, chats: &[Chat], ids: &[String]) -> Result<(), String> {
+        if !self.signed_in() || ids.is_empty() {
+            return Ok(());
+        }
+        let mut state = self.sync_state().await?;
+        for id in ids {
+            if let Some(chat) = chats.iter().find(|chat| chat.id() == id) {
+                crate::sync::mark_dirty(&mut state, chat);
+            }
+        }
+        self.save_sync_state(&state).await
+    }
+
+    /// One sync cycle: push what this tab changed, take what the account has, and
+    /// adopt the account's own settings.
+    pub async fn sync(&self) -> Result<crate::sync::Report, String> {
+        let mut settings = self.settings().await?;
+        let before = settings.clone();
+        let report = crate::sync::Syncer {
+            backend: self.backend.as_ref(),
+        }
+        .run(&mut settings)
+        .await?;
+        if settings != before {
+            self.save_settings_locally(&settings).await?;
+        }
+        Ok(report)
+    }
+
+    /// Hook's catalogue, as the picker draws it: a group per provider, each with
+    /// the models this deployment can actually serve and what each one costs.
+    ///
+    /// The page does not compute any of it. A model with no published price is
+    /// refused for metered use (`server/providers.mjs`), so the list is the
+    /// server's answer and a tab only draws it.
+    pub async fn catalogue(&self) -> Result<serde_json::Value, String> {
+        let answer = self
+            .backend
+            .http(crate::host::HttpCall {
+                method: "GET",
+                path: "/api/providers".into(),
+                body: None,
+            })
+            .await?;
+        if answer.is_null() {
+            return Ok(serde_json::Value::Null);
+        }
+        Ok(serde_json::json!({
+            "default": answer.get("default").cloned().unwrap_or(serde_json::Value::Null),
+            "providers": answer
+                .get("providers")
+                .cloned()
+                .unwrap_or_else(|| serde_json::Value::Array(Vec::new())),
+            "creditsRequired": answer
+                .get("creditsRequired")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            "unit": answer.get("unit").cloned().unwrap_or(serde_json::Value::Null),
+            "currency": answer.get("currency").cloned().unwrap_or(serde_json::Value::Null),
+        }))
+    }
 
     pub async fn chats(&self) -> Result<Vec<Chat>, String> {
         let stored = self.backend.load(CHATS_KEY).await?;
@@ -371,11 +455,11 @@ impl WebSession {
                     .iter()
                     .filter_map(|row| {
                         let id = row.get("chat_id")?.as_str()?;
-                        let chat = chats.iter().find(|chat| chat.id == id)?;
+                        let chat = chats.iter().find(|chat| chat.id() == id)?;
                         Some(serde_json::json!({
-                            "id": chat.id,
+                            "id": chat.meta.id,
                             "title": chat.display_title(),
-                            "updated_at": chat.updated_at,
+                            "updated_at": chat.meta.updated_at,
                             "snippet": row.get("text").cloned().unwrap_or_default(),
                         }))
                     })
@@ -388,24 +472,22 @@ impl WebSession {
     /// One conversation, as the thread draws it.
     pub async fn history(&self, chat_id: &str) -> Result<serde_json::Value, String> {
         let chats = self.chats().await?;
-        let Some(chat) = chats.into_iter().find(|chat| chat.id == chat_id) else {
+        let Some(chat) = chats.into_iter().find(|chat| chat.id() == chat_id) else {
             return Ok(serde_json::json!({ "chat_id": chat_id, "messages": [] }));
         };
         Ok(serde_json::json!({
-            "chat_id": chat.id,
+            "chat_id": chat.meta.id,
             "title": chat.display_title(),
-            "model": chat.model,
+            "model": chat.meta.model,
             "messages": chat
                 .messages
                 .iter()
-                .enumerate()
-                .filter(|(_, message)| !message.hidden)
-                .map(|(index, message)| serde_json::json!({
-                    "id": format!("{}-{index}", chat.id),
+                .filter(|message| !message.hidden)
+                .map(|message| serde_json::json!({
+                    "id": message.id,
                     "role": message.role,
                     "content": message.content,
                     "reasoning": message.reasoning,
-                    "images": message.images,
                     "created_at": message.created_at,
                 }))
                 .collect::<Vec<_>>(),
@@ -414,15 +496,41 @@ impl WebSession {
 
     pub async fn delete_chat(&self, chat_id: &str) -> Result<(), String> {
         let mut chats = self.chats().await?;
-        chats.retain(|chat| chat.id != chat_id);
-        self.save_chats(&chats).await
+        let before = chats.len();
+        chats.retain(|chat| chat.id() != chat_id);
+        self.save_chats(&chats).await?;
+        if chats.len() != before {
+            // The account has to learn about it, or the next pull puts the
+            // conversation back: a tombstone, not an absence.
+            let mut state = self.sync_state().await?;
+            state.deleted.insert(chat_id.to_string(), crate::now_ms());
+            state.dirty.remove(chat_id);
+            self.save_sync_state(&state).await?;
+        }
+        Ok(())
     }
 
     pub async fn set_model(&self, chat_id: &str, model: Option<&str>) -> Result<(), String> {
         let mut chats = self.chats().await?;
-        if let Some(chat) = chats.iter_mut().find(|chat| chat.id == chat_id) {
-            chat.model = model.map(str::to_string);
+        if let Some(chat) = chats.iter_mut().find(|chat| chat.id() == chat_id) {
+            chat.meta.model = model.map(str::to_string);
+            chat.touch();
             self.save_chats(&chats).await?;
+            self.note_changes(&chats, &[chat_id.to_string()]).await?;
+        }
+        Ok(())
+    }
+
+    /// Pin or unpin: the one list action the tab shares with the desktop's
+    /// sidebar. Pinned is account data — it rides on `meta`, so it syncs.
+    pub async fn set_pinned(&self, chat_id: &str, pinned: bool) -> Result<(), String> {
+        let mut chats = self.chats().await?;
+        if let Some(chat) = chats.iter_mut().find(|chat| chat.id() == chat_id) {
+            chat.meta.pinned = pinned;
+            chat.meta.pinned_at = pinned.then(crate::now_ms);
+            chat.touch();
+            self.save_chats(&chats).await?;
+            self.note_changes(&chats, &[chat_id.to_string()]).await?;
         }
         Ok(())
     }
@@ -456,6 +564,31 @@ impl WebSession {
     }
 
     pub async fn save_settings(&self, settings: &Settings) -> Result<(), String> {
+        // A save that did not touch advanced mode must not tell the account about
+        // it: a tab holding an older copy of the account's answer would otherwise
+        // flip it back every time somebody changed the theme.
+        let changed_advanced = self
+            .settings()
+            .await
+            .map(|before| before.advanced != settings.advanced)
+            .unwrap_or(false);
+        self.save_settings_locally(settings).await?;
+        // Advanced mode is account state, not this device's: a change here is a
+        // change a phone and a desktop should see. Signed out it stays local —
+        // and so does the endpoint key, which never leaves the endpoint it names
+        // except for the account's encrypted copy.
+        if changed_advanced {
+            let _ = crate::sync::Syncer {
+                backend: self.backend.as_ref(),
+            }
+            .set_advanced(settings.advanced)
+            .await;
+        }
+        Ok(())
+    }
+
+    /// Settings as this device holds them, with nothing said to the account.
+    async fn save_settings_locally(&self, settings: &Settings) -> Result<(), String> {
         let document = serde_json::to_value(settings).map_err(|error| error.to_string())?;
         self.backend.save(SETTINGS_KEY, &document).await
     }
@@ -514,22 +647,16 @@ fn to_engine(message: &StoredMessage) -> Message {
             .and_then(|value| serde_json::from_value::<Vec<ToolCall>>(value.clone()).ok())
             .unwrap_or_default(),
         tool_result: None,
-        images: message
-            .images
-            .iter()
-            .map(|data_url| ImagePart {
-                data_url: data_url.clone(),
-            })
-            .collect(),
+        images: Vec::<ImagePart>::new(),
         hidden: message.hidden,
         reasoning: message.reasoning.clone(),
-        reasoning_field: None,
+        reasoning_field: message.reasoning_field.clone(),
     };
     if role == Role::Tool {
         out.tool_result = Some(hook_engine::message::ToolResult {
-            call_id: message.call_id.clone().unwrap_or_default(),
+            call_id: message.tool_call_id.clone().unwrap_or_default(),
             content: message.content.clone(),
-            is_error: message.is_error,
+            is_error: message.status == "error",
         });
     }
     out
@@ -537,19 +664,23 @@ fn to_engine(message: &StoredMessage) -> Message {
 
 fn from_engine(message: Message) -> StoredMessage {
     StoredMessage {
+        id: crate::next_id("m"),
         role: message.role.as_str().to_string(),
         content: message.content.clone(),
         reasoning: message.reasoning.clone(),
+        reasoning_field: message.reasoning_field.clone(),
         tool_calls: if message.tool_calls.is_empty() {
             None
         } else {
             serde_json::to_value(&message.tool_calls).ok()
         },
-        images: message.images.iter().map(|image| image.data_url.clone()).collect(),
+        tool_call_id: message.tool_result.as_ref().map(|result| result.call_id.clone()),
         hidden: message.hidden,
         created_at: crate::now_ms(),
-        call_id: message.tool_result.as_ref().map(|result| result.call_id.clone()),
-        is_error: message.tool_result.as_ref().map(|result| result.is_error).unwrap_or(false),
+        status: match message.tool_result.as_ref().map(|result| result.is_error) {
+            Some(true) => "error".into(),
+            _ => "complete".into(),
+        },
         ..Default::default()
     }
 }
@@ -566,12 +697,19 @@ mod tests {
     #[derive(Default)]
     struct MapBackend {
         documents: Mutex<BTreeMap<String, serde_json::Value>>,
+        /// Every account request this session made, for the tests that care
+        /// whether something was pushed at all.
+        sent: Mutex<Vec<(String, serde_json::Value)>>,
         token: Option<String>,
     }
 
     #[async_trait::async_trait]
     impl Backend for MapBackend {
-        async fn http(&self, _call: HttpCall) -> Result<serde_json::Value, String> {
+        async fn http(&self, call: HttpCall) -> Result<serde_json::Value, String> {
+            self.sent
+                .lock()
+                .unwrap()
+                .push((call.path, call.body.unwrap_or(serde_json::Value::Null)));
             Ok(serde_json::Value::Null)
         }
         async fn load(&self, key: &str) -> Result<Option<serde_json::Value>, String> {
@@ -718,7 +856,34 @@ mod tests {
             .send(Some(&summary.chat_id), "again", &NoopSink)
             .await;
         let chats = session.chats().await.unwrap();
-        assert_eq!(chats[0].title, "Invoice parser");
+        assert_eq!(chats[0].meta.title, "Invoice parser");
+    }
+
+    #[tokio::test]
+    async fn saving_the_theme_does_not_tell_the_account_about_advanced_mode() {
+        // The account said advanced mode is on. This tab then saves the theme
+        // from a copy of settings that says otherwise; the account must not hear
+        // about it, or every theme change would flip the phone's view.
+        let backend = Arc::new(MapBackend {
+            token: Some("token".into()),
+            ..Default::default()
+        });
+        let (_, session) = session(backend.clone(), vec![]);
+        backend.documents.lock().unwrap().insert(
+            SETTINGS_KEY.into(),
+            serde_json::json!({ "advanced": true, "theme": "light" }),
+        );
+        session
+            .save_settings(&Settings {
+                advanced: true,
+                theme: Some("dark".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let stored = session.settings().await.unwrap();
+        assert_eq!(stored.theme.as_deref(), Some("dark"));
+        assert!(backend.sent.lock().unwrap().is_empty(), "nothing was pushed");
     }
 
     #[tokio::test]
@@ -844,7 +1009,7 @@ mod tests {
         ]));
         chat.push(call);
         let mut result = StoredMessage::new("tool", "42");
-        result.call_id = Some("call_1".into());
+        result.tool_call_id = Some("call_1".into());
         chat.push(result);
 
         let engine: Vec<Message> = chat.messages.iter().map(to_engine).collect();
@@ -855,7 +1020,7 @@ mod tests {
             "a tool result without its call id would poison every later request"
         );
         let back: Vec<StoredMessage> = engine.into_iter().map(from_engine).collect();
-        assert_eq!(back[2].call_id.as_deref(), Some("call_1"));
+        assert_eq!(back[2].tool_call_id.as_deref(), Some("call_1"));
         assert_eq!(back[1].tool_calls.as_ref().unwrap()[0]["name"], "execute_code");
     }
 }

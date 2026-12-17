@@ -621,6 +621,38 @@ origin and whatever `HOOK_WEB_ORIGINS` names, no `*` (any page on the web would
 otherwise be able to start a flow whose code someone could be talked into
 approving), and no cookies, so nothing is reachable by ambient authority.
 
+**A signed-in tab is a device, so it syncs.** `hook-web::sync` is the account
+half, and it follows the same rules `crates/hook-core/src/sync.rs` does: push what
+this tab changed, take what the account has, and let the server merge (newest
+`meta.updatedAt` wins, a delete is a tombstone, an answer to an older edit never
+clears a newer one). It runs on boot, after a turn, after a rename or a pin, and
+when the window is looked at again — never on a timer, because a chat app is idle
+most of the time. Two consequences shaped the code:
+
+- **The tab stores the desktop's document.** `hook-web::store::Chat` is
+  `{ meta, messages }` in camelCase with `status` on a message and an id of its
+  own, because the account service wants exactly that (`normalizeChat`) and the
+  desktop reads the answer back. A private shape here was why a tab could not
+  sync at all.
+- **Unknown fields round-trip.** A conversation that came from a desktop carries
+  `agent`, `deviceId`, `usage`, `attachments`, `compaction` and a question card on
+  its messages. The tab draws none of them and keeps all of them (`#[serde(flatten)]
+  extra`), because a copy that dropped them and pushed itself back would strip a
+  compacted chat's summary off every device.
+
+The account also owns two settings a tab draws, so sync adopts them: advanced mode
+(`/api/auth/me`, and a change here is pushed to `/api/auth/preferences` — only when
+it changed, or a theme save would flip the phone's view) and the personal endpoint
+(`/api/account/providers/secret`, adopted only when this browser has none, because
+the key typed here belongs to this tab). Chats are not the only synced thing: memory
+entries travel the same way.
+
+**The tab's Settings is the desktop's Settings.** `apps/web` renders
+`@hook/ui`'s `SettingsLayout` with the same page group and the same controls
+(`ThemeChoice`, `Switch`, `.provider-field`, `.text-input`, `.btn`), and imports
+the chat product's own `window.css`/`tailwind.css` for the shell — a second
+stylesheet is how the tab looked like a different product.
+
 **What a tab can and cannot do is one table**, `hook-web::host::route`, and it is
 checked against `hook_api::paths()`: every function in the universal API has an
 answer — this tab answers it, the account service answers it, or the model is
@@ -665,13 +697,19 @@ so this is a move.
   framing, the request body, a streamed answer, a tool call that ends the round,
   cancellation, a connect failure, the host's routing table (every API path has
   an answer), the refused filesystem, memory, the title rule, one turn through
-  the real `Engine`, and a stored conversation round-tripping its tool call ids.
+  the real `Engine`, a stored conversation round-tripping its tool call ids and
+  the desktop fields it does not draw, and sync: a signed-out tab sends nothing,
+  a push adopts the merged copy, a newer local chat is queued instead of being
+  replaced, a deletion travels as a tombstone, and the account's settings are
+  adopted without overwriting the key typed in this browser.
   The wasm surface is a **compile** check (`cargo build -p hook-web --target
   wasm32-unknown-unknown`), and `pnpm web:dev` is the only thing that runs it.
-- **A browser pass is not optional for the tab.** Two defects that no check
+- **A browser pass is not optional for the tab.** Four defects that no check
   could see were found this way and are documented above; the pass is: boot,
-  save an endpoint, send a message, send "run code", reload and check both
-  conversations are there.
+  send a message, send "run code", reload and check both conversations are
+  there, then — signed in against a stub of the account service — open Settings,
+  check the catalogue lists a model with its price, and watch a conversation
+  arrive from the account and one leave for it.
 - **wasm32** is a compile check in CI for the engine crates and `hook-web`.
 - Nothing above touches the network; `pnpm mock` is for the one integration
   test that needs a provider, and for the browser pass.

@@ -26,6 +26,7 @@ pub const MAX_PINNED: usize = 24;
 pub const MAX_TEXT_CHARS: usize = 400;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Entry {
     pub id: String,
     pub text: String,
@@ -40,6 +41,9 @@ pub struct Entry {
     pub created_at: i64,
     #[serde(default)]
     pub updated_at: i64,
+    /// Fields this build does not know, kept so a push never strips them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 fn default_kind() -> String {
@@ -211,7 +215,9 @@ pub fn remember(memory: &mut Memory, args: &Value) -> Result<Value, String> {
 
     let now = crate::now_ms();
     let entry = Entry {
-        id: format!("mem_{now:x}{:04x}", memory.entries.len()),
+        // The account takes `[A-Za-z0-9_-]{1,64}`, and two tabs can remember
+        // something in the same millisecond: `next_id` is the one maker.
+        id: crate::next_id("mem"),
         text,
         kind,
         pinned,
@@ -221,6 +227,7 @@ pub fn remember(memory: &mut Memory, args: &Value) -> Result<Value, String> {
             .map(str::to_string),
         created_at: now,
         updated_at: now,
+        extra: serde_json::Map::new(),
     };
     memory.entries.push(entry.clone());
     memory.rev += 1;

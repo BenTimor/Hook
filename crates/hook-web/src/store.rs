@@ -29,89 +29,176 @@ pub const DRAFTS_KEY: &str = "drafts";
 
 /// One message, as it is kept.
 ///
-/// The roles are the engine's, plus the two a conversation needs that a model
-/// never sees: `tool` and `question`. A hidden message is kept and not drawn,
-/// which is how memory frames and compaction summaries survive a reload.
+/// **This is `hook-core`'s document, not a tab's own.** It was a private shape
+/// once, and that is exactly why a tab could not sync: the account service (and
+/// the desktop reading the answer back) wants `role`, `content`, `status` and
+/// `createdAt` on a message with an `id` of its own, and a chat filed under
+/// `meta`. Field for field this mirrors `hook_core::store::Message`, so a chat a
+/// tab writes is a chat the server stores and the desktop opens, with nothing in
+/// between that has to be kept in step.
+///
+/// Only what a tab can produce is here: a browser has no attachments (yet) and
+/// no compaction, and a question stays a question only while a turn is parked on
+/// it, which a tab does not do.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct StoredMessage {
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    pub id: String,
     pub role: String,
     #[serde(default)]
     pub content: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_calls: Option<Value>,
-    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
-    pub images: Vec<String>,
-    #[serde(default)]
-    pub hidden: bool,
-    #[serde(default)]
+    pub reasoning_field: Option<String>,
     pub created_at: i64,
-    /// Set on a tool result: the call it answers. Without it a replayed
-    /// conversation sends a tool message with no `tool_call_id`, and the
-    /// endpoint refuses every later message in that chat.
+    /// complete | streaming | error | aborted
+    #[serde(default = "complete")]
+    pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub call_id: Option<String>,
-    #[serde(default)]
-    pub is_error: bool,
+    pub error: Option<String>,
+    /// Assistant tool calls, replayed verbatim to the provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Value>,
+    /// Set on `role: "tool"` results: the call it answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    /// Internal bookkeeping (memory frames, tool traffic) the user never sees.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Everything else the document carries.
+    ///
+    /// A tab is not the only writer: a conversation that came from a desktop has
+    /// `origin`, `usage`, `attachments`, `compaction` and a question card on its
+    /// messages, and a phone may add a field tomorrow. The tab does not render
+    /// those, so it must not delete them either — a copy that dropped them and
+    /// pushed itself back would quietly strip a compacted chat's summary or a
+    /// message's pictures off every device.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
-impl StoredMessage {
+fn complete() -> String {
+    "complete".into()
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+impl Message {
     pub fn new(role: &str, content: impl Into<String>) -> Self {
         Self {
+            id: crate::next_id("m"),
             role: role.into(),
             content: content.into(),
             created_at: crate::now_ms(),
+            status: "complete".into(),
             ..Default::default()
+        }
+    }
+
+    /// A message the model sees and the reader does not.
+    pub fn hidden(role: &str, content: impl Into<String>) -> Self {
+        Self {
+            hidden: true,
+            ..Self::new(role, content)
         }
     }
 }
 
-/// One conversation.
+/// What a conversation is, apart from its messages.
+///
+/// The subset of `hook_core::store::ChatMeta` a tab writes. Every required field
+/// of that struct is here (`messageCount` has no default there, so leaving it
+/// out makes the desktop refuse the file), and the fields only a desktop can
+/// have — a coding folder, a remote owner, a sub-agent parent — are absent,
+/// because a browser has none of them and `normalizeChat` fills what a device
+/// omits.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Chat {
+#[serde(rename_all = "camelCase")]
+pub struct ChatMeta {
     pub id: String,
     #[serde(default)]
     pub title: String,
     #[serde(default)]
-    pub messages: Vec<StoredMessage>,
-    /// The model this conversation uses. A tab falls back to the device default
-    /// when this is unset.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(default)]
     pub created_at: i64,
     #[serde(default)]
     pub updated_at: i64,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_at: Option<i64>,
+    /// Kept in step on every save; the server rewrites it on the way back.
+    #[serde(default)]
+    pub message_count: usize,
+    #[serde(default)]
+    pub preview: String,
+    /// The model this conversation uses, as a ref. Absent means the device's
+    /// default, exactly as on a desktop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The desktop's own fields — a sub-agent parent, a coding folder, an
+    /// imported conversation's source — kept exactly as they arrived.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// One conversation: the desktop's file, which is also the account's row.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Chat {
+    #[serde(default)]
+    pub meta: ChatMeta,
+    #[serde(default)]
+    pub messages: Vec<Message>,
 }
 
 impl Chat {
     pub fn new(id: impl Into<String>) -> Self {
         let now = crate::now_ms();
         Self {
-            id: id.into(),
-            title: String::new(),
+            meta: ChatMeta {
+                id: id.into(),
+                created_at: now,
+                updated_at: now,
+                ..Default::default()
+            },
             messages: Vec::new(),
-            model: None,
-            created_at: now,
-            updated_at: now,
         }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.meta.id
+    }
+
+    pub fn updated_at(&self) -> i64 {
+        self.meta.updated_at
     }
 
     /// What a list row shows. An unnamed chat is `Untitled`, exactly as on a
     /// desktop — the model names it with `set_title`, and until then a guess at
     /// the first words is not a title.
     pub fn display_title(&self) -> String {
-        if self.title.trim().is_empty() {
+        if self.meta.title.trim().is_empty() {
             "Untitled".into()
         } else {
-            self.title.clone()
+            self.meta.title.clone()
         }
     }
 
-    pub fn push(&mut self, message: StoredMessage) {
-        self.updated_at = crate::now_ms();
+    pub fn push(&mut self, message: Message) {
         self.messages.push(message);
+        self.touch();
+    }
+
+    /// The stamp every save and every change writes, so the list order and the
+    /// account's merge both have one answer.
+    pub fn touch(&mut self) {
+        self.meta.updated_at = crate::now_ms();
+        self.meta.message_count = self.messages.len();
+        self.meta.preview = self.preview();
     }
 
     /// The last line worth showing in a list, which is the desktop's rule: no
@@ -148,9 +235,14 @@ pub struct Settings {
     pub endpoint: Option<Endpoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
-    /// Thinking and tool calls drawn in the conversation.
+    /// Thinking and tool calls drawn in the conversation. Signed in, this is the
+    /// account's answer (`sync.rs` adopts it); signed out it is this device's.
     #[serde(default)]
     pub advanced: bool,
+    /// The account's cloud-sync switch, as this tab last read it. Absent means
+    /// nobody has asked yet, which is not the same as "off".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_sync: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -167,15 +259,16 @@ pub struct Endpoint {
 /// The conversations, newest first, as a list row needs them.
 pub fn list(chats: &[Chat]) -> Value {
     let mut rows: Vec<&Chat> = chats.iter().collect();
-    rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    rows.sort_by(|a, b| b.meta.updated_at.cmp(&a.meta.updated_at));
     Value::Array(
         rows.into_iter()
             .map(|chat| {
                 json!({
-                    "id": chat.id,
+                    "id": chat.meta.id,
                     "title": chat.display_title(),
-                    "preview": chat.preview(),
-                    "updated_at": chat.updated_at,
+                    "preview": chat.meta.preview,
+                    "updated_at": chat.meta.updated_at,
+                    "pinned": chat.meta.pinned,
                 })
             })
             .collect(),
@@ -205,7 +298,7 @@ pub fn search_chats(chats: &[Chat], args: &Value) -> Value {
     }
 
     let mut ordered: Vec<&Chat> = chats.iter().collect();
-    ordered.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    ordered.sort_by(|a, b| b.meta.updated_at.cmp(&a.meta.updated_at));
 
     let mut matches = Vec::new();
     for chat in ordered {
@@ -218,7 +311,7 @@ pub fn search_chats(chats: &[Chat], args: &Value) -> Value {
                 continue;
             }
             matches.push(json!({
-                "chat_id": chat.id,
+                "chat_id": chat.meta.id,
                 "title": chat.display_title(),
                 "role": message.role,
                 "text": excerpt(&message.content, &words),
@@ -269,15 +362,15 @@ mod tests {
     fn chat(id: &str, when: i64, lines: &[(&str, &str)]) -> Chat {
         let mut chat = Chat::new(id);
         for (role, content) in lines {
-            chat.push(StoredMessage {
+            chat.push(Message {
                 role: role.to_string(),
                 content: content.to_string(),
                 created_at: when,
-                ..Default::default()
+                ..Message::new(role, *content)
             });
         }
         // After the pushes, which stamp the clock themselves.
-        chat.updated_at = when;
+        chat.meta.updated_at = when;
         chat
     }
 
@@ -285,27 +378,21 @@ mod tests {
     fn an_unnamed_chat_is_untitled_until_the_model_names_it() {
         let mut fresh = Chat::new("chat_1");
         assert_eq!(fresh.display_title(), "Untitled");
-        fresh.title = "  ".into();
+        fresh.meta.title = "  ".into();
         assert_eq!(fresh.display_title(), "Untitled");
-        fresh.title = "Invoice parser".into();
+        fresh.meta.title = "Invoice parser".into();
         assert_eq!(fresh.display_title(), "Invoice parser");
     }
 
     #[test]
     fn a_preview_skips_hidden_messages_and_tool_results() {
         let mut chat = Chat::new("chat_1");
-        chat.push(StoredMessage::new("user", "hello"));
-        chat.push(StoredMessage {
-            role: "tool".into(),
-            content: "[stderr]".into(),
-            ..Default::default()
-        });
-        chat.push(StoredMessage {
-            role: "assistant".into(),
-            content: "Done.  The board\nhas the task.".into(),
-            ..Default::default()
-        });
-        assert_eq!(chat.preview(), "Done. The board has the task.");
+        chat.push(Message::new("user", "hello"));
+        chat.push(Message::new("tool", "[stderr]"));
+        chat.push(Message::new("assistant", "Done.  The board\nhas the task."));
+        // A change stamps the message count and the preview together.
+        chat.touch();
+        assert_eq!(chat.meta.preview, "Done. The board has the task.");
     }
 
     #[test]
@@ -350,6 +437,50 @@ mod tests {
     }
 
     #[test]
+    fn a_desktop_chat_keeps_the_fields_a_tab_does_not_draw() {
+        // A conversation written on a desktop: a sub-agent parent on the meta, a
+        // compaction summary, an attachment and a usage block on the messages.
+        // The tab must hand all of it back exactly as it arrived — it draws none
+        // of it, and deleting it would strip the desktop's chat on the way back.
+        let document = r#"{
+            "meta": {
+                "id": "chat_1",
+                "title": "Named elsewhere",
+                "createdAt": 10,
+                "updatedAt": 20,
+                "pinned": true,
+                "messageCount": 2,
+                "preview": "hello",
+                "agent": { "parent": "chat_0", "task": "look it up" },
+                "deviceId": "dev_1"
+            },
+            "messages": [
+                { "id": "m_1", "role": "user", "content": "hello", "createdAt": 10,
+                  "status": "complete",
+                  "attachments": [{ "picture": "pic_abc", "name": "shot.png" }] },
+                { "id": "m_2", "role": "compaction", "content": "summary", "createdAt": 20,
+                  "status": "complete", "hidden": true,
+                  "compaction": { "messages": 8, "before": 9000, "after": 900 },
+                  "usage": { "inputTokens": 9000, "outputTokens": 200 } }
+            ]
+        }"#;
+        let chat: Chat = serde_json::from_str(document).unwrap();
+        assert_eq!(chat.meta.id, "chat_1");
+        assert!(chat.meta.pinned);
+        assert_eq!(chat.messages.len(), 2);
+        // The summary is a compaction message: `content` is read, the rest kept.
+        assert_eq!(chat.messages[1].role, "compaction");
+        assert!(chat.messages[1].hidden);
+
+        let back = serde_json::to_value(&chat).unwrap();
+        assert_eq!(back["meta"]["agent"]["task"], "look it up");
+        assert_eq!(back["meta"]["deviceId"], "dev_1");
+        assert_eq!(back["messages"][0]["attachments"][0]["picture"], "pic_abc");
+        assert_eq!(back["messages"][1]["compaction"]["before"], 9000);
+        assert_eq!(back["messages"][1]["usage"]["inputTokens"], 9000);
+    }
+
+    #[test]
     fn a_draft_is_kept_per_chat_and_removed_when_it_is_emptied() {
         let mut drafts = serde_json::Map::new();
         set_draft(&mut drafts, "chat_1", "half a sentence");
@@ -361,14 +492,14 @@ mod tests {
     #[test]
     fn a_stored_chat_survives_a_round_trip_without_losing_a_field() {
         let mut original = chat("chat_1", 5, &[("user", "hi")]);
-        original.title = "Named".into();
-        original.model = Some("hook/some-model".into());
+        original.meta.title = "Named".into();
+        original.meta.model = Some("hook/some-model".into());
         let text = serde_json::to_string(&original).unwrap();
         let back: Chat = serde_json::from_str(&text).unwrap();
         assert_eq!(original, back);
         // An older document without the newer fields still loads.
-        let older: Chat = serde_json::from_str(r#"{"id":"chat_2","messages":[]}"#).unwrap();
-        assert_eq!(older.title, "");
-        assert_eq!(older.model, None);
+        let older: Chat = serde_json::from_str(r#"{"meta":{"id":"chat_2"},"messages":[]}"#).unwrap();
+        assert_eq!(older.meta.title, "");
+        assert_eq!(older.meta.model, None);
     }
 }

@@ -29,6 +29,13 @@ Several independent mechanisms are at work:
   an ordinary conversation at boot. The desktop polls every 15 seconds and immediately
   after sign-in, window focus, a finished turn or a sub-agent note. Settings
   has the account switch, a small status line and a manual nudge for support.
+  **Hook Web is one of those devices** (`crates/hook-web/src/sync.rs`): signed in
+  at chat.hookcode.io, a tab pushes and pulls the same conversations, tombstones
+  and memories against the same routes, and adopts the account's advanced mode and
+  personal endpoint. It cycles on boot, after a turn, after a rename or pin, and
+  when it is looked at again — not on a timer. It stores the **desktop's chat
+  document** (and keeps the fields it does not draw), because two shapes for one
+  conversation is two merge rules.
 - **Code — switched off.** Hook used to keep one bare repository per project on
   the account (`/api/git/<project id>.git`), so an agent pulled before it
   started and pushed when it finished and a project begun on one computer

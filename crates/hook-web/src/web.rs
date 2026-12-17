@@ -493,6 +493,54 @@ pub fn set_chat_model(chat_id: String, model: Option<String>) -> Promise {
     })
 }
 
+/// Pin or unpin a conversation. Pinned is account data, so it syncs.
+#[wasm_bindgen(js_name = setPinned)]
+pub fn set_pinned(chat_id: String, pinned: bool) -> Promise {
+    promise_of(async move {
+        let session = session()?;
+        session.set_pinned(&chat_id, pinned).await.map(|_| ())
+    })
+}
+
+/// One sync cycle: push what this tab changed, take what the account has.
+///
+/// Signed out it resolves to a report with nothing in it — a tab that never
+/// signs in is not a tab that is failing to sync.
+#[wasm_bindgen(js_name = syncNow)]
+pub fn sync_now() -> Promise {
+    future_to_promise(async move {
+        let session = session().map_err(|error| JsValue::from_str(&error))?;
+        let report = session.sync().await.map_err(|error| JsValue::from_str(&error))?;
+        let value = serde_json::json!({
+            "pulled": report.pulled,
+            "pushed": report.pushed,
+            "deleted": report.deleted,
+            "cursor": report.cursor,
+            "changed": report.changed(),
+        });
+        Ok(JsValue::from_str(&value.to_string()))
+    })
+}
+
+/// Hook's catalogue: the models this account can ask for, and what they cost.
+///
+/// A tab serves no model without an account, so signed out this is `null` and
+/// the page says so in one sentence rather than showing an empty list.
+#[wasm_bindgen]
+pub fn catalogue() -> Promise {
+    future_to_promise(async move {
+        let session = session().map_err(|error| JsValue::from_str(&error))?;
+        if !session.signed_in() {
+            return Ok(JsValue::from_str("null"));
+        }
+        let answer = session
+            .catalogue()
+            .await
+            .map_err(|error| JsValue::from_str(&error))?;
+        Ok(JsValue::from_str(&answer.to_string()))
+    })
+}
+
 #[wasm_bindgen]
 pub fn settings() -> Promise {
     promise_of(async move {

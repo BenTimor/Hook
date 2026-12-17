@@ -11,7 +11,7 @@
  * and tested without a browser. What is here is the frame around it.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   ChatList,
@@ -36,17 +36,22 @@ import {
 
 import {
   parse,
+  type Catalogue,
   type ChatHistory,
   type ChatHit,
   type ChatRow,
   type EngineEvent,
   type Settings,
+  type SyncReport,
   type TurnSummary,
 } from "./lib/engine";
 import { boot, signIn } from "./lib/session";
-import { pollDeviceFlow, startDeviceFlow, type DeviceFlow } from "./lib/signin";
 import { token } from "./lib/api";
 import { erase } from "./lib/storage";
+import { applyTheme } from "@hook/ui";
+
+import { SettingsPage, type SettingsHandlers } from "./components/SettingsPage";
+import { SyncLoop, syncNote, type SyncStatus } from "./lib/sync";
 
 type Engine = Awaited<ReturnType<typeof boot>>["engine"];
 
@@ -94,13 +99,54 @@ export function App() {
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<ChatHit[] | null>(null);
   const [focusKey, setFocusKey] = useState(0);
+  const [catalogue, setCatalogue] = useState<Catalogue | null>(null);
+  const [catalogueLoading, setCatalogueLoading] = useState(false);
+  const [footprint, setFootprint] = useState<SettingsHandlers["footprint"]>(null);
+  const [sync, setSync] = useState<SyncStatus>({ phase: token() ? "idle" : "off", at: 0 });
   const searchRef = useRef<HTMLInputElement>(null);
+  const signedIn = Boolean(token());
 
   // The turn's deltas arrive as window events, because Rust calls one function
   // and has no idea React exists. A ref keeps the handler from re-subscribing
   // on every keystroke.
   const engineRef = useRef<Engine | null>(null);
   engineRef.current = engine;
+  // The open conversation, for callbacks that must not be re-created when the
+  // selection changes — the sync loop is one of them.
+  const chatIdRef = useRef<string | null>(state.chatId);
+  chatIdRef.current = state.chatId;
+
+  /** What this browser holds, for Settings › Data. */
+  const refreshFootprint = useCallback(async (current: Engine) => {
+    try {
+      setFootprint(parse<SettingsHandlers["footprint"]>(await current.footprint()));
+    } catch {
+      setFootprint(null);
+    }
+  }, []);
+
+  /** Hook's catalogue: the account's models, and what each one costs. */
+  const refreshCatalogue = useCallback(async (current: Engine) => {
+    setCatalogueLoading(true);
+    try {
+      const json = await current.catalogue();
+      setCatalogue(json && json !== "null" ? parse<Catalogue>(json) : null);
+    } catch {
+      setCatalogue(null);
+    } finally {
+      setCatalogueLoading(false);
+    }
+  }, []);
+
+  /** One sync cycle, asked for by the loop below. */
+  const syncNow = useCallback(async () => {
+    const current = engineRef.current;
+    if (!current) return { pulled: 0, pushed: 0, deleted: 0, cursor: 0, changed: false };
+    setSync((now: SyncStatus) => ({ ...now, phase: "syncing" }));
+    const report = parse<SyncReport>(await current.syncNow());
+    setSync({ phase: "synced", at: Date.now() });
+    return report;
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -113,8 +159,15 @@ export function App() {
         setEngine(engine);
         setChats(session.chats);
         void engine.settings().then((json) => {
-          if (!cancelled) setSettings(parse<Settings>(json));
+          if (cancelled) return;
+          const stored = parse<Settings>(json);
+          setSettings(stored);
+          applyTheme(stored.theme);
         });
+        // The first cycle is what brings the account's conversations in. It runs
+        // after the first paint, so a tab with nothing local still draws at once.
+        void refreshFootprint(engine);
+        if (token()) void refreshCatalogue(engine);
         const last = session.chats[0];
         if (last) void open(last.id);
       })
@@ -214,6 +267,8 @@ export function App() {
         error: summary.error,
       });
       setChats(parse<ChatRow[]>(await current.chatList()));
+      kick();
+      void refreshFootprint(current);
     } catch (error: unknown) {
       setState((now) => ({
         ...now,
@@ -294,9 +349,76 @@ export function App() {
       await engineRef.current?.deleteChat(chatId);
       setChats(parse<ChatRow[]>(await engineRef.current!.chatList()));
       if (state.chatId === chatId) setState(EMPTY);
+      kick();
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [state.chatId],
   );
+
+  const pin = useCallback(
+    async (chatId: string, pinned: boolean) => {
+      await engineRef.current?.setPinned(chatId, pinned);
+      setChats(parse<ChatRow[]>(await engineRef.current!.chatList()));
+      kick();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  /** One cycle, then the list the account's answer may have changed. */
+  const cycle = useCallback(async () => {
+    const current = engineRef.current;
+    if (!current) return;
+    try {
+      const report = await syncNow();
+      setChats(parse<ChatRow[]>(await current.chatList()));
+      // A cycle adopts the account's own answers — advanced mode, the endpoint —
+      // so what Settings draws is re-read here. Without it a theme change saved
+      // over a stale copy of advanced mode, and told the account so.
+      if (report.changed) void refreshFootprint(current);
+      const stored = parse<Settings>(await current.settings());
+      setSettings((now) => (JSON.stringify(now) === JSON.stringify(stored) ? now : stored));
+      applyTheme(stored.theme);
+      if (report.changed) {
+        // An open conversation may have gained a message from another device.
+        const open = chatIdRef.current;
+        if (open) {
+          const history = parse<ChatHistory>(await current.history(open));
+          setState((now: State) => ({
+            ...now,
+            messages: history.messages.map(toChatMessage),
+          }));
+        }
+      }
+    } catch (error) {
+      setSync((now: SyncStatus) => ({ ...now, phase: "failed" }));
+      throw error;
+    }
+  }, [syncNow, refreshFootprint]);
+
+  const loopRef = useRef<SyncLoop | null>(null);
+
+  const kick = useCallback(() => {
+    loopRef.current?.kick();
+  }, []);
+
+  useEffect(() => {
+    if (!signedIn || !engine) return;
+    const loop = new SyncLoop(cycle, () => {});
+    loopRef.current = loop;
+    const wake = () => {
+      if (document.visibilityState === "visible") loop.kick();
+    };
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("focus", wake);
+    loop.kick();
+    return () => {
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("focus", wake);
+      loop.stop();
+      loopRef.current = null;
+    };
+  }, [signedIn, engine, cycle]);
 
   if (fatal) {
     return (
@@ -396,6 +518,7 @@ export function App() {
             hits={hits}
             actions={(chat) => ({
               onDelete: () => void remove(chat.id),
+              onTogglePin: () => void pin(chat.id, !chat.pinned),
             })}
           />
         </div>
@@ -404,12 +527,21 @@ export function App() {
           <button
             className="foot-btn"
             title="Settings"
-            onClick={() => setPanel(panel === "settings" ? "none" : "settings")}
+            onClick={() => {
+              const next = panel === "settings" ? "none" : "settings";
+              setPanel(next);
+              if (next === "settings" && engineRef.current) {
+                void refreshFootprint(engineRef.current);
+              }
+            }}
           >
             <Settings2 strokeWidth={1.9} />
             Settings
           </button>
           <span className="grow" />
+          <span className="sidebar-sync" title={syncNote(sync, signedIn)}>
+            {signedIn ? (sync.phase === "syncing" ? "Syncing…" : "Synced") : "Local only"}
+          </span>
         </div>
       </aside>
 
@@ -420,22 +552,40 @@ export function App() {
 
         <div className="pane-body">
           {panel === "settings" ? (
-            <SettingsPanel
-              key={settings ? "loaded" : "empty"}
+            <SettingsPage
               settings={settings}
+              account={{ signedIn, name: null }}
+              catalogue={catalogue}
+              catalogueLoading={catalogueLoading}
+              onRefreshCatalogue={() => {
+                const current = engineRef.current;
+                if (current) void refreshCatalogue(current);
+              }}
               onSave={async (next) => {
                 await engineRef.current?.saveSettings(JSON.stringify(next));
+                // The palette is this window's, so it changes now; the rest of
+                // the document is what the next read sees.
+                applyTheme(next.theme);
                 setSettings(next);
               }}
-              onEndpoint={async (text) => {
-                await engineRef.current?.setEndpoint(text);
+              onEndpoint={async (endpoint) => {
+                await engineRef.current?.setEndpoint(endpoint ? JSON.stringify(endpoint) : "null");
                 setSettings(parse<Settings>(await engineRef.current!.settings()));
               }}
-              onWipe={async () => {
-                await engineRef.current?.wipe();
-                await erase();
-                location.reload();
+              onSignIn={(value) => signIn(value)}
+              onSignOut={() => {
+                signIn(null);
               }}
+              footprint={footprint}
+              onWipe={() => {
+                void (async () => {
+                  await engineRef.current?.wipe();
+                  await erase();
+                  location.reload();
+                })();
+              }}
+              sync={{ phase: sync.phase, note: syncNote(sync, signedIn) }}
+              onSync={() => kick()}
             />
           ) : state.messages.length ? (
             <>
@@ -518,239 +668,4 @@ function toChatMessage(message: {
     reasoning: message.reasoning ?? undefined,
     status: "complete",
   };
-}
-
-/**
- * Signing in, without leaving the page.
- *
- * `apps/web/src/lib/signin.ts` is the flow; this is the three states a person
- * sees — a code to approve, a wait, and a session. Signing in reloads, because
- * the engine reads the token once at boot: a session is decided once, exactly as
- * the account file is on a desktop.
- */
-function Account() {
-  const [flow, setFlow] = useState<DeviceFlow | null>(null);
-  const [state, setState] = useState<"idle" | "waiting" | "expired" | "failed">("idle");
-  const [message, setMessage] = useState("");
-  const signedIn = Boolean(token());
-
-  // One timer, owned by the effect, so leaving the panel stops asking. The
-  // service's own `interval` is what the wait follows: it is the server's rate
-  // limit expressed as a number, and a faster loop would be told to slow down.
-  useEffect(() => {
-    if (!flow || state !== "waiting") return;
-    let live = true;
-    let timer = 0;
-    const ask = async () => {
-      try {
-        const answer = await pollDeviceFlow(flow.deviceCode);
-        if (!live) return;
-        if (answer.status === "approved" && answer.token) {
-          signIn(answer.token);
-          return;
-        }
-        if (answer.status === "expired" || answer.status === "claimed") {
-          setState("expired");
-          return;
-        }
-        timer = window.setTimeout(ask, flow.interval * 1000);
-      } catch (failure) {
-        if (!live) return;
-        setState("failed");
-        setMessage(String(failure));
-      }
-    };
-    timer = window.setTimeout(ask, flow.interval * 1000);
-    return () => {
-      live = false;
-      window.clearTimeout(timer);
-    };
-  }, [flow, state]);
-
-  const start = async () => {
-    setState("idle");
-    setMessage("");
-    try {
-      setFlow(await startDeviceFlow());
-      setState("waiting");
-    } catch (failure) {
-      setState("failed");
-      setMessage(String(failure));
-    }
-  };
-
-  if (signedIn) {
-    return (
-      <>
-        <p className="muted">This tab is signed in.</p>
-        <button onClick={() => signIn(null)}>Sign out</button>
-      </>
-    );
-  }
-
-  return (
-    <div className="hook-web-account">
-      {state === "idle" ? <button onClick={() => void start()}>Sign in</button> : null}
-
-      {state === "waiting" && flow ? (
-        <>
-          <p className="muted">
-            Enter this code where you approve devices, or open the link. This page is
-            waiting &mdash; nothing is sent until you approve.
-          </p>
-          <p className="hook-web-code" aria-label="Your sign-in code">
-            {flow.userCode}
-          </p>
-          {flow.verificationUrl ? (
-            <p>
-              <a href={flow.verificationUrl} target="_blank" rel="noreferrer">
-                Open the approval page
-              </a>
-            </p>
-          ) : null}
-          <p className="muted" aria-live="polite">
-            Waiting for approval&hellip;
-          </p>
-          <button
-            onClick={() => {
-              setState("idle");
-              setFlow(null);
-            }}
-          >
-            Cancel
-          </button>
-        </>
-      ) : null}
-
-      {state === "expired" ? (
-        <>
-          <p className="muted">That code expired before it was approved.</p>
-          <button onClick={() => void start()}>Try again</button>
-        </>
-      ) : null}
-
-      {state === "failed" ? (
-        <>
-          <p className="hook-web-error">Sign-in failed. {message}</p>
-          <button onClick={() => void start()}>Try again</button>
-        </>
-      ) : null}
-    </div>
-  );
-}
-
-function SettingsPanel({
-  settings,
-  onSave,
-  onEndpoint,
-  onWipe,
-}: {
-  settings: Settings | null;
-  onSave: (settings: Settings) => Promise<void>;
-  onEndpoint: (json: string) => Promise<void>;
-  onWipe: () => Promise<void>;
-}) {
-  const [base, setBase] = useState(settings?.endpoint?.base_url ?? "");
-  const [models, setModels] = useState((settings?.endpoint?.models ?? []).join(", "));
-  const [key, setKey] = useState(settings?.endpoint?.key ?? "");
-  const [advanced, setAdvanced] = useState(settings?.advanced ?? false);
-  const [busy, setBusy] = useState(false);
-
-  const endpointJson = useMemo(() => {
-    const list = models
-      .split(",")
-      .map((name) => name.trim())
-      .filter(Boolean);
-    if (!base.trim() || list.length === 0) return "";
-    return JSON.stringify({ base_url: base.trim(), models: list, key: key.trim() });
-  }, [base, models, key]);
-
-  return (
-    <section className="hook-web-settings">
-      <h2>Model</h2>
-      <p className="muted">
-        Without an account, Hook serves no model: a tab asks the endpoint you name here and
-        nothing else. The key is kept in this browser and sent only to that endpoint.
-      </p>
-      <label>
-        Endpoint
-        <input
-          value={base}
-          onChange={(event) => setBase(event.target.value)}
-          placeholder="https://api.example.com/v1"
-          spellCheck={false}
-        />
-      </label>
-      <label>
-        Models
-        <input
-          value={models}
-          onChange={(event) => setModels(event.target.value)}
-          placeholder="model-a, model-b"
-          spellCheck={false}
-        />
-      </label>
-      <label>
-        Key
-        <input
-          value={key}
-          onChange={(event) => setKey(event.target.value)}
-          placeholder="kept in this browser"
-          type="password"
-          spellCheck={false}
-        />
-      </label>
-      <button
-        disabled={busy || endpointJson === ""}
-        onClick={() => {
-          setBusy(true);
-          void onEndpoint(endpointJson).finally(() => setBusy(false));
-        }}
-      >
-        Save endpoint
-      </button>
-      {endpointJson === "" ? (
-        <p className="muted">
-          An endpoint needs a URL and at least one model. Until then this tab can open
-          conversations but cannot answer in one.
-        </p>
-      ) : null}
-
-      <h2>Conversation</h2>
-      <label className="hook-web-check">
-        <input
-          type="checkbox"
-          checked={advanced}
-          onChange={(event) => {
-            setAdvanced(event.target.checked);
-            void onSave({ ...(settings ?? {}), advanced: event.target.checked });
-          }}
-        />
-        Show thinking and tool calls
-      </label>
-
-      <h2>Account</h2>
-      <p className="muted">
-        Signed out, this tab keeps everything here and sends nothing to hookcode.io. Signing
-        in adds Hook&rsquo;s own models, Workspace and the machines on your account.
-      </p>
-      <Account />
-
-      <h2>Data</h2>
-      <p className="muted">
-        Conversations, drafts and memories live in this browser's IndexedDB. Deleting them
-        here deletes them for good.
-      </p>
-      <button
-        className="danger"
-        onClick={() => {
-          if (window.confirm("Delete every conversation, draft and memory in this browser?")) {
-            void onWipe();
-          }
-        }}
-      >
-        Delete everything
-      </button>
-    </section>
-  );
 }

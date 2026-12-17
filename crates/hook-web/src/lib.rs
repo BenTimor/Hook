@@ -19,6 +19,7 @@ pub mod model;
 pub mod session;
 pub mod sse;
 pub mod store;
+pub mod sync;
 
 /// The wasm surface a page calls. Nothing here is compiled on a desktop.
 #[cfg(target_arch = "wasm32")]
@@ -28,7 +29,7 @@ pub use host::{route, Answer, Backend, HttpCall, WebHost};
 pub use model::{ByteStream, HttpRequest, Transport, WebModel};
 pub use sse::{Delta, StreamParser};
 pub use session::{HttpModels, Models, TurnSummary, WebSession};
-pub use store::{Chat, Endpoint, Settings, StoredMessage};
+pub use store::{Chat, ChatMeta, Endpoint, Message, Settings};
 
 /// The clock.
 ///
@@ -46,6 +47,37 @@ pub fn now_ms() -> i64 {
     {
         js_sys::Date::now() as i64
     }
+}
+
+/// One id a chat, a message or a memory entry can be named by.
+///
+/// The account service accepts `[A-Za-z0-9_-]{1,64}`, and two devices have to
+/// agree that they named different things: the clock alone collides when both
+/// are quick, so a per-process counter (salted once, from the clock, so two
+/// tabs do not start at the same number) is mixed in.
+pub fn next_id(prefix: &str) -> String {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let salt = salt();
+    format!("{prefix}_{:013}_{n:x}_{salt:04x}", now_ms())
+}
+
+/// A number that differs between two processes that booted in the same
+/// millisecond. A page has a random source; a test is happy with the clock.
+fn salt() -> u32 {
+    use std::sync::OnceLock;
+    static SALT: OnceLock<u32> = OnceLock::new();
+    *SALT.get_or_init(|| {
+        #[cfg(target_arch = "wasm32")]
+        {
+            (js_sys::Math::random() * 65_536.0) as u32
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            (now_ms() as u32) & 0xffff
+        }
+    })
 }
 
 /// The document syntax the model reads through `workspace.document_markdown`.

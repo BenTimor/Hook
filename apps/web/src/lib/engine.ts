@@ -63,6 +63,41 @@ export interface ChatRow {
   title: string;
   preview: string;
   updated_at: number;
+  pinned?: boolean;
+}
+
+/** What one sync cycle did. Signed out, every count is zero. */
+export interface SyncReport {
+  pulled: number;
+  pushed: number;
+  deleted: number;
+  cursor: number;
+  changed: boolean;
+}
+
+/** Hook's catalogue as the picker draws it. */
+export interface CatalogueModel {
+  id: string;
+  name: string;
+  ref: string;
+  context?: number;
+  maxOutput?: number;
+  vision?: boolean;
+  pricing?: { input?: number; output?: number; unit?: number };
+}
+
+export interface CatalogueProvider {
+  id: string;
+  name: string;
+  models: CatalogueModel[];
+}
+
+export interface Catalogue {
+  default: string | null;
+  providers: CatalogueProvider[];
+  creditsRequired: boolean;
+  unit?: string;
+  currency?: string;
 }
 
 /** One search result: the conversation, and the line that matched. */
@@ -84,6 +119,7 @@ export interface Settings {
   endpoint?: Endpoint | null;
   theme?: string | null;
   advanced?: boolean;
+  cloud_sync?: boolean | null;
 }
 
 /** The generated module, as much of it as this app uses. */
@@ -94,6 +130,9 @@ interface EngineModule {
   stop: () => void;
   chatList: () => Promise<string>;
   searchChats: (query: string) => Promise<string>;
+  setPinned: (chatId: string, pinned: boolean) => Promise<void>;
+  syncNow: () => Promise<string>;
+  catalogue: () => Promise<string | null>;
   history: (chatId: string) => Promise<string>;
   deleteChat: (chatId: string) => Promise<void>;
   setChatModel: (chatId: string, model?: string | null) => Promise<void>;
