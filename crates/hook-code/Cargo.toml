@@ -37,5 +37,13 @@ oxc = { version = "0.38", default-features = false, features = [
   "sourcemap",
 ] }
 
+[target.'cfg(target_os = "android")'.dependencies]
+# `rquickjs-sys` ships pre-generated bindings for Apple, Windows and Linux but
+# not Android, so Android generates them from the bundled header with bindgen.
+# That needs `libclang` on the build machine; `play/mobile/README.md` has the
+# one-line setup. Every other target keeps the checked-in bindings, so an
+# ordinary desktop build still needs no Clang.
+rquickjs = { version = "0.8", features = ["bindgen"] }
+
 [dev-dependencies]
 futures = "0.3"

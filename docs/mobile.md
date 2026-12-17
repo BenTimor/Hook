@@ -176,6 +176,11 @@ pnpm --dir apps/mobile exec tauri android build --aab
 # → apps/mobile/src-tauri/gen/android/app/build/outputs/bundle/universalRelease/app-universal-release.aab
 ```
 
+The Android target is the one that generates `rquickjs`'s bindings (the crate
+ships none for it), so the build machine also needs `libclang` and the NDK
+headers. [`play/mobile`](../play/mobile/README.md), "The one toolchain the
+Android build needs", has the exact environment.
+
 The bundle is signed with the upload key, not with a Play signing key. Enroll in
 Play App Signing on the first upload and add the **Play app signing certificate's
 SHA-1** to the Android OAuth client for `app.hook.mobile` in the same Google Cloud

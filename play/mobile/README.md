@@ -190,6 +190,28 @@ Then restore release signing:
 CI=true pnpm --dir apps/mobile exec tauri android build --aab
 ```
 
+### The one toolchain the Android build needs
+
+`rquickjs-sys` ships pre-generated bindings for Apple, Windows and Linux, but
+not Android, so `crates/hook-code` turns on its `bindgen` feature for that
+target alone. A desktop build never needs Clang; an Android build does, and it
+needs the NDK's own headers while it parses the bundled `quickjs.h`:
+
+```bash
+# A libclang the host can load. The PyPI wheel is enough and needs no admin;
+# a normal LLVM install works too (then BINDGEN_EXTRA_CLANG_ARGS loses the
+# -isystem line, because LLVM ships clang's resource headers itself).
+python -m pip install --target "$TEMP/libclang" libclang==18.1.1
+export LIBCLANG_PATH="$(cygpath -w "$TEMP/libclang/clang/native")"
+
+NDK="$ANDROID_HOME/ndk/27.1.12297006"
+export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$(cygpath -m "$NDK/toolchains/llvm/prebuilt/windows-x86_64/sysroot") -D__ANDROID_API__=24 -isystem $(cygpath -m "$NDK/toolchains/llvm/prebuilt/windows-x86_64/lib/clang/18/include")"
+
+# An APK for the connected phone, embedded frontend and all:
+pnpm --dir apps/mobile exec tauri android build --debug --target aarch64 --apk
+adb install apps/mobile/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+```
+
 The artifact lands at
 `apps/mobile/src-tauri/gen/android/app/build/outputs/bundle/universalRelease/app-universal-release.aab`.
 Copy it to `release/Hook-<version>-play.aab`.
