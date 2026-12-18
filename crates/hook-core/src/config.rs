@@ -43,9 +43,10 @@ pub struct HarnessConfig {
 /// may raise an output cap up to the hard one, and the timeout has no ceiling.
 #[derive(Debug, Clone, Deserialize)]
 pub struct EngineSettings {
-    /// Model rounds one turn may take.
-    #[serde(default = "default_engine_steps")]
-    pub max_steps: usize,
+    /// A ceiling on the model rounds one turn may take. Unset — the default — is
+    /// no ceiling: the turn runs until the model answers or the person stops it.
+    #[serde(default)]
+    pub max_steps: Option<usize>,
     #[serde(default = "default_output_bytes")]
     pub default_output_bytes: usize,
     #[serde(default = "default_max_output_bytes")]
@@ -68,7 +69,6 @@ pub struct EngineSettings {
     pub max_subagent_depth: u32,
 }
 
-fn default_engine_steps() -> usize { 32 }
 fn default_output_bytes() -> usize { 64 * 1024 }
 fn default_max_output_bytes() -> usize { 8 * 1024 * 1024 }
 fn default_output_lines() -> usize { 2_000 }
@@ -82,7 +82,7 @@ fn default_subagent_depth() -> u32 { 3 }
 impl Default for EngineSettings {
     fn default() -> Self {
         Self {
-            max_steps: default_engine_steps(),
+            max_steps: None,
             default_output_bytes: default_output_bytes(),
             max_output_bytes: default_max_output_bytes(),
             default_output_lines: default_output_lines(),

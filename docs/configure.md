@@ -61,7 +61,9 @@ context_window = 1000000
 system_prompt = ""    # empty = Hook's built-in instructions
 
 [engine]
-max_steps = 32            # model rounds one turn may take
+# max_steps = 32          # optional ceiling on the model rounds one turn may
+#                         # take; unset — the default — is no ceiling, so a turn
+#                         # runs until the model answers or you press Stop
 max_subagents = 4         # live child conversations in this process
 max_subagent_depth = 3    # how deep a child may nest another child
 default_output_bytes = 65536    # the cap a script gets unless it asks for more

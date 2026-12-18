@@ -20,9 +20,11 @@ use crate::tool::{self, ExecuteCode, ToolError};
 
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
-    /// How many model rounds one turn may take. A coding task uses a few; a
-    /// runaway loop stops here rather than at the provider's bill.
-    pub max_steps: usize,
+    /// A ceiling on the model rounds one turn may take. `None` — the default —
+    /// is no ceiling: a turn runs until the model answers or the person stops
+    /// it, because how many rounds a task needs is the task's business, not the
+    /// build's. A deployment that wants the old guard back sets a number.
+    pub max_steps: Option<usize>,
     pub default_output_bytes: usize,
     pub max_output_bytes: usize,
     pub default_output_lines: usize,
@@ -35,7 +37,7 @@ pub struct EngineConfig {
 impl Default for EngineConfig {
     fn default() -> Self {
         Self {
-            max_steps: 32,
+            max_steps: None,
             default_output_bytes: 64 * 1024,
             max_output_bytes: 8 * 1024 * 1024,
             default_output_lines: 2_000,
@@ -96,7 +98,9 @@ impl Engine {
             });
         }
 
-        for _ in 0..self.config.max_steps {
+        let mut round = 0usize;
+
+        loop {
             if input.cancel.is_cancelled() {
                 return Ok(TurnOutcome {
                     messages: appended,
@@ -104,6 +108,15 @@ impl Engine {
                     stop: TurnStop::Cancelled,
                 });
             }
+
+            if self.config.max_steps.is_some_and(|max| round >= max) {
+                return Ok(TurnOutcome {
+                    messages: appended,
+                    usage,
+                    stop: TurnStop::StepLimit,
+                });
+            }
+            round += 1;
 
             let request = Request {
                 system: self.system.clone(),
@@ -184,12 +197,6 @@ impl Engine {
                 }
             }
         }
-
-        Ok(TurnOutcome {
-            messages: appended,
-            usage,
-            stop: TurnStop::StepLimit,
-        })
     }
 
     async fn execute(
@@ -278,8 +285,9 @@ pub struct TurnInput {
 pub enum TurnStop {
     End,
     Cancelled,
-    /// The model kept asking for scripts until the round limit. The messages are
-    /// still returned so the caller can save what happened.
+    /// The model kept asking for scripts until the ceiling in [`EngineConfig`]
+    /// — which is `None` unless a deployment set one. The messages are still
+    /// returned so the caller can save what happened.
     StepLimit,
 }
 

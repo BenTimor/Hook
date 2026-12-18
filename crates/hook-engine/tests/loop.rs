@@ -262,11 +262,33 @@ fn the_step_limit_is_part_of_the_outcome() {
     let model = Arc::new(ScriptedModel::new(vec![call("call-1", "return 1")]));
     let runtime = Arc::new(MockRuntime::new(vec![Execution::ok(None, String::new(), String::new())]));
     let mut engine = engine(model, runtime);
-    engine.config.max_steps = 1;
+    engine.config.max_steps = Some(1);
 
     let outcome = futures::executor::block_on(engine.run(input(), host(), &NoopSink)).unwrap();
     assert_eq!(outcome.stop, TurnStop::StepLimit);
     assert_eq!(outcome.messages.len(), 2);
+}
+
+/// 32 rounds used to be the build's own ceiling, and a real task ran into it
+/// mid-way through. A turn has no ceiling unless a deployment asks for one.
+#[test]
+fn a_turn_has_no_round_ceiling_of_its_own() {
+    let mut script: Vec<Completion> = (0..40)
+        .map(|round| call(&format!("call-{round}"), "return 1"))
+        .collect();
+    script.push(Completion::text("done"));
+    let model = Arc::new(ScriptedModel::new(script));
+    let runtime = Arc::new(MockRuntime::new(
+        (0..40)
+            .map(|_| Execution::ok(None, String::new(), String::new()))
+            .collect(),
+    ));
+
+    let outcome = futures::executor::block_on(engine(model, runtime).run(input(), host(), &NoopSink)).unwrap();
+
+    assert_eq!(outcome.stop, TurnStop::End);
+    // 40 calls, 40 results, and the answer that ended it.
+    assert_eq!(outcome.messages.len(), 81);
 }
 
 #[test]
