@@ -10,7 +10,7 @@ use crate::events::EmitExt;
 use crate::preview::PreviewView;
 use crate::projects::Project;
 use crate::state::{lock, AppState};
-use crate::store::{now_ms, Chat, ChatMeta, IncomingImage, Message, SearchHit};
+use crate::store::{now_ms, Chat, ChatMeta, IncomingImage, Message, MessagePath, PathKind, SearchHit};
 use crate::turn;
 
 #[derive(Serialize)]
@@ -746,17 +746,62 @@ pub fn search_chats(state: State<'_, Arc<AppState>>, query: String) -> Result<Ve
     state.store.search(&query)
 }
 
+/// The native picker behind the composer's attach menu: point Hook at a file
+/// or a folder for the message being written.
+///
+/// One command for both kinds, because the composer asks one question — what am
+/// I pointing the agent at — and a folder is a path a file is not. Only the
+/// path travels with the message; the file stays where it is, because the agent
+/// reaches it through its own tools.
+#[tauri::command]
+pub async fn pick_paths(
+    app: AppHandle,
+    kind: Option<String>,
+) -> Result<Vec<MessagePath>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let folder = matches!(kind.as_deref(), Some("folder"));
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let dialog = app.dialog().file().set_title(if folder {
+        "Point Hook at a folder"
+    } else {
+        "Point Hook at a file"
+    });
+    if folder {
+        dialog.pick_folders(move |chosen| {
+            let _ = tx.send(chosen);
+        });
+    } else {
+        dialog.pick_files(move |chosen| {
+            let _ = tx.send(chosen);
+        });
+    }
+
+    let chosen = rx.await.map_err(|e| e.to_string())?.unwrap_or_default();
+    let kind = if folder { PathKind::Folder } else { PathKind::File };
+    Ok(chosen
+        .into_iter()
+        .filter_map(|entry| entry.into_path().ok())
+        .map(|path| MessagePath {
+            path: path.to_string_lossy().to_string(),
+            kind,
+        })
+        .collect())
+}
+
 #[tauri::command]
 pub async fn send_message(
     state: State<'_, Arc<AppState>>,
     chat_id: Option<String>,
     text: String,
     images: Option<Vec<IncomingImage>>,
+    paths: Option<Vec<MessagePath>>,
 ) -> Result<String, String> {
     let app_state = state.inner().clone();
     let text = text.trim().to_string();
     let images = images.unwrap_or_default();
-    if text.is_empty() && images.is_empty() {
+    let paths = paths.unwrap_or_default();
+    if text.is_empty() && images.is_empty() && paths.is_empty() {
         return Err("Message is empty".into());
     }
 
@@ -777,6 +822,11 @@ pub async fn send_message(
         if !images.is_empty() {
             return Err("A command cannot carry a picture. Send the picture with a message.".into());
         }
+        if !paths.is_empty() {
+            return Err(
+                "A command cannot carry a file or folder. Send it with a message.".into(),
+            );
+        }
         crate::slash::run(&app_state, &chat, call).await?;
         return Ok(chat.meta.id);
     }
@@ -794,6 +844,7 @@ pub async fn send_message(
         .into_iter()
         .map(|(attachment, _)| attachment)
         .collect();
+    message.paths = paths;
     crate::session::commit_and_start(state.inner(), &mut chat, message)
 }
 
@@ -869,10 +920,17 @@ pub fn edit_message(
     text: String,
 ) -> Result<(), String> {
     let text = text.trim().to_string();
-    if text.is_empty() {
+    let chat = state.store.load(&chat_id)?;
+    // A message that is only a picture or a folder is still a message: editing
+    // the words off it must not be refused, and must not lose what it points at.
+    let attached = chat
+        .messages
+        .iter()
+        .find(|m| m.id == message_id)
+        .is_some_and(|m| !m.paths.is_empty() || !m.attachments.is_empty());
+    if text.is_empty() && !attached {
         return Err("Message is empty".into());
     }
-    let chat = state.store.load(&chat_id)?;
     if let Some(name) = owned_elsewhere(state.inner(), &chat) {
         return Err(format!(
             "This sub-agent runs on {name}. Edit its conversation on that machine."
@@ -891,10 +949,13 @@ pub fn edit_message(
             failure = Some("Only user messages can be edited".to_string());
             return;
         }
+        let kept = stored.messages[index].clone();
         stored.messages.truncate(index);
         let mut user = Message::new("user", &text, "complete");
         user.id = message_id.clone();
         user.origin = Some(crate::devices::origin(state.inner()));
+        user.paths = kept.paths;
+        user.attachments = kept.attachments;
         stored.messages.push(user);
         stored.meta.updated_at = now_ms();
     })?;

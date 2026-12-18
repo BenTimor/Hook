@@ -95,6 +95,12 @@ pub struct Message {
     /// Pictures that belong to this message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    /// Files and folders the person pointed the agent at when they wrote this
+    /// message. They are part of the message, not of the conversation: the
+    /// composer sends them with it, the thread draws them above the text, and
+    /// the engine appends each path (with its kind) to the text the model reads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<MessagePath>,
     /// Set on `role: "compaction"`: what the summary folded and how big the
     /// context was on either side. The summary itself is `content`. A
     /// compaction message is `hidden`, so it never counts as a message or
@@ -131,6 +137,26 @@ pub struct IncomingImage {
     pub width: u32,
     #[serde(default)]
     pub height: u32,
+}
+
+/// What a path attached to a message points at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PathKind {
+    #[default]
+    File,
+    Folder,
+}
+
+/// One file or folder the composer attached to a message. Only the path and
+/// whether it is a file or a folder travel with the message; the file itself
+/// stays where it is, because the agent reaches it through its tools.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessagePath {
+    pub path: String,
+    #[serde(default)]
+    pub kind: PathKind,
 }
 
 /// One picture attached to a message. Bytes live on disk; the chat file only
@@ -203,6 +229,7 @@ impl Message {
             hidden: false,
             kind: None,
             attachments: Vec::new(),
+            paths: Vec::new(),
             compaction: None,
             question: None,
         }

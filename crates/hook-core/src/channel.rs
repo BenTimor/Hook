@@ -133,6 +133,7 @@ fn message_json(message: &crate::store::Message) -> Value {
                 .collect::<Vec<Value>>()
         }),
         "toolCallId": message.tool_call_id,
+        "paths": message.paths,
         "compaction": message.compaction.as_ref().map(|fold| {
             json!({
                 "messages": fold.messages,
@@ -1375,6 +1376,7 @@ mod tests {
             hidden: false,
             kind: None,
             attachments: Vec::new(),
+            paths: Vec::new(),
             compaction: None,
             question: None,
         };

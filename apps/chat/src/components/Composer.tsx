@@ -1,7 +1,20 @@
+import { useRef, useState } from "react";
+import { toast } from "sonner";
+
+import {
+  Composer as SharedComposer,
+  fileToDraftImage,
+  ModelPicker,
+  modelGroupsFrom,
+  modelPrice,
+  type DraftImage,
+} from "@hook/chat";
+
 import { useChatStore } from "../store/useChatStore";
-import { Composer as SharedComposer, ModelPicker, modelGroupsFrom, modelPrice } from "@hook/chat";
+import { api } from "../lib/bridge";
 import { useSteering } from "../lib/agents";
 import { isCodingChat } from "../lib/utils";
+import { AttachmentMenu, type AttachChoice } from "./AttachmentMenu";
 
 /**
  * The chat app's input: store wiring only. Everything you can see or do to the
@@ -22,6 +35,11 @@ export function Composer() {
   const draftImages = useChatStore((s) => s.draftImages);
   const addDraftImages = useChatStore((s) => s.addDraftImages);
   const removeDraftImage = useChatStore((s) => s.removeDraftImage);
+  const draftPaths = useChatStore((s) => s.draftPaths);
+  const addDraftPaths = useChatStore((s) => s.addDraftPaths);
+  const removeDraftPath = useChatStore((s) => s.removeDraftPath);
+  const [attachAnchor, setAttachAnchor] = useState<HTMLButtonElement | null>(null);
+  const pictureInput = useRef<HTMLInputElement>(null);
   // While an agent works, the composer is mostly a steering wheel: the chat
   // agent hands what you type to the coding agent instead of starting new work.
   const steering = useSteering();
@@ -45,6 +63,32 @@ export function Composer() {
     price: modelPrice,
   });
 
+  const stagePictures = async (files: FileList | null) => {
+    if (!files?.length) return;
+    const pictures = await Promise.all(Array.from(files).map(fileToDraftImage));
+    const usable = pictures.filter((image): image is DraftImage => image !== null);
+    if (usable.length) addDraftImages(usable);
+  };
+
+  /**
+   * The attach button's menu. A picture is staged in this window; a file or a
+   * folder is a path the native dialog picks, and only the path travels with
+   * the message.
+   */
+  const choose = async (choice: AttachChoice) => {
+    setAttachAnchor(null);
+    if (choice === "pictures") {
+      pictureInput.current?.click();
+      return;
+    }
+    try {
+      const picked = await api.pickPaths(choice);
+      if (picked.length) addDraftPaths(picked);
+    } catch (error) {
+      toast.error(String(error));
+    }
+  };
+
   return (
     <>
       <SharedComposer
@@ -60,6 +104,12 @@ export function Composer() {
         images={pictures ? draftImages : []}
         onAddImages={pictures ? addDraftImages : undefined}
         onRemoveImage={pictures ? removeDraftImage : undefined}
+        paths={draftPaths}
+        onRemovePath={removeDraftPath}
+        onAttach={(anchor) =>
+          setAttachAnchor((current) => (current === anchor ? null : anchor))
+        }
+        attachMenuOpen={attachAnchor !== null}
         placeholder={
           coding
             ? streaming
@@ -100,6 +150,25 @@ export function Composer() {
           ) : null
         }
       />
+      <input
+        ref={pictureInput}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        multiple
+        hidden
+        onChange={(event) => {
+          void stagePictures(event.target.files);
+          event.target.value = "";
+        }}
+      />
+      {attachAnchor && (
+        <AttachmentMenu
+          anchor={attachAnchor}
+          pictures={pictures}
+          onClose={() => setAttachAnchor(null)}
+          onChoose={(choice) => void choose(choice)}
+        />
+      )}
     </>
   );
 }

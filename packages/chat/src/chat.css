@@ -781,6 +781,87 @@
   height: 11px;
 }
 
+/* Files and folders pointed at: staged above the input, and drawn above the
+   message once it is sent. One chip per path, its label the tail of the path
+   and its title the whole thing. */
+.composer-paths,
+.msg-paths {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.composer-paths {
+  padding: 12px 12px 0;
+}
+
+.composer-path,
+.msg-path {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: rgba(var(--paper-rgb), 0.72);
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.msg-path {
+  background: var(--bubble-bg);
+  border-color: var(--bubble-line);
+  color: var(--bubble-ink);
+}
+
+.composer-path svg,
+.msg-path svg {
+  flex: 0 0 auto;
+  color: var(--ink-3);
+}
+
+.composer-path-label,
+.msg-path-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A gap between what was pointed at and what was said, and none when the paths
+   are the whole message. */
+.msg-paths + .bubble {
+  margin-top: 7px;
+}
+
+.composer-path-x {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin-inline-end: -3px;
+  border-radius: 50%;
+  color: var(--ink-3);
+  transition: background 120ms, color 120ms;
+}
+
+.composer-path-x:hover {
+  background: rgba(var(--ink-rgb), 0.09);
+  color: var(--ink);
+}
+
+.composer-path-x svg {
+  width: 10px;
+  height: 10px;
+}
+
 /* ── Thinking and tool calls (advanced mode) ───────────────────────────── */
 
 /* One turn's work: a single quiet line until the answer lands, then folded

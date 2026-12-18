@@ -1,7 +1,17 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUp, CornerDownLeft, ImagePlus, Plus, Square, X } from "lucide-react";
+import {
+  ArrowUp,
+  CornerDownLeft,
+  FileText,
+  FolderClosed,
+  ImagePlus,
+  Plus,
+  Square,
+  X,
+} from "lucide-react";
 
-import type { DraftImage, SlashCommand } from "./types";
+import { pathLabel } from "./Paths";
+import type { ChatPath, DraftImage, SlashCommand } from "./types";
 import "./chat.css";
 
 /** Downscale before sending: a 6 MP phone photo is not worth 8 MB of base64. */
@@ -48,9 +58,15 @@ export interface ComposerProps {
   /** The account and the chat are ready; before that the composer is inert. */
   ready?: boolean;
   images?: DraftImage[];
-  /** Omit to hide the attach button — a dock without picture support must not offer it. */
+  /** Omit to hide the attach button unless the host supplies a menu (`onAttach`). */
   onAddImages?: (images: DraftImage[]) => void;
   onRemoveImage?: (id: string) => void;
+  /**
+   * Files and folders staged for this message: what the person pointed the agent
+   * at. They go with the message, so they clear when it is sent.
+   */
+  paths?: ChatPath[];
+  onRemovePath?: (path: string) => void;
   /** A host-owned attachment menu; replaces the built-in image picker button. */
   onAttach?: (anchor: HTMLButtonElement) => void;
   attachMenuOpen?: boolean;
@@ -117,6 +133,8 @@ export function Composer({
   images = [],
   onAddImages,
   onRemoveImage,
+  paths = [],
+  onRemovePath,
   onAttach,
   attachMenuOpen,
   placeholder = "Ask anything…",
@@ -266,13 +284,14 @@ export function Composer({
 
   const submit = () => {
     const text = value.trim();
-    if ((!text && images.length === 0) || !ready) return;
+    if ((!text && images.length === 0 && paths.length === 0) || !ready) return;
     if (busy && !steer) return;
     onSend();
     if (ref.current) ref.current.style.height = "auto";
   };
 
-  const canSend = (value.trim().length > 0 || images.length > 0) && ready;
+  const canSend =
+    (value.trim().length > 0 || images.length > 0 || paths.length > 0) && ready;
 
   // The model control has two homes: in the row, or hung under the box. The
   // block under the box is drawn inside it, so it hangs off the input's own
@@ -344,6 +363,30 @@ export function Composer({
             ))}
           </div>
         )}
+        {paths.length > 0 && (
+          <div className="composer-paths">
+            {paths.map((entry) => (
+              <span className="composer-path" key={entry.path} title={entry.path}>
+                {entry.kind === "folder" ? (
+                  <FolderClosed size={12} strokeWidth={1.9} />
+                ) : (
+                  <FileText size={12} strokeWidth={1.9} />
+                )}
+                <span className="composer-path-label" dir="auto">
+                  {pathLabel(entry)}
+                </span>
+                <button
+                  className="composer-path-x"
+                  title="Remove"
+                  aria-label={`Remove ${entry.path}`}
+                  onClick={() => onRemovePath?.(entry.path)}
+                >
+                  <X strokeWidth={2.6} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
         {modelUnder ? (
           <div className="composer-model composer-model-under">{modelControl}</div>
         ) : null}
@@ -351,7 +394,7 @@ export function Composer({
           {modelControl && !modelUnder ? (
             <div className="composer-model">{modelControl}</div>
           ) : null}
-          {onAddImages && (
+          {(onAddImages || onAttach) && (
             <>
               <button
                 className="attach-btn"

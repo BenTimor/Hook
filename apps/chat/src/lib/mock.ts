@@ -26,6 +26,7 @@ import type {
   MemoryView,
   AgentTranscript,
   Message,
+  MessagePath,
   PlanStep,
   PreviewView,
   Project,
@@ -926,6 +927,19 @@ export const mock = {
     return previewImages.get(attachmentId) ?? "";
   },
 
+  /**
+   * A browser has no native picker, and inventing one would be a path that is
+   * not on this computer. The design preview answers with one plausible path so
+   * the chips can be looked at; the desktop app calls the real dialog.
+   */
+  async pickPaths(kind: string): Promise<MessagePath[]> {
+    return [
+      kind === "folder"
+        ? { path: "C:\\Users\\you\\Documents\\Dev\\Hook\\apps\\chat", kind: "folder" }
+        : { path: "C:\\Users\\you\\Documents\\Dev\\Hook\\AGENTS.md", kind: "file" },
+    ];
+  },
+
   async stopStream(chatId: string) {
     cancelled.add(chatId);
   },
@@ -944,7 +958,8 @@ export const mock = {
       const images = Array.isArray(args.images)
         ? (args.images as { dataUrl: string; width: number; height: number }[])
         : [];
-      if (!text && images.length === 0) throw "Message is empty";
+      const paths = Array.isArray(args.paths) ? (args.paths as MessagePath[]) : [];
+      if (!text && images.length === 0 && paths.length === 0) throw "Message is empty";
       chat = chatId ? chats[chatId] : undefined;
       if (!chat) {
         const freshId = id("c");
@@ -979,6 +994,7 @@ export const mock = {
       });
       const userMessage = msg("user", text, Date.now());
       if (attachments.length) userMessage.attachments = attachments;
+      if (paths.length) userMessage.paths = paths;
       chat.messages.push(userMessage);
     } else if (command === "regenerate") {
       if (!chatId) throw "Chat not found";

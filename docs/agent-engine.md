@@ -348,6 +348,11 @@ The host reaches the model through the transcript, never through the prompt:
   iPhone · Ben's phone" — as a field, rendered into the text the model reads.
   When the person moves from the PC to the phone, the next message says so;
   nothing earlier changes.
+- The files and folders the person pointed the agent at are the same kind of
+  thing (`MessagePath` on the message): kept on the message, rendered into the
+  text as a `[Pointed at]` block, and nothing but a path crosses. The stored
+  content stays the words they typed, so the thread, Copy and Edit never show
+  the block.
 - A tool result stores the machine that ran it and the directory it ran in.
 - Everything else about the moment — the active tab, the open board — attaches
   to the message that caused the turn. A wake carries its own note.

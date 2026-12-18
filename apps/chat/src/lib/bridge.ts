@@ -19,6 +19,7 @@ import type {
   ImportProgress,
   ImportSummary,
   MemoryView,
+  MessagePath,
   PreviewEvent,
   PreviewView,
   QuestionAnswers,
@@ -310,10 +311,20 @@ export const api = {
     chatId: string | null,
     text: string,
     images: { dataUrl: string; width: number; height: number }[] = [],
+    paths: MessagePath[] = [],
   ): Promise<string> =>
     isTauri()
-      ? invoke<string>("send_message", { chatId, text, images })
-      : streamMock("send_message", { chatId, text, images }),
+      ? invoke<string>("send_message", { chatId, text, images, paths })
+      : streamMock("send_message", { chatId, text, images, paths }),
+
+  /**
+   * Point Hook at a file or a folder for the message being written. The native
+   * dialog does the picking; only the paths come back.
+   */
+  pickPaths: (kind: "file" | "folder"): Promise<MessagePath[]> =>
+    isTauri()
+      ? invoke<MessagePath[]>("pick_paths", { kind })
+      : mock.pickPaths(kind),
 
   readImage: (chatId: string, attachmentId: string): Promise<string> =>
     isTauri()

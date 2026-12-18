@@ -291,6 +291,7 @@ pub fn builder(
             commands::restore_chat,
             commands::search_chats,
             commands::send_message,
+            commands::pick_paths,
             commands::regenerate,
             commands::edit_message,
             commands::stop_stream,

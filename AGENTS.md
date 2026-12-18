@@ -1175,6 +1175,22 @@ Changing one side of a boundary is the most common way to break this repo.
   the ghost position beside the marker is never a stop. Blocks and pictures are
   units: a delete at their edge removes them. Do not "fix" this by revealing
   markers when the caret arrives — the point is that a reader never sees them.
+- **A file or folder attached to a message:** the path belongs to the *message*,
+  the way a picture does, and never to the conversation.
+  `store::MessagePath`/`PathKind` (`crates/hook-core/src/store.rs`) →
+  `commands::pick_paths` (the native dialog, `file` or `folder`, multi-select;
+  only paths come back) and `send_message`'s `paths` → `generate_handler!` →
+  `engine_turn::user_message`, which appends a `[Pointed at]` block to the text
+  the model reads for that one message (the stored content stays what the person
+  typed, so Edit and Copy are unaffected) → `apps/chat/src/lib/{types,bridge,mock}.ts`
+  → `useChatStore.draftPaths` → `packages/chat/src/Composer.tsx` (chips above the
+  input, and a path alone is enough to send) and `Paths.tsx` (the chips a sent
+  message draws above its text). The attach button's menu is the host's: the
+  window supplies `apps/chat/src/components/AttachmentMenu.tsx` (Picture, File,
+  Folder), which is why the shared composer grows the button for `onAttach` alone.
+  A dock with no picker simply never passes paths, and the phone has no
+  filesystem to point at. Nothing on disk is copied or uploaded: a path is a
+  string in the chat document, so it syncs and reads back like the text does.
 - **Chat surface change:** `packages/chat/src` (component + `chat.css`) → check
   it at both sizes (the chat window and the 380px dock) → the adapters in
   `apps/chat/src/components` if the store gains a prop. Never fork a component

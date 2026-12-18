@@ -88,6 +88,7 @@ export type {
 export type {
   ChatCompaction,
   ChatMessage,
+  ChatPath,
   ChatQuestion,
   ChatQuestionAnswer,
   ChatQuestionAnswers,
@@ -95,6 +96,7 @@ export type {
   ChatQuestionOption,
   ChatToolCall,
   DraftImage,
+  PathKind,
   SlashCommand,
   StreamStep,
   StreamTool,

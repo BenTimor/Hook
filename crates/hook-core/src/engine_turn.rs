@@ -308,6 +308,10 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
                 converted.push(stored);
             }
 
+            let step_limit = (outcome.stop == TurnStop::StepLimit).then(|| {
+                "The agent reached its step limit before it answered. Ask it to continue."
+            });
+
             if let Some(last) = converted
                 .iter_mut()
                 .rev()
@@ -317,6 +321,17 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
                     prompt_tokens: outcome.usage.input_tokens.min(u32::MAX as u64) as u32,
                     completion_tokens: outcome.usage.output_tokens.min(u32::MAX as u64) as u32,
                 });
+            }
+
+            // Nothing is streaming by the time a turn stops at its ceiling — the
+            // last thing it wrote was a tool result — so `settle` in the window
+            // has no message to put the reason on, and the turn would just stop
+            // with no word about why. Give it a message of its own, the way a
+            // failed model call does.
+            if let Some(message) = step_limit {
+                let mut stored = StoredMessage::new("assistant", "", "error");
+                stored.error = Some(message.to_string());
+                converted.push(stored);
             }
 
             let saved = turn::change_chat(&state, &chat_id, &mut chat, |stored| {
@@ -341,8 +356,9 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
 
             match outcome.stop {
                 TurnStop::StepLimit => {
-                    let message =
-                        "The agent reached its step limit before it answered. Ask it to continue.";
+                    let message = step_limit.unwrap_or(
+                        "The agent reached its step limit before it answered. Ask it to continue.",
+                    );
                     turn::emit(
                         &state,
                         &chat_id,
@@ -559,6 +575,7 @@ fn engine_history(
                 if let Some(entry) = user_message(
                     &message.content,
                     message.origin.as_deref(),
+                    &message.paths,
                     &message.attachments,
                     vision,
                     send_images,
@@ -576,6 +593,7 @@ fn engine_history(
                 if let Some(entry) = user_message(
                     caption,
                     None,
+                    &[],
                     &message.attachments,
                     vision,
                     send_images,
@@ -659,12 +677,28 @@ fn assistant_message(
 fn user_message(
     text: &str,
     origin: Option<&str>,
+    paths: &[crate::store::MessagePath],
     attachments: &[Attachment],
     vision: bool,
     send_images: &HashSet<String>,
     read_image: &dyn Fn(&Attachment) -> Option<String>,
 ) -> Option<EngineMessage> {
     let mut text = text.to_string();
+    // The paths the person attached to this message travel with it, in the one
+    // place the model reads: the words they typed stay what the thread shows.
+    if !paths.is_empty() {
+        if !text.trim().is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str("[Pointed at]");
+        for path in paths {
+            let kind = match path.kind {
+                crate::store::PathKind::Folder => "folder",
+                crate::store::PathKind::File => "file",
+            };
+            text.push_str(&format!("\n- {kind}: {}", path.path));
+        }
+    }
     if let Some(origin) = origin.map(str::trim).filter(|origin| !origin.is_empty()) {
         text.push_str("
 
@@ -1246,6 +1280,33 @@ mod tests {
             "{}",
             messages[0].content
         );
+    }
+
+    #[test]
+    fn a_pointed_at_path_travels_with_the_message_that_has_it() {
+        let mut chat = Chat::new();
+        let mut user = StoredMessage::new("user", "look here", "complete");
+        user.paths = vec![
+            crate::store::MessagePath {
+                path: r"C:\Hook\AGENTS.md".into(),
+                kind: crate::store::PathKind::File,
+            },
+            crate::store::MessagePath {
+                path: r"C:\Hook\apps\chat".into(),
+                kind: crate::store::PathKind::Folder,
+            },
+        ];
+        chat.messages.push(user);
+
+        let messages = engine_history(&chat, "", false, &HashSet::new(), &|_| None);
+        let content = &messages[0].content;
+        assert!(content.starts_with("look here"), "{content}");
+        assert!(content.contains("[Pointed at]"), "{content}");
+        assert!(content.contains(r"- file: C:\Hook\AGENTS.md"), "{content}");
+        assert!(content.contains(r"- folder: C:\Hook\apps\chat"), "{content}");
+        // The stored message is what the person typed: the thread and Edit see
+        // the words, never the block the model was handed.
+        assert_eq!(chat.messages[0].content, "look here");
     }
 
     #[test]

@@ -5,6 +5,7 @@ import { copyableMarkdown } from "@hook/markdown";
 
 import { copyText } from "./clipboard";
 import { Markdown } from "./Markdown";
+import { MessagePaths } from "./Paths";
 import { WorkGroup, type WorkStep } from "./WorkSteps";
 import type { ChatMessage } from "./types";
 import "./chat.css";
@@ -144,6 +145,7 @@ export function MessageItem<M extends ChatMessage>({
     return (
       <div className="msg" data-role="user">
         {renderExtras?.(message)}
+        <MessagePaths paths={message.paths} />
         {/* `dir="auto"` is the browser's first-strong-character rule: a message
             written in Hebrew or Arabic is laid out right to left, one that opens
             with a digit, a quote or an emoji still gets it right, and nothing

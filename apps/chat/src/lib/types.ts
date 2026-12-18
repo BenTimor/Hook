@@ -33,6 +33,10 @@ export interface ToolCall {
 // the lightbox cannot disagree about what an attachment is.
 export type { ChatAttachment as Attachment } from "@hook/chat";
 import type { ChatAttachment as Attachment } from "@hook/chat";
+// A file or folder a message points the agent at: the same shape the composer
+// stages and the thread draws.
+export type { ChatPath as MessagePath, PathKind } from "@hook/chat";
+import type { ChatPath as MessagePath } from "@hook/chat";
 import type { ChatQuestionnaire } from "@hook/chat";
 
 /** A picture the user has staged in the composer, before sending. */
@@ -57,6 +61,8 @@ export interface Message {
   /** Internal bookkeeping: tool traffic and agent events. Never rendered. */
   hidden?: boolean;
   attachments?: Attachment[];
+  /** Files and folders this message points the agent at. */
+  paths?: MessagePath[];
   /** Set on `role: "compaction"`: what the summary folded away. */
   compaction?: Compaction;
   /** Set on `role: "question"`: what the agent asked, and the answer. */

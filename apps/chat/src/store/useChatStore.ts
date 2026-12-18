@@ -20,6 +20,7 @@ import type {
   DraftImage,
   ModelCatalogue,
   Message,
+  MessagePath,
   PreviewView,
   RemoteTarget,
   QuestionAnswers,
@@ -69,9 +70,18 @@ interface ChatStore {
   draft: string;
   /** Pictures staged for the next message in the active chat. */
   draftImages: DraftImage[];
+  /**
+   * Files and folders staged for the next message: what the person pointed the
+   * agent at. They belong to that message, so they go with it and never with
+   * the conversation.
+   */
+  draftPaths: MessagePath[];
   addDraftImages: (images: DraftImage[]) => void;
   removeDraftImage: (id: string) => void;
   clearDraftImages: () => void;
+  addDraftPaths: (paths: MessagePath[]) => void;
+  removeDraftPath: (path: string) => void;
+  clearDraftPaths: () => void;
   sidebarOpen: boolean;
   focusToken: number;
   searchToken: number;
@@ -296,6 +306,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
       notes: {},
       draft: "",
       draftImages: [],
+      draftPaths: [],
       pendingNewChat: false,
       agents: { working: 0, live: 0, agents: [] },
       preview: null,
@@ -606,6 +617,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
     notes: {},
     draft: "",
     draftImages: [],
+    draftPaths: [],
     sidebarOpen: true,
     focusToken: 0,
     searchToken: 0,
@@ -832,6 +844,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
           messages: [],
           draft: "",
           draftImages: [],
+          draftPaths: [],
           inspectAgentId: null,
           remoteErrors: without(state.remoteErrors, meta.id),
           focusToken: state.focusToken + 1,
@@ -908,6 +921,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
           messages: [],
           draft: "",
           draftImages: [],
+          draftPaths: [],
           inspectAgentId: null,
           focusToken: state.focusToken + 1,
         }));
@@ -943,18 +957,25 @@ export const useChatStore = create<ChatStore>((set, get) => {
       // A coding agent that runs on this computer takes pictures like any other
       // conversation; a cached copy's engine is on another machine.
       const images = coding && chat?.remote ? [] : get().draftImages;
-      if (!trimmed && images.length === 0) return;
+      const paths = get().draftPaths;
+      if (!trimmed && images.length === 0 && paths.length === 0) return;
       if (activeId && get().streams[activeId] && !coding) return;
-      set({ draft: "", draftImages: [], pendingNewChat: !activeId });
+      set({ draft: "", draftImages: [], draftPaths: [], pendingNewChat: !activeId });
       try {
         const id = await api.sendMessage(
           activeId,
           trimmed,
           images.map(({ dataUrl, width, height }) => ({ dataUrl, width, height })),
+          paths,
         );
         if (!activeId) set({ activeId: id, inspectAgentId: null });
       } catch (error) {
-        set({ draft: trimmed, draftImages: images, pendingNewChat: false });
+        set({
+          draft: trimmed,
+          draftImages: images,
+          draftPaths: paths,
+          pendingNewChat: false,
+        });
         toast.error(textOf(error));
       }
     },
@@ -966,6 +987,21 @@ export const useChatStore = create<ChatStore>((set, get) => {
       set((state) => ({ draftImages: state.draftImages.filter((image) => image.id !== id) })),
 
     clearDraftImages: () => set({ draftImages: [] }),
+
+    // A path is its own identity: asking for the same folder twice is one chip.
+    addDraftPaths: (paths) =>
+      set((state) => ({
+        draftPaths: paths.reduce<MessagePath[]>(
+          (all, path) =>
+            all.some((entry) => entry.path === path.path) ? all : [...all, path],
+          state.draftPaths,
+        ),
+      })),
+
+    removeDraftPath: (path) =>
+      set((state) => ({ draftPaths: state.draftPaths.filter((entry) => entry.path !== path) })),
+
+    clearDraftPaths: () => set({ draftPaths: [] }),
 
     stop: async () => {
       const { activeId } = get();

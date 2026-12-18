@@ -32,6 +32,12 @@ export interface ChatMessage {
    * message; the `content` above is the caption under them.
    */
   attachments?: ChatAttachmentLike[];
+  /**
+   * Files and folders the person pointed the agent at when they wrote this
+   * message. They belong to the message, not the conversation: the thread
+   * draws them above the text and the engine tells the model about them.
+   */
+  paths?: ChatPath[];
   /** Set on `role: "question"`: the card the agent asked, and its answer. */
   question?: ChatQuestionnaire;
 }
@@ -118,6 +124,19 @@ export interface DraftImage {
   dataUrl: string;
   width: number;
   height: number;
+}
+
+/** What an attached path points at. */
+export type PathKind = "file" | "folder";
+
+/**
+ * One file or folder a message points the agent at. Only the path and its kind
+ * travel with the message: the file stays where it is, because the agent
+ * reaches it through its own tools.
+ */
+export interface ChatPath {
+  path: string;
+  kind: PathKind;
 }
 
 
