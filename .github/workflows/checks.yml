@@ -19,6 +19,12 @@ on:
       - "apps/chat/**"
       - "apps/workspace/**"
       - "apps/mobile/**"
+      # The two tabs are products too: the chat tab's wasm build and the
+      # Workspace tab's graph are checked by this job, so a source-only change to
+      # either has to run it. Without these lines a fix to a web product lands
+      # with no check at all — the job's own build steps would never see it.
+      - "apps/web/**"
+      - "apps/workspace-web/**"
       - "packages/**"
       - "crates/**"
       - "harness.config.ci.toml"
@@ -27,6 +33,7 @@ on:
       - "pnpm-workspace.yaml"
       - "tsconfig.base.json"
       - "scripts/app-source-hash.mjs"
+      - "scripts/site-source-hash.mjs"
       - "scripts/check-licenses.mjs"
       - "Cargo.lock"
       - "LICENSE"
