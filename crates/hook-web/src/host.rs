@@ -80,6 +80,15 @@ pub enum Answer {
 /// The sentence a tab gives for a function that needs a folder or a computer.
 pub const NO_FOLDER: &str = "This machine has no project folder. Run this script on a computer.";
 
+/// The sentence a tab gives for `scratch.*`.
+///
+/// A tab has nowhere on disk to keep a conversation's working values or files,
+/// and OPFS is storage the product uses internally rather than an API the model
+/// can see. The answer is its own sentence because "no project folder" would
+/// suggest scratch works on a computer that merely has no folder open.
+pub const NO_SCRATCH: &str =
+    "A browser tab keeps no working files: scratch belongs to a computer. Run this script there.";
+
 /// Every function in the universal API, and what a tab does with it.
 ///
 /// `None` means the path is not in the API at all, which is a bug in the caller.
@@ -89,6 +98,12 @@ pub fn route(path: &str) -> Option<Answer> {
         // product uses internally rather than an API the model can see. Serving
         // a pretend one would answer differently from a desktop for the same
         // path, which is exactly the drift the universal API exists to prevent.
+        // `scratch` is a conversation's working storage rather than the person's
+        // files, but it is still a folder on a computer, so it gets its own
+        // sentence instead of "no project folder".
+        if path.starts_with("scratch.") {
+            return Some(Answer::Refused(NO_SCRATCH));
+        }
         return Some(Answer::Refused(NO_FOLDER));
     }
 
@@ -511,12 +526,37 @@ mod tests {
 
     #[test]
     fn a_tab_never_pretends_to_have_a_filesystem() {
-        for path in ["fs.read", "fs.write", "fs.list", "shell.run", "cwd.get", "cwd.set"] {
+        for path in [
+            "fs.read",
+            "fs.write",
+            "fs.list",
+            "fs.search",
+            "shell.run",
+            "cwd.get",
+            "cwd.set",
+        ] {
             assert_eq!(route(path), Some(Answer::Refused(NO_FOLDER)), "{path}");
         }
         let (_, host) = host();
         let error = call(&host, "fs.read", json!({ "path": "a.txt" })).unwrap_err();
         assert_eq!(error.message, NO_FOLDER);
+    }
+
+    #[test]
+    fn a_tab_answers_every_scratch_path_with_its_own_sentence() {
+        for path in [
+            "scratch.set",
+            "scratch.get",
+            "scratch.list",
+            "scratch.delete",
+            "scratch.clear",
+            "scratch.dir",
+        ] {
+            assert_eq!(route(path), Some(Answer::Refused(NO_SCRATCH)), "{path}");
+        }
+        let (_, host) = host();
+        let error = call(&host, "scratch.dir", json!({})).unwrap_err();
+        assert_eq!(error.message, NO_SCRATCH);
     }
 
     #[test]

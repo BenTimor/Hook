@@ -61,6 +61,9 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
     install_panic_log(&data_dir);
 
     let store = Arc::new(crate::store::Store::new(data_dir.clone()).map_err(std::io::Error::other)?);
+    // A conversation's scratch sits beside its chat document in the same data
+    // folder, and is removed with it.
+    let scratch = Arc::new(crate::scratch::ScratchStore::new(data_dir.clone()));
     let settings = Arc::new(crate::settings::SettingsStore::new(&data_dir));
     let projects = Arc::new(crate::projects::ProjectsStore::new(&data_dir));
     let cfg = Arc::new(crate::config::get().map_err(std::io::Error::other)?.clone());
@@ -211,6 +214,7 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
     let state = Arc::new(AppState {
         events,
         store,
+        scratch,
         settings,
         projects,
         memory,

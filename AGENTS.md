@@ -343,10 +343,23 @@ bash.
   assistant placeholder is replaced by the engine's first assistant message; a
   cancelled or failed turn leaves an aborted/error message rather than a spinner.
 - `crates/hook-core/src/local_tools.rs` — `fs` (read/write/list/stat/mkdir/
-  remove/rename), `shell.run` (cmd/sh, no stdin, `GIT_TERMINAL_PROMPT=0`,
-  cancel-aware timeout) and `cwd.get`/`cwd.set`. Paths resolve against
-  `Settings::chat_cwd` on this machine; `cwd` is device-local. `shell.run` and
-  `fs` are host functions, not sandbox capabilities.
+  remove/rename/search), `shell.run` and `cwd.get`/`cwd.set`. Paths resolve
+  against `Settings::chat_cwd` on this machine; `cwd` is device-local. `shell.run`
+  and `fs` are host functions, not sandbox capabilities. `shell.run` takes a
+  `shell` (`cmd`, `powershell`, `sh`, `bash`; the platform default is unchanged),
+  runs `cmd`/`powershell` from a temporary script through `call`/`-File` so a
+  path with a space and a quote-heavy command are read as written, and answers
+  `{ shell, shellPath, command, cwd, exitCode, ok, stdout, stderr,
+  stdoutTruncated, stderrTruncated, timedOut, cancelled, durationMs }`. `ok` is
+  exit 0 and neither timed out nor cancelled; PowerShell's `-File` exiting 0 for
+  a missing command is repaired in the script. `fs.search` is the quoting-free
+  way to grep (path/line/text, `filesSearched`, `truncated`).
+- `crates/hook-core/src/scratch.rs` — `scratch.set/get/list/delete/clear/dir`,
+  the conversation's scratch store (`scratch/<chat id>/values.json` and
+  `files/`): device-local and unsynced like `cwd`, 64 KB a value, 1 MB and 200
+  keys a conversation, removed by `Store::delete` with the chat. A sub-agent is
+  its own conversation and inherits nothing. Hook Web refuses it with
+  `NO_SCRATCH`; the phone refuses the whole local family.
 - `crates/hook-core/compact.rs` — folding a long chat into a summary
   (`[compact]` in the TOML): the token estimate, the share-of-window test, the
   cut (always on a user turn, so no call is separated from its result), the
@@ -2092,6 +2105,9 @@ reference lives in `docs/`. Read the document instead of guessing:
 - The engine that replaces `pi` — one agent, one `execute_code` tool, no
   chat/coding split: phases 0–5 are built, including sub-agents and the `pi`
   removal; the browser runtime is phase 6 → `docs/agent-engine.md`
+- Agent tool reliability and per-conversation scratch — built: shell choice and
+  the structured `shell.run` result, `fs.search`, scratch values and a temp
+  folder per conversation → `docs/agent-tool-reliability.md`
 - One account and several products → `docs/account.md`
 - The old coding-agent runtime (historical) → `docs/coding-agents.md`;
   machines and `code.run` → `docs/machines.md`; sub-agents → `docs/agent-engine.md`

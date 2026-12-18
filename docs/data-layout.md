@@ -36,6 +36,11 @@ same crate without a window, uses `$XDG_DATA_HOME` (or
                            (see docs/pictures.md)
   images\<chat id>\        pictures of a chat written before they had one home;
                            still read, never written
+  scratch\<chat id>\       what the agent kept for this conversation between
+                           scripts (`values.json`) and the folder it wrote
+                           working files in (`files\`). Device-local and never
+                           synced, like the working directory; removed with the
+                           conversation (see agent-tool-reliability.md)
   settings.json            projects folder, memory switch, the light/dark
                            palette, the advanced-mode fallback, and a personal
                            model endpoint and key if

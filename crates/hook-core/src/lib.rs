@@ -65,6 +65,7 @@ mod session;
 mod settings;
 mod state;
 mod slash;
+mod scratch;
 mod store;
 mod subagents;
 mod sync;

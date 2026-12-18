@@ -1170,6 +1170,9 @@ impl Store {
         let from = self.chat_path(id);
         let to = self.root.join("trash").join(format!("{id}.json"));
         fs::rename(&from, &to).map_err(|e| format!("delete chat: {e}"))?;
+        // What the conversation kept for its own scripts goes with it. The path
+        // is `scratch::chat_dir`'s, so a sub-agent's deletion and this one agree.
+        let _ = fs::remove_dir_all(crate::scratch::chat_dir(&self.root, id));
         let mut guard = self.guard();
         if let Some(metas) = guard.as_mut() {
             metas.retain(|m| m.id != id);
@@ -1284,7 +1287,7 @@ fn is_safe_file(file: &str) -> bool {
         && !file.contains("..")
 }
 
-fn is_safe_id(id: &str) -> bool {
+pub(crate) fn is_safe_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id
@@ -1531,6 +1534,26 @@ mod tests {
         0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
         0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
     ];
+
+    #[test]
+    fn deleting_a_chat_takes_its_scratch_with_it() {
+        let root = std::env::temp_dir().join(format!(
+            "hook-delete-scratch-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::new(root.clone()).unwrap();
+        let mut chat = Chat::new();
+        store.save(&mut chat).unwrap();
+        let scratch = crate::scratch::chat_dir(&root, &chat.meta.id);
+        std::fs::create_dir_all(scratch.join("files")).unwrap();
+        std::fs::write(scratch.join("values.json"), b"{\"values\":{}}").unwrap();
+
+        store.delete(&chat.meta.id).unwrap();
+
+        assert!(!scratch.exists(), "a deleted conversation keeps no scratch");
+        assert!(!store.chat_path(&chat.meta.id).exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_save_cannot_un_name_a_chat() {

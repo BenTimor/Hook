@@ -28,6 +28,9 @@ pub struct AppState {
     /// Where this process says what happened: a Tauri window, or nothing.
     pub events: Arc<dyn EventSink>,
     pub store: Arc<Store>,
+    /// What a conversation keeps between its own scripts, and the folder for
+    /// its working files (`scratch.rs`). Device-local and unsynced, like `cwd`.
+    pub scratch: Arc<crate::scratch::ScratchStore>,
     pub settings: Arc<SettingsStore>,
     pub projects: Arc<ProjectsStore>,
     /// What the chat agent remembers between conversations. Shared by both

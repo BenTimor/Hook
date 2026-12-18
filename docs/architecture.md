@@ -25,6 +25,7 @@ crates/hook-core/src/          the backend every product links
   engine_turn.rs  the desktop half of the engine: provider adapter, host,
                   store write-back, compaction, and the machine book
   local_tools.rs  fs, shell and cwd — host functions, not sandbox powers
+  scratch.rs    a conversation's own JSON values and working folder
   turn.rs       the turn driver, streaming, cancellation and compaction's
                 entry points; the prompt itself is `hook-api`
   subagents.rs  the `agents.*` functions, child conversations, completion

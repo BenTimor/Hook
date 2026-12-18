@@ -22,6 +22,7 @@ Phases 0–5 are in the tree.
 | The universal API and its `.d.ts` | `crates/hook-api` (re-exported as `hook_core::api`) |
 | The desktop turn: provider adapter, host, persistence, compaction | `crates/hook-core/src/engine_turn.rs` |
 | `fs`, `shell`, `cwd` | `crates/hook-core/src/local_tools.rs` |
+| A conversation's own scratch and working folder | `crates/hook-core/src/scratch.rs` |
 | Machine targeting over the relay (`code.run`, 50 s) | `engine_turn.rs`, `remote.rs` |
 | Sub-agents: `agents.spawn/list/send/wait/stop`, child chats, completion notes and wakes | `crates/hook-core/src/subagents.rs` |
 | One universal system message | `turn.rs::system_prompt` + `api::declaration` |
@@ -107,8 +108,9 @@ functions.
                                     │ machine + code + timeout
                 ┌───────────────────▼────────────────────┐
                 │  one universal API, the same on all    │   hook-core (policy)
-                │  fs · shell · cwd · workspace · memory  │
-                │  machines · browser · web · pictures   │
+                │  fs · shell · cwd · scratch            │
+                │  workspace · memory · machines         │
+                │  browser · web · pictures              │
                 │  set_title · ask                       │
                 └───────────────────┬────────────────────┘
                                     │ the named machine runs it
@@ -322,7 +324,9 @@ If the API ever grows past a few thousand tokens, the escape hatch is the one
 Anthropic uses: a one-line index in the system message and an `api.read(path)`
 function that returns the full signature. Those reads are ordinary tool results
 in the history, so they are append-only too. Do not build that until the
-measurement says it is needed.
+measurement says it is needed. See
+[Agent tool reliability and scratch](agent-tool-reliability.md) for the related
+decisions.
 
 ## Prompt layering
 
@@ -372,11 +376,20 @@ moves it on the machine the script is running on; `cwd.get()` reads that
 machine's directory. The tool result tag shows the directory each execution
 used.
 
+See [Agent tool reliability and scratch](agent-tool-reliability.md) for how
+`shell.run` and `fs` say what actually happened (the `shell` choice, the
+structured result and `fs.search`).
+
 `fs` and `shell` behave like a coding agent in a terminal: relative paths
 resolve against `cwd`, absolute paths are accepted, and the sandbox is not the
 filesystem boundary — the *code* has no ambient authority, the host functions
 do. That is deliberate: the agent can work anywhere on the machine the script
 names, and policy decides what it may do with that reach.
+
+`scratch.*` is the other half of "nothing survives between scripts except what a
+host function saved": a per-conversation store of JSON values and a folder for
+working files, device-local and unsynced like `cwd`, removed with the
+conversation. A sub-agent is its own conversation and inherits nothing.
 
 ## What syncs
 
@@ -501,14 +514,15 @@ Run it with `pnpm web:dev` (:1430) against `pnpm mock` on :8787 — the mock
 answers a message containing "run code" with an `execute_code` call, so the
 sandbox path is exercised without a token or a bill.
 
-**A tab is not a filesystem.** `fs`, `shell` and `cwd` answer "this machine has
-no project folder", the same sentence the phone and Hook Browser's host return
-(`engine_turn.rs`), because a tab genuinely has no folder the person can open.
-Storage the product needs for itself — chats, settings, memory, drafts, picture
-bytes — is IndexedDB behind the store, never an API surface: OPFS is available to
-a browser, and using it would create a second `fs.*` whose answers differ from
-the desktop's for the same path. That is the drift the universal API exists to
-prevent.
+**A tab is not a filesystem.** `fs`, `shell`, `cwd` and `scratch` answer "this
+machine has no project folder" (or, for `scratch`, its own sentence: a tab
+keeps no working files), the same refusal the phone and Hook Browser's host
+return (`engine_turn.rs`), because a tab genuinely has no folder the person can
+open. Storage the product needs for itself — chats, settings, memory, drafts,
+picture bytes — is IndexedDB behind the store, never an API surface: OPFS is
+available to a browser, and using it would create a second `fs.*` whose answers
+differ from the desktop's for the same path. That is the drift the universal API
+exists to prevent.
 
 **The two browser-specific pieces are traits, on purpose.** `Transport` sends one
 request and streams bytes; a page implements it with `fetch`, a test with a

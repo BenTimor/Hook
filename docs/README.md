@@ -71,6 +71,7 @@ obvious fix is sometimes wrong.
 | [Relay protocol](relay-protocol.md) | The WebSocket contract between a controller and a host |
 | [Remote control status](remote-control-status.md) | **Historical.** The handoff written before phase 5; the current relay is in [Relay protocol](relay-protocol.md) and [Your machines](machines.md) |
 | [The agent engine](agent-engine.md) | One agent, one `execute_code` tool; phases 0–5 are built, including sub-agents and the `pi` removal; the browser runtime is next |
+| [Agent tool reliability and scratch](agent-tool-reliability.md) | **Built:** predictable `shell.run`, trustworthy empty output, `fs.search`, and per-conversation scratch values and working folder |
 | [Browser architecture](browser-architecture.md) | Hook Browser: designed, not built |
 | [Browser POC plan](browser-poc-plan.md) | The build order behind that design |
 | [Browser host](browser-host.md) | The browser's own host process: step 1 in, the sidecar still designed |

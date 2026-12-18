@@ -610,7 +610,7 @@ mod stability {
         }
         assert_eq!(
             (text.len(), format!("{hash:016x}")),
-            (17356, String::from("d2f48913f801ae5a")),
+            (18993, String::from("db6742e23f6bdcf1")),
             "the declaration changed; if that is intended, update this digest"
         );
     }

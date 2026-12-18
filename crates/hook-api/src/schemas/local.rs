@@ -1,4 +1,4 @@
-//! The machine-local family: `fs.*`, `shell.run` and `cwd.*`.
+//! The machine-local family: `fs.*`, `shell.run`, `cwd.*` and `scratch.*`.
 //!
 //! Schemas only: what a function takes and returns. The code that runs one
 //! stays in `hook-core`, next to the data it reads.
@@ -16,9 +16,16 @@ pub fn handles(path: &str) -> bool {
             | "fs.mkdir"
             | "fs.remove"
             | "fs.rename"
+            | "fs.search"
             | "shell.run"
             | "cwd.get"
             | "cwd.set"
+            | "scratch.set"
+            | "scratch.get"
+            | "scratch.list"
+            | "scratch.delete"
+            | "scratch.clear"
+            | "scratch.dir"
     )
 }
 
@@ -137,14 +144,38 @@ pub fn definitions() -> Vec<Value> {
         json!({
             "type": "function",
             "function": {
-                "name": "shell.run",
-                "description": "Run a shell command in the working directory and return its exit code, stdout and stderr. Windows uses `cmd /C`; other systems use `sh -c`. The command gets no stdin, and `GIT_TERMINAL_PROMPT=0`. Output is capped at 64 KB per stream. `timeout_ms` defaults to 120000 and may not exceed 600000; the execution's own timeout can end it sooner.",
+                "name": "fs.search",
+                "description": "Search the text of files under a folder for a regular expression, returning every matching line with its path and line number. An empty `matches` means searched and found nothing. `glob` narrows the files (e.g. `*.ts`, `src/**/*.rs`). Binary files and `.git`, `node_modules`, `target`, `dist`, `build`, `vendor` and `__pycache__` are skipped.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "command": { "type": "string", "description": "The command line, exactly as a shell would read it." },
+                        "path": { "type": "string", "description": "Folder to search. The working directory by default." },
+                        "regex": { "type": "string", "description": "The pattern to look for, as a regular expression." },
+                        "glob": { "type": "string", "description": "Only files whose name (or path, when the glob contains `/`) matches. `**` crosses folders." },
+                        "ignoreCase": { "type": "boolean", "description": "Compare without regard to case. False by default." },
+                        "maxResults": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "The most matching lines to return. 200 by default; `truncated` says when more were found." }
+                    },
+                    "required": ["regex"],
+                    "additionalProperties": false
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "shell.run",
+                "description": "Run a shell command and return what ran, its exit status and both output streams. `shell` picks the interpreter: `cmd` (the default on Windows), `powershell`, `sh` (the default elsewhere) or `bash`. `cmd` and `powershell` read the command from a temporary script file, so quotes, pipes and `%VAR%` mean exactly what they say.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "description": "The command, exactly as the chosen shell would read it. Not a command line that has already been quoted for a shell." },
+                        "shell": {
+                            "type": "string",
+                            "enum": ["cmd", "powershell", "sh", "bash"],
+                            "description": "Which interpreter reads the command. `cmd` on Windows and `sh` elsewhere by default."
+                        },
                         "cwd": { "type": "string", "description": "Run here instead of the working directory." },
-                        "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 600000 }
+                        "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 600000, "description": "How long to let it run. 120000 by default; the execution's own timeout can end it sooner." }
                     },
                     "required": ["command"],
                     "additionalProperties": false
@@ -174,6 +205,88 @@ pub fn definitions() -> Vec<Value> {
                         "path": { "type": "string" }
                     },
                     "required": ["path"],
+                    "additionalProperties": false
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "scratch.set",
+                "description": "Store a JSON value under a key for this conversation. It survives between scripts and app restarts, is never shared with another conversation, and stays on this machine.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "key": { "type": "string", "description": "The name to store it under, e.g. `roadmap-tasks`." },
+                        "value": { "description": "Any JSON value: a string, a number, a list or an object. 64 KB at most, and 1 MB in the whole conversation." }
+                    },
+                    "required": ["key", "value"],
+                    "additionalProperties": false
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "scratch.get",
+                "description": "Read a value this conversation stored. `found: false` means nothing is stored under that key, which is not an error.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "key": { "type": "string" }
+                    },
+                    "required": ["key"],
+                    "additionalProperties": false
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "scratch.list",
+                "description": "List what this conversation stores: each key, its JSON type and its size, with the totals and the size limits.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "scratch.delete",
+                "description": "Remove one value this conversation stored. `existed` says whether there was anything to remove.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "key": { "type": "string" }
+                    },
+                    "required": ["key"],
+                    "additionalProperties": false
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "scratch.clear",
+                "description": "Empty this conversation's scratch: every stored value and every file in its working folder. Nothing else is touched, so it is the way to start a long job over.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "scratch.dir",
+                "description": "A folder this conversation alone owns, for files one script should leave for the next. It is created on first use and removed when the conversation is deleted.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
                     "additionalProperties": false
                 }
             }
