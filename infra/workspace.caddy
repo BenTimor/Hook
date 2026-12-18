@@ -1,0 +1,53 @@
+# ============================================================
+# workspace.hookcode.io — Hook Workspace in a browser tab (`apps/workspace-web`)
+#
+# Served from /srv/hook-web/workspace, which scripts/deploy-waitlist.sh uploads
+# from apps/workspace-web/dist. The app is static: the UI is the desktop
+# product's own tree, the account is over `/api`, and nothing runs on the box.
+#
+# `/api/*` is proxied to the same container as hookcode.io, for the same reason
+# chat.hookcode.io does it: every call the page makes — including the workspace
+# routes and the picture bytes — is then same-origin, so it needs no CORS
+# preflight and sends no cookie. The account service only names the origins it
+# answers cross-origin (`server/cors.mjs`), and this page is not one of them.
+#
+# **No Content-Security-Policy header here.** `apps/workspace-web/index.html`
+# carries the page's policy in a meta tag, and a header would be *intersected*
+# with it rather than replace it. The page's policy is the strict one (no
+# `unsafe-eval`: a document's Markdown is parsed, never run); an over-strict
+# header would silently break styles the same way, and an over-lax one would
+# widen the page's own answer without saying so.
+# ============================================================
+
+workspace.hookcode.io {
+	root * /srv/hook-web/workspace
+
+	route {
+		@api path /api/*
+		reverse_proxy @api hook-waitlist:5173 {
+			# Not a model stream, but a workspace save is a large document body;
+			# buffering it only moves the wait.
+			flush_interval -1
+		}
+
+		encode zstd gzip
+
+		header {
+			X-Content-Type-Options "nosniff"
+			Referrer-Policy "no-referrer"
+			Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		}
+
+		# The shell revalidates so a deploy is visible on the next load; Vite's
+		# content-hashed assets are immutable.
+		header Cache-Control "public, max-age=0, must-revalidate"
+		@hashed path /assets/*
+		header @hashed Cache-Control "public, max-age=31536000, immutable"
+
+		# One route, named explicitly. A missing picture or a mistyped asset is a
+		# 404 rather than the shell served as an image, which is a far more
+		# confusing failure than "not found".
+		try_files {path} {path}/index.html {path}.html =404
+		file_server
+	}
+}

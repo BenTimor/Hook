@@ -22,7 +22,7 @@ obvious fix is sometimes wrong.
 | [Using Hook](hook.md) | The chat window itself |
 | [Coding agents](coding-agents.md) | **Historical.** The `pi` engine phase 5 removed; read for the old behaviour and the migration only |
 | [Your machines](machines.md) | Running work on another computer of the same account |
-| [Hook Workspace](workspace.md) | Projects, boards, tasks, documents, roadmaps, roles, and the service behind them |
+| [Hook Workspace](workspace.md) | Projects, boards, tasks, documents, roadmaps, roles, the service behind them, and the same product in a browser tab |
 | [Hook on a phone](mobile.md) | Hook: the same account and the same chat surface, account-only code on the phone, no folder |
 | [Pictures](pictures.md) | One id per picture: where the bytes live, how a document references one, and the agent's `pictures` tool |
 | [Questions](questions.md) | The agent stopping to ask: written choices, free text, notes, and the turn that waits for the answer |

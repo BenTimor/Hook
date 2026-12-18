@@ -1,0 +1,22 @@
+/* Hook Workspace in a tab: the page is the window here.
+ *
+ * Everything that makes Workspace look like Workspace is the desktop product's
+ * own `styles/index.css` and `@hook/ui/tokens.css`, imported by `main.tsx` in
+ * the same order the window uses. This file is the reset and the one rule a
+ * browser adds: a `.shell` needs a parent as tall as the page.
+ */
+
+@import "tailwindcss";
+
+/* The UI is mounted from another app's source tree, so Tailwind's automatic
+ * content detection — which starts at this app's root — cannot see it. Name the
+ * trees whose class names have to survive the build. */
+@source "../../workspace/src";
+@source "../../../packages/ui/src";
+@source "../../../packages/chat/src";
+
+html,
+body,
+#root {
+  height: 100%;
+}

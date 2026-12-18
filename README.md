@@ -40,7 +40,9 @@ computer; with the account left out, nothing leaves the machine at all.
   roadmaps and roles — all on the account, so the chat agent can do the same work
   on a machine where Workspace is not installed. On macOS it is also a switch
   inside Hook's window, not a separate download: the same Workspace UI and
-  backend, one click from the conversation.
+  backend, one click from the conversation. It is also a web app of its own, at
+  **workspace.hookcode.io**, mounting that same UI over the account — nothing to
+  install, and the chat tab at chat.hookcode.io beside it.
 - **The same conversation on a phone.** Hook on a phone runs the same engine with
   the agent's hands in Workspace. It can run account-only code on itself and
   drive work on your computers; a sub-agent's turn stays on the machine that

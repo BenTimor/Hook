@@ -35,6 +35,7 @@ hookcode.io. `docs/plans.md` is the whole rule.
 | --- | --- | --- | --- | --- |
 | **Hook** (AI chat + sub-agents) | `apps/chat/` | `pnpm app:dev` | `pnpm app:build` / `pnpm app:portable` | `pnpm release` |
 | **Hook Workspace** (projects, boards, tasks, docs) | `apps/workspace/` | `pnpm workspace:dev` | `pnpm workspace:app:build` | `pnpm release` |
+| **Hook Workspace** (browser) | `apps/workspace-web/` | `pnpm workspace-web:dev` | `pnpm workspace-web:build` | `./scripts/deploy-waitlist.sh` |
 | **Hook** (phone: chat + Workspace, no local agents) | `apps/mobile/` | `pnpm mobile:android` / `pnpm mobile:ios` | `pnpm mobile:build` | App Store Connect / Play Console |
 | Landing page | `waitlist/` | `pnpm waitlist:dev` → :5173 | `pnpm waitlist:build` → `dist-waitlist/` | `.github/workflows/deploy-waitlist.yml`, on a `deploy-*` tag |
 | **Hook Web** (chat in a tab, no install) | `apps/web/` | `pnpm web:dev` → :1430 | `pnpm web:build` → `apps/web/dist` | the same tag: `scripts/deploy-waitlist.sh` uploads it to **chat.hookcode.io** |
@@ -61,6 +62,7 @@ Shared, and the reason the products look and behave alike:
 crates/hook-core/    the backend every product links: account, chats + sync,
                      the agent engine, preview, the assistant turn, the IPC surface
 packages/ui/         tokens.css, window chrome, buttons/inputs, dialogs, the mark
+packages/account/    a browser tab's half of the account: the token, one HTTP call, the device flow
 packages/chat/       the chat surface: Markdown, CodeBlock, Thread, MessageItem,
                      Composer, and the ChatDock panel every product embeds
 packages/chat/src/preview/
@@ -91,6 +93,8 @@ pnpm app                          # chat product: production backend, hot reload
 pnpm app:dev                      # chat product: local backend on :5174
 pnpm workspace:dev                # Workspace: local backend on :5174
 pnpm workspace:web                # Workspace UI in a plain browser (mock backend)
+pnpm workspace-web:dev            # Workspace in a tab, against the real account
+pnpm workspace-web:build          # its static build, served at workspace.hookcode.io
 pnpm workspace:app                # Workspace: production backend
 pnpm mobile:dev                   # phone UI in a plain browser (mock backend)
 pnpm mobile:android               # phone product on an emulator or device
@@ -293,6 +297,25 @@ bash.
   messages}`, camelCase, `status` on a message — and why it keeps the fields it
   does not draw (`#[serde(flatten)] extra`): a tab that invented its own shape,
   or dropped what it could not model, cannot merge safely with a desktop.
+  `packages/account/` is the account half both tabs share: the service root, the
+  token under `hook.web.token`, one HTTP call that keeps the status (a 409 is a
+  conversation), and the device flow — so the two web products cannot sign in
+  differently. Each host is its own origin and therefore its own sign-in.
+- `apps/workspace-web/` — Hook Workspace in a browser tab, at
+  **workspace.hookcode.io**. It mounts `apps/workspace/src/App.tsx`'s own
+  `Workspace`, with `apps/workspace/src/styles/index.css` and `@hook/ui/tokens.css`
+  in the desktop's order, so there is one Workspace UI and no second data model.
+  The Rust half is replaced by the seam `apps/workspace/src/lib/bridge.ts` already
+  had: `setWebHooks`/`setWebApi` (installed by `src/web.ts` before React mounts)
+  answer `call()` — the one function behind all forty-odd endpoints — with
+  `{origin}/api/ws…` and the session's bearer token, and answer auth, settings,
+  credits and sync themselves. A method a web host leaves out keeps the demo
+  answer, which is what keeps `pnpm workspace:web` the mock it has always been.
+  `chat={false}` on `Workspace` is why no chat dock is mounted and the rail's Ask
+  Hook row is gone; the Chat row opens `chat.hookcode.io`. PDF
+  export is the print dialog's (`direct: false`, as on macOS). Signing out stops
+  the five-second changes poll (`stopPolling`) instead of 401ing under a sign-in
+  card. `docs/workspace.md`, "Hook Workspace in a browser", is the whole story.
 - `crates/hook-api/` — the universal API and the universal prompt: every tool
   Hook has, as a namespaced path (`list_machines` → `machines.list`), the schemas
   in `src/schemas/`, the generated `.d.ts` that is the API half of the system
@@ -928,7 +951,12 @@ bash.
   which project it is in, and `workspace.mjs` checks the caller's role there.
 - `infra/` — reference server config, uploaded by `scripts/deploy-waitlist.sh`.
   `preview.caddy` is the per-preview site block; `hook-preview-cert.cron` renews
-  its wildcard certificate. The Cloudflare API token lives only on the VPS.
+  its wildcard certificate. `chat.caddy` and `workspace.caddy` are the two web
+  products: static trees filled from `apps/web/dist` and
+  `apps/workspace-web/dist`, with `/api/*` proxied to the container so each page
+  is same-origin, and **no CSP header** (each page carries its own policy in a
+  meta tag, and a header is intersected with it). The Cloudflare API token lives
+  only on the VPS.
 - `release.config.json` — per-product minimum versions and the Store channel:
   the listing id (`store.productId`), the certified Store version and its floor.
 - `msix/<product>/` — Partner Center identity, the manifest template and the

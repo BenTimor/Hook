@@ -18,10 +18,12 @@ COPY apps/chat/package.json apps/chat/package.json
 COPY apps/workspace/package.json apps/workspace/package.json
 COPY apps/mobile/package.json apps/mobile/package.json
 COPY apps/web/package.json apps/web/package.json
+COPY apps/workspace-web/package.json apps/workspace-web/package.json
 COPY packages/ui/package.json packages/ui/package.json
 COPY packages/chat/package.json packages/chat/package.json
 COPY packages/markdown/package.json packages/markdown/package.json
 COPY packages/sandbox/package.json packages/sandbox/package.json
+COPY packages/account/package.json packages/account/package.json
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store,sharing=locked \
     pnpm install --frozen-lockfile
 COPY . .
@@ -44,10 +46,12 @@ COPY apps/chat/package.json apps/chat/package.json
 COPY apps/workspace/package.json apps/workspace/package.json
 COPY apps/mobile/package.json apps/mobile/package.json
 COPY apps/web/package.json apps/web/package.json
+COPY apps/workspace-web/package.json apps/workspace-web/package.json
 COPY packages/ui/package.json packages/ui/package.json
 COPY packages/chat/package.json packages/chat/package.json
 COPY packages/markdown/package.json packages/markdown/package.json
 COPY packages/sandbox/package.json packages/sandbox/package.json
+COPY packages/account/package.json packages/account/package.json
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store,sharing=locked \
     pnpm install --prod --frozen-lockfile --ignore-scripts
 COPY server ./server

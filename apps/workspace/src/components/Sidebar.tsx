@@ -78,7 +78,12 @@ export function Sidebar({
   onNewProject: () => void;
   onOpenInvites: () => void;
   onSettings: () => void;
-  onToggleHook: () => void;
+  /**
+   * The rail's way into the chat dock. A host without a page to open — the
+   * web app, where the dock is not mounted — leaves it out and the row goes
+   * with it, rather than drawing a button that does nothing.
+   */
+  onToggleHook?: () => void;
   hookOpen: boolean;
   hookButtonRef: Ref<HTMLButtonElement>;
   /** Present only when Workspace lives inside the chat window. */
@@ -936,20 +941,22 @@ export function Sidebar({
         <span className="ws-tree-announcement" role="status" aria-live="polite">{announcement}</span>
 
         <div className="ws-rail-foot">
-          <button
-            type="button"
-            className="ws-nav-row"
-            onClick={onToggleHook}
-            title={hookOpen ? "Hide Hook" : "Ask Hook"}
-            aria-label="Ask Hook"
-            ref={hookButtonRef}
-            aria-expanded={hookOpen}
-            aria-controls="workspace-hook-chat"
-            data-active={hookOpen}
-          >
-            <MessageCircleMore />
-            <span className="ws-nav-label">Ask Hook</span>
-          </button>
+          {onToggleHook ? (
+            <button
+              type="button"
+              className="ws-nav-row"
+              onClick={onToggleHook}
+              title={hookOpen ? "Hide Hook" : "Ask Hook"}
+              aria-label="Ask Hook"
+              ref={hookButtonRef}
+              aria-expanded={hookOpen}
+              aria-controls="workspace-hook-chat"
+              data-active={hookOpen}
+            >
+              <MessageCircleMore />
+              <span className="ws-nav-label">Ask Hook</span>
+            </button>
+          ) : null}
           <button
             className="ws-nav-row"
             onClick={onSettings}

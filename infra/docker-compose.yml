@@ -64,6 +64,10 @@ services:
       # The web product (`apps/web/dist`): the tab's wasm, its Worker and its
       # shell, served at chat.hookcode.io (infra/chat.caddy).
       - ./chat:/srv/hook-web/chat:ro
+      # The Workspace product in a page (`apps/workspace-web/dist`): the
+      # desktop UI, the account over `/api`, served at workspace.hookcode.io
+      # (infra/workspace.caddy).
+      - ./workspace:/srv/hook-web/workspace:ro
       # The wildcard certificate and the ACME state that renews it.
       - ./preview:/srv/hook-web/preview:ro
       # Caddy's own certificates, keys and account state live in named volumes so

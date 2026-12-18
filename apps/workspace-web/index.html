@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f5efe5" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Hook Workspace</title>
+    <!--
+      Nothing here evaluates a string: the editor is CodeMirror, the page is
+      React, and a document's Markdown is parsed, never run. So the policy is the
+      strict one — no `unsafe-eval`, no inline script — and `connect-src` stays
+      open only so a development build can point `VITE_HOOK_API` at a stub.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src *; font-src 'self' data:; worker-src 'self' blob:"
+    />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

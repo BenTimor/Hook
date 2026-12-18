@@ -454,7 +454,7 @@ impl<'a> Syncer<'a> {
                 .backend
                 .http(HttpCall {
                     method: "GET",
-                    path: "/api/account/providers/secret".into(),
+                    path: "/api/provider/secret".into(),
                     body: None,
                 })
                 .await

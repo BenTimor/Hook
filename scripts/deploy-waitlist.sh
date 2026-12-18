@@ -70,6 +70,10 @@ if [ "${SKIP_BUILD:-0}" = 1 ]; then
     echo "  !! apps/web/dist/index.html missing — run pnpm web:build first" >&2
     exit 1
   fi
+  if [ ! -f apps/workspace-web/dist/index.html ]; then
+    echo "  !! apps/workspace-web/dist/index.html missing — run pnpm workspace-web:build first" >&2
+    exit 1
+  fi
 else
   step "Building the landing page"
   pnpm waitlist:build
@@ -78,6 +82,10 @@ else
   # deploys, not on the server: the output is static files.
   step "Building the tab (wasm + vite)"
   pnpm web:build
+  # Workspace is the desktop product's own UI in a page: no wasm, no engine, so
+  # this is a Vite build and nothing else.
+  step "Building the workspace tab (vite)"
+  pnpm workspace-web:build
 fi
 
 # The container only has to be rebuilt when something it runs changed. The
@@ -125,6 +133,16 @@ tar --owner=0 --group=0 --numeric-owner -czf - -C apps/web/dist . |
           find '$DIR/chat.new' -mindepth 1 -maxdepth 1 -exec mv -t '$DIR/chat/' {} + &&
           rmdir '$DIR/chat.new'"
 
+step "Uploading apps/workspace-web/dist → $HOST:$DIR/workspace"
+# Filled, never replaced: `$DIR/workspace` is a bind mount, and a mount holds the
+# inode it was created with.
+tar --owner=0 --group=0 --numeric-owner -czf - -C apps/workspace-web/dist . |
+  ssh_do "rm -rf '$DIR/workspace.new' && mkdir -p '$DIR/workspace.new' && tar -xzf - -C '$DIR/workspace.new' &&
+          mkdir -p '$DIR/workspace' &&
+          find '$DIR/workspace' -mindepth 1 -maxdepth 1 -exec rm -rf {} + &&
+          find '$DIR/workspace.new' -mindepth 1 -maxdepth 1 -exec mv -t '$DIR/workspace/' {} + &&
+          rmdir '$DIR/workspace.new'"
+
 COMPOSE_CHANGED=0
 step "Syncing $DIR/docker-compose.yml"
 ssh_do "cat > '$DIR/docker-compose.yml.new'" < infra/docker-compose.yml
@@ -143,7 +161,7 @@ CADDY_CHANGED=0
 # bind mount would not see.
 step "Preparing $DIR/caddy"
 ssh_do "mkdir -p '$DIR/caddy'"
-for CADDY_FILE in Caddyfile hookcode.caddy preview.caddy chat.caddy; do
+for CADDY_FILE in Caddyfile hookcode.caddy preview.caddy chat.caddy workspace.caddy; do
   step "Syncing $DIR/caddy/$CADDY_FILE"
   ssh_do "cat > '$DIR/caddy/$CADDY_FILE.new'" < "infra/$CADDY_FILE"
   if ssh_do "cmp -s '$DIR/caddy/$CADDY_FILE' '$DIR/caddy/$CADDY_FILE.new'"; then
@@ -389,45 +407,48 @@ check_site /api/waitlist/status
 # The tab is its own host: the shell, and the two files the page fetches before it
 # can draw anything — the engine's wasm-bindgen glue and the module itself. A 200
 # on `/` alone would pass for a deploy whose engine never uploaded.
-CHAT_FAILED=0
-probe_chat() {
-  local code
-  if code=$(curl -ksS --resolve "chat.$DOMAIN:443:127.0.0.1" -o /dev/null -w '%{http_code}' \
-       "https://chat.$DOMAIN$1" 2>/dev/null); then
-    printf '  %-28s → HTTP %s\n' "$1" "$code"
-  else
-    printf '  %-28s → no TLS yet (is chat.%s pointing here?)\n' "$1" "$DOMAIN"
-    CHAT_FAILED=1
+# Both web products are hosts of their own. Each is asked for its shell for a few
+# seconds first: a certificate for a host this box has never served is not
+# instant. After that, a host that resolves but does not answer is a failed
+# deploy, while a host with no record at all is a step this box cannot take — it
+# says so instead of failing the site with it. The paths after the host are the
+# ones a shell fetches before it can draw anything, so a 200 on `/` alone cannot
+# pass for a deploy whose assets never uploaded.
+web_host() {
+  local host="$1"
+  shift
+  local ready=0 code path
+  for _ in $(seq 1 15); do
+    if code=$(curl -ksS --resolve "$host:443:127.0.0.1" -o /dev/null -w '%{http_code}'          "https://$host/" 2>/dev/null) && [ "$code" = 200 ]; then
+      ready=1
+      break
+    fi
+    sleep 2
+  done
+  if [ "$ready" != 1 ]; then
+    if getent hosts "$host" >/dev/null 2>&1; then
+      echo "  !! $host resolves but is not answering 200" >&2
+      return 1
+    fi
+    echo "  $host: no DNS record yet — point an A record at this box to serve the page"
+    return 0
   fi
-}
-# A certificate for a host this box has never served is not instant, so the shell
-# is asked for a few seconds before anything is decided. After that: a host that
-# resolves but does not answer is a failed deploy; a host with no record at all is
-# a step this box cannot take, and says so instead of failing the site with it.
-chat_ready=0
-for _ in $(seq 1 15); do
-  if code=$(curl -ksS --resolve "chat.$DOMAIN:443:127.0.0.1" -o /dev/null -w '%{http_code}'        "https://chat.$DOMAIN/" 2>/dev/null) && [ "$code" = 200 ]; then
-    chat_ready=1
-    break
-  fi
-  sleep 2
-done
-if [ "$chat_ready" = 1 ]; then
   printf '  %-28s → HTTP 200
 ' "/"
-  probe_chat /wasm/hook_web.js
-  probe_chat /wasm/hook_web_bg.wasm
-  probe_chat /api/providers
-  [ "$CHAT_FAILED" = 0 ] || {
-    echo "  !! chat.$DOMAIN is up but not serving the engine" >&2
-    exit 1
-  }
-elif getent hosts "chat.$DOMAIN" >/dev/null 2>&1; then
-  echo "  !! chat.$DOMAIN resolves but is not answering 200" >&2
-  exit 1
-else
-  echo "  chat.$DOMAIN: no DNS record yet — point an A record at this box to serve the tab"
-fi
+  for path in "$@"; do
+    if code=$(curl -ksS --resolve "$host:443:127.0.0.1" -o /dev/null -w '%{http_code}'          "https://$host$path" 2>/dev/null); then
+      printf '  %-28s → HTTP %s
+' "$path" "$code"
+    else
+      printf '  %-28s → no TLS yet
+' "$path"
+      return 1
+    fi
+  done
+  return 0
+}
+web_host "chat.$DOMAIN" /wasm/hook_web.js /wasm/hook_web_bg.wasm /api/providers || exit 1
+web_host "workspace.$DOMAIN" /favicon.svg /api/ws/projects || exit 1
 probe /favicon.svg
 probe /api/releases
 probe /api/v1/models

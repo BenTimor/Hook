@@ -541,7 +541,9 @@ async function call<T>(
 ): Promise<T> {
   const result = isTauri()
     ? await invoke<{ status: number; body: unknown }>("ws_request", { method, path, body })
-    : { status: 200, body: demoRequest(path, method, body) };
+    : webHooks?.request
+      ? await webHooks.request(method, path, body)
+      : { status: 200, body: demoRequest(path, method, body) };
   if (result.status >= 400) {
     const message =
       (result.body as { error?: { message?: string } })?.error?.message ??
@@ -1088,7 +1090,7 @@ function demoRequest(path: string, method: string, body?: unknown): unknown {
   return {};
 }
 
-export const api = {
+const desktopApi = {
   creditsBalance: (): Promise<CreditBalance> =>
     isTauri()
       ? invoke<CreditBalance>("credits_balance")
@@ -1413,8 +1415,74 @@ export const api = {
     call<ChangesPage>("GET", `/changes?since=${since}&limit=${limit}`),
 };
 
+/**
+ * A browser's answer for the calls a window would make.
+ *
+ * Every method on `api` is an `invoke` in a window and demo data in a plain
+ * page. A web build installs a real implementation here instead, and the same
+ * components then talk to the account's HTTP API. A method left out keeps the
+ * demo's answer, which is what lets this land without answering every call at
+ * once — and what keeps `pnpm workspace:web` working as the mock it always was.
+ */
+export type WebApi = { [K in keyof typeof desktopApi]?: (typeof desktopApi)[K] };
+
+let webApi: WebApi | null = null;
+
+export function setWebApi(next: WebApi | null): void {
+  webApi = next;
+}
+
+/**
+ * The calls that are not on `api`: events, and the two picture operations that
+ * are `invoke`-only because the bytes never leave this computer in a desktop
+ * build. In a tab they are HTTP against the account, and the two functions keep
+ * their signatures so a document drawn in either place resolves its
+ * `hook:picture/pic_…` the same way.
+ */
+export interface WebHooks {
+  /**
+   * The account's workspace API, one authenticated call. This is the seam that
+   * makes every `call()` above reach the real service: forty-odd endpoints are
+   * declared on `api`, and re-implementing each of them for a page is how a web
+   * build ends up silently missing the ones nobody tested.
+   */
+  request?: (
+    method: "GET" | "POST" | "PATCH" | "DELETE",
+    path: string,
+    body: unknown,
+  ) => Promise<{ status: number; body: unknown }>;
+  authEvents?: (callback: (view: AuthView) => void) => () => void;
+  pictureDataUrl?: (pictureId: string) => Promise<string | undefined>;
+  pictureUpload?: (projectId: string, dataUrl: string) => Promise<StoredPicture>;
+}
+
+let webHooks: WebHooks | null = null;
+
+export function setWebHooks(next: WebHooks | null): void {
+  webHooks = next;
+}
+
+/**
+ * The window's backend, or the browser's.
+ *
+ * A `Proxy` rather than a second object: the method list is long and grows with
+ * every endpoint, and two lists is how a desktop call ends up missing from the
+ * web. `isTauri()` still decides in a window, so nothing below changes for the
+ * desktop.
+ */
+export const api: typeof desktopApi = new Proxy(desktopApi, {
+  get(target, key, receiver) {
+    if (webApi && !isTauri()) {
+      const answer = (webApi as Record<PropertyKey, unknown>)[key];
+      if (typeof answer === "function") return answer;
+    }
+    return Reflect.get(target, key, receiver);
+  },
+});
+
 /** Account changes also arrive as events: sign-in completes in the background. */
 export function onAuthEvent(callback: (view: AuthView) => void): () => void {
+  if (webHooks?.authEvents && !isTauri()) return webHooks.authEvents(callback);
   if (!isTauri()) return () => {};
   const pending = listen<AuthView>("hook://auth", (event) => callback(event.payload));
   return () => {
@@ -1458,6 +1526,7 @@ export interface StoredPicture {
  * makes (`setPictureLoader` in @hook/markdown).
  */
 export async function pictureDataUrl(pictureId: string): Promise<string | undefined> {
+  if (webHooks?.pictureDataUrl && !isTauri()) return webHooks.pictureDataUrl(pictureId);
   if (!isTauri()) return undefined;
   try {
     return await invoke<string>("picture_data_url", { pictureId });
@@ -1476,6 +1545,7 @@ export async function pictureUpload(
   projectId: string,
   dataUrl: string,
 ): Promise<StoredPicture> {
+  if (webHooks?.pictureUpload && !isTauri()) return webHooks.pictureUpload(projectId, dataUrl);
   if (!isTauri()) throw new Error("Adding pictures needs the Hook app.");
   return invoke<StoredPicture>("picture_upload", { projectId, dataUrl });
 }

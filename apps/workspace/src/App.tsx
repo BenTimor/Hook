@@ -100,6 +100,7 @@ export function Workspace({
   initialOpen,
   onInitialOpenDone,
   windowControls = true,
+  chat = true,
 }: {
   auth: AuthView;
   setAuth: (view: AuthView) => void;
@@ -115,6 +116,13 @@ export function Workspace({
    * window uses the system's traffic lights, so the chat product hides them.
    */
   windowControls?: boolean;
+  /**
+   * Whether the chat dock is this host's to draw. The desktop has an engine
+   * beside it; a browser tab in the Workspace product has no chat of its own,
+   * so the rail's Ask Hook row goes and no dock is mounted, instead of a panel
+   * that would draw a conversation it cannot answer.
+   */
+  chat?: boolean;
 }) {
   const bootstrap = useWorkspaceStore((state) => state.bootstrap);
   const projects = useWorkspaceStore((state) => state.projects);
@@ -337,7 +345,7 @@ export function Workspace({
         }}
         onOpenInvites={showInvites}
         onSettings={() => setSettingsOpen(true)}
-        onToggleHook={() => setDockOpen((open) => !open)}
+        onToggleHook={chat ? () => setDockOpen((open) => !open) : undefined}
         hookOpen={dockOpen}
         hookButtonRef={hookButtonRef}
         onChat={onChat}
@@ -431,14 +439,16 @@ export function Workspace({
         </div>
       </main>
 
-        <WorkspaceChatDock
-          transport={chatTransport}
-          open={dockOpen}
-          userName={auth.name}
-          suggestions={suggestions}
-          onClose={() => { setDockOpen(false); hookButtonRef.current?.focus(); }}
-          className="ws-chat-dock"
-        />
+        {chat ? (
+          <WorkspaceChatDock
+            transport={chatTransport}
+            open={dockOpen}
+            userName={auth.name}
+            suggestions={suggestions}
+            onClose={() => { setDockOpen(false); hookButtonRef.current?.focus(); }}
+            className="ws-chat-dock"
+          />
+        ) : null}
       </div>
 
       <WorkspaceSettings

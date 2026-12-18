@@ -136,6 +136,13 @@ jobs:
       - name: Build the Workspace window
         run: pnpm workspace:build
 
+      # The Workspace product in a page. It mounts `apps/workspace`'s own UI from
+      # another root, which is exactly the kind of graph a per-app tsc does not
+      # check: an import that only Vite resolves, or a stylesheet that is not
+      # where the page's `main.tsx` says it is.
+      - name: Build the Workspace tab
+        run: pnpm workspace-web:build
+
       # The phone shell is a third Vite graph. It is not packaged here — that
       # needs Xcode and the Android SDK — but a broken import must fail on the
       # push that broke it, not in a device build three weeks later.

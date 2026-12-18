@@ -1641,5 +1641,25 @@ function startPolling() {
   poller = window.setInterval(() => {
     if (document.visibilityState === "visible") void useWorkspaceStore.getState().refresh();
   }, POLL_MS);
-  window.addEventListener("focus", () => void useWorkspaceStore.getState().refresh());
+  window.addEventListener("focus", refreshOnFocus);
+}
+
+/**
+ * Stop asking for changes.
+ *
+ * A window never needs this — the process ends with the account still on it.
+ * A page does: after Sign out the tree is not on screen, and a poll that keeps
+ * answering 401 every five seconds is an error the person did not cause. The
+ * next bootstrap starts it again.
+ */
+export function stopPolling(): void {
+  if (poller !== null) {
+    window.clearInterval(poller);
+    poller = null;
+  }
+  window.removeEventListener("focus", refreshOnFocus);
+}
+
+function refreshOnFocus(): void {
+  void useWorkspaceStore.getState().refresh();
 }

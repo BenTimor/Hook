@@ -90,6 +90,22 @@ yet: the published release index names NSIS installers, so `hook-core` reports
 `UpdateChannel::Manual` there and the window shows no banner. Replacing
 `Hook.app` from a `.dmg` is the manual path until a macOS release channel exists.
 
+## In a browser
+
+A tab has no data folder. What it keeps is this origin's `localStorage` and
+IndexedDB, and only these keys:
+
+| Key | What it is |
+| --- | --- |
+| `hook.web.token` | the session, put there by a completed device flow and removed by Sign out — one key per origin, so `chat.hookcode.io` and `workspace.hookcode.io` sign in once each |
+| `hook.theme` | the last palette, written by `applyTheme` so the first frame is painted before the settings read answers |
+| `hook.web.open` | the chat tab's last open conversation, so a refresh lands where the person was (never the newest chat) |
+| IndexedDB `hook-web` | the chat tab's chats, memories and sync cursor: a signed-out tab keeps them here and sends nothing, a signed-in one syncs them with the account. The Workspace tab has no local store — `/api/ws` is its data |
+| `hook.workspace.*` | Workspace's device-local view state: per-project shortcuts and history, the Settings page last open, board column widths, a brainstorm's layout. The shared things — saved views, filters, the default view — are account rows (`ws_board_prefs`), not these |
+
+Nothing else is written, no cookie is read or written, and a signed-out page
+sends nothing anywhere.
+
 ---
 
 [Documentation](README.md) · [Hook](../README.md)

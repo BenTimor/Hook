@@ -18,6 +18,8 @@
     "msix:icons": "node scripts/msix-icons.mjs",
     "workspace:dev": "node scripts/backend-mode.mjs local workspace pnpm --dir apps/workspace run app",
     "workspace:web": "pnpm --dir apps/workspace run dev",
+    "workspace-web:dev": "pnpm --dir apps/workspace-web run dev",
+    "workspace-web:build": "pnpm --dir apps/workspace-web run build",
     "workspace:build": "pnpm --dir apps/workspace run build",
     "workspace:app": "node scripts/backend-mode.mjs production workspace pnpm --dir apps/workspace run app",
     "workspace:app:build": "node scripts/backend-mode.mjs production workspace pnpm --dir apps/workspace run app:build",

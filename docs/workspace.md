@@ -531,6 +531,50 @@ rows written before this rule are adopted when the service starts.
   Installers are still uploaded under versioned names and the index is swapped
   last, exactly like the chat app.
 
+## Hook Workspace in a browser
+
+`workspace.hookcode.io` is this product in a page. `apps/workspace-web` mounts
+the very same `Workspace` export from `apps/workspace/src/App.tsx` — the rail,
+the tree, boards with their views and filters, the document editor, roadmaps,
+brainstorms, settings — with the desktop's three stylesheets in the desktop's
+order. There is no second Workspace UI and no second data model; a change to one
+shows up in both, which is the point.
+
+What a page does not have is the Rust half. Every call was already decided in one
+place — `apps/workspace/src/lib/bridge.ts`, `isTauri() ? invoke : demo` — so it
+grew one more answer instead of a second client: `setWebHooks` / `setWebApi`
+install a browser's implementation before React mounts. `call()`, the single
+function behind all forty-odd endpoints, then asks the account service at
+`{origin}/api/ws…` with the session's bearer token, and the auth, settings,
+credits and sync calls are answered by `apps/workspace-web/src/web.ts`. A method a
+web host leaves out keeps the desktop's demo answer, which is why
+`pnpm workspace:web` (the mock people design against) still behaves exactly as it
+did.
+
+Signing in is the **device flow** — `@hook/account`'s, the same code the chat tab
+uses: a code, approval in an account you are already in, and a token in this
+origin's `localStorage`. Nothing is opened by itself and no cookie is read. The
+two tabs are two origins, so each signs in once.
+
+Three differences are deliberate rather than missing:
+
+- **The chat dock is not mounted.** "Ask Hook" needs an engine beside it; this
+  product has the chat tab instead, so the rail's Chat row opens
+  `chat.hookcode.io` and no dock is drawn. The desktop window and the macOS
+  Workspace view still have it.
+- **Export as PDF** is the browser's print dialog ("Save as PDF"), the same
+  `direct: false` answer the desktop gives on macOS. A document that mixes page
+  orientations cannot be merged in a page, and says so.
+- **Finding a model endpoint's models** asks the endpoint from the page, so it
+  works where that endpoint allows a browser to call it. Adding the provider in
+  Hook on a computer always works, and reaches this account through the
+  encrypted endpoint copy.
+
+The page is static and same-origin with `/api` (`infra/workspace.caddy`), so no
+request the UI makes is cross-origin and no preflight is needed. Its policy is
+the strict one in `index.html`'s meta tag — a document's Markdown is parsed,
+never run.
+
 ---
 
 [Documentation](README.md) ײ²ֲ· [Hook](../README.md)
