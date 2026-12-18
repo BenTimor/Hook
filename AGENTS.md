@@ -35,7 +35,7 @@ hookcode.io. `docs/plans.md` is the whole rule.
 | --- | --- | --- | --- | --- |
 | **Hook** (AI chat + sub-agents) | `apps/chat/` | `pnpm app:dev` | `pnpm app:build` / `pnpm app:portable` | `pnpm release` |
 | **Hook Workspace** (projects, boards, tasks, docs) | `apps/workspace/` | `pnpm workspace:dev` | `pnpm workspace:app:build` | `pnpm release` |
-| **Hook Workspace** (browser) | `apps/workspace-web/` | `pnpm workspace-web:dev` | `pnpm workspace-web:build` | `./scripts/deploy-waitlist.sh` |
+| **Hook Workspace** (browser) | `apps/workspace-web/` | `pnpm workspace-web:dev` | `pnpm workspace-web:build` | the same tag: `scripts/deploy-waitlist.sh` uploads it to **workspace.hookcode.io** |
 | **Hook** (phone: chat + Workspace, no local agents) | `apps/mobile/` | `pnpm mobile:android` / `pnpm mobile:ios` | `pnpm mobile:build` | App Store Connect / Play Console |
 | Landing page | `waitlist/` | `pnpm waitlist:dev` → :5173 | `pnpm waitlist:build` → `dist-waitlist/` | `.github/workflows/deploy-waitlist.yml`, on a `deploy-*` tag |
 | **Hook Web** (chat in a tab, no install) | `apps/web/` | `pnpm web:dev` → :1430 | `pnpm web:build` → `apps/web/dist` | the same tag: `scripts/deploy-waitlist.sh` uploads it to **chat.hookcode.io** |

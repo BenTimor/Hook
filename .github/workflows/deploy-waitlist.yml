@@ -142,6 +142,22 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+      # Workspace in a tab is the desktop product's own UI in a page: no wasm and
+      # no engine, so it is a Vite build and nothing else. The deploy script
+      # uploads all three products and refuses to run with SKIP_BUILD=1 when one
+      # of the three is missing, so the artifact has to be built and handed over
+      # here — a tag that skipped it would fail the deploy instead of shipping
+      # workspace.hookcode.io.
+      - name: Build the Workspace tab
+        run: pnpm workspace-web:build
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: workspace-web-dist
+          path: apps/workspace-web/dist/
+          if-no-files-found: error
+          retention-days: 3
+
   deploy:
     name: Deploy to VPS
     needs: verify
@@ -161,6 +177,12 @@ jobs:
         with:
           name: web-dist
           path: apps/web/dist
+
+      - name: Download the built Workspace tab
+        uses: actions/download-artifact@v8
+        with:
+          name: workspace-web-dist
+          path: apps/workspace-web/dist
 
       - name: Install SSH credentials
         env:

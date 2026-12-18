@@ -38,10 +38,11 @@ to borrow a neighbour's Caddy (`scout-caddy-1`) on the shared VPS.
 ### Deploys (GitHub Actions)
 
 A tag decides. `.github/workflows/deploy-waitlist.yml` runs on a `deploy-*` tag,
-refuses it unless it points at the tip of `main`, then runs `pnpm waitlist:test` +
-`pnpm waitlist:build` on a clean runner and calls the same
-`scripts/deploy-waitlist.sh` over SSH with `SKIP_BUILD=1` (it reuses the artifact
-the verify job built). A push to `main` only runs the checks
+refuses it unless it points at the tip of `main`, then runs `pnpm waitlist:test`
+and builds all three products on a clean runner — `pnpm waitlist:build`,
+`pnpm web:build` (wasm + vite) and `pnpm workspace-web:build` — and calls the
+same `scripts/deploy-waitlist.sh` over SSH with `SKIP_BUILD=1` (it reuses the
+artifacts the verify job built). A push to `main` only runs the checks
 (`.github/workflows/checks.yml`), so a merge cannot deploy by accident and a tag
 on an old commit cannot roll the site back. Deploys are serialized; a running
 deploy is never cancelled by the next tag.
