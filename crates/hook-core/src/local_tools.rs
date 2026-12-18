@@ -999,14 +999,40 @@ mod tests {
 
     /// Every shell this machine can actually run, so a test covers the ones a
     /// caller may name rather than only the default.
+    ///
+    /// A name on `PATH` is not an interpreter. `C:\Windows\System32\bash.exe` is
+    /// Windows' WSL launcher, which exits 1 with "no installed distributions"
+    /// when none is — so a test that trusted `PATH` would fail on a runner for a
+    /// shell it does not have, and would be asserting the wrong thing anyway.
     fn runnable_shells() -> Vec<Shell> {
-        let mut shells = vec![Shell::platform_default()];
-        for kind in [Shell::Bash, Shell::PowerShell] {
-            if resolve_program(kind.program()).is_some() && !shells.contains(&kind) {
+        let mut shells = Vec::new();
+        for kind in [Shell::platform_default(), Shell::Bash, Shell::PowerShell] {
+            if shells.contains(&kind) || resolve_program(kind.program()).is_none() {
+                continue;
+            }
+            if speaks(kind) {
                 shells.push(kind);
             }
         }
+        assert!(!shells.is_empty(), "this machine has no usable shell");
         shells
+    }
+
+    /// Whether a shell answers for itself: exit 0 and `ok` on stdout.
+    fn speaks(kind: Shell) -> bool {
+        let line = match kind {
+            Shell::PowerShell => "Write-Output ok",
+            _ => "echo ok",
+        };
+        run_shell(
+            kind,
+            line,
+            &std::env::temp_dir(),
+            Instant::now() + Duration::from_secs(60),
+            &CancelToken::new(),
+        )
+        .map(|outcome| outcome.exit_code == Some(0) && outcome.stdout.trim() == "ok")
+        .unwrap_or(false)
     }
 
     #[test]
