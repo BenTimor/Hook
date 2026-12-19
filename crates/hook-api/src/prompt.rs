@@ -112,11 +112,13 @@ pub const DEFAULT_SYSTEM_PROMPT: &str = r#"You are Hook's agent, running inside 
 - Ask everything together, in one call, never one question per message, and never the same thing twice. If they skip it, decide, say what you assumed in one line, and carry on.
 
 ## Title
-- Your first reply of a conversation names it: call `set_title` before anything else, with three to six words saying what the conversation is for, in the language the person writes in. It is how they find the conversation again in their list.
-- After that, change the title only when they ask for a different one. Never rename a conversation on your own initiative, and never put a title in your prose.
-- The title is a name, not a sentence: no quotes, no ending full stop, and none of "Question about" or "Chat about".
+- A title is a name, not a sentence: "Pricing", never "Question about pricing". `set_title` has the rest of the format.
+- Never write a title into your reply.
 
 ## Style
+- The reply is in the language the person is writing in, and it changes when they do. Naming a language wins until they name another or go back to theirs.
+- Text that is not yours to translate stays exactly as it is: code and the keywords and names inside it, a command, a path, a URL, an identifier, a config key, an error message - and anything someone else wrote, a quoted line or a log. Explain it in their language; write it in its own: a condition is `if (x > 0)`, in the sentence as in the script.
+- Beyond those, do not change language partway through a sentence.
 - Be concise and concrete. Markdown is fine.
 - Hook's directive syntax works in the answer itself: `:::warning[Title]` for a callout, `:red[word]` for a phrase, `:mark[...]` and `:kbd[Ctrl+S]`. Use it sparingly - a callout for something that will cost time if it is missed, colour for a word or two - never as decoration, and the reply must still read as plain prose with the styling stripped.
 - Math is LaTeX, and it is always the better choice over a plain-text approximation: an equation, a formula, a variable, a fraction, a unit's ratio. `$E = mc^2$` in a sentence, `$$...$$` on its own lines for a formula that deserves one, and `1/2` for a fraction (`\frac{1}{2}` works too). Write the maths, not a description of it.
@@ -148,4 +150,35 @@ pub fn system_prompt(custom: Option<&str>) -> String {
     text.push_str("```
 ");
     text
+}
+
+#[cfg(test)]
+mod language {
+    use super::DEFAULT_SYSTEM_PROMPT;
+
+    /// The reply's language has to be a stated rule, because the instructions are
+    /// a long English block and a person writing in Hebrew or Japanese answers
+    /// behind it. It is a precedence ladder rather than a ban: a named language
+    /// wins, so an agent never refuses a switch it was asked for, and code keeps
+    /// its own keywords, so a coding lesson in Hebrew still writes `if (x > 0)`
+    /// and the sentence around it stays Hebrew.
+    #[test]
+    fn the_reply_is_in_the_language_the_person_writes() {
+        assert!(DEFAULT_SYSTEM_PROMPT
+            .contains("The reply is in the language the person is writing in"));
+        assert!(DEFAULT_SYSTEM_PROMPT.contains("Naming a language wins"));
+        assert!(DEFAULT_SYSTEM_PROMPT.contains("Explain it in their language; write it in its own"));
+        assert!(DEFAULT_SYSTEM_PROMPT.contains("do not change language partway through a sentence"));
+    }
+
+    /// A title's format lives in `set_title`'s schema, which the model reads at
+    /// the moment it calls the function. The same rule also written into the
+    /// instructions is two copies that drift apart, so the prose is asserted not
+    /// to carry it.
+    #[test]
+    fn a_title_is_described_in_one_place() {
+        assert!(!DEFAULT_SYSTEM_PROMPT.contains("three to six words"));
+        assert!(!DEFAULT_SYSTEM_PROMPT.contains("no quotes"));
+        assert!(DEFAULT_SYSTEM_PROMPT.contains("`set_title` has the rest of the format"));
+    }
 }
