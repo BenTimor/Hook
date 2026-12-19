@@ -8,6 +8,7 @@ import {
   FolderOpen,
   Info,
   Laptop,
+  Layers,
   LogIn,
   LogOut,
   RefreshCw,
@@ -375,12 +376,112 @@ function SyncControl() {
   );
 }
 
+/**
+ * How a long conversation is kept small: the automatic fold, the share of the
+ * window that triggers it, and whether the agent may fold itself.
+ *
+ * The three are one account preference, so the phone and this window agree. The
+ * threshold only means something while the automatic fold is on, which is why
+ * the slider is disabled with it off rather than hidden: the number is still
+ * what the conversation obeys the moment the switch comes back.
+ */
+function CompactionSection({
+  auto,
+  atPercent,
+  self,
+  onChange,
+}: {
+  auto: boolean;
+  atPercent: number;
+  self: boolean;
+  onChange: (auto: boolean, atPercent: number, self: boolean) => void;
+}) {
+  // The slider paints at once and the backend is what persists it; a slow round
+  // trip must not make the handle lag behind the finger.
+  const [percent, setPercent] = useState(atPercent);
+  useEffect(() => setPercent(atPercent), [atPercent]);
+
+  return (
+    <>
+      <section className="sheet-section">
+        <div className="sheet-label">
+          <span>Automatic compaction</span>
+          <span className="status" data-on={auto}>
+            {auto ? `At ${percent}%` : "Off"}
+          </span>
+        </div>
+        <label className="settings-toggle-row">
+          <span className="settings-toggle-copy">
+            Fold a long conversation automatically
+          </span>
+          <Switch
+            label="Automatic compaction"
+            checked={auto}
+            onChange={(checked) => onChange(checked, percent, self)}
+          />
+        </label>
+        <div className="compact-slider" data-off={!auto || undefined}>
+          <input
+            type="range"
+            min={40}
+            max={95}
+            step={5}
+            value={percent}
+            disabled={!auto}
+            aria-label="Fold at this share of the context window"
+            onChange={(event) => setPercent(Number(event.target.value))}
+            onPointerUp={() => onChange(auto, percent, self)}
+            onKeyUp={() => onChange(auto, percent, self)}
+          />
+          <span className="compact-slider-value">{percent}%</span>
+        </div>
+        <p className="sheet-help">
+          Every reply is sent with the whole conversation, so Hook folds the
+          older turns into one summary once a request would fill {percent}% of
+          the model&apos;s context window, and keeps the last few turns word for
+          word. Nothing is deleted: the summary is a hidden message you can open
+          in advanced mode, and the turns it replaced are still in the chat.
+          Higher means fewer, larger folds; lower means more, smaller ones.
+        </p>
+      </section>
+
+      <section className="sheet-section">
+        <div className="sheet-label">
+          <span>The agent folds itself</span>
+          <span className="status" data-on={self}>
+            {self ? "On" : "Off"}
+          </span>
+        </div>
+        <label className="settings-toggle-row">
+          <span className="settings-toggle-copy">
+            Let the agent compact its own context
+          </span>
+          <Switch
+            label="The agent folds itself"
+            checked={self}
+            onChange={(checked) => onChange(auto, percent, checked)}
+          />
+        </label>
+        <p className="sheet-help">
+          A single long task can fill the window between turns, where the
+          automatic fold never runs. With this on, the agent is told how full the
+          conversation is as it works, and can fold it with a summary of its own
+          writing when it reaches a natural stopping point. What it folds stays
+          stored, and it can read it back. Off means only the automatic fold and
+          <code>/compact</code>.
+        </p>
+      </section>
+    </>
+  );
+}
+
 export function SettingsSheet() {
   const open = useChatStore((s) => s.settingsOpen);
   const close = useChatStore((s) => s.closeSettings);
   const settings = useChatStore((s) => s.settings);
   const chooseProjectsDir = useChatStore((s) => s.chooseProjectsDir);
   const setAdvancedMode = useChatStore((s) => s.setAdvancedMode);
+  const setCompaction = useChatStore((s) => s.setCompaction);
   const setTheme = useChatStore((s) => s.setTheme);
   const devices = useChatStore((s) => s.devices);
   const renameDevice = useChatStore((s) => s.renameDevice);
@@ -455,6 +556,23 @@ export function SettingsSheet() {
             </p>
           </section>
         </>
+      ),
+    },
+    {
+      id: "conversations",
+      label: "Conversations",
+      description: "How a long conversation is kept small enough to keep going.",
+      group: "Personal",
+      icon: <Layers strokeWidth={1.8} />,
+      content: (
+        <CompactionSection
+          auto={settings?.compactAuto ?? true}
+          atPercent={settings?.compactAtPercent ?? 70}
+          self={settings?.compactSelf ?? true}
+          onChange={(auto, atPercent, self) =>
+            void setCompaction(auto, atPercent, self)
+          }
+        />
       ),
     },
     {

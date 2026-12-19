@@ -13,7 +13,7 @@ behind it are [the repository map](repo-map.md) and [the change map](change-map.
 | --- | --- |
 | [Getting started](getting-started.md) | Prerequisites, `pnpm app`, the mock provider, a build, and the outputs it leaves |
 | [Configure](configure.md) | `harness.config.toml`: the provider, the model, `[engine]`, `[coding]` (context window), `[memory]`, `[compact]` |
-| [Using Hook](hook.md) | The Settings dialog, advanced mode (thinking, tool calls, commands, compaction), the keyboard |
+| [Using Hook](hook.md) | The Settings dialog, advanced mode (thinking, tool calls, commands), the compaction switches, the keyboard |
 | [Hook appearance](design.md) | The palette's roles, dark mode, states and rendering. `packages/ui/src/tokens.css` is the source of truth |
 
 ## Products

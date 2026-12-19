@@ -67,6 +67,7 @@ fn input() -> TurnInput {
     TurnInput {
         messages: vec![Message::user("do the thing")],
         cancel: Cancellation::new(),
+        reload: None,
     }
 }
 
@@ -249,6 +250,7 @@ fn a_script_stopped_mid_run_keeps_what_happened() {
     let input = TurnInput {
         messages: vec![Message::user("go")],
         cancel,
+        reload: None,
     };
     let outcome = futures::executor::block_on(engine.run(input, host(), &NoopSink)).unwrap();
 
@@ -404,4 +406,97 @@ fn the_model_failing_is_an_engine_error() {
 
     let error = futures::executor::block_on(engine.run(input(), host(), &NoopSink)).unwrap_err();
     assert!(matches!(error, EngineError::Model { .. }), "{error:?}");
+}
+
+/// A host that folded the conversation. The flag is the only thing an execution
+/// leaves behind; reading it is what makes the engine ask for the chat again.
+struct FoldingHost {
+    rewritten: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Host for FoldingHost {
+    fn call(&self, _name: &str, _args: &Value) -> Result<Value, HostError> {
+        Ok(Value::Null)
+    }
+
+    fn take_rewrite(&self) -> bool {
+        self.rewritten
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn accepts(&self, _machine: &str) -> bool {
+        true
+    }
+}
+
+/// The round that folds takes effect at once: the messages the engine had
+/// accumulated are inside the summary the agent wrote, so the request after it is
+/// built from the store, and the turn carries on instead of starting over.
+#[test]
+fn a_call_that_folds_the_conversation_rebuilds_the_history() {
+    let model = Arc::new(ScriptedModel::new(vec![
+        call("call-1", "return 1"),
+        call("call-2", "await context.compact({ summary: 'we read the file' })"),
+        Completion::text("Done."),
+    ]));
+    let rewritten = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let runtime = Arc::new(FoldingRuntime {
+        rounds: std::sync::atomic::AtomicUsize::new(0),
+        rewritten: rewritten.clone(),
+    });
+    let engine = engine(model.clone(), runtime);
+
+    let mut input = input();
+    // What the caller reads back: the summary and the turns kept after the cut.
+    input.reload = Some(Arc::new(|| {
+        vec![
+            Message::system("we read the file"),
+            Message::user("do the thing"),
+        ]
+    }));
+    let host: Arc<dyn Host> = Arc::new(FoldingHost { rewritten });
+
+    let outcome = futures::executor::block_on(engine.run(input, host, &NoopSink)).unwrap();
+
+    // Three rounds, and the third one saw the rebuilt history instead of the
+    // turn's own two: the assistant message that asked for the fold is gone with
+    // the rounds it belonged to.
+    let requests = model.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[2].messages.len(), 3, "{:?}", requests[2].messages);
+    assert_eq!(requests[2].messages[0], Message::system("we read the file"));
+    assert_eq!(requests[2].messages[1], Message::user("do the thing"));
+    assert!(
+        requests[2].messages[2].content.contains("folded into a summary"),
+        "{:?}",
+        requests[2].messages[2]
+    );
+    assert!(
+        !requests[2]
+            .messages
+            .iter()
+            .any(|message| !message.tool_calls.is_empty()),
+        "the round that folded is not replayed"
+    );
+    // What the product saves is only what happened after the fold: the answer.
+    assert_eq!(outcome.stop, TurnStop::End);
+    assert_eq!(outcome.messages.len(), 1);
+    assert_eq!(outcome.messages[0].content, "Done.");
+}
+
+struct FoldingRuntime {
+    rounds: std::sync::atomic::AtomicUsize,
+    rewritten: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[async_trait]
+impl CodeRuntime for FoldingRuntime {
+    async fn run(&self, _request: RunRequest, _host: Arc<dyn Host>) -> Execution {
+        // The second script is the one that folds itself.
+        if self.rounds.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            self.rewritten
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        Execution::ok(None, String::new(), String::new())
+    }
 }

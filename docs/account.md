@@ -65,6 +65,17 @@ family's centre of gravity:
   reads from `machines.list`, not a second prompt. A product with no preview
   panel or project folder makes the corresponding function return a clear error
   instead of changing the request every host would cache separately.
+- **Four preferences, one answer each.** Advanced mode, cloud sync, and the
+  compaction switches (`compactAuto`, `compactAt`, `compactSelf`) live on the
+  account, not in a product's `settings.json`, so a phone folds a conversation
+  the way the computer did and a second product draws the same view. They are
+  reached through `POST /api/auth/preferences` and read back on `/api/auth/me`;
+  a `null` is a tombstone, meaning the account has no answer and each device
+  decides. Only the cloud-sync switch gates anything on the server; the others,
+  like advanced mode, describe how work is shown and done, upload no
+  conversation, and may be set by any account. `settings.json` keeps a copy so a
+  signed-out window still has an answer, and `sync.rs::refresh_account` is what
+  keeps that copy in step.
 - **Capability behind the API first.** Anything a product can do is an endpoint
   before it is a button, which is what makes a second product usable through
   the chat agent alone — even when it is not installed.

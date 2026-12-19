@@ -357,10 +357,16 @@ async fn compact_turn(
             .find(|message| message.role == "user")
             .map(|message| message.id.clone())
     });
+    let rules = crate::compact::Rules::resolve(
+        &target.cfg,
+        state.compact_preferences(),
+        target.byok,
+    );
     if let Err(error) = crate::compact::run(
         &state,
         &chat_id,
         &target.cfg,
+        &rules,
         &target.token,
         target.byok,
         message_id,
@@ -589,6 +595,24 @@ fn title_hint(chat: &Chat) -> Option<String> {
         "## This conversation has no title yet\nCall `set_title` now with a short name for it (three to six words, no quotes), then carry on with your answer."
             .to_string(),
     )
+}
+
+/// The role a trailing frame uses. The live context is the main one; the
+/// compaction reminder is the other, and both have to agree, because an endpoint
+/// that refuses a `system` message which is not the first refuses it either way.
+/// "none" in the config turns the live context off — it does not silence the
+/// reminder, which is the mechanism's own line rather than what the user is
+/// looking at.
+pub(crate) fn trailing_role(state: &AppState, cfg: &config::HarnessConfig) -> &'static str {
+    if cfg.memory.context_role() == "user"
+        || state
+            .context_role_off
+            .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        "user"
+    } else {
+        "system"
+    }
 }
 
 /// An ephemeral line for this request only. A live coding agent means the
@@ -1009,10 +1033,16 @@ pub(crate) fn activity_label(name: &str, arguments: &str) -> Option<String> {
             None => "Checking what it remembers…".into(),
         },
         "forget" => "Forgetting something…".into(),
-        "search_past_chats" => match text("query") {
-            Some(value) => format!("Looking through your earlier chats for “{}”…", short(value, 40)),
-            None => "Looking through your earlier chats…".into(),
+        "chats.list" => match text("query") {
+            Some(value) => format!("Looking for a chat about “{}”…", short(value, 40)),
+            None => "Looking through your conversations…".into(),
         },
+        "chats.find" => match text("regex") {
+            Some(value) => format!("Searching your conversations for “{}”…", short(value, 40)),
+            None => "Searching your conversations…".into(),
+        },
+        "chats.read" => "Reading that conversation…".into(),
+        "context.compact" => "Folding the conversation…".into(),
         "remember_in_project" => titled("Noting how", "project", "Noting how the project works…"),
         "create_project" => titled("Creating", "name", "Creating a project…"),
         "delete_project" => titled("Deleting", "project", "Deleting a project…"),
@@ -1266,8 +1296,13 @@ pub(crate) async fn run_tool(
     if call.name == "attach_image" {
         return attach_image(state, chat_id, &args);
     }
-    if call.name == "search_past_chats" {
-        return ToolOutcome::text(search_past_chats(state, &args));
+    if crate::history::handles(&call.name) {
+        return ToolOutcome::text(crate::history::execute(
+            &state.store,
+            &call.name,
+            &args,
+            chat_id,
+        ));
     }
     if crate::memory::TOOLS.contains(&call.name.as_str()) {
         if !memory_on(&state.settings, &state.cfg) {
@@ -1763,24 +1798,6 @@ fn attach_image(state: &AppState, chat_id: &str, args: &serde_json::Value) -> To
 fn image_caption(prompt: &str) -> String {
     let flat = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
     truncate(&flat, 160)
-}
-
-/// Earlier conversations on this machine. The search is the one the chat list
-/// uses, so what the user can find, the agent can find.
-fn search_past_chats(state: &AppState, args: &serde_json::Value) -> String {
-    let query = args
-        .get("query")
-        .and_then(|value| value.as_str())
-        .map(str::trim)
-        .unwrap_or_default();
-    if query.is_empty() || query.chars().count() > 128 {
-        return json!({ "error": "search_past_chats needs a query of 1 to 128 characters." })
-            .to_string();
-    }
-    match state.store.search(query) {
-        Ok(hits) => crate::memory::past_chats(&hits, query),
-        Err(error) => json!({ "error": format!("Could not search your chats: {error}") }).to_string(),
-    }
 }
 
 /// A `picture` message: what the thread draws and what the next request carries.
@@ -2369,6 +2386,9 @@ mod tests {
             plan: Some("plus".into()),
             cloud_sync: Some(true),
             advanced_mode: None,
+            compact_auto: None,
+            compact_at: None,
+            compact_self: None,
         }
     }
 

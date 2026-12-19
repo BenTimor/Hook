@@ -372,6 +372,58 @@ prompt per product. Both are gone: the declaration is one build-wide string, and
 a capability is only a sentence a function returns when a machine cannot serve
 it.
 
+One consequence is worth naming, because it is a switch and switches tempt the
+opposite: **a setting never removes a function.** Memory off, self-compaction
+off and a personal endpoint all leave the API byte-identical and answer with
+"this is turned off in Settings" when called. Hiding `context.compact` for an
+account that switched it off would change the generated `.d.ts`, and with it the
+cached prefix of every conversation that account signs into — for a preference
+that can change twice in a minute.
+
+### Compacting from inside a turn
+
+The history a turn runs on is built once, at its start. That is what keeps the
+prefix stable and the cache warm, and it is also why a long *run* could not be
+freed by anything: `compact::wanted` decides between turns, and `/compact`
+refuses while a turn is busy. A 40-round task would therefore hit the end of the
+window with no way out.
+
+The way out is one new thing in the host contract: `Host::take_rewrite`, read by
+the engine after every execution. When the agent calls `context.compact`, the
+host writes the same hidden `role: "compaction"` marker a turn-boundary fold
+writes — with the summary the agent wrote, marked `by: agent` — and raises that
+flag. The loop then
+
+1. asks its caller for the conversation again (`TurnInput::reload`),
+2. drops the rounds it had accumulated for this turn, which are now inside the
+   agent's own summary, and
+3. continues the same turn from the rebuilt history, with one system line saying
+   the context was folded.
+
+`turn::engine_history` plus the trailing context frame is what `reload`
+returns, so the rebuilt request is the one the next turn would have built from
+the store. The tool result of the folding call is not replayed: an assistant
+message with tool calls must be followed by its results, and the rounds it
+belonged to are gone. The store keeps everything either way —
+`chats.read` returns the messages that were folded away.
+
+The engine keeps this hook generic: `hook-engine` knows a host *may* have
+rewritten the conversation, and nothing about compaction, models or summaries.
+A host that cannot rebuild (the browser tab, today) passes `reload: None` and
+refuses `context.compact`.
+
+### The countdown
+
+During a run the request ends with one frame saying how full the conversation
+is, once per 15% band (the band is remembered per chat, in memory). It is a
+trailing frame, never the prefix, so it is cache-safe and switching the feature
+off changes no cached byte. It exists because the automatic fold only runs
+between turns: without it, the agent has no way of knowing a run is near the end
+of its window until the endpoint refuses the request. When it refuses anyway, the
+turn ends with that answer and Hook folds the conversation once it is over — not
+a silent retry, because the script the failed request carried may already have
+run.
+
 There is no "attach a folder" event in Hook and there will not be one. The
 device either has a filesystem or it does not; where it is working is the
 working directory on the machine the script names.

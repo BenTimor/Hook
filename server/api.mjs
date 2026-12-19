@@ -626,6 +626,13 @@ function openWaitlist(dbPath = "waitlist-data/signups.sqlite") {
       // that had the switch on before this column existed keeps its own answer
       // instead of being quietly reset by the upgrade.
       advanced_mode: "INTEGER",
+      // How a long conversation is folded, shared by every product and nullable
+      // for the same reason as `advanced_mode`: an installation that predates
+      // these columns keeps its own answer until somebody sets one. `compact_at`
+      // is a whole percentage of the context window, 40–95.
+      compact_auto: "INTEGER",
+      compact_at: "INTEGER",
+      compact_self: "INTEGER",
     };
     for (const [name, definition] of Object.entries(additions)) {
       if (!columns.has(name))

@@ -1482,6 +1482,41 @@ textarea {
   color: var(--ink);
 }
 
+/* A percentage a person chooses, on the same paper as the switch above it. The
+   track is the range the build accepts, so the handle never sits against an end
+   it cannot pass. */
+.compact-slider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 13px 0;
+}
+
+.compact-slider[data-off] {
+  opacity: 0.45;
+}
+
+.compact-slider input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  height: 18px;
+  accent-color: var(--ink);
+  background: transparent;
+  cursor: pointer;
+}
+
+.compact-slider input[type="range"]:disabled {
+  cursor: default;
+}
+
+.compact-slider-value {
+  min-width: 34px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
 /* ── Dialogs ────────────────────────────────────────────────────────────────
    One backdrop, one panel, one header. Products pass a title and a footer;
    they do not re-implement the modal contract.

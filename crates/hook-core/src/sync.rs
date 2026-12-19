@@ -185,6 +185,11 @@ pub struct SyncEngine {
     /// that has never stored one. A retry loop would only fill the log while the
     /// account service has not learned about the preference yet.
     advanced_seed_attempted: AtomicBool,
+    /// The same one-shot for the compaction preferences, which have their own
+    /// reason to be seeded: their defaults are "on, 70%, on", so an account that
+    /// has never stored one must not be told anything by a device that never
+    /// changed one either.
+    compact_seed_attempted: AtomicBool,
 }
 
 impl SyncEngine {
@@ -237,6 +242,7 @@ impl SyncEngine {
             media_seen: Mutex::new(media_seen),
             settings_changed: std::sync::OnceLock::new(),
             advanced_seed_attempted: AtomicBool::new(false),
+            compact_seed_attempted: AtomicBool::new(false),
         };
         // A device that has never synced uploads the whole local history once.
         if engine.auth.required() && engine.state.lock().map(|s| s.owner.is_empty()).unwrap_or(true) {
@@ -424,6 +430,7 @@ impl SyncEngine {
             self.auth.plan(),
             self.auth.cloud_sync(),
             self.auth.advanced_mode(),
+            self.auth.compact_preferences(),
         );
         match self.auth.refresh().await {
             crate::auth::RefreshOutcome::Revoked(message) => {
@@ -460,11 +467,41 @@ impl SyncEngine {
                 }
             }
         }
+        // Compaction, the same way, except that only a device that actually
+        // chose something seeds the account: "on, 70%, on" is the default, and a
+        // device that never touched the switch should not overwrite the answer
+        // someone gave on another one.
+        let local = self.settings.compact_preferences();
+        if local.any()
+            && !self.auth.compact_preferences().any()
+            && !self.compact_seed_attempted.swap(true, Ordering::SeqCst)
+        {
+            if let Err(error) = self.auth.set_compact_preferences(local).await {
+                eprintln!("hook: could not share the compaction settings: {error}");
+            }
+        }
+        let account = self.auth.compact_preferences();
+        if account.any() {
+            // Field by field: an account that only answered one of the three
+            // leaves the others to this computer, which is what the signed-out
+            // fallback will read too.
+            let merged = crate::compact::Preference {
+                auto: account.auto.or(local.auto),
+                at_percent: account.at_percent.or(local.at_percent),
+                self_compact: account.self_compact.or(local.self_compact),
+            };
+            if merged != local {
+                if let Err(error) = self.settings.set_compact_preferences(merged) {
+                    eprintln!("hook: could not cache the compaction settings: {error}");
+                }
+            }
+        }
         if before
             != (
                 self.auth.plan(),
                 self.auth.cloud_sync(),
                 self.auth.advanced_mode(),
+                self.auth.compact_preferences(),
             )
         {
             if let Ok(value) = serde_json::to_value(self.auth.view()) {
@@ -1805,6 +1842,9 @@ mod tests {
             plan: None,
             cloud_sync: None,
             advanced_mode: None,
+            compact_auto: None,
+            compact_at: None,
+            compact_self: None,
         })
         .unwrap();
         let store = Arc::new(Store::new(base.clone()).unwrap());

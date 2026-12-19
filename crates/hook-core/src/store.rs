@@ -123,6 +123,12 @@ pub struct Compaction {
     pub messages: usize,
     pub tokens_before: u64,
     pub tokens_after: u64,
+    /// Who wrote the summary: `agent` when the conversation's own agent folded
+    /// itself with `context.compact`, absent when Hook summarized the turns for
+    /// it. The thread says which, because a reader looking at a fold wants to
+    /// know whether the agent chose it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 /// One picture pasted, dropped or picked in a composer: a data URL and the size
@@ -1505,7 +1511,7 @@ fn snippet_around(content: &str, needle: &str, radius: usize) -> String {
 }
 
 /// Flattens markdown into a single readable line for search snippets.
-fn plain_text(input: &str) -> String {
+pub(crate) fn plain_text(input: &str) -> String {
     let mut kept = String::with_capacity(input.len());
     let mut fenced = false;
     for line in input.lines() {

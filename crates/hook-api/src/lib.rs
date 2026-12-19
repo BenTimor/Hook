@@ -89,11 +89,16 @@ const FIXED: &[(&str, &str)] = &[
     ("document_markdown", "workspace.document_markdown"),
     ("remember", "memory.remember"),
     ("forget", "memory.forget"),
-    ("search_past_chats", "chats.search"),
 ];
 
 pub fn path_for_tool(tool: &str) -> Option<String> {
     if schemas::local::handles(tool) {
+        return Some(tool.to_string());
+    }
+    // `chats.*` and `context.compact` are the conversation's own, not a
+    // machine's: a phone and a desktop answer them the same way, so their path
+    // is their name.
+    if schemas::history::handles(tool) {
         return Some(tool.to_string());
     }
     if let Some((_, path)) = FIXED.iter().find(|(name, _)| *name == tool) {
@@ -110,6 +115,9 @@ pub fn path_for_tool(tool: &str) -> Option<String> {
 
 pub fn tool_for_path(path: &str) -> Option<String> {
     if schemas::local::handles(path) {
+        return Some(path.to_string());
+    }
+    if schemas::history::handles(path) {
         return Some(path.to_string());
     }
     if let Some((tool, _)) = FIXED.iter().find(|(_, candidate)| *candidate == path) {
@@ -131,6 +139,9 @@ pub fn functions() -> Vec<Function> {
     let mut seen: BTreeSet<String> = BTreeSet::new();
 
     for value in schemas::local::definitions() {
+        add(&mut out, &mut seen, &value);
+    }
+    for value in schemas::history::definitions() {
         add(&mut out, &mut seen, &value);
     }
     for value in schemas::subagents::definitions() {
@@ -461,6 +472,7 @@ mod tests {
 
     fn all_definitions() -> Vec<Value> {
         let mut out = schemas::local::definitions();
+        out.extend(schemas::history::definitions());
         out.extend(schemas::subagents::definitions());
         if let Some(list) = schemas::tools::definitions().as_array() {
             out.extend(list.iter().cloned());
@@ -535,6 +547,8 @@ mod tests {
         assert!(text.contains("declare namespace progress"), "{text}");
         assert!(text.contains("function note(args"), "{text}");
         assert!(text.contains("declare namespace agents"), "{text}");
+        assert!(text.contains("declare namespace chats"), "{text}");
+        assert!(text.contains("declare namespace context"), "{text}");
         assert!(text.contains("declare namespace machines"), "{text}");
         assert!(text.contains("declare namespace fs"), "{text}");
         assert!(text.contains("declare namespace shell"), "{text}");
@@ -610,7 +624,7 @@ mod stability {
         }
         assert_eq!(
             (text.len(), format!("{hash:016x}")),
-            (18993, String::from("db6742e23f6bdcf1")),
+            (19920, String::from("edea6518405f5884")),
             "the declaration changed; if that is intended, update this digest"
         );
     }

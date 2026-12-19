@@ -34,7 +34,10 @@ crates/hook-core/src/          the backend every product links
   browser_run.rs  one script sent to a page over the browser channel
   question.rs   `ask_user_question`, the parked turn and its answer
   pictures.rs   one computed id per picture, its bytes, and the `pictures` tool
-  compact.rs    folding a long conversation into a summary
+  compact.rs    folding a long conversation into a summary: the rules from the
+                account, the cut, the agent's own fold, the 15% countdown
+  history.rs    `chats.list`/`find`/`read` — the conversations, searchable, and
+                the way back into what a fold hid
   slash.rs      the composer's commands (a registry, the parser, the runner)
   tools.rs      tool implementations; hook-api declares them
   preview.rs    the loopback preview server and the remote tunnel's reader

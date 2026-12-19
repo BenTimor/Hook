@@ -253,6 +253,10 @@ impl WebSession {
         let input = TurnInput {
             messages: chat.messages.iter().map(to_engine).collect(),
             cancel,
+            // A tab never offers `context.compact`: the conversation it holds is
+            // the one in this page, and there is no second writer to rebuild it
+            // from. See `host.rs`, which refuses the path.
+            reload: None,
         };
         let outcome = engine.run(input, host, events).await;
 

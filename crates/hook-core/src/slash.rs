@@ -119,11 +119,10 @@ async fn compact(state: &Arc<AppState>, chat: &Chat, args: &str) -> Result<(), S
     let instructions = Some(args.trim()).filter(|text| !text.is_empty());
 
     // The chat agent's compaction runs in the background, so a chat with nothing
-    // to fold is refused here, where the window still has a message to show.
-    let keep = crate::config::get()
-        .map(|cfg| cfg.compact.keep_turns)
-        .unwrap_or(3);
-    if crate::compact::plan(chat, keep).is_none() {
+    // to fold is refused here, where the window still has a message to show. The
+    // cut is the same one a turn would make, from the same resolved rules.
+    let rules = state.compact_rules(&chat.meta.id);
+    if crate::compact::plan(chat, rules.keep_turns).is_none() {
         return Err("There is not enough conversation to compact yet.".into());
     }
     crate::turn::kick_compact(

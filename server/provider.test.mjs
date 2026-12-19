@@ -432,4 +432,63 @@ test("an account that never set advanced mode reports null", async (t) => {
   const me = await request("/auth/me");
   assert.equal(me.status, 200);
   assert.equal(me.body.user.advancedMode, null);
+  // The same for the compaction preferences: a device that predates them keeps
+  // its own answer until one of the account's devices sets one.
+  assert.equal(me.body.user.compactAuto, null);
+  assert.equal(me.body.user.compactAt, null);
+  assert.equal(me.body.user.compactSelf, null);
+});
+
+test("compaction preferences travel with the account", async (t) => {
+  const { request } = await setup(t);
+
+  // How a conversation is folded is a preference about work, not content, so a
+  // phone and a computer fold the same conversation the same way.
+  const set = await request("/auth/preferences", {
+    method: "POST",
+    token: FREE_TOKEN,
+    body: { compactAuto: true, compactAt: 70, compactSelf: true },
+  });
+  assert.equal(set.status, 200);
+  assert.equal(set.body.user.compactAuto, true);
+  assert.equal(set.body.user.compactAt, 70);
+  assert.equal(set.body.user.compactSelf, true);
+
+  const me = await request("/auth/me", { token: FREE_TOKEN });
+  assert.equal(me.body.user.compactAuto, true);
+  assert.equal(me.body.user.compactAt, 70);
+  assert.equal(me.body.user.compactSelf, true);
+
+  // Auto-compaction off, self-compaction still on: the three are independent.
+  const partial = await request("/auth/preferences", {
+    method: "POST",
+    token: FREE_TOKEN,
+    body: { compactAuto: false },
+  });
+  assert.equal(partial.body.user.compactAuto, false);
+  assert.equal(partial.body.user.compactAt, 70);
+  assert.equal(partial.body.user.compactSelf, true);
+
+  // `null` clears the account's answer rather than storing "off".
+  const cleared = await request("/auth/preferences", {
+    method: "POST",
+    token: FREE_TOKEN,
+    body: { compactAt: null, compactAuto: null, compactSelf: null },
+  });
+  assert.equal(cleared.body.user.compactAuto, null);
+  assert.equal(cleared.body.user.compactAt, null);
+  assert.equal(cleared.body.user.compactSelf, null);
+
+  // A percentage outside the range the slider offers is refused, not clamped.
+  for (const body of [
+    { compactAt: 10 },
+    { compactAt: 100 },
+    { compactAt: 62.5 },
+    { compactAt: "70" },
+    { compactAuto: "yes" },
+    { compactSelf: 1 },
+  ]) {
+    const bad = await request("/auth/preferences", { method: "POST", body });
+    assert.equal(bad.status, 400, JSON.stringify(body));
+  }
 });

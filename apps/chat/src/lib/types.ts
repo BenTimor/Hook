@@ -85,6 +85,8 @@ export interface Compaction {
   messages: number;
   tokensBefore: number;
   tokensAfter: number;
+  /** `agent` when the conversation folded itself with `context.compact`. */
+  by?: "agent";
 }
 
 /** One command the composer may offer (advanced mode only). */
@@ -420,6 +422,12 @@ export interface SettingsView {
   trashed: TrashedProject[];
   /** Thinking, tool calls and the coding-agent inspector are shown. */
   advancedMode: boolean;
+  /** Long conversations are folded automatically. */
+  compactAuto: boolean;
+  /** The share of the context window that triggers it, as a whole percentage. */
+  compactAtPercent: number;
+  /** The agent may fold its own context during a long run. */
+  compactSelf: boolean;
   /** This product's palette: `light` or `dark`. */
   theme: "light" | "dark";
   /** `free`, `plus` or `pro`. Null on a local preview build. */

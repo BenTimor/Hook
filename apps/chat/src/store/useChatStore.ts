@@ -167,6 +167,12 @@ interface ChatStore {
   closeSettings: () => void;
   refreshSettings: () => Promise<void>;
   setAdvancedMode: (enabled: boolean) => Promise<void>;
+  /** How long conversations are folded, on every device that signs in. */
+  setCompaction: (
+    auto: boolean,
+    atPercent: number,
+    selfCompact: boolean,
+  ) => Promise<void>;
   /** This product's palette; it applies at once and is then saved. */
   setTheme: (theme: "light" | "dark") => Promise<void>;
   /** Turn the account-wide cloud sync on or off. Every account may. */
@@ -1215,6 +1221,30 @@ export const useChatStore = create<ChatStore>((set, get) => {
         // The list is the backend's: off is empty, so the menu cannot linger
         // after the switch is turned off.
         set({ commands: await api.slashCommands() });
+      } catch (error) {
+        set({ settings: previous });
+        toast.error(textOf(error));
+      }
+    },
+
+    /** How long conversations are folded. Account state: every device follows
+     * it, and `settings.json` only answers when the account has none. */
+    setCompaction: async (auto, atPercent, selfCompact) => {
+      const previous = get().settings;
+      // Paint the controls at once; the backend is what persists them.
+      if (previous) {
+        set({
+          settings: {
+            ...previous,
+            compactAuto: auto,
+            compactAtPercent: atPercent,
+            compactSelf: selfCompact,
+          },
+        });
+      }
+      try {
+        const settings = await api.setCompaction(auto, atPercent, selfCompact);
+        set({ settings });
       } catch (error) {
         set({ settings: previous });
         toast.error(textOf(error));

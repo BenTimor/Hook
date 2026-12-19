@@ -4,23 +4,24 @@
 //! what keeps the provider's prefix cache hit. That also means a chat only ever
 //! grows: after a few hundred turns every reply pays for the entire history.
 //! Compaction bounds it. Once a request would spend a share of the context
-//! window ([`config::CompactConfig::at`]) the older turns are summarized into
-//! one hidden message, and every later request starts from that summary plus
-//! the recent turns.
+//! window ([`Rules::at`]) the older turns are summarized into one hidden
+//! message, and every later request starts from that summary plus the recent
+//! turns.
 //!
 //! This is the one operation that rewrites the request prefix on purpose, so it
 //! happens rarely and once: the summary is stored in the chat as a
 //! `role: "compaction"` message parked exactly where the cut happened, and
 //! [`turn::build_history`] replays from there. A compaction is a model call of
 //! its own, part of the turn it belongs to (it repeats the user message id, so
-//! the free plan still counts that message once).
+//! the free plan still counts that message once) — except when the agent writes
+//! the summary itself ([`apply`]), which costs no call at all.
 //!
 //! The message is hidden: it never counts as a message, never becomes a preview,
 //! and the simple view never draws it. Advanced mode shows it as the fold it is.
 
 use std::sync::Arc;
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::state::AppState;
 use crate::config::HarnessConfig;
@@ -43,6 +44,21 @@ const MAX_MESSAGE_CHARS: usize = 6_000;
 /// A window no larger than this is treated as a window: a provider that
 /// advertises less than a small chat cannot have any use for compaction.
 const MIN_WINDOW: u64 = 8_192;
+
+/// The step the agent is reminded at. Fifteen points of the window is often
+/// enough to notice a conversation filling up and rarely enough to stay out of
+/// the way: a long turn gets a handful of lines, not one per round.
+pub const BAND_PERCENT: u64 = 15;
+
+/// Longest summary the agent may hand itself. A summary that does not fit in a
+/// few hundred words is a transcript, and folding a transcript into a summary is
+/// what compaction is for.
+const MAX_AGENT_SUMMARY_CHARS: usize = 6_000;
+
+/// What the Settings slider offers. A narrower range is not a preference, and a
+/// wider one would let a chat compact itself into uselessness (or never).
+pub const MIN_AT_PERCENT: u8 = 40;
+pub const MAX_AT_PERCENT: u8 = 95;
 
 const SUMMARY_SYSTEM: &str = "You compress a conversation so it can continue with less context. Write a summary that another assistant can continue from without seeing the messages it replaces.
 
@@ -88,6 +104,70 @@ pub fn window(cfg: &HarnessConfig, byok: bool) -> u64 {
     }
 }
 
+/// What one product on this machine believes about compaction, before the
+/// account's answer is applied. `None` in a field is "no opinion": the build's
+/// default answers, which is what every installation that predates the settings
+/// says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Preference {
+    /// Fold long conversations automatically.
+    pub auto: Option<bool>,
+    /// Whole percentage of the window, 40–95.
+    pub at_percent: Option<u8>,
+    /// Let the agent fold its own context with `context.compact`.
+    pub self_compact: Option<bool>,
+}
+
+impl Preference {
+    /// Whether this device has an opinion about anything at all. Used by the
+    /// account check: a device that never touched a switch must not overwrite an
+    /// answer someone gave on another one.
+    pub fn any(&self) -> bool {
+        self.auto.is_some() || self.at_percent.is_some() || self.self_compact.is_some()
+    }
+
+    /// The share, from the percentage the slider offers. Clamped so a hand-edited
+    /// settings file can never make compaction fire at 2% or at 400%.
+    fn share(&self) -> Option<f32> {
+        self.at_percent.map(|percent| {
+            (percent.clamp(MIN_AT_PERCENT, MAX_AT_PERCENT) as f32 / 100.0).clamp(0.05, 0.95)
+        })
+    }
+}
+
+/// The rules one turn obeys, resolved once from the account, this product's
+/// settings and the build.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rules {
+    /// Fold automatically at all. The person's switch, and the build's kill
+    /// switch, both have to be on.
+    pub enabled: bool,
+    /// Share of the window at which a chat is folded.
+    pub at: f32,
+    pub keep_turns: usize,
+    /// Whether the agent may fold its own context during a turn.
+    pub self_compact: bool,
+    /// What the share is measured against.
+    pub window: u64,
+}
+
+impl Rules {
+    pub fn resolve(cfg: &HarnessConfig, preference: Preference, byok: bool) -> Self {
+        Self {
+            enabled: cfg.compact.enabled && preference.auto.unwrap_or(true),
+            at: preference.share().unwrap_or_else(|| cfg.compact.share()),
+            keep_turns: cfg.compact.keep_turns.max(1),
+            self_compact: preference.self_compact.unwrap_or(true),
+            window: window(cfg, byok),
+        }
+    }
+
+    /// The number of tokens at which a turn folds the older turns first.
+    pub fn threshold(&self) -> u64 {
+        (self.window as f64 * self.at as f64) as u64
+    }
+}
+
 /// Tokens the next request would carry: the last prompt the provider reported,
 /// plus everything written since. Before any reply has reported usage this is
 /// a character estimate.
@@ -122,6 +202,63 @@ fn estimate_message(message: &Message) -> u64 {
     chars / CHARS_PER_TOKEN + 4
 }
 
+/// The same estimate, over the request body the provider is about to receive.
+///
+/// The reminder is asked for once per round, after the engine has built the
+/// messages, so what it measures is what is actually being sent — including the
+/// pictures and the tool results the stored chat only names.
+pub fn estimate_request(messages: &[Value]) -> u64 {
+    messages.iter().map(estimate_entry).sum()
+}
+
+fn estimate_entry(entry: &Value) -> u64 {
+    let mut chars = text_chars(entry.get("content"));
+    if let Some(reasoning) = entry
+        .get("reasoning_content")
+        .or_else(|| entry.get("reasoning"))
+    {
+        chars += text_chars(Some(reasoning));
+    }
+    if let Some(calls) = entry.get("tool_calls").and_then(Value::as_array) {
+        for call in calls {
+            let function = call.get("function");
+            chars += function
+                .and_then(|f| f.get("name"))
+                .and_then(Value::as_str)
+                .map(|name| name.chars().count())
+                .unwrap_or(0) as u64;
+            chars += function
+                .and_then(|f| f.get("arguments"))
+                .and_then(Value::as_str)
+                .map(|arguments| arguments.chars().count())
+                .unwrap_or(0) as u64
+                + 12;
+        }
+    }
+    chars / CHARS_PER_TOKEN + 4
+}
+
+/// The characters of a `content`, which a provider accepts either as a string or
+/// as a list of parts. A picture part is not text: it is billed in tiles.
+fn text_chars(content: Option<&Value>) -> u64 {
+    match content {
+        Some(Value::String(text)) => text.chars().count() as u64,
+        Some(Value::Array(parts)) => {
+            let text: u64 = parts
+                .iter()
+                .filter_map(|part| part.get("text").and_then(Value::as_str))
+                .map(|text| text.chars().count() as u64)
+                .sum();
+            let images = parts
+                .iter()
+                .filter(|part| part.get("image_url").is_some())
+                .count() as u64;
+            text + images * IMAGE_CHARS
+        }
+        _ => 0,
+    }
+}
+
 /// What a compaction would fold: everything before the `keep_turns`-th newest
 /// user turn, so the cut never separates a tool call from its result.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -154,15 +291,90 @@ pub fn plan(chat: &Chat, keep_turns: usize) -> Option<Plan> {
 }
 
 /// Whether this turn should compact before it asks the model, and what it would
-/// fold. `None` when the chat is small enough, already compacted, or the build
-/// turned compaction off.
-pub fn wanted(chat: &Chat, cfg: &HarnessConfig, byok: bool) -> Option<Plan> {
-    if !cfg.compact.enabled {
+/// fold. `None` when the chat is small enough, has nothing to fold, or the build
+/// or the person turned compaction off.
+pub fn wanted(chat: &Chat, rules: &Rules) -> Option<Plan> {
+    if !rules.enabled {
         return None;
     }
-    let plan = plan(chat, cfg.compact.keep_turns)?;
-    let threshold = (window(cfg, byok) as f64 * cfg.compact.share() as f64) as u64;
-    (plan.tokens_before >= threshold).then_some(plan)
+    let plan = plan(chat, rules.keep_turns)?;
+    (plan.tokens_before >= rules.threshold()).then_some(plan)
+}
+
+/// How full a request is, as a whole percentage of the window.
+pub fn percent_of(tokens: u64, rules: &Rules) -> u8 {
+    let window = rules.window.max(1);
+    ((tokens.saturating_mul(100) / window).min(100)) as u8
+}
+
+/// How full this conversation is, as a whole percentage of the window.
+pub fn percent(chat: &Chat, rules: &Rules) -> u8 {
+    percent_of(estimate(chat), rules)
+}
+
+/// The band the agent is reminded at, `0` below the first one. The reminder
+/// fires once per band, so a conversation that sits at 46% is told once rather
+/// than on every request.
+pub fn band_of(tokens: u64, rules: &Rules) -> u8 {
+    if !rules.self_compact {
+        return 0;
+    }
+    (percent_of(tokens, rules) as u64 / BAND_PERCENT) as u8
+}
+
+pub fn band(chat: &Chat, rules: &Rules) -> u8 {
+    band_of(estimate(chat), rules)
+}
+
+/// Whether this request carries the "you may fold this yourself" line, given the
+/// band the last one was reminded in. Also answers the band to remember: it
+/// follows the conversation down as well as up, so a chat that was folded and
+/// then filled up again is reminded again instead of staying silent.
+pub fn reminder_of(tokens: u64, rules: &Rules, last_band: u8) -> (bool, u8) {
+    let band = band_of(tokens, rules);
+    (band > last_band && band > 0, band)
+}
+
+pub fn reminder(chat: &Chat, rules: &Rules, last_band: u8) -> (bool, u8) {
+    reminder_of(estimate(chat), rules, last_band)
+}
+
+/// The trailing frame that tells the agent how full it is.
+///
+/// It is a frame rather than a rule in the instructions on purpose: it changes
+/// with the conversation, and the instructions are the cached prefix. Off (or
+/// below the first band) it is simply not there, so a window that never fills up
+/// never sees it.
+pub fn reminder_text(rules: &Rules, percent: u8) -> String {
+    let used = (rules.window as u128 * percent as u128 / 100) as u64;
+    let mut text = format!(
+        "## Room left in this conversation\nThis request carries about {percent}% of the window (~{} of {} tokens).",
+        thousands(used),
+        thousands(rules.window)
+    );
+    if percent >= 75 {
+        text.push_str(
+            "\nFold now if you can: finish the step you are in, then call `context.compact` with a summary of this conversation. What you fold is still stored — `chats.read` on this conversation gets it back — but a run that reaches the end of the window fails where it stands.",
+        );
+    } else {
+        text.push_str(&format!(
+            "\nHook folds this conversation automatically at {}%, but only between turns: during a long run nothing will. When you reach a natural stopping point — after a finished step, never between a script and the result it is waiting for — call `context.compact` with a summary. What you fold is still stored, and `chats.read` on this conversation gets it back.",
+            (rules.at * 100.0).round() as u64
+        ));
+    }
+    text
+}
+
+fn thousands(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, ch) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            out.push(' ');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// Drop a compaction that never finished.
@@ -232,6 +444,7 @@ pub async fn run(
     state: &Arc<AppState>,
     chat_id: &str,
     cfg: &HarnessConfig,
+    rules: &Rules,
     token: &str,
     byok: bool,
     message_id: Option<String>,
@@ -242,7 +455,7 @@ pub async fn run(
         .store
         .load(chat_id)
         .map_err(|_| "This chat could not be read.".to_string())?;
-    let plan = plan(&chat, cfg.compact.keep_turns)
+    let plan = plan(&chat, rules.keep_turns)
         .ok_or("There is not enough conversation to compact yet.")?;
 
     let mut marker = Message::compaction("");
@@ -251,6 +464,7 @@ pub async fn run(
         messages: plan.messages,
         tokens_before: plan.tokens_before,
         tokens_after: 0,
+        by: None,
     });
     let marker_id = marker.id.clone();
     // The marker goes in where the plan said to cut, on the chat as it is now:
@@ -355,6 +569,77 @@ pub async fn run(
     Ok(true)
 }
 
+/// Fold this conversation with a summary the agent wrote itself.
+///
+/// This is the agent's own `context.compact`, not Hook's automatic path: no
+/// model call is made, because the conversation's own model is the one that just
+/// decided what mattered. The marker is the same one, so the thread draws the
+/// same line, sync merges it the same way, and [`context_start`] finds it from
+/// then on. `by: agent` is the only difference the reader sees.
+///
+/// A refusal leaves the chat untouched: a summary that is empty, enormous, or
+/// that would fold nothing is a mistake in the call, not a reason to lose the
+/// conversation the call was trying to keep.
+pub fn apply(
+    state: &Arc<AppState>,
+    chat_id: &str,
+    summary: &str,
+    rules: &Rules,
+) -> Result<Chat, String> {
+    let summary = summary.trim();
+    if summary.is_empty() {
+        return Err("The summary is empty: say what the conversation must keep.".into());
+    }
+    if summary.chars().count() > MAX_AGENT_SUMMARY_CHARS {
+        return Err(format!(
+            "The summary is too long: keep it under {MAX_AGENT_SUMMARY_CHARS} characters."
+        ));
+    }
+    let chat = state
+        .store
+        .load(chat_id)
+        .map_err(|_| "This chat could not be read.".to_string())?;
+    let plan = plan(&chat, rules.keep_turns).ok_or(
+        "There is not enough conversation to fold yet: keep working, or compact later.",
+    )?;
+
+    let mut marker = Message::compaction(summary);
+    marker.status = "complete".into();
+    marker.compaction = Some(Compaction {
+        messages: plan.messages,
+        tokens_before: plan.tokens_before,
+        tokens_after: 0,
+        by: Some("agent".into()),
+    });
+    let head = marker.clone();
+    // The marker goes in where the plan said to cut, on the chat as it is now:
+    // the turn that asked for this has written nothing since the plan was made.
+    let cut = plan.cut;
+    let chat = state.store.update(chat_id, |stored| {
+        let cut = cut.min(stored.messages.len());
+        stored.messages.insert(cut, marker);
+        // The counts describe the chat as it now stands: this one's own messages
+        // are appended after it when the turn ends, so they are not folded.
+        let mut tokens_after = estimate_message(&head);
+        for message in &stored.messages[cut + 1..] {
+            tokens_after += estimate_message(message);
+        }
+        if let Some(info) = stored.messages[cut].compaction.as_mut() {
+            info.tokens_after = tokens_after;
+        }
+        stored.meta.updated_at = now_ms();
+    })?;
+    turn::emit(
+        state,
+        chat_id,
+        StreamEvent::Started {
+            messages: chat.messages.clone(),
+            meta: chat.meta.clone(),
+        },
+    );
+    Ok(chat)
+}
+
 /// The request that writes the summary: the running summary (when this chat was
 /// compacted before), then the turns being folded away. `/compact` may add what
 /// the reader wants kept.
@@ -444,7 +729,7 @@ mod tests {
     fn a_short_chat_is_not_compacted() {
         let chat = chat(&[("user", "one"), ("assistant", "answer")]);
         assert!(plan(&chat, 3).is_none());
-        assert!(wanted(&chat, &cfg(), false).is_none());
+        assert!(wanted(&chat, &rules()).is_none());
     }
 
     #[test]
@@ -503,6 +788,7 @@ mod tests {
         cfg.compact.at = 0.30;
         cfg.compact.keep_turns = 2;
         cfg.coding.context_window = 10_000;
+        let rules = Rules::resolve(&cfg, Preference::default(), false);
         let mut chat = chat(&[
             ("user", "one"),
             ("assistant", &"x".repeat(2_400)),
@@ -511,10 +797,99 @@ mod tests {
             ("user", "three"),
         ]);
         // ~600 tokens of history: under the 3000-token share.
-        assert!(wanted(&chat, &cfg, false).is_none());
+        assert!(wanted(&chat, &rules).is_none());
         chat.messages[1].content = "x".repeat(24_000);
         // ~6000 tokens: over the share, and there are turns to fold.
-        assert!(wanted(&chat, &cfg, false).is_some());
+        assert!(wanted(&chat, &rules).is_some());
+    }
+
+    /// The person's switch answers, and only when they have not chosen does the
+    /// build's `[compact]` section. A deployment that turns compaction off never
+    /// compacts, whatever a settings file says.
+    #[test]
+    fn the_person_chooses_the_share_and_the_switches() {
+        let mut cfg = cfg();
+        cfg.compact.at = 0.30;
+        cfg.coding.context_window = 131_072;
+
+        let defaults = Rules::resolve(&cfg, Preference::default(), false);
+        assert!(defaults.enabled);
+        assert!(defaults.self_compact);
+        // No choice yet: the build's own number is the answer.
+        assert!((defaults.at - 0.30).abs() < 1e-6);
+
+        let chosen = Preference {
+            auto: Some(true),
+            at_percent: Some(70),
+            self_compact: Some(false),
+        };
+        let rules = Rules::resolve(&cfg, chosen, false);
+        assert!((rules.at - 0.70).abs() < 1e-6);
+        assert_eq!(rules.threshold(), 131_072 * 70 / 100);
+        assert!(!rules.self_compact);
+
+        let off = Preference {
+            auto: Some(false),
+            ..Preference::default()
+        };
+        assert!(!Rules::resolve(&cfg, off, false).enabled);
+        cfg.compact.enabled = false;
+        assert!(!Rules::resolve(&cfg, Preference::default(), false).enabled);
+    }
+
+    /// The reminder follows the conversation up and down: one line per band, so a
+    /// long chat is not nagged on every request, and a chat that was folded and
+    /// then filled up again is reminded again.
+    #[test]
+    fn the_reminder_fires_once_per_band() {
+        let mut cfg = cfg();
+        cfg.compact.at = 0.70;
+        cfg.coding.context_window = 10_000;
+        let rules = Rules::resolve(&cfg, Preference::default(), false);
+        // 10 000 tokens of window, and each message estimates at four characters
+        // per token: 400 characters is one point of it.
+        let mut chat = chat(&[("user", "one"), ("assistant", &"x".repeat(1_600))]);
+        let (remind, band) = reminder(&chat, &rules, 0);
+        // ~400 tokens is 4%: below the first band.
+        assert!(!remind);
+        assert_eq!(band, 0);
+
+        chat.messages[1].content = "x".repeat(26_000);
+        // ~6 500 tokens is 65%: the fourth band, so it fires and is remembered.
+        assert_eq!(percent(&chat, &rules), 65);
+        let (remind, band) = reminder(&chat, &rules, 0);
+        assert!(remind);
+        assert_eq!(band, 4);
+        assert!(!reminder(&chat, &rules, band).0, "the same band is quiet");
+
+        // Folded and filled up again: the band came down and the next one fires.
+        chat.messages[1].content = "x".repeat(1_600);
+        let (remind, lower) = reminder(&chat, &rules, band);
+        assert!(!remind);
+        assert!(lower < band);
+        chat.messages[1].content = "x".repeat(26_000);
+        assert!(reminder(&chat, &rules, lower).0);
+    }
+
+    #[test]
+    fn the_reminder_says_how_full_it_is_and_what_to_do() {
+        let mut cfg = cfg();
+        cfg.compact.at = 0.70;
+        cfg.coding.context_window = 100_000;
+        let rules = Rules::resolve(&cfg, Preference::default(), false);
+        let quiet = reminder_text(&rules, 40);
+        assert!(quiet.contains("40%"), "{quiet}");
+        assert!(quiet.contains("70%"));
+        assert!(quiet.contains("context.compact"));
+        assert!(quiet.contains("chats.read"));
+        let urgent = reminder_text(&rules, 80);
+        assert!(urgent.contains("Fold now"), "{urgent}");
+        // The numbers are readable, not a wall of digits.
+        assert!(quiet.contains("100 000"), "{quiet}");
+    }
+
+    fn rules() -> Rules {
+        Rules::resolve(&cfg(), Preference::default(), false)
     }
 
     fn cfg() -> HarnessConfig {

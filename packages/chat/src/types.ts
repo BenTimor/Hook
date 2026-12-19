@@ -105,6 +105,8 @@ export interface ChatCompaction {
   messages: number;
   tokensBefore: number;
   tokensAfter: number;
+  /** `agent` when the conversation folded itself, at its own request. */
+  by?: "agent";
 }
 
 /** One command the composer may offer, as the backend describes it. */

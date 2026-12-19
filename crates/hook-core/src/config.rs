@@ -202,12 +202,14 @@ impl AgentConfig {
 /// into one hidden message and only the recent ones are sent whole.
 #[derive(Debug, Clone, Deserialize)]
 pub struct CompactConfig {
-    /// Summarize automatically. Off leaves `/compact` as the only way.
+    /// Summarize automatically. Off leaves `/compact` and the agent's own
+    /// `context.compact` as the only ways. This is the build's kill switch; the
+    /// person's own switch is `Settings::compact_auto`.
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Share of the context window at which a chat is compacted (0.0–1.0).
-    /// 0.3 means the older turns go once a request would spend 30% of the
-    /// window on them.
+    /// Share of the context window at which a chat is compacted (0.0–1.0) when
+    /// the person has not chosen one. 0.7 means the older turns go once a
+    /// request would spend 70% of the window on them.
     #[serde(default = "default_compact_at")]
     pub at: f32,
     /// Recent user turns kept verbatim after the summary. The cut always lands
@@ -249,7 +251,7 @@ impl CompactConfig {
 }
 
 fn default_compact_at() -> f32 {
-    0.30
+    0.70
 }
 
 fn default_keep_turns() -> usize {

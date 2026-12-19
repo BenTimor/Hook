@@ -45,6 +45,7 @@ mod engine_turn;
 mod devices;
 pub mod events;
 mod git;
+mod history;
 mod imagegen;
 mod import;
 mod local_tools;
@@ -301,6 +302,7 @@ pub fn builder(
             commands::delete_project,
             commands::restore_project,
             commands::set_advanced_mode,
+            commands::set_compaction,
             commands::set_theme,
             commands::set_custom_provider,
             commands::save_provider,

@@ -50,7 +50,32 @@ function publicUser(row) {
       row.advanced_mode === null || row.advanced_mode === undefined
         ? null
         : Number(row.advanced_mode) !== 0,
+    // How a long conversation is folded. Three values, one preference: whether
+    // Hook compacts at all, the share of the window that triggers it, and
+    // whether the agent may compact its own context. `null` on any of them
+    // means nobody has set it yet and each device keeps its own answer.
+    compactAuto: nullableFlag(row.compact_auto),
+    compactAt: nullablePercent(row.compact_at),
+    compactSelf: nullableFlag(row.compact_self),
   };
+}
+
+/// A column that is `0`/`1` or unset. SQLite stores no boolean. The two nulls
+/// are the same answer: the account has no opinion.
+function nullableFlag(value) {
+  if (value === null || value === undefined) return null;
+  return Number(value) !== 0;
+}
+
+/// The share of the window that triggers compaction, as a whole percentage.
+/// Out-of-range values are stored as `null` rather than clamped, so a hand-edit
+/// of the database cannot make Hook compact at 2% or at 400%.
+function nullablePercent(value) {
+  if (value === null || value === undefined) return null;
+  const percent = Number(value);
+  return Number.isInteger(percent) && percent >= 40 && percent <= 95
+    ? percent
+    : null;
 }
 
 /**
@@ -386,6 +411,12 @@ export function createAuthRouter({ db, auth, presence, env = {} }) {
    * pictures and memories may leave this account's computers. Every signed-in
    * account may set it either way; it is a choice about their own data, and
    * the products honour it, not a thing that is sold.
+   *
+   * `compactAuto`, `compactAt` and `compactSelf` are preferences about work,
+   * not content: how much context a conversation may hold before Hook folds it,
+   * and whether the agent may do that itself. They are shared so a phone and a
+   * computer fold the same conversation the same way. Sending `null` clears the
+   * account's answer and hands the decision back to each device.
    */
   router.post("/preferences", (req, res) => {
     if (!db) return res.status(503).json({ error: "unavailable" });
@@ -400,12 +431,29 @@ export function createAuthRouter({ db, auth, presence, env = {} }) {
       });
     const body = req.body ?? {};
     const keys = Object.keys(body);
+    const preferenceKeys = [
+      "cloudSync",
+      "advancedMode",
+      "compactAuto",
+      "compactAt",
+      "compactSelf",
+    ];
+    const isFlag = (value) =>
+      value === undefined || value === null || typeof value === "boolean";
+    const isPercent = (value) =>
+      value === undefined ||
+      value === null ||
+      (Number.isInteger(value) && value >= 40 && value <= 95);
     if (
       keys.length < 1 ||
-      keys.some((key) => key !== "cloudSync" && key !== "advancedMode") ||
+      keys.some((key) => !preferenceKeys.includes(key)) ||
+      // `cloudSync` is stricter than the rest: a `null` would be stored as "off",
+      // which is not a thing this route may do by accident.
       (body.cloudSync !== undefined && typeof body.cloudSync !== "boolean") ||
-      (body.advancedMode !== undefined &&
-        typeof body.advancedMode !== "boolean")
+      !isFlag(body.advancedMode) ||
+      !isFlag(body.compactAuto) ||
+      !isFlag(body.compactSelf) ||
+      !isPercent(body.compactAt)
     )
       return res.status(400).json({ error: "invalid_preferences" });
     if (body.cloudSync !== undefined) {
@@ -422,7 +470,27 @@ export function createAuthRouter({ db, auth, presence, env = {} }) {
     if (body.advancedMode !== undefined) {
       db.prepare(
         "UPDATE waitlist_signups SET advanced_mode = ? WHERE google_subject = ?",
-      ).run(body.advancedMode ? 1 : 0, result.row.google_subject);
+      ).run(
+        body.advancedMode === null ? null : body.advancedMode ? 1 : 0,
+        result.row.google_subject,
+      );
+    }
+    // A `null` is a tombstone, not a no-op: it deletes the account's answer so
+    // every device goes back to its own. Writing it as `0` would silently turn
+    // the feature off everywhere instead.
+    for (const [key, column] of [
+      ["compactAuto", "compact_auto"],
+      ["compactSelf", "compact_self"],
+    ]) {
+      if (body[key] === undefined) continue;
+      db.prepare(
+        `UPDATE waitlist_signups SET ${column} = ? WHERE google_subject = ?`,
+      ).run(body[key] === null ? null : body[key] ? 1 : 0, result.row.google_subject);
+    }
+    if (body.compactAt !== undefined) {
+      db.prepare(
+        "UPDATE waitlist_signups SET compact_at = ? WHERE google_subject = ?",
+      ).run(body.compactAt, result.row.google_subject);
     }
     const row = findSignup.get(result.row.google_subject);
     res.json({ user: publicUser(row) });

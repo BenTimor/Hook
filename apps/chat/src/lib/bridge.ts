@@ -430,6 +430,24 @@ export const api = {
       : mock.setTheme(theme),
 
   /**
+   * How long conversations are folded. All three travel together because they
+   * only mean something as a set, and it is account state: the phone folds a
+   * conversation the way this computer did.
+   */
+  setCompaction: (
+    auto: boolean,
+    atPercent: number,
+    selfCompact: boolean,
+  ): Promise<SettingsView> =>
+    isTauri()
+      ? invoke<SettingsView>("set_compaction", {
+          auto,
+          atPercent,
+          selfCompact,
+        })
+      : mock.setCompaction(auto, atPercent, selfCompact),
+
+  /**
    * The account-wide cloud-sync switch. It is stored on the account, so this
    * also turns sync off in Hook Workspace and on the phone.
    */

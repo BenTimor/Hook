@@ -113,12 +113,18 @@ not a fact about the person, so it is not in the account store.
 
 ## Recalling a conversation
 
-`search_past_chats` runs the same search as the chat list over every stored
-conversation on this machine and returns titles and snippets. It is the
-"reference chat history" half of memory: no writes, no extra prompt, and the
-agent uses it when the user refers to something from another chat. It is also
-how an imported history becomes useful — ask the chat what it learned from the
-import and it can search and remember the durable parts.
+`chats.find` searches what was actually said in every stored conversation on this
+machine, with a regular expression, and returns the chat, the message, who said
+it, when and a snippet. `chats.list` pages through the conversations themselves
+(newest first, with an optional title filter) and `chats.read` returns one
+conversation's messages in order. It is the "reference chat history" half of
+memory: no writes, no extra prompt, and the agent uses it when the user refers to
+something from another chat. It is also how an imported history becomes useful —
+ask the chat what it learned from the import and it can search and remember the
+durable parts.
+
+The same three functions are how an agent gets back something it folded away:
+compaction hides older turns from the *request*, never from the store.
 
 ## What the tests cover
 

@@ -45,22 +45,6 @@ pub fn definitions() -> Vec<Value> {
         json!({
             "type": "function",
             "function": {
-                "name": "search_past_chats",
-                "description": "Search earlier conversations on this account and this machine. Use it when the user refers to something from a past chat, or when they ask what you discussed or learned before. Returns chat ids, titles and a snippet; the conversation itself is not loaded. This is history, not memory: it costs a search, not a prompt.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": { "type": "string", "description": "Words to look for, in the user's own terms." },
-                        "limit": { "type": "integer", "minimum": 1, "maximum": 12 }
-                    },
-                    "required": ["query"],
-                    "additionalProperties": false
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
                 "name": "forget",
                 "description": "Delete a memory. Use it when the user's instruction overrides something you remembered, or when they ask you to forget. Takes the id from memory_search, or text that identifies exactly one entry.",
                 "parameters": {

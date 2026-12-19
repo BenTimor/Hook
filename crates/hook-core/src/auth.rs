@@ -180,6 +180,16 @@ pub struct StoredSession {
     /// product's own `settings.json` answers.
     #[serde(default)]
     pub advanced_mode: Option<bool>,
+    /// How a long conversation is folded, shared the same way. `None` on any of
+    /// the three means the account has no answer, and each device's
+    /// `settings.json` decides until one of them sets it.
+    #[serde(default)]
+    pub compact_auto: Option<bool>,
+    /// Whole percentage of the context window, 40–95.
+    #[serde(default)]
+    pub compact_at: Option<u8>,
+    #[serde(default)]
+    pub compact_self: Option<bool>,
 }
 
 /// What the window needs to draw the login screen or the account section.
@@ -320,6 +330,12 @@ struct ApiUser {
     cloud_sync: Option<bool>,
     #[serde(default)]
     advanced_mode: Option<bool>,
+    #[serde(default)]
+    compact_auto: Option<bool>,
+    #[serde(default)]
+    compact_at: Option<u8>,
+    #[serde(default)]
+    compact_self: Option<bool>,
 }
 
 /// The answer to a native sign-in: the same session the device flow returns.
@@ -422,6 +438,9 @@ impl AuthStore {
                 plan: None,
                 cloud_sync: None,
                 advanced_mode: None,
+                compact_auto: None,
+                compact_at: None,
+                compact_self: None,
             })
         };
         let device = if is_valid_device_id(&shared.device_id) {
@@ -595,6 +614,64 @@ impl AuthStore {
         Ok(())
     }
 
+    /// The account's compaction preferences. `None` in a field means the account
+    /// has no answer for it, so this product's `settings.json` decides.
+    pub fn compact_preferences(&self) -> crate::compact::Preference {
+        let session = lock(&self.session);
+        let Some(session) = session.as_ref() else {
+            return crate::compact::Preference::default();
+        };
+        crate::compact::Preference {
+            auto: session.compact_auto,
+            at_percent: session.compact_at,
+            self_compact: session.compact_self,
+        }
+    }
+
+    /// Set the account's compaction preferences, for every Hook product.
+    ///
+    /// Three values that describe work rather than content: whether a long
+    /// conversation is folded, how full the window may get first, and whether
+    /// the agent may fold its own context. Any plan may set them; nothing about
+    /// a conversation travels with them. `None` clears the account's answer and
+    /// hands the decision back to each device.
+    pub async fn set_compact_preferences(
+        &self,
+        preference: crate::compact::Preference,
+    ) -> Result<(), String> {
+        if !self.required {
+            return Ok(());
+        }
+        let Some(token) = self.token() else {
+            return Err("Sign in to Hook to change this.".into());
+        };
+        let body = serde_json::json!({
+            "compactAuto": preference.auto,
+            "compactAt": preference.at_percent,
+            "compactSelf": preference.self_compact,
+        });
+        let response = self
+            .client
+            .post(format!("{}/api/auth/preferences", self.base_url))
+            .bearer_auth(&token)
+            .header("x-hook-device", self.device_id())
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("Could not reach hookcode.io: {e}"))?;
+        if !response.status().is_success() {
+            return Err(
+                error_message(response, "Could not change the compaction settings.").await,
+            );
+        }
+        let body: PreferencesResponse = response
+            .json()
+            .await
+            .map_err(|e| format!("Unexpected account response: {e}"))?;
+        self.remember_account(&body.user);
+        Ok(())
+    }
+
     fn remember_account(&self, user: &ApiUser) {
         let Some(mut session) = self.session() else {
             return;
@@ -611,6 +688,12 @@ impl AuthStore {
         if user.advanced_mode.is_some() {
             session.advanced_mode = user.advanced_mode;
         }
+        // The account's compaction answer replaces ours, including with `None`:
+        // a clear is a tombstone that hands the decision back to each device, and
+        // keeping the old value locally would make the clear look ignored.
+        session.compact_auto = user.compact_auto;
+        session.compact_at = user.compact_at;
+        session.compact_self = user.compact_self;
         if let Err(error) = self.save_session(&session) {
             eprintln!("hook: could not save the account state: {error}");
             return;
@@ -836,6 +919,9 @@ impl AuthStore {
                         plan: user.plan,
                         cloud_sync: user.cloud_sync,
                         advanced_mode: user.advanced_mode,
+                        compact_auto: user.compact_auto,
+                        compact_at: user.compact_at,
+                        compact_self: user.compact_self,
                     };
                     if let Err(error) = self.save_session(&session) {
                         return LoginOutcome::Failed(error);
@@ -948,6 +1034,9 @@ impl AuthStore {
             plan: session.user.plan,
             cloud_sync: session.user.cloud_sync,
             advanced_mode: session.user.advanced_mode,
+            compact_auto: session.user.compact_auto,
+            compact_at: session.user.compact_at,
+            compact_self: session.user.compact_self,
         })?;
         Ok(self.view())
     }
@@ -1155,6 +1244,9 @@ mod tests {
             plan: None,
             cloud_sync: None,
             advanced_mode: None,
+            compact_auto: None,
+            compact_at: None,
+            compact_self: None,
         };
         auth.save_session(&session).unwrap();
         let reopened = AuthStore::new(
@@ -1230,6 +1322,9 @@ mod tests {
             plan: None,
             cloud_sync: None,
             advanced_mode: None,
+            compact_auto: None,
+            compact_at: None,
+            compact_self: None,
         })
         .unwrap();
 
@@ -1273,6 +1368,9 @@ mod tests {
                     plan: None,
                     cloud_sync: None,
                     advanced_mode: None,
+                    compact_auto: None,
+                    compact_at: None,
+                    compact_self: None,
                 }),
             },
         )
@@ -1304,6 +1402,9 @@ mod tests {
             plan: None,
             cloud_sync: None,
             advanced_mode: None,
+            compact_auto: None,
+            compact_at: None,
+            compact_self: None,
         };
         fs::write(dir.join("auth.json"), serde_json::to_string(&legacy).unwrap()).unwrap();
 

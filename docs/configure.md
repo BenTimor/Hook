@@ -84,8 +84,8 @@ context_role = "system"  # "user" for an endpoint that rejects a trailing
                          # system message; "none" drops the live context
 
 [compact]
-enabled = true   # false leaves /compact (advanced mode) as the only way
-at = 0.30        # compact once a request would spend 30% of the window
+enabled = true   # false: this build never compacts on its own
+at = 0.70        # the share of the window, when the person has not chosen one
 keep_turns = 3   # recent user turns kept verbatim after the summary
 window = 0       # 0 = [coding] context_window; the share is measured against it
 
@@ -106,10 +106,32 @@ See [The agent engine](agent-engine.md).
 conversation would otherwise be replayed in full on every turn. It fires on the
 first round of a turn, only when the estimate crosses the share, and it is a
 model call of its own that repeats the user's message id, so the turn counts as
-one message in `usage_events`. The share is an estimate of the window; when an
-endpoint answers "too long" anyway (a model smaller than the configured window),
-that turn compacts once and retries. See [Advanced mode](hook.md#advanced-mode) for how the cut is
-drawn.
+one message in `usage_events`. See [Advanced mode](hook.md#advanced-mode) for how
+the cut is drawn.
+
+**The person's switches win over this section.** Settings → Conversations holds
+three account-wide values: whether long conversations fold automatically, the
+share of the window that triggers it (40–95%, 70% by default), and whether the
+agent may fold its own context during a run. They are account state like
+advanced mode, so the phone and every computer agree; `enabled = false` here is
+a build that never folds on its own whatever the account says, and `at` is what
+an account that has never chosen a share gets. The resolved values reach a turn
+through `compact::Rules::resolve`, which is the only place they are decided —
+`/compact`, the automatic fold, the agent's `context.compact` and the countdown
+sent to the model all read the same rules.
+
+The share is an estimate of the window, and a model can be smaller than the
+number this build was told. When an endpoint answers "too long" anyway, the turn
+fails with that answer, Hook folds the conversation once it is over
+(`looks_like_overflow` decides), and the person can send the message again. It is
+not retried automatically: the script that asked for the request may already have
+changed something.
+
+The agent's own fold (`context.compact`) costs no model call: the conversation's
+model writes the summary. It is applied immediately, mid-turn: the engine rebuilds
+its history from the store and carries on, so a long run is not carried by a
+context that can no longer grow. See
+[the agent engine](agent-engine.md#compacting-from-inside-a-turn).
 
 `harness.config.example.toml` remains a direct-provider template if you want to
 build a standalone copy without the account service.

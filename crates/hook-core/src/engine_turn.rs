@@ -94,15 +94,20 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
         .map(|message| message.id.clone());
     let user_initiated = turn::user_is_waiting(&chat);
 
+    // How this conversation is folded, resolved once: the person's switches, the
+    // account's answer and the build's section, against this model's window.
+    let rules = crate::compact::Rules::resolve(&cfg, state.compact_preferences(), byok);
+
     // A long conversation is folded before the engine sees it. The summary is
     // the first system message of the history and the cut is on a user turn, so
     // no call is separated from its result.
-    if crate::compact::wanted(&chat, &cfg, byok).is_some() {
+    if crate::compact::wanted(&chat, &rules).is_some() {
         turn::trace("compacting the conversation");
         match crate::compact::run(
             &state,
             &chat_id,
             &cfg,
+            &rules,
             &provider_token,
             byok,
             turn_message_id.clone(),
@@ -163,10 +168,14 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
         &send_images,
         &read_image,
     );
-    if let Some(context) = turn::context_frame(&state, &chat) {
-        // A provider that refuses a trailing `system` message is remembered and
-        // gets `user`. The frame stays at the end either way, so the prefix
-        // before it never moves.
+    // A provider that refuses a trailing `system` message is remembered and gets
+    // `user`. The frame stays at the end either way, so the prefix before it never
+    // moves. The same code runs after a fold, which is why it is a closure rather
+    // than a block: `reload` below rebuilds the whole request, frame included.
+    let add_context = |history: &mut Vec<EngineMessage>, chat: &Chat| {
+        let Some(context) = turn::context_frame(&state, chat) else {
+            return;
+        };
         let configured = cfg.memory.context_role();
         let role = if state
             .context_role_off
@@ -184,7 +193,42 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
                 EngineMessage::system(context)
             });
         }
-    }
+    };
+    add_context(&mut history, &chat);
+
+    // What the engine reads after the agent folds its own context. The chat in
+    // the store is the only truth at that moment: this turn's rounds are inside
+    // the summary the agent wrote, and the store has the marker.
+    let reload: hook_engine::Reload = {
+        let state = state.clone();
+        let chat_id = chat_id.clone();
+        let exclude = assistant_id.clone();
+        let images = send_images.clone();
+        Arc::new(move || {
+            let Ok(chat) = state.store.load(&chat_id) else {
+                return Vec::new();
+            };
+            let read = |attachment: &Attachment| -> Option<String> {
+                if !images.contains(&attachment.id) {
+                    return None;
+                }
+                state.store.read_image(&chat_id, &attachment.id).ok()
+            };
+            let mut history = engine_history(&chat, &exclude, vision, &images, &read);
+            // The frame is part of the request, not of the chat: rebuild it, or
+            // the request after a fold would quietly lose who is signed in and
+            // what the window is showing.
+            if let Some(fragment) = turn::context_frame(&state, &chat) {
+                let role = turn::trailing_role(&state, &state.cfg);
+                history.push(if role == "user" {
+                    EngineMessage::user(fragment)
+                } else {
+                    EngineMessage::system(fragment)
+                });
+            }
+            history
+        })
+    };
 
     let require_reasoning = (cfg.model.thinking_level().is_some()
         || chat.messages.iter().any(|message| message.reasoning_field.is_some()))
@@ -207,6 +251,10 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     });
 
     let model = Arc::new(ProviderModel {
+        reminded: state.compact_reminded.clone(),
+        chat_id: chat_id.clone(),
+        rules,
+        context_role: turn::trailing_role(&state, &cfg),
         cfg: cfg.clone(),
         token: provider_token,
         context: provider::RequestContext::chat(chat_id.clone())
@@ -281,6 +329,7 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
             TurnInput {
                 messages: history,
                 cancel: engine_cancel,
+                reload: Some(reload),
             },
             host,
             &sink,
@@ -291,6 +340,9 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
 
     let content = sink.content();
     let reasoning = sink.reasoning();
+    // Set when the endpoint refused the request as too long; the fold happens
+    // after `finish`, once the chat is free.
+    let mut overflow = false;
 
     let result = match result {
         Ok(outcome) => {
@@ -395,8 +447,18 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
             }
         }
         Err(EngineError::Model { error, messages }) => {
-            let message = error.to_string();
+            let mut message = error.to_string();
             let cancelled = matches!(error, ModelError::Cancelled) || cancel.is_cancelled();
+            // The share compaction measures is an estimate of the window, and a
+            // model can be smaller than the number this build was told. When the
+            // endpoint says the request does not fit, the conversation is folded
+            // once it is over (below) and the person is told to send the message
+            // again — a retry that re-ran their script could repeat what the
+            // script already did.
+            overflow = !cancelled && crate::compact::looks_like_overflow(&message);
+            if overflow {
+                message.push_str("\n\nHook is folding the older turns of this conversation now. Send your message again and it will fit.");
+            }
             let mut converted = stored_from_engine(&messages, &assistant_id);
 
             if converted.is_empty() {
@@ -453,6 +515,15 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     };
 
     turn::finish(&state, &chat_id);
+    // The conversation did not fit, so fold it between turns, at the cut the
+    // rules choose. `finish` has released the chat, so this is the first moment a
+    // fold is allowed; if something was queued behind this turn, its own start
+    // folds anyway.
+    if overflow {
+        if let Err(error) = turn::kick_compact(state.clone(), chat_id.clone(), None) {
+            turn::trace(&format!("compaction after an overflow was refused: {error}"));
+        }
+    }
     crate::subagents::turn_finished(&state, &chat_id, result.clone());
     // A child that finished while this turn was running gets its note answered
     // now, once the chat is no longer busy.
@@ -734,6 +805,16 @@ fn user_message(
 
 /// Hook's provider client behind the engine's `Model` trait.
 struct ProviderModel {
+    /// The band each conversation was last reminded at. Shared with the process
+    /// so a long chat is reminded once per 15% rather than once per turn.
+    reminded: Arc<Mutex<HashMap<String, u8>>>,
+    chat_id: String,
+    /// The compaction rules this turn obeys, resolved once: the automatic share,
+    /// whether the agent may fold itself, and the window both are measured
+    /// against.
+    rules: crate::compact::Rules,
+    /// `system`, or `user` for an endpoint that refused a trailing system frame.
+    context_role: &'static str,
     cfg: HarnessConfig,
     token: String,
     context: provider::RequestContext,
@@ -754,7 +835,30 @@ impl Model for ProviderModel {
             return Err(ModelError::Cancelled);
         }
 
-        let history = provider_history(&request.system, &request.messages, &self.echo, self.require_reasoning);
+        let mut history = provider_history(&request.system, &request.messages, &self.echo, self.require_reasoning);
+        // How much room is left, once per 15% band, as the last message of the
+        // request. It is a trailing frame like the live context — the cached
+        // prefix is everything before it — and it is the only thing that tells a
+        // long turn it may fold itself: `wanted` runs between turns, so a run
+        // that fills the window has no other warning.
+        if self.rules.self_compact {
+            let tokens = crate::compact::estimate_request(&history);
+            let last = crate::state::lock(&self.reminded)
+                .get(&self.chat_id)
+                .copied()
+                .unwrap_or(0);
+            let (remind, band) = crate::compact::reminder_of(tokens, &self.rules, last);
+            if band != last {
+                crate::state::lock(&self.reminded).insert(self.chat_id.clone(), band);
+            }
+            if remind {
+                let percent = crate::compact::percent_of(tokens, &self.rules);
+                history.push(json!({
+                    "role": self.context_role,
+                    "content": crate::compact::reminder_text(&self.rules, percent),
+                }));
+            }
+        }
         let tools = Value::Array(
             request
                 .tools
@@ -972,6 +1076,9 @@ struct EngineHost {
     context: HostContext,
     images: Mutex<Vec<HostImage>>,
     deadline: Mutex<Option<Instant>>,
+    /// Set when a call folded this conversation. The engine reads it after each
+    /// execution and rebuilds its history; see `Host::take_rewrite`.
+    rewritten: std::sync::atomic::AtomicBool,
 }
 
 impl EngineHost {
@@ -996,6 +1103,7 @@ impl EngineHost {
             },
             images: Mutex::new(Vec::new()),
             deadline: Mutex::new(None),
+            rewritten: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -1023,6 +1131,34 @@ impl Host for EngineHost {
                 },
             );
             return Ok(json!({ "note": note }));
+        }
+
+        // The conversation's own context, not any machine's. `context.compact` is
+        // the agent folding itself: it writes the same hidden marker a turn-boundary
+        // compaction writes, using the summary the agent wrote, and tells the
+        // engine to rebuild its history from what is now stored.
+        if path == "context.compact" {
+            let Some(summary) = args.get("summary").and_then(Value::as_str) else {
+                return Err(HostError::invalid(
+                    "`summary` is required: what this conversation must keep after the fold.",
+                )
+                .at(path));
+            };
+            if !self.state.compact_preferences().self_compact.unwrap_or(true) {
+                return Err(HostError::denied(
+                    "Folding the conversation from inside it is turned off in Settings. Carry on; the conversation is folded between turns when it gets long.",
+                )
+                .at(path));
+            }
+            let rules = self.state.compact_rules(&self.chat_id);
+            crate::compact::apply(&self.state, &self.chat_id, summary, &rules)
+                .map_err(|error| HostError::invalid(error).at(path))?;
+            self.rewritten
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            return Ok(json!({
+                "compacted": true,
+                "note": "The conversation is folded into your summary, and this run continues from it. What you folded is still stored: `chats.read` on this conversation returns it."
+            }));
         }
 
         // The filesystem, the shell and the working directory are this
@@ -1218,6 +1354,11 @@ impl Host for EngineHost {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner()),
         )
+    }
+
+    fn take_rewrite(&self) -> bool {
+        self.rewritten
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
     }
 
     fn set_deadline(&self, deadline: Instant) {
@@ -1576,6 +1717,18 @@ mod integration_tests {
     fn the_provider_adapter_runs_a_real_engine_round_trip() {
         let base = serve(vec![tool_response(), text_response("Done.")]);
         let model = Arc::new(ProviderModel {
+            reminded: Arc::new(Mutex::new(HashMap::new())),
+            chat_id: "chat".into(),
+            // The provider adapter is what this test is about; compaction is
+            // turned off so the request is exactly the three messages.
+            rules: crate::compact::Rules {
+                enabled: false,
+                at: 0.70,
+                keep_turns: 3,
+                self_compact: false,
+                window: 131_072,
+            },
+            context_role: "system",
             cfg: config(&base),
             token: "test-token".into(),
             context: provider::RequestContext::chat("chat".to_string()),
@@ -1605,6 +1758,7 @@ mod integration_tests {
                 TurnInput {
                     messages: vec![EngineMessage::user("hi")],
                     cancel: Cancellation::new(),
+                    reload: None,
                 },
                 Arc::new(TestHost),
                 &NoopSink,

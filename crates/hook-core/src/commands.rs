@@ -1136,6 +1136,13 @@ pub struct SettingsView {
     /// The conversation shows thinking and tool calls, and the sidebar shows
     /// every coding-agent transcript. See `SettingsStore::advanced_mode`.
     pub advanced_mode: bool,
+    /// Fold long conversations automatically, the share of the window that
+    /// triggers it (a whole percentage), and whether the agent may fold its own
+    /// context. Account state, like `advanced_mode`; `settings.json` answers when
+    /// the account has none.
+    pub compact_auto: bool,
+    pub compact_at_percent: u8,
+    pub compact_self: bool,
     /// This product's colour palette: `light` or `dark`.
     pub theme: String,
     /// `free`, `plus` or `pro`; `None` on a local preview build.
@@ -1162,11 +1169,18 @@ pub struct SettingsView {
 fn settings_view(state: &AppState) -> SettingsView {
     let projects_dir = state.settings.projects_dir();
     let projects = state.projects.list(&projects_dir).unwrap_or_default();
+    let compact = state.compact_preferences();
+    // `at` is the share the build would use when nobody chose one, so a slider
+    // that has never been touched shows the number the turn actually obeys.
+    let rules = crate::compact::Rules::resolve(&state.cfg, compact, false);
     SettingsView {
         projects_dir: projects_dir.to_string_lossy().to_string(),
         projects,
         trashed: state.projects.trashed(),
         advanced_mode: state.advanced_mode(),
+        compact_auto: rules.enabled,
+        compact_at_percent: (rules.at * 100.0).round().clamp(1.0, 100.0) as u8,
+        compact_self: rules.self_compact,
         theme: state.settings.theme(),
         plan: state.auth.plan(),
         cloud_sync: state.auth.cloud_sync().unwrap_or(true),
@@ -1294,6 +1308,47 @@ pub async fn set_advanced_mode(
 #[tauri::command]
 pub fn set_theme(state: State<'_, Arc<AppState>>, theme: String) -> Result<SettingsView, String> {
     state.settings.set_theme(&theme)?;
+    Ok(settings_view(&state))
+}
+
+/// How long conversations are folded: automatically or not, at what share of the
+/// window, and whether the agent may fold its own context.
+///
+/// All three are one preference and travel together, because they only make
+/// sense as a set: a threshold with auto-compaction off is a number nothing
+/// reads. They are account state, so the phone folds a conversation the way the
+/// computer did; `settings.json` is the fallback for a signed-out window and the
+/// cache the account check keeps in step.
+#[tauri::command]
+pub async fn set_compaction(
+    state: State<'_, Arc<AppState>>,
+    auto: bool,
+    at_percent: u8,
+    self_compact: bool,
+) -> Result<SettingsView, String> {
+    if !(crate::compact::MIN_AT_PERCENT..=crate::compact::MAX_AT_PERCENT).contains(&at_percent)
+    {
+        return Err(format!(
+            "The compaction threshold is a whole percentage between {} and {}.",
+            crate::compact::MIN_AT_PERCENT,
+            crate::compact::MAX_AT_PERCENT
+        ));
+    }
+    let preference = crate::compact::Preference {
+        auto: Some(auto),
+        at_percent: Some(at_percent),
+        self_compact: Some(self_compact),
+    };
+    if state.auth.required() && state.auth.token().is_some() {
+        state.auth.set_compact_preferences(preference).await?;
+        // Only a cache: a disk that refuses the write must not fail a switch the
+        // account already accepted.
+        if let Err(error) = state.settings.set_compact_preferences(preference) {
+            eprintln!("hook: could not cache the compaction settings: {error}");
+        }
+    } else {
+        state.settings.set_compact_preferences(preference)?;
+    }
     Ok(settings_view(&state))
 }
 

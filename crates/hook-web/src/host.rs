@@ -113,7 +113,17 @@ pub fn route(path: &str) -> Option<Answer> {
         "set_title" => Answer::Local,
         "no_update" => Answer::Local,
         "memory.remember" | "memory.forget" | "memory.search" => Answer::Local,
-        "chats.search" => Answer::Local,
+        // A tab holds the conversations it can see, and answers the same three
+        // questions a desktop does. `chats.find` searches for the words
+        // themselves rather than a regular expression: a page has no regex
+        // engine, and a substring is the honest thing to offer instead of
+        // silently matching something else.
+        "chats.list" | "chats.find" | "chats.read" => Answer::Local,
+        // Folding the conversation needs a second writer to rebuild it from, and
+        // a tab has one store and one page. The desktop and the phone do it.
+        "context.compact" => Answer::Refused(
+            "A browser tab cannot fold its own conversation yet. The desktop and the phone app do that between turns.",
+        ),
 
         // The account answers these.
         "machines.list" => Answer::Http {
@@ -343,7 +353,7 @@ impl WebHost {
                 Ok(crate::memory::search(&memory, args))
             }
 
-            "chats.search" => {
+            "chats.list" | "chats.find" | "chats.read" => {
                 let stored = self
                     .backend
                     .load(crate::store::CHATS_KEY)
@@ -352,7 +362,7 @@ impl WebHost {
                 let chats: Vec<Chat> = stored
                     .and_then(|value| serde_json::from_value(value).ok())
                     .unwrap_or_default();
-                Ok(crate::store::search_chats(&chats, args))
+                Ok(crate::store::chats(&chats, name, args))
             }
 
             // The document reference the model reads, so a tab answers it from

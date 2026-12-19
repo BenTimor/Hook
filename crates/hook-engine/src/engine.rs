@@ -176,6 +176,25 @@ impl Engine {
                 let executed = self
                     .execute(&call, &host, &input.cancel, events)
                     .await;
+
+                // A call that rewrote the conversation ends the round: the
+                // messages before it are inside the summary now, so the history
+                // is rebuilt from the store and what this turn had accumulated is
+                // dropped with them. The rounds that ran earlier are not lost —
+                // the agent wrote the summary that replaces them.
+                if host.take_rewrite() {
+                    if let Some(reload) = &input.reload {
+                        history = reload();
+                        appended.clear();
+                        // The call's own result would be an orphan without the
+                        // assistant message that asked for it, so nothing of this
+                        // round is kept. Say why the context just shrank; the next
+                        // turn starts from the summary instead.
+                        history.push(Message::system(COMPACTED));
+                        break;
+                    }
+                }
+
                 let result = Message::tool_result(call.id, executed.content, executed.is_error);
                 history.push(result.clone());
                 appended.push(result);
@@ -279,7 +298,20 @@ impl Engine {
 pub struct TurnInput {
     pub messages: Vec<Message>,
     pub cancel: Cancellation,
+    /// How to read the conversation again after a tool rewrote it, or `None` on a
+    /// host that cannot.
+    ///
+    /// The agent may fold its own context with `context.compact`. That is a
+    /// rewrite of the conversation the engine is holding, so the engine asks its
+    /// caller for the messages as they now stand and drops the rounds it had
+    /// accumulated — they are inside the summary the agent wrote. Without this,
+    /// a fold during a long run would only take effect at the next turn, which is
+    /// exactly when it is too late to matter.
+    pub reload: Option<Reload>,
 }
+
+/// The conversation as the stored chat now reads it.
+pub type Reload = Arc<dyn Fn() -> Vec<Message> + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TurnStop {
@@ -326,6 +358,10 @@ struct Executed {
     cancelled: bool,
     images: Vec<HostImage>,
 }
+
+/// What a rebuilt history starts with when a call folded the conversation. It is
+/// engine-only: it is not stored, so the next turn begins from the summary itself.
+const COMPACTED: &str = "Your conversation was folded into a summary at your request. The messages before it are no longer in this request; they are still stored, and `chats.read` on this conversation returns them. Carry on with the work.";
 
 fn refused(error: ToolError) -> Executed {
     Executed {

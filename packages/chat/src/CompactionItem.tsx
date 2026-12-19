@@ -14,9 +14,15 @@ function tokens(value: number): string {
 
 function label(info: ChatCompaction | undefined, streaming: boolean): string {
   if (streaming) return "Compacting the conversation…";
+  // Who folded it matters to a reader in advanced mode: an agent that stopped to
+  // write its own summary, or Hook keeping a conversation it was told to keep.
   const folded = info?.messages
-    ? `${info.messages} ${info.messages === 1 ? "message" : "messages"} folded into a summary`
-    : "Older turns folded into a summary";
+    ? `${info.messages} ${info.messages === 1 ? "message" : "messages"} folded ${
+        info.by === "agent" ? "by the agent" : "into a summary"
+      }`
+    : info?.by === "agent"
+      ? "The agent folded the conversation into a summary"
+      : "Older turns folded into a summary";
   return folded;
 }
 

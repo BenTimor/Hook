@@ -12,7 +12,8 @@ Workspace — and nothing that needs a folder on a disk.
 It is the same code, not a second implementation:
 
 - **The backend is `hook-core` with `Capabilities::mobile()`.** Workspace tools,
-  memory, `web.search`, `chats.search` and the machine list are on. `projects`,
+  memory, `web.search`, `chats.list`/`chats.find`/`chats.read` and the machine
+  list are on. `projects`,
   `preview_pages` and `coding_agents` are off: the phone has no project folder,
   no shell or filesystem tool, and is not advertised as a host. The system
   message and API are universal, so an `fs`/`shell`/`cwd` call returns "this

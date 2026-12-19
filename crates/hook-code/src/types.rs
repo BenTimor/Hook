@@ -232,6 +232,19 @@ pub trait Host: MaybeSend {
         Vec::new()
     }
 
+    /// Whether a call in this execution rewrote the conversation it is part of,
+    /// drained by the engine after each execution.
+    ///
+    /// Compaction is the only thing that does this: the agent folds its own
+    /// context with `context.compact`, and the messages the engine was holding
+    /// are then inside a summary the agent wrote. Reading the flag clears it.
+    /// The engine answers by rebuilding its history and dropping the rounds it
+    /// had accumulated, which is what makes a fold take effect during a run
+    /// instead of at the next turn.
+    fn take_rewrite(&self) -> bool {
+        false
+    }
+
     /// The execution's deadline, so a long host call can stop with the script
     /// instead of outliving it. Called once, before the script runs.
     fn set_deadline(&self, _deadline: Instant) {}

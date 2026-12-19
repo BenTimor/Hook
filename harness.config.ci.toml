@@ -93,10 +93,13 @@ thinking = "low"
 #  turn that triggered it, so the free plan counts the user's message once.
 
 [compact]
-# Summarize automatically. Off leaves /compact (advanced mode) as the only way.
+# Summarize automatically. Off leaves /compact (advanced mode) and the agent's
+# own `context.compact` as the only ways. The person's switch in Settings wins
+# over this; false here is a build that never compacts on its own.
 enabled = true
-# Share of the context window at which a chat is compacted.
-at = 0.30
+# Share of the context window at which a chat is compacted, when the person has
+# not chosen one in Settings.
+at = 0.70
 # Recent user turns kept verbatim after the summary.
 keep_turns = 3
 # The window the share is measured against. 0 uses [coding] context_window.

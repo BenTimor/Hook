@@ -7,6 +7,7 @@ import {
   Cpu,
   Info,
   Laptop,
+  Layers,
   LogOut,
   SlidersHorizontal,
   Trash2,
@@ -60,6 +61,7 @@ function ProviderForm() {
  */
 type SettingsPageId =
   | "general"
+  | "conversations"
   | "account"
   | "models"
   | "sync"
@@ -71,7 +73,13 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
   const settings = useMobileChat((s) => s.settings);
   const sync = useMobileChat((s) => s.sync);
   const setAdvanced = useMobileChat((s) => s.setAdvanced);
+  const setCompaction = useMobileChat((s) => s.setCompaction);
   const setTheme = useMobileChat((s) => s.setTheme);
+  // The slider paints at once and the backend persists it on release: a
+  // percentage that fired an account request per pixel would be a hundred
+  // writes for one choice.
+  const [compactAt, setCompactAt] = useState<number | null>(null);
+  const compactPercent = compactAt ?? settings?.compactAtPercent ?? 70;
   const [themeBusy, setThemeBusy] = useState(false);
   const [themeError, setThemeError] = useState<string | null>(null);
   const [page, setPage] = useState<SettingsPageId | null>(null);
@@ -129,6 +137,12 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
       label: "General",
       description: "Appearance and how much a conversation shows.",
       icon: <SlidersHorizontal strokeWidth={1.8} />,
+    },
+    {
+      id: "conversations",
+      label: "Conversations",
+      description: "How a long conversation is kept small.",
+      icon: <Layers strokeWidth={1.8} />,
     },
     {
       id: "account",
@@ -195,6 +209,97 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
               className="switch"
               checked={Boolean(settings?.advancedMode)}
               onChange={(event) => void setAdvanced(event.target.checked)}
+            />
+          </label>
+        </>
+      );
+    }
+
+    if (page === "conversations") {
+      return (
+        <>
+          <label className="setting-row">
+            <span className="setting-copy">
+              <strong>Automatic compaction</strong>
+              <em>
+                Fold a long conversation into one summary once a request would
+                fill {compactPercent}% of the model&apos;s context window.
+                Nothing is deleted; the last few turns stay word for word.
+                Shared by this account.
+              </em>
+            </span>
+            <input
+              type="checkbox"
+              className="switch"
+              checked={settings?.compactAuto ?? true}
+              onChange={(event) =>
+                void setCompaction(
+                  event.target.checked,
+                  compactPercent,
+                  settings?.compactSelf ?? true,
+                )
+              }
+            />
+          </label>
+
+          <div className="settings-block">
+            <div className="settings-label">
+              <span>Fold at</span>
+              <span className="settings-tag">{compactPercent}%</span>
+            </div>
+            <input
+              type="range"
+              className="slider"
+              min={40}
+              max={95}
+              step={5}
+              value={compactPercent}
+              disabled={!settings?.compactAuto}
+              aria-label="Fold at this share of the context window"
+              onChange={(event) => setCompactAt(Number(event.target.value))}
+              onPointerUp={() =>
+                void setCompaction(
+                  settings?.compactAuto ?? true,
+                  compactPercent,
+                  settings?.compactSelf ?? true,
+                )
+              }
+              onKeyUp={() =>
+                void setCompaction(
+                  settings?.compactAuto ?? true,
+                  compactPercent,
+                  settings?.compactSelf ?? true,
+                )
+              }
+            />
+            <p className="settings-help">
+              Higher means fewer, larger folds; lower means more, smaller ones.
+              The summary is hidden from the conversation unless advanced mode is
+              on.
+            </p>
+          </div>
+
+          <label className="setting-row">
+            <span className="setting-copy">
+              <strong>The agent folds itself</strong>
+              <em>
+                A long task can fill the window between turns. With this on, the
+                agent is told how full the conversation is while it works, and
+                can fold it with a summary of its own writing at a natural
+                stopping point. What it folds stays stored.
+              </em>
+            </span>
+            <input
+              type="checkbox"
+              className="switch"
+              checked={settings?.compactSelf ?? true}
+              onChange={(event) =>
+                void setCompaction(
+                  settings?.compactAuto ?? true,
+                  compactPercent,
+                  event.target.checked,
+                )
+              }
             />
           </label>
         </>

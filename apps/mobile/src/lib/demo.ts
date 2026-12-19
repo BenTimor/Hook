@@ -272,6 +272,10 @@ let chats: Chat[] = [
 
 let seq = 10;
 let advancedMode = false;
+/** The compaction switches, at the defaults the build uses. */
+let compactAuto = true;
+let compactAtPercent = 70;
+let compactSelf = true;
 let theme: Theme = cachedTheme();
 
 /** Design-time account state. `?sync=off` previews the switch turned off. */
@@ -363,6 +367,11 @@ export const demo = {
     demoProviders = [];
     demoModel = null;
     advancedMode = false;
+    // The compaction switches are account state, so a deleted account is back to
+    // the build's defaults.
+    compactAuto = true;
+    compactAtPercent = 70;
+    compactSelf = true;
     return this.authLogout();
   },
 
@@ -595,6 +604,9 @@ export const demo = {
     return {
       projectsDir: "",
       advancedMode,
+      compactAuto,
+      compactAtPercent,
+      compactSelf,
       theme,
       plan: "free",
       cloudSync: demoCloudSync,
@@ -676,6 +688,17 @@ export const demo = {
 
   async setAdvancedMode(enabled: boolean): Promise<SettingsView> {
     advancedMode = enabled;
+    return this.getSettings();
+  },
+
+  async setCompaction(
+    auto: boolean,
+    atPercent: number,
+    self: boolean,
+  ): Promise<SettingsView> {
+    compactAuto = auto;
+    compactAtPercent = atPercent;
+    compactSelf = self;
     return this.getSettings();
   },
 

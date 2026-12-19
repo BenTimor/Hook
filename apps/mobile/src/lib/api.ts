@@ -268,6 +268,20 @@ export const mobile = {
       ? invoke<SettingsView>("set_advanced_mode", { enabled })
       : demo.setAdvancedMode(enabled),
 
+  /** How long conversations are folded. Account state, so the computer follows. */
+  setCompaction: (
+    auto: boolean,
+    atPercent: number,
+    selfCompact: boolean,
+  ): Promise<SettingsView> =>
+    isTauri()
+      ? invoke<SettingsView>("set_compaction", {
+          auto,
+          atPercent,
+          selfCompact,
+        })
+      : demo.setCompaction(auto, atPercent, selfCompact),
+
   /** The account-wide switch; the same one the desktop flips. */
   setCloudSync: (enabled: boolean): Promise<SettingsView> =>
     isTauri()

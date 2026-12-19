@@ -80,6 +80,11 @@ pub struct AppState {
     /// What the user is looking at, written by the product's window. Ephemeral:
     /// it rides on the next request only, and is never stored in a chat.
     pub context: Arc<Mutex<Option<String>>>,
+    /// The band of the window each conversation was last reminded at, so the
+    /// "you may fold this yourself" line appears once per 15% instead of on
+    /// every request. Memory only: it is a reminder, and a restart that forgets
+    /// it costs one extra line.
+    pub compact_reminded: Arc<Mutex<HashMap<String, u8>>>,
     /// The queue this machine's Hook Browser polls for page work
     /// (`browser.rs`). A task is a tool waiting on a tab; the answer is the
     /// page's text. Empty on a product with no browser.
@@ -130,6 +135,37 @@ impl AppState {
         self.auth
             .advanced_mode()
             .unwrap_or_else(|| self.settings.advanced_mode())
+    }
+
+    /// How this window folds long conversations: the account's answer, field by
+    /// field, and this product's own where the account has none. One answer for
+    /// every caller — the turn, `/compact`, the agent's own `context.compact` and
+    /// the Settings sheet — so a switch can never disagree with the mechanism it
+    /// is drawn for.
+    pub fn compact_preferences(&self) -> crate::compact::Preference {
+        let local = self.settings.compact_preferences();
+        let account = self.auth.compact_preferences();
+        crate::compact::Preference {
+            auto: account.auto.or(local.auto),
+            at_percent: account.at_percent.or(local.at_percent),
+            self_compact: account.self_compact.or(local.self_compact),
+        }
+    }
+
+    /// The compaction rules this conversation obeys right now: its model's window
+    /// and whether that model is the person's own endpoint, resolved the way a
+    /// turn resolves them. Used by the paths that fold outside a turn — `/compact`
+    /// and the agent's own `context.compact` — so the cut and the threshold are
+    /// the ones the next turn will use.
+    pub fn compact_rules(&self, chat_id: &str) -> crate::compact::Rules {
+        match self.target_for(chat_id) {
+            Some(target) => crate::compact::Rules::resolve(
+                &target.cfg,
+                self.compact_preferences(),
+                target.byok,
+            ),
+            None => crate::compact::Rules::resolve(&self.cfg, self.compact_preferences(), false),
+        }
     }
 
     /// Where this conversation's messages go, resolved the way a turn resolves

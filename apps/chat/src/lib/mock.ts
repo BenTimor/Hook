@@ -546,6 +546,11 @@ const demoLogin = () =>
  * the desktop one. `?advanced=1` starts with it on. */
 let MOCK_ADVANCED =
   new URLSearchParams(window.location.search).get("advanced") === "1";
+/** The compaction switches, kept in the tab the same way. A fresh mock install
+ * folds at 70%, which is what the build defaults to. */
+let MOCK_COMPACT_AUTO = true;
+let MOCK_COMPACT_AT = 70;
+let MOCK_COMPACT_SELF = true;
 let MOCK_THEME: "light" | "dark" =
   new URLSearchParams(window.location.search).get("theme") === "dark"
     ? "dark"
@@ -1132,6 +1137,9 @@ export const mock = {
     return {
       projectsDir: "C:/Users/you/Documents/Hook",
       advancedMode: MOCK_ADVANCED,
+      compactAuto: MOCK_COMPACT_AUTO,
+      compactAtPercent: MOCK_COMPACT_AT,
+      compactSelf: MOCK_COMPACT_SELF,
       theme: MOCK_THEME,
       plan: "free",
       cloudSync: MOCK_CLOUD_SYNC,
@@ -1190,6 +1198,17 @@ export const mock = {
 
   async setAdvancedMode(enabled: boolean): Promise<SettingsView> {
     MOCK_ADVANCED = enabled;
+    return mock.getSettings();
+  },
+
+  async setCompaction(
+    auto: boolean,
+    atPercent: number,
+    selfCompact: boolean,
+  ): Promise<SettingsView> {
+    MOCK_COMPACT_AUTO = auto;
+    MOCK_COMPACT_AT = atPercent;
+    MOCK_COMPACT_SELF = selfCompact;
     return mock.getSettings();
   },
 

@@ -1,13 +1,13 @@
 # Using Hook
 
-The Settings dialog, appearance (light/dark), advanced mode (thinking, tool calls, commands, compaction), and the keyboard.
+The Settings dialog, appearance (light/dark), advanced mode (thinking, tool calls, commands), the compaction switches, and the keyboard.
 
 ## The settings dialog
 
 Settings (gear in the sidebar footer) is a two-pane dialog: grouped pages on the
 left, one subject on the right. The pages are **General** (Appearance and
-Advanced mode), **Account & Credits** (the account and its prepaid balance),
-**Models**
+Advanced mode), **Conversations** (how a long conversation is folded),
+**Account & Credits** (the account and its prepaid balance), **Models**
 (Hook's models and your own endpoints), **Memory**, **Data & Sync** (cloud sync
 and Import history), **Devices & Projects** (the account's computers and the
 projects folder) and **About** (version, updates and the license). The page you
@@ -84,15 +84,24 @@ so every account may set it; nothing about the display is sold.
   opens, Workspace answers from `get_settings`, and the chat window and the phone
   do the same. A sub-agent uses the same view as any other conversation, because
   it is the same engine.
-- **Automatic compaction is drawn as what it is.** A long conversation is
-  summarized rather than replayed forever (see [Configure](configure.md),
-  `[compact]`); the summary is a hidden message, so the simple view shows only
-  the thinking line
-  while it is written. With Advanced on, the cut is drawn where it happened: one
-  line — *37 messages folded into a summary · 312k → 9k tokens* — that expands to
-  the summary itself, at the point in the conversation it covers. A sub-agent
-  chat gets the same line from the engine's own compaction, with the transcript
-  itself untouched.
+- **Compaction is drawn as what it is.** A long conversation is summarized rather
+  than replayed forever (see [Configure](configure.md), `[compact]`, and Settings
+  → Conversations for the switches); the summary is a hidden message, so the
+  simple view shows only the thinking line while it is written. With Advanced on,
+  the cut is drawn where it happened: one line — *37 messages folded into a
+  summary · 312k → 9k tokens* — that expands to the summary itself, at the point
+  in the conversation it covers. A fold the agent did itself reads *37 messages
+  folded by the agent*, because a reader looking at a cut wants to know whether
+  the conversation was stopped to make it. A sub-agent chat gets the same line,
+  with the transcript itself untouched.
+- **Settings → Conversations** holds the three account-wide values: fold long
+  conversations automatically, the share of the window that triggers it (a
+  40–95% slider, 70% by default), and whether the agent may fold its own context
+  during a run. They are account state like Advanced mode, so the phone folds a
+  conversation the way the computer did. With the agent's switch on, the model is
+  told once per 15% how full the request is, and may answer with
+  `context.compact`; see
+  [the agent engine](agent-engine.md#compacting-from-inside-a-turn).
 - **Commands.** With Advanced on, typing `/` in the composer opens a menu of
   commands; the same registry (`crates/hook-core/src/slash.rs`) decides what the
   backend accepts, so a hidden command cannot be typed in. The catalogue is

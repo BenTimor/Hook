@@ -96,6 +96,12 @@ interface MobileState {
   declineQuestion: (messageId: string) => Promise<void>;
   setPreviewOpen: (open: boolean) => void;
   setAdvanced: (enabled: boolean) => Promise<void>;
+  /** How long conversations are folded, on every device that signs in. */
+  setCompaction: (
+    auto: boolean,
+    atPercent: number,
+    selfCompact: boolean,
+  ) => Promise<void>;
   setTheme: (theme: Theme) => Promise<void>;
   /** Reload Hook's catalogue and the credit balance. */
   loadModels: () => Promise<void>;
@@ -498,6 +504,15 @@ export const useMobileChat = create<MobileState>((set, get) => ({
     const settings = await mobile.setTheme(theme);
     applyTheme(settings.theme);
     set({ settings });
+  },
+
+  async setCompaction(auto, atPercent, selfCompact) {
+    try {
+      const settings = await mobile.setCompaction(auto, atPercent, selfCompact);
+      set({ settings });
+    } catch (error) {
+      set({ error: message(error) });
+    }
   },
 
   async setAdvanced(enabled) {

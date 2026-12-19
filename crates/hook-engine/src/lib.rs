@@ -14,7 +14,7 @@ pub mod runtime;
 pub mod testing;
 pub mod tool;
 
-pub use engine::{Engine, EngineConfig, EngineError, TurnInput, TurnOutcome, TurnStop};
+pub use engine::{Engine, EngineConfig, EngineError, Reload, TurnInput, TurnOutcome, TurnStop};
 pub use events::{EngineEvent, EventSink, NoopSink};
 pub use history::ReasoningEcho;
 pub use hook_code::Cancellation;

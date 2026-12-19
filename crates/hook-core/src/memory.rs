@@ -881,34 +881,6 @@ pub fn frame_rev(content: &str) -> Option<i64> {
 
 pub const TOOLS: [&str; 3] = ["remember", "memory_search", "forget"];
 
-/// What `search_past_chats` answers with. The snippet is the point: enough to
-/// tell the user what a conversation was about, without loading it.
-pub fn past_chats(hits: &[crate::store::SearchHit], query: &str) -> String {
-    if hits.is_empty() {
-        return json!({
-            "query": query,
-            "results": [],
-            "note": "Nothing in the earlier conversations matches. Say you could not find it instead of guessing."
-        })
-        .to_string();
-    }
-    json!({
-        "query": query,
-        "results": hits
-            .iter()
-            .take(12)
-            .map(|hit| json!({
-                "chatId": hit.chat.id,
-                "title": hit.chat.title,
-                "snippet": hit.snippet,
-                "updatedAt": hit.chat.updated_at,
-            }))
-            .collect::<Vec<_>>(),
-        "note": "Say which conversation you found rather than reciting the snippet."
-    })
-    .to_string()
-}
-
 /// True for the tool names [`execute`] answers. The tool bridge uses it to
 /// route a call to the store that owns it.
 pub fn handles(name: &str) -> bool {

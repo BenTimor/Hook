@@ -173,6 +173,18 @@ pub struct Settings {
     /// not the normal conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advanced_mode: Option<bool>,
+    /// Fold long conversations automatically. `None` means on, which is what a
+    /// `settings.json` written before the switch existed says. It is the
+    /// signed-out fallback for the account's own answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_auto: Option<bool>,
+    /// Share of the context window, as a whole percentage, when the person chose
+    /// one instead of the build's `[compact] at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_at_percent: Option<u8>,
+    /// Let the agent fold its own context with `context.compact`. `None` means on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_self: Option<bool>,
     /// This product's colour palette: `light` or `dark`. It belongs to this
     /// computer, not the account, because a bright window in one room and a
     /// dark one in another are both reasonable.
@@ -520,6 +532,31 @@ impl SettingsStore {
     pub fn set_advanced_mode(&self, enabled: bool) -> Result<(), String> {
         let mut data = lock(&self.data);
         data.advanced_mode = Some(enabled);
+        self.save_locked(&data)
+    }
+
+    /// This product's own answer about compaction, which answers whenever the
+    /// account has none. `None` in a field is "no opinion": the build decides.
+    pub fn compact_preferences(&self) -> crate::compact::Preference {
+        let data = lock(&self.data);
+        crate::compact::Preference {
+            auto: data.compact_auto,
+            at_percent: data.compact_at_percent,
+            self_compact: data.compact_self,
+        }
+    }
+
+    /// Cache the answer this device uses. Written by the settings command and by
+    /// the account check, which is what keeps a signed-out window showing the
+    /// switches the account last reported.
+    pub fn set_compact_preferences(
+        &self,
+        preference: crate::compact::Preference,
+    ) -> Result<(), String> {
+        let mut data = lock(&self.data);
+        data.compact_auto = preference.auto;
+        data.compact_at_percent = preference.at_percent;
+        data.compact_self = preference.self_compact;
         self.save_locked(&data)
     }
 

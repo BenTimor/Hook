@@ -129,13 +129,15 @@ Contents:
   keys a conversation, removed by `Store::delete` with the chat. A sub-agent is
   its own conversation and inherits nothing. Hook Web refuses it with
   `NO_SCRATCH`; the phone refuses the whole local family.
-- `crates/hook-core/compact.rs` — folding a long chat into a summary
-  (`[compact]` in the TOML): the token estimate, the share-of-window test, the
-  cut (always on a user turn, so no call is separated from its result), the
-  summary request and the hidden `role: "compaction"` message it writes. A
-  provider that refuses the request as too long triggers one compaction and a
-  retry (`looks_like_overflow`), because the share is only an estimate of the
-  model's window. The
+- `crates/hook-core/compact.rs` — folding a long chat into a summary: the token
+  estimate (over the stored chat and over the request body), `Rules::resolve`
+  (the account's switches against this model's window), the share-of-window test,
+  the cut (always on a user turn, so no call is separated from its result), the
+  15% bands the agent is reminded at, the summary request, and the hidden
+  `role: "compaction"` message both folds write — Hook's own in `run`, the
+  agent's in `apply`, which marks it `by: agent`. `looks_like_overflow` names the
+  refusals a window smaller than the estimate produces, and `engine_turn` folds
+  the chat once a turn has failed that way so the next attempt fits. The
   message sits where the cut happened and is the one place the request prefix is
   rewritten on purpose; `engine_turn::engine_history` replays from it and starts every
   request with its summary. `context_start` is the single definition of "what
@@ -144,6 +146,14 @@ Contents:
   (`COMMANDS`), the parser, and the runner. `slash_commands` sends the list to
   the window (empty unless advanced mode), and `send_message` intercepts a message
   that parses, so typing a command the menu hides is impossible.
+- `crates/hook-core/src/history.rs` — the conversation's own history:
+  `chats.list` (newest first, paged, title filter), `chats.find` (a regular
+  expression over the messages, the titles or both, all chats or the ids named)
+  and `chats.read` (one chat, paged, or exact message ids). It reads the store,
+  not the request, which is why a folded conversation is never lost: compaction
+  hides messages from the request and leaves the file alone. Hook Web has its
+  own copy over the tab's store (`crates/hook-web/src/store.rs::chats`), where
+  the pattern is a plain substring because a page has no regex engine.
 - `crates/hook-core/src/memory.rs` — what the chat agent remembers between
   conversations: entries (text, kind, pin, source chat), the pinned block, the
   frames that carry it into a chat, `memory_search`, and per-account files in

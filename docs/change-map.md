@@ -364,6 +364,31 @@ Contents:
   is no second transcript store. Hidden messages and tool results must stay in
   history and be filtered only at render time — `visible()` in the store keeps
   them for exactly this reason.
+- **A compaction preference or the fold itself:**
+  `server/api.mjs` (`compact_auto`/`compact_at`/`compact_self` columns) →
+  `server/auth.mjs` (`compactAuto`/`compactAt`/`compactSelf` on `publicUser`, and
+  the `/api/auth/preferences` validation, where `null` clears) → `auth.rs`
+  (`StoredSession` fields, `compact_preferences`, `set_compact_preferences`) →
+  `sync.rs::refresh_account` (seed a device that chose something, cache the
+  account's answer) → `settings.rs` (the signed-out fallback) →
+  `state.rs::compact_preferences` (the one answer every caller reads) and
+  `state.rs::compact_rules` (that answer against one conversation's model) →
+  `compact::Rules` → `commands.rs` (`SettingsView`, `set_compaction`) →
+  `bridge.ts` / `types.ts` / `mock.ts` → the settings in the store →
+  `SettingsSheet.tsx` (chat) and the phone's sheet. The three travel together
+  because a threshold with the automatic fold off is a number nothing reads.
+  `[compact] enabled` stays the build's kill switch and `[compact] at` the
+  default for an account that never chose; a personal endpoint measures against
+  its own window, which is why `compact::window` is byok-aware.
+  The agent's own fold is the one path that writes history *during* a turn:
+  `context.compact` in `schemas/history.rs` → `EngineHost::call` →
+  `compact::apply` → `Host::take_rewrite` → `hook-engine`'s loop rebuilds from
+  `TurnInput::reload` and drops the round. Do not make it write the store without
+  the rebuild: the engine's history is in memory until the turn ends, and a fold
+  that only takes effect next turn does nothing for the run that needed it.
+  `chats.find`/`chats.list`/`chats.read` are the other half: they are why the
+  fold is safe, and they must keep reading the store rather than the request —
+  a compaction hides messages from the request, never from the file.
 - **Sub-agents (the replacement for the direct coding-agent chat):**
   `subagents.rs` (`SubAgentManager`, `spawn/send/wait/stop`, `turn_finished`,
   `parent_turn_finished`, `overview`/`transcript`) → `engine_turn::run` (the same

@@ -161,6 +161,11 @@ export interface CreditBalance {
 export interface SettingsView {
   projectsDir: string;
   advancedMode: boolean;
+  /** Fold long conversations automatically, at this share of the window. */
+  compactAuto: boolean;
+  compactAtPercent: number;
+  /** The agent may fold its own context during a long run. */
+  compactSelf: boolean;
   theme: "light" | "dark";
   plan: string | null;
   cloudSync: boolean;

@@ -275,11 +275,12 @@ pub fn list(chats: &[Chat]) -> Value {
     )
 }
 
-/// `chats.search` — find something said earlier.
+/// The list's own search: conversations whose messages match every word of
+/// `query`, newest first.
 ///
-/// The rule matches `hook-core`'s: a case-insensitive match on any word of the
-/// query, newest first, capped. A tab has no index, and a conversation list is
-/// small enough that scanning it is the honest implementation.
+/// This is the sidebar, not the tool. `chats.find` takes one pattern from a
+/// model; a person typing in a search box types words, and every one of them
+/// has to be there.
 pub fn search_chats(chats: &[Chat], args: &Value) -> Value {
     let query = args
         .get("query")
@@ -323,6 +324,191 @@ pub fn search_chats(chats: &[Chat], args: &Value) -> Value {
         }
     }
     json!({ "matches": matches })
+}
+
+/// The conversation tools, over the chats this tab holds.
+///
+/// The three questions are the desktop's (`hook-core/src/history.rs`): which
+/// conversations are there, where were these words said, and what was actually
+/// said there. The answers are the same shape, so a model reads one and then the
+/// other without learning a second dialect.
+///
+/// The one difference is the pattern: a page has no regular-expression engine, so
+/// `chats.find` matches the words themselves. The note in the answer says so
+/// rather than letting a caller believe `\d+` worked.
+pub fn chats(chats: &[Chat], path: &str, args: &Value) -> Value {
+    match path {
+        "chats.list" => list_conversations(chats, args),
+        "chats.find" => find_in_conversations(chats, args),
+        _ => read_conversation(chats, args),
+    }
+}
+
+fn list_conversations(chats: &[Chat], args: &Value) -> Value {
+    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).clamp(1, 50) as usize;
+    let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_lowercase();
+    let mut ordered: Vec<&Chat> = chats
+        .iter()
+        .filter(|chat| query.is_empty() || chat.display_title().to_lowercase().contains(&query))
+        .collect();
+    ordered.sort_by(|a, b| b.meta.updated_at.cmp(&a.meta.updated_at));
+    let total = ordered.len();
+    let rows: Vec<Value> = ordered
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|chat| {
+            json!({
+                "chatId": chat.meta.id,
+                "title": chat.display_title(),
+                "updatedAt": chat.meta.updated_at,
+                "preview": chat.meta.preview,
+            })
+        })
+        .collect();
+    let mut answer = json!({ "conversations": rows, "total": total, "offset": offset });
+    if offset + limit < total {
+        answer["nextOffset"] = json!(offset + limit);
+    }
+    answer
+}
+
+fn find_in_conversations(chats: &[Chat], args: &Value) -> Value {
+    let pattern = args
+        .get("regex")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_lowercase();
+    if pattern.trim().is_empty() {
+        return json!({ "error": "`regex` is required: the words to look for." });
+    }
+    let scope = args.get("in").and_then(Value::as_str).unwrap_or("both");
+    let in_content = matches!(scope, "content" | "both");
+    let in_title = matches!(scope, "title" | "both");
+    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).clamp(1, 40) as usize;
+    let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let only: Option<Vec<&str>> = args
+        .get("chat_ids")
+        .and_then(Value::as_array)
+        .map(|ids| ids.iter().filter_map(Value::as_str).collect())
+        .filter(|ids: &Vec<&str>| !ids.is_empty());
+
+    let mut ordered: Vec<&Chat> = chats
+        .iter()
+        .filter(|chat| {
+            only
+                .as_ref()
+                .map_or(true, |ids| ids.contains(&chat.meta.id.as_str()))
+        })
+        .collect();
+    ordered.sort_by(|a, b| b.meta.updated_at.cmp(&a.meta.updated_at));
+
+    let mut seen = 0usize;
+    let mut matches = Vec::new();
+    for chat in ordered {
+        if in_title && chat.display_title().to_lowercase().contains(&pattern) {
+            seen += 1;
+            if seen > offset && matches.len() < limit {
+                matches.push(json!({
+                    "chatId": chat.meta.id,
+                    "title": chat.display_title(),
+                    "messageId": Value::Null,
+                    "role": "title",
+                    "at": chat.meta.updated_at,
+                    "snippet": chat.display_title(),
+                }));
+            }
+        }
+        if !in_content {
+            continue;
+        }
+        for message in chat.messages.iter().rev() {
+            if message.hidden || message.role == "tool" {
+                continue;
+            }
+            if !message.content.to_lowercase().contains(&pattern) {
+                continue;
+            }
+            seen += 1;
+            if seen <= offset || matches.len() >= limit {
+                continue;
+            }
+            matches.push(json!({
+                "chatId": chat.meta.id,
+                "title": chat.display_title(),
+                "messageId": message.id,
+                "role": message.role,
+                "at": message.created_at,
+                "snippet": excerpt(&message.content, &[pattern.as_str()]),
+            }));
+        }
+        if matches.len() >= limit {
+            break;
+        }
+    }
+    let mut answer = json!({
+        "regex": pattern,
+        "matches": matches,
+        "offset": offset,
+        "note": "A browser tab matches the words themselves, not a regular expression.",
+    });
+    if matches_len(&answer) >= limit {
+        answer["truncated"] = json!(true);
+    }
+    answer
+}
+
+fn matches_len(answer: &Value) -> usize {
+    answer["matches"].as_array().map(Vec::len).unwrap_or(0)
+}
+
+fn read_conversation(chats: &[Chat], args: &Value) -> Value {
+    let Some(id) = args.get("chat_id").and_then(Value::as_str) else {
+        return json!({ "error": "`chat_id` is required: which conversation to read." });
+    };
+    let Some(chat) = chats.iter().find(|chat| chat.meta.id == id) else {
+        return json!({ "error": format!("There is no conversation {id} in this tab.") });
+    };
+    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).clamp(1, 40) as usize;
+    let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let selected: Vec<&Message> = match args.get("ids").and_then(Value::as_array) {
+        Some(ids) if !ids.is_empty() => {
+            let wanted: Vec<&str> = ids.iter().filter_map(Value::as_str).collect();
+            wanted
+                .iter()
+                .filter_map(|id| chat.messages.iter().find(|message| &message.id == id))
+                .collect()
+        }
+        _ => chat.messages.iter().skip(offset).take(limit).collect(),
+    };
+    let messages: Vec<Value> = selected
+        .iter()
+        .map(|message| {
+            json!({
+                "id": message.id,
+                "role": message.role,
+                "at": message.created_at,
+                "text": message.content.chars().take(2_000).collect::<String>(),
+            })
+        })
+        .collect();
+    let mut answer = json!({
+        "chatId": chat.meta.id,
+        "title": chat.display_title(),
+        "messages": messages,
+        "total": chat.messages.len(),
+        "offset": offset,
+    });
+    if args.get("ids").and_then(Value::as_array).is_none() && offset + limit < chat.messages.len()
+    {
+        answer["nextOffset"] = json!(offset + limit);
+    }
+    answer
 }
 
 /// The sentence around the first word that matched, so a result reads as a
@@ -501,5 +687,42 @@ mod tests {
         let older: Chat = serde_json::from_str(r#"{"meta":{"id":"chat_2"},"messages":[]}"#).unwrap();
         assert_eq!(older.meta.title, "");
         assert_eq!(older.meta.model, None);
+    }
+
+    #[test]
+    fn the_conversation_tools_answer_the_three_questions() {
+        let chats = vec![
+            chat("a", 10, &[("user", "the invoice is late"), ("assistant", "I will chase it")]),
+            chat("b", 20, &[("user", "port 5174 is taken")]),
+        ];
+
+        let listed = chats_of(&chats, "chats.list", &json!({ "limit": 1 }));
+        assert_eq!(listed["total"], json!(2));
+        assert_eq!(listed["conversations"][0]["chatId"], json!("b"));
+        assert_eq!(listed["nextOffset"], json!(1));
+
+        // A tab matches the words themselves, and says so once.
+        let found = chats_of(&chats, "chats.find", &json!({ "regex": "invoice" }));
+        assert_eq!(found["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(found["matches"][0]["chatId"], json!("a"));
+        assert!(found["note"]
+            .as_str()
+            .unwrap()
+            .contains("not a regular expression"));
+
+        let named = chats_of(
+            &chats,
+            "chats.find",
+            &json!({ "regex": "invoice", "chat_ids": ["b"] }),
+        );
+        assert_eq!(named["matches"].as_array().unwrap().len(), 0);
+
+        let read = chats_of(&chats, "chats.read", &json!({ "chat_id": "a" }));
+        assert_eq!(read["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(read["messages"][1]["text"], json!("I will chase it"));
+    }
+
+    fn chats_of(list: &[Chat], path: &str, args: &Value) -> Value {
+        chats(list, path, args)
     }
 }
