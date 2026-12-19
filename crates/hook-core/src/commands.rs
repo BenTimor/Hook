@@ -753,6 +753,11 @@ pub fn search_chats(state: State<'_, Arc<AppState>>, query: String) -> Result<Ve
 /// I pointing the agent at — and a folder is a path a file is not. Only the
 /// path travels with the message; the file stays where it is, because the agent
 /// reaches it through its own tools.
+///
+/// The folder half is desktop-only: `rfd` has no Android backend, so
+/// `pick_folders` does not exist on a phone. No phone product asks for it — a
+/// phone has no folder an agent could reach — but this file compiles into every
+/// product, so the branch has to exist and say so rather than fail to build.
 #[tauri::command]
 pub async fn pick_paths(
     app: AppHandle,
@@ -768,6 +773,11 @@ pub async fn pick_paths(
         "Point Hook at a file"
     });
     if folder {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            return Err("A phone cannot point Hook at a folder.".to_string());
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         dialog.pick_folders(move |chosen| {
             let _ = tx.send(chosen);
         });

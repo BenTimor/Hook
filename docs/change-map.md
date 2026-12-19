@@ -293,7 +293,11 @@ Contents:
   window supplies `apps/chat/src/components/AttachmentMenu.tsx` (Picture, File,
   Folder), which is why the shared composer grows the button for `onAttach` alone.
   A dock with no picker simply never passes paths, and the phone has no
-  filesystem to point at. Nothing on disk is copied or uploaded: a path is a
+  filesystem to point at. The folder half is compiled out there as well:
+  `pick_folders` is `#[cfg(desktop)]` in `tauri-plugin-dialog`, because there is
+  no `rfd` backend for Android, so `pick_paths` answers a folder request on a
+  phone with an error. That gate is what lets `crates/hook-core` build for
+  Android at all. Nothing on disk is copied or uploaded: a path is a
   string in the chat document, so it syncs and reads back like the text does.
 - **Chat surface change:** `packages/chat/src` (component + `chat.css`) → check
   it at both sizes (the chat window and the 380px dock) → the adapters in
