@@ -163,9 +163,11 @@ be merged, and it wastes your work.
 
 ## Windows notes
 
-Commands in this repo are written for **bash**, not `cmd.exe`. Redirect to
-`/dev/null`, never `>nul` — from bash, `nul` creates a file named `nul` in the
-working directory, and that name is reserved on Windows.
+Do not assume which shell a command runs in: it can change from one run to the
+next (`cmd.exe`, PowerShell or bash). `nul` is the null device in `cmd.exe`
+only — from bash it creates a file named `nul` in the working directory, and
+that name is reserved on Windows. So redirect per shell, or pass the shell you
+want explicitly.
 
 Never kill processes by image name. `taskkill /F /IM node.exe` matches every
 Node process on the machine, including your own dev server and the agent tooling

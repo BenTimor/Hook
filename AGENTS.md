@@ -200,11 +200,12 @@ there. `HOOK_DATA_DIR` and `HOOK_SHARED_DIR` win there too.
 
 No ESLint, Prettier or rustfmt config. Match the file you are editing.
 
-Commands run under bash on Windows, not `cmd.exe`, so redirect to
-`/dev/null` and never `>nul`. `nul` is the null device in `cmd.exe` only; from
-bash it creates a file named `nul` in the working directory, and `nul` is a
-reserved device name on Windows. A stray `nul` at the repo root is that
-mistake: delete it, never commit it.
+Never assume which shell a command runs in: it can change from one run to the
+next (`cmd.exe`, PowerShell or bash), so write a command that works in the one
+you actually got, or pass the shell explicitly and check what ran. A redirect
+to `nul` is the tell — `nul` is the null device in `cmd.exe` only, so from bash
+it creates a file named `nul`, and `nul` is a reserved device name on Windows.
+A stray `nul` at the repo root is that mistake: delete it, never commit it.
 
 **Never kill processes by image name.** `taskkill /F /IM node.exe /T`,
 `pkill -f node` or `Stop-Process -Name node` matches every Node process on the
@@ -214,8 +215,8 @@ mid-command and can leave a dev server, a lockfile or a half-written build
 behind. Stop the process you actually started: run it with a PID you kept
 (`cmd & echo $!`), or kill the port it owns
 (`netstat -ano | grep :1420`, then `taskkill //F //PID <pid>`). This is the same
-class of mistake as `>nul`: a Windows habit that is silently destructive from
-bash.
+class of mistake as `>nul`: a Windows habit that is silently destructive when
+the shell is not the one you assumed.
 
 ## The tree, in one screen
 
