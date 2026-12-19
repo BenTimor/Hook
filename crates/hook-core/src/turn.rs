@@ -575,8 +575,8 @@ fn identity_frame(session: Option<&crate::auth::StoredSession>) -> Option<String
 }
 
 /// The reminder that goes with the first reply of an untitled conversation.
-/// `None` once it has a title, and on later turns: the prompt already tells
-/// the model to name it first, and this is not a rule the store enforces, so
+/// `None` once it has a title, and on later turns: `set_title`'s own description
+/// already says to name it first, and this is not a rule the store enforces, so
 /// nagging after turn one would only be noise.
 fn title_hint(chat: &Chat) -> Option<String> {
     if chat.meta.title != crate::store::DEFAULT_TITLE {
