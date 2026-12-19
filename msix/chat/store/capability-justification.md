@@ -1,53 +1,31 @@
-# Capability justifications — HookChat 0.6.8
+# Capability justifications — HookChat 0.6.9
 
 Partner Center → your product → the capability questions. Paste one answer per
 field. (These are the chat app's answers; Workspace's are in
 `msix/workspace/store/capability-justification.md`.)
 
-Package: `HookChat-0.6.8-x64.msix`
+Package: `HookChat-0.6.9-x64.msix`
 Identity: `BenTimor.HookCode` · Publisher `CN=62C8B736-…` · Display name `HookChat`
 
 ## Why do you need the runFullTrust capability, and how will it be used in your product?
 
-HookChat is a full-trust Win32 desktop application, not a sandboxed WinRT app.
-Its window is a Tauri (Rust) process that renders the interface with the
-Evergreen WebView2 runtime, and it needs full trust for four concrete things:
+HookChat is a full-trust Win32 desktop application; Partner Center asks for the justification
+below. **The paragraph under it is one line and one paragraph** — paste it as it is, there
+are no line breaks to clean up. It is under 500 characters.
 
-1. Running the agent on this computer. The agent engine is part of the
-   application (QuickJS inside the Rust process, no Node or pi runtime); it reads
-   and edits files in a project folder the user chooses (by default
-   `%USERPROFILE%\Documents\Hook`), runs commands with a timeout, and can use the
-   bundled git there. Work stops when the app quits.
-2. Serving a live preview of the page an agent is building. A small HTTP server
-   listens on the loopback interface only and serves files from the active
-   project folder; nothing is exposed to the network.
-3. Running as the user's normal desktop application with its own window, tray
-   icon and the standard system dialogs. "Export as PDF" asks for a destination
-   with the Windows save dialog and the window writes the PDF itself with
-   WebView2's PrintToPdf; adding a picture opens the standard file picker.
-4. Reading and writing the user's own data: `%APPDATA%\app.hook.chat`
-   (conversations, settings, picture cache, imported history) and
-   `%USERPROFILE%\.hook` (the shared folder described under
-   `unvirtualizedResources` below, holding the signed-in account and the device
-   id that every Hook product on the machine uses). Requests to the user's
-   account go to https://hookcode.io over HTTPS; a model endpoint the user adds
-   is called directly with the key the user entered.
+```
+HookChat is a Win32 desktop app (Tauri/WebView2), not a sandboxed UWP app, so it needs full trust: to run its AI agent in the project folders the user chooses (with a bundled git), to serve a loopback-only preview of the page it builds, to write PDFs and open pictures through the standard Windows dialogs, and to keep its conversations and Hook's shared account file in the user's own profile. It opens no folder the user did not choose.
+```
 
-HookChat opens only the folders named above. It does not scan or enumerate the
-file system, and the commands it runs are the ones an agent writes while working
-in the project folder the user chose.
+If a reviewer asks for more, these are the four things that trust buys:
 
-Shorter version, if the field is limited:
-
-HookChat is a Tauri/Win32 desktop app whose interface is rendered by the WebView2
-runtime, so it must run as a full-trust desktop process rather than in the app
-sandbox. It uses that trust to run its agent engine in-process and its bundled
-git in a project folder the user chooses, to serve a loopback-only preview of the
-page an agent is building, to write a PDF where the user chooses in the save
-dialog, to keep conversations and settings in `%APPDATA%\app.hook.chat`, and to
-read and write the account file every Hook product on the computer shares,
-`%USERPROFILE%\.hook\account.json`. It opens no folder the user did not choose and
-runs only commands the agent asks for in that folder.
+- Running the agent engine in-process, in a project folder the user chose, using the bundled
+  git; work stops when the app quits.
+- A preview server on the loopback interface only, serving files from that project folder.
+- Its own window and the standard Windows dialogs: "Export as PDF" writes the file where the
+  user picks, and adding a picture opens the file picker.
+- Its conversations, settings and picture cache in `%APPDATA%\app.hook.chat`, plus the account
+  file every Hook product on the computer shares.
 
 ## unvirtualizedResources — not requested
 

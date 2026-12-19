@@ -1,59 +1,32 @@
-# Capability justifications — HookWorkspace 0.1.10
+# Capability justifications — HookWorkspace 0.1.11
 
 Partner Center → your product → the capability questions. Paste one answer per
 field. (These are Workspace's answers; the chat app's are in
 `msix/chat/store/capability-justification.md`.)
 
-Package: `HookWorkspace-0.1.10-x64.msix`
+Package: `HookWorkspace-0.1.11-x64.msix`
 Identity: `BenTimor.HookWorkspace` · Publisher `CN=62C8B736-…`
 
 ## Why do you need the runFullTrust capability, and how will it be used in your product?
 
-HookWorkspace is a full-trust Win32 desktop application, not a sandboxed WinRT
-app. Its window is a Tauri (Rust) process that renders the interface with the
-Evergreen WebView2 runtime, and it needs full trust for four concrete things:
+HookWorkspace is a full-trust Win32 desktop application; Partner Center asks for the justification
+below. **The paragraph under it is one line and one paragraph** — paste it as it is, there
+are no line breaks to clean up. It is under 500 characters.
 
-1. Running as the user's normal desktop application with its own window and the
-   standard system dialogs. "Export as PDF" asks for a destination with the
-   Windows save dialog and the window writes the PDF itself with WebView2's
-   PrintToPdf; adding a picture to a document opens the standard Windows file
-   picker.
-2. Reading and writing the user's own data in their roaming profile:
-   `%APPDATA%\app.hook.workspace` (this product's settings, picture cache and
-   sync state) and `%USERPROFILE%\.hook`, the shared folder described under
-   `unvirtualizedResources` below, where `account.json` holds the signed-in
-   account and the device id that every Hook product on the machine uses.
-3. Working with the user's project folders. The built-in assistant can list the
-   projects folder the user chose in Settings (by default
-   `%USERPROFILE%\Documents\Hook`), read a project's files, and record notes in
-   that project's own `AGENTS.md`. It never goes outside the folder the user
-   configured.
-4. Talking to the user's account at https://hookcode.io over HTTPS. A project —
-   its boards, tasks, documents, roadmaps, brainstorms and members — is account
-   data on the user's own account service, not a local file. Sign-in uses the
-   OAuth device flow: the app opens the user's browser, the user approves, and
-   the returned token is stored in the account file above. Links are opened in
-   the user's default browser.
+```
+HookWorkspace is a Win32 desktop app (Tauri/WebView2), not a sandboxed UWP app, so it needs full trust: to run its assistant in the project folders the user chooses, to serve a loopback-only preview of what it builds, to write PDFs and open pictures through the standard Windows dialogs, and to keep its settings and Hook's shared account file in the user's own profile. It starts no other process and writes no system folder or registry key.
+```
 
-HookWorkspace does not start child processes and does not bundle or run a coding
-engine — coding agents run in the separate Hook desktop app on a computer that
-hosts them, and Workspace only drives them over the account connection. It does
-not scan or enumerate the file system: it opens the folders named above plus
-files the user picks, pastes or drops. The WebView2 runtime keeps its own browser
-cache in the standard per-user location.
+If a reviewer asks for more, these are the four things that trust buys:
 
-Shorter version, if the field is limited:
-
-HookWorkspace is a Tauri/Win32 desktop app whose interface is rendered by the
-WebView2 runtime, so it must run as a full-trust desktop process rather than in
-the app sandbox. It uses that trust to keep its settings, picture cache and sync
-state in `%APPDATA%\app.hook.workspace`, to read and write the account file every
-Hook product on the computer shares (`%USERPROFILE%\.hook\account.json`), to let
-its assistant work inside the project folders the user configured, to call the
-user's account service at https://hookcode.io over HTTPS, to write a PDF where the
-user chooses in the save dialog, and to open links in the default browser. It
-starts no child processes and runs no coding engine; it never touches files the
-user did not name or configure.
+- Its own window and the standard Windows dialogs: "Export as PDF" picks a destination and
+  the window writes the file, and adding a picture opens the file picker.
+- Its own data in the user's roaming profile: `%APPDATA%\app.hook.workspace` (settings,
+  picture cache, sync state), plus the account file every Hook product on the computer shares.
+- The assistant working inside the project folders the user configured in Settings, and
+  nowhere else.
+- The user's account service at https://hookcode.io over HTTPS; links open in the default
+  browser. It starts no child processes and runs no coding engine.
 
 ## unvirtualizedResources — not requested
 

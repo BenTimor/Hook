@@ -92,7 +92,7 @@ pnpm workspace:app:msix     # Workspace: the same, from apps/workspace
 | | HookChat | HookWorkspace |
 | --- | --- | --- |
 | File | `release/HookChat-<version>-x64.msix` | `release/HookWorkspace-<version>-x64.msix` |
-| Version | `0.6.8.0` | `0.1.10.0` |
+| Version | `0.6.9.0` | `0.1.11.0` |
 | Contents | `Hook.exe` + `resources/git` + 46 icon assets | `Hook Workspace.exe` + the same resources and icons |
 
 CI does not package the Store build: it is made here, on demand, from the commit
@@ -104,7 +104,7 @@ testing, pass `--sign dev.pfx --password …` to sign with a development
 certificate.
 
 A package version has four numeric parts, so the script writes `<semver>.0`
-(0.6.8 → `0.6.8.0`) and the manifest is not edited by hand. Every Store
+(0.6.9 → `0.6.9.0`) and the manifest is not edited by hand. Every Store
 submission needs a version higher than the one published before it under the
 same listing, which a `pnpm version:bump patch` per submission already gives you.
 
@@ -224,7 +224,7 @@ file per field, ready to select and paste without Markdown or rich text:
 | `short-description.txt` | 219 characters (limit 256) | 218 |
 | `full-description.txt` | about 9,600 characters (limit 10,000) | about 7,600 |
 | `feature-bullets.txt` | 20 lines, each under 200 characters | 20 |
-| `release-notes.txt` | one section per version, newest first; copy only the newest (0.6.8 is 1,318, limit 1,500) | one section, 0.1.10 (1,060) |
+| `release-notes.txt` | one section per version, newest first; copy only the newest (0.6.9 is 1,318, limit 1,500) | one section, 0.1.11 (1,060) |
 
 The two `release-notes.txt` files differ on purpose: HookChat keeps its history
 (HookCode sections included — that is what shipped), and HookWorkspace's file

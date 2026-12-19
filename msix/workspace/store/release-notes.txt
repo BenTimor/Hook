@@ -1,4 +1,4 @@
-HookWorkspace 0.1.10
+HookWorkspace 0.1.11
 
 Your sign-in moved to one folder that every Hook product on this computer shares, so Hook Workspace and HookChat no longer ask you to sign in separately.
 
