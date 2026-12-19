@@ -48,7 +48,7 @@ Hook knows who it is asking for: your name travels with the request, and inside 
 
 AGENTS ON YOUR OTHER COMPUTERS
 
-HookWorkspace is a controller, never a host. It can start, steer and stop a coding agent on any computer signed in to your account where Hook is running, and watch the run live. The engine, the folder and the session stay on that computer; nothing about the run is copied here.
+HookWorkspace is a controller, never a host. It can ask the chat agent to start a sub-agent on any computer signed in to your account where Hook is running, and watch the run live. The engine, the folder and the session stay on that computer; nothing about the run is copied here.
 
 ACCOUNT AND MODELS
 

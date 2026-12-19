@@ -9,7 +9,7 @@ Landed as seven patches — `0011-branding`, `0012-no-google-ai`,
 `0013-no-google-services`, `0014-safe-browsing-off`, `0015-no-google-at-startup`,
 `0016-wordmark`, `0017-component-allowlist` — plus one rule in
 `browser/tools/patch.mjs` (`--binary`, so an icon replacement round-trips). The stack
-is 17 patches.
+is 25 patches at `159.0.8154.13`; `browser/patches/series` is the live count.
 
 ## What this work is for
 
@@ -379,7 +379,8 @@ untouched and still there.
 
 ## What a Chromium sync costs now
 
-The stack is 15 patches. `0011-branding` is by far the largest (334 KB, ~700
+The stack is small — `browser/patches/series` is the authoritative list.
+`0011-branding` is by far the largest (334 KB, ~700
 changed messages) and is the one that needs a step after a sync:
 
 1. `pnpm browser:sync` — rebase the tree.

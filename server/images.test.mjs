@@ -9,7 +9,7 @@
  *
  * The plan is read here and nowhere else, as a rollout switch (`PICTURES_PLANS`
  * in `server/images.mjs`). A test that changes it is testing a launch decision,
- * not a tier system — see `docs/plans.md`.
+ * not a tier system — see `docs/credits.md`.
  */
 
 import assert from "node:assert/strict";

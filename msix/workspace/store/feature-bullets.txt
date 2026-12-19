@@ -12,7 +12,7 @@ Ask Hook from the rail footer: the chat dock resizes from 320 to 760 pixels, bec
 Hook knows who is asking and your role in the open project, so "assigned to me" means you.
 Share a project and give each person a role: owner, manager, editor or viewer. Permissions are checked on the server.
 Comment on a task, and report a comment somebody else wrote for review without reporting the AI.
-Run a coding agent on any computer signed in to your account and watch it work from here; Hook hosts the engine.
+Run a sub-agent on any computer signed in to your account and watch it work from here; Hook hosts the engine.
 An agent's edit appears in the open document without closing it, and an unsaved draft is never overwritten.
 Every change reaches your other devices through your account.
 Pictures are stored once with one id, wherever a document or a chat names them.

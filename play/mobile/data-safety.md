@@ -12,7 +12,7 @@ inventing an answer.
 | Is all of the user data collected by your app encrypted in transit? | **Yes** |
 | Do you provide a way for users to request that their data be deleted? | **Yes** |
 | Account deletion URL | `https://hookcode.io/privacy#removing` |
-| Does the app allow users to create an account from within the app? | **Yes** — the first Google sign-in creates an approved free account. There is no separate signup form; the same sign-in screen is the only step. |
+| Does the app allow users to create an account from within the app? | **Yes** — the first Google sign-in creates an approved account. There is no separate signup form; the same sign-in screen is the only step. |
 | Does the app let users sign in? | **Yes**, with Google. A person can also use the app locally without an account. |
 
 Play treats the first sign-in as account creation. The app provides the in-app

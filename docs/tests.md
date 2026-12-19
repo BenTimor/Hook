@@ -5,27 +5,39 @@ What each suite proves, and which commands run them.
 ```bash
 cargo test                                      # the whole workspace: no Node, no network
 cargo test -p hook-core --no-default-features    # the backend without Tauri: what `hook-host` links
+cargo test -p hook-api                          # the declaration, paths and prompt
 cargo test -p hook-engine                       # the one agent: loop, messages, runtime book
 cargo test -p hook-code                         # the sandbox: oxc, QuickJS, limits, errors
-cargo check -p hook-code --target wasm32-unknown-unknown   # the browser's shape
+cargo test -p hook-web                          # the tab: SSE, routing, one turn, sync
+cargo build -p hook-host                        # the browser's windowless host still links
+cargo check -p hook-api --target wasm32-unknown-unknown
+cargo check -p hook-web --target wasm32-unknown-unknown
+cargo check -p hook-code --target wasm32-unknown-unknown
 cargo check -p hook-engine --target wasm32-unknown-unknown
 cargo test -p hook-core -- --ignored             # live tests against `pnpm mock`
 pnpm typecheck                                  # the only static gate: every package + the site
-pnpm waitlist:test                              # API, auth, proxy, download, sync, git, devices, relay, preview, workspace
+pnpm waitlist:test                              # API, auth, proxy, credits, sync, git, devices, relay, preview, workspace
 pnpm test:release                               # "is this tree already published?"
 pnpm test:markdown                              # the document dialect: parser, live editor, renderer, reference
 pnpm test:workspace                             # editor updates, tree/task ordering and board-view save races
 pnpm test:greetings                             # greeting windows, boundaries, shuffle rotation and the first-name rule
+pnpm test:sandbox                               # the Worker against the same table as QuickJS
+pnpm test:mobile                                # the phone's native appearance policy
+pnpm browser:test                               # the browser tooling: pin, patch series, overlay rule
 pnpm test:licenses                              # every dep still fits AGPL-3.0-only
+pnpm test:cla                                  # the CLA gate's parsing rules
 pnpm release                                    # build + publish the installers
 ```
 
-GitHub Actions runs the checks on every push to `main` that can change a desktop
-product, and on every pull request (`.github/workflows/checks.yml`): a `verify`
-job (landing-page tests and build, the release-gate tests, the document and
-greeting suites, `pnpm typecheck`, both window builds) and a `rust-test` job
-(`cargo test -p hook-core`, `cargo test -p hook-engine`, `cargo test -p hook-code`
-and the two `wasm32` checks), in parallel.
+GitHub Actions runs the checks on every push to `main` that can change a product,
+and on every pull request (`.github/workflows/checks.yml`). The `verify` job runs
+the license and CLA suites, the account-service tests, the release gate, the
+document/workspace/mobile/greeting/sandbox suites, the browser tooling tests,
+`pnpm typecheck`, and the chat, Workspace, Workspace-tab and phone builds. The
+`rust-test` job runs `cargo test` for `hook-core` (with and without the window),
+`hook-api`, `hook-web`, `hook-code` and `hook-engine`, builds `hook-host`, and
+compiles the four wasm32 crates, finishing with a release `hook-web` build
+because the export table is what makes the module instantiable.
 Nothing there builds an installer — `pnpm release` does that, locally, when you
 decide to ship (see [Releasing](releasing.md)). The release profile is
 `lto = "thin"` with parallel codegen units, and a product ships one `rlib` plus
@@ -81,7 +93,7 @@ immutable ownership (including project-owner denial), stale revisions, private
 isolation and atomic explicit updates to shared view settings.
 `server/relay.test.mjs` drives two real WebSocket clients against the hub:
 presence, host/controller roles, RPC routing and timeout, per-chat fan-out,
-removal and the paid gate. `server/preview.test.mjs` mints a ticket, tunnels a
+removal and the sync-switch refusal. `server/preview.test.mjs` mints a ticket, tunnels a
 request over the host's socket and checks the response. `server/releases.test.mjs`
 covers the second product's index and its "not published yet" answer.
 

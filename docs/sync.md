@@ -6,7 +6,7 @@ What travels, what merges, what never leaves the machine, and the gate in front 
 
 A signed-in account keeps the whole workspace in step without a button, unless
 the account has switched cloud sync off (see
-[Credits, models and your own provider](plans.md)). A computer using Hook with
+[Credits, models and your own provider](credits.md)). A computer using Hook with
 no account does not sync at all — the same page says why.
 Several independent mechanisms are at work:
 
@@ -47,8 +47,8 @@ Several independent mechanisms are at work:
   `crates/hook-core/src/git.rs` (the client: the credential, the clone in
   `agent-home`) and `HOOK_GIT_SYNC=1` on the account service (the server: until
   then `/api/git` and `/auth/git-token` answer `git_sync_disabled`). The policy
-  is kept for that return: a free account, or a paid one with sync off, kept its
-  projects local — no remote and no git token. The account stored one bare
+  is kept for that return: an account with cloud sync off keeps its projects
+  local — no remote and no git token. The account stored one bare
   repository per project; a pre-receive hook rejected pushes that would take a
   project over 200 MB or an account over 1 GB, and a single push was capped at
   100 MB.
@@ -111,7 +111,7 @@ data in place. `DELETE /api/sync/account` (app token)
 removes the account's chats, pictures, memories, repositories and the Workspace
 content it owns, plus its memberships, comments and assignments in other
 people's projects; it keeps the account row and its tokens, and it keeps working
-for an account that has gone free or turned sync off. Deleting the **account**
+for an account whose sync is switched off. Deleting the **account**
 is `DELETE /api/auth/account`, which uses the same purge and then removes the
 account row (with its tokens, devices, reports, usage and credits) — see
 [One account](account.md).
@@ -119,7 +119,8 @@ account row (with its tokens, devices, reports, usage and credits) — see
 The policy itself is `syncRefusal()` in `server/plans.mjs`, applied by a gate on
 every sync route except the account deletion, and mirrored client-side by
 `policy_for()` in `sync.rs` — which also polls `/api/auth/me` every minute so a
-plan change or a switch flipped in another product arrives without a restart.
+sync switch or an advanced-mode change made in another product arrives without a
+restart.
 
 Signing a different account in on the same machine moves the previous account's
 conversations to `accounts\<id>\` instead of uploading them anywhere. Project

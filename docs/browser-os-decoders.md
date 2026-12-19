@@ -1,21 +1,17 @@
 # Hook Browser — decoding with the OS
 
-> **Status: decided, not started — and one build comes first.** Before stage 1,
-> build the tree once with `is_component_build = false`
-> (`browser/README.md`, "A non-component build"). It has been `true` since the first
-> build here, a release configuration links into one image instead of a hundred small
-> DLLs, and it will take hours and probably surface something. Doing it *before* the
-> codec work keeps the two unknowns apart: if H.264 misbehaves after the switch we
-> should not have to ask whether it was the codec or the link.
->
-> **Status: decided, not started.** The shipped browser decodes H.264 and AAC
-> through Windows' Media Foundation — not through an FFmpeg we ship — and stages 1
-> and 2 below are the work that makes that real before a public download. Until
-> they land the dev build keeps `proprietary_codecs = true` and
-> `ffmpeg_branding = "Chrome"` (`browser/args.gn`), because a browser tested
-> against half the web is not a browser; a *release* build must have neither flag,
-> or it is the licensed configuration with extra steps (see "The licensing
-> position").
+> **Status: landed and verified.** The shipped browser decodes H.264 and AAC
+> through Windows' Media Foundation — not through an FFmpeg we ship. Patches
+> `0022`–`0025` implement it, and a `proprietary_codecs = false` build plays an
+> MP4, an `.m4a` and a fragmented MP4 through `MediaSource` (the section "It
+> decodes" below is the record). This document keeps the reasoning and the four
+> layers it took, because the failure mode of a half-un-gated flag is "no frame,
+> no error", not a crash. The dev build keeps `proprietary_codecs = true` and
+> `ffmpeg_branding = "Chrome"` (`browser/args.gn`) so the seam is tested against
+> a browser that plays everything; a *release* build must have neither flag, or
+> it is the licensed configuration with extra steps (see "The licensing
+> position"). Stage 3 (a bundled software fallback) is conditional and not
+> built; stage 4 (WebRTC H.264) is optional and not built.
 >
 > Every claim below was read out of the tree at `159.0.8154.13`; line numbers move
 > with the tag, so the file and symbol names are the reference.
@@ -277,10 +273,11 @@ build (`out/NoComp`, 2026-11-26):
   step is decoder-side (the sample/sequence-header form a Media Foundation or D3D11
   decoder expects), not another build flag.
 
-So: stage 1's *advertising* half is done and verified; its *decode* half stops at
-the decoder, and stage 2's AAC half is wired but has never been exercised, because
-the pipeline fails on video first. Testing the audio path alone (an `.m4a`) is the
-first thing to do next.
+So at that build: stage 1's *advertising* half was done and verified; its *decode*
+half stopped at the decoder, and stage 2's AAC half was wired but not exercised,
+because the pipeline failed on video first. The next section is the fix, three
+days later: the cause was four `#if` blocks, not the decoder, and the audio path
+was exercised on its own (an `.m4a`).
 
 ### 2026-11-28 — it decodes
 
@@ -413,10 +410,10 @@ GPU decode turn out to be a real share.
 | 100,000 | ~$99,000 | **clearly worth it** |
 
 Add the rebase cost: `media/` changes on every four-week milestone, and this is
-the most rebase-prone code in a fork. That is why stages 1–2 are the committed
-work item before a public download and stage 3 is conditional: together they cover
-any machine with GPU H.264 decode (nearly all of them) plus OS AAC, which is the
-combination that makes the common MP4 play.
+the most rebase-prone code in a fork. That is why stages 1–2 were the committed
+work item before a public download; they are landed, and stage 3 is conditional:
+together they cover any machine with GPU H.264 decode (nearly all of them) plus
+OS AAC, which is the combination that makes the common MP4 play.
 
 ## How it would be verified
 
@@ -461,8 +458,8 @@ combination that makes the common MP4 play.
 
 ## Open questions
 
-- ~~Which stage do we actually need?~~ Stages 1–2 before a public download; stage 3
-  if the no-GPU share of real machines justifies it.
+- ~~Which stage do we actually need?~~ Stages 1–2 are landed; stage 3 is built
+  only if the no-GPU share of real machines justifies it.
 - Does the pool accept the OS route for AAC, where the decoder is an in-box Windows
   component rather than a separately licensed package? This is the open legal
   question, and it is the one that matters — AAC is the expensive half.

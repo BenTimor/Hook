@@ -9,8 +9,8 @@ the overlay, the patch stack and the scripts that materialise the tree.
 
 The design decisions behind the fork are in
 [`docs/browser-architecture.md`](../docs/browser-architecture.md); the order of
-work for the first proof of concept is in
-[`docs/browser-poc-plan.md`](../docs/browser-poc-plan.md).
+work for the first proof of concept — completed, and kept as the build record —
+is in [`docs/browser-poc-plan.md`](../docs/browser-poc-plan.md).
 
 ```
 browser/
@@ -42,7 +42,7 @@ browser/
   rebuild the dock bundle: `pnpm browser:ui` runs the repository's own Vite.
 - ~120 GB free: ~27 GB of tree, ~12 GB of build output, growing with the tree.
 
-## The four commands
+## The commands
 
 ```bash
 node browser/tools/sync.mjs      # fetch/refresh the tree at browser/VERSION (~30-90 min clean)
@@ -111,7 +111,8 @@ helper constructs the Worker itself, where no policy can be put in front of it.
 
 `browser/ui/` is the panel's own little Vite project: `panel.tsx` mounts
 `ChatDock` from `packages/chat`, `transport.ts` is the `ChatTransport` the
-browser has for now (local, until the Step 3 sidecar), and `shiki-stub.ts`
+browser has (the channel transport, over mojom; `localTransport` is the no-app
+fallback), and `shiki-stub.ts`
 answers `highlight.ts` with Shiki's own fallback so the pak does not grow every
 grammar and theme as a chunk.
 
@@ -181,7 +182,9 @@ because a browser tested against half the web is not a browser, a *release* buil
 has neither, and Windows' Media Foundation supplies both decoders — the Firefox
 position since 2013. `docs/browser-os-decoders.md` is the staged plan (stage 1:
 advertise the hardware H.264 the GPU process already decodes; stage 2: AAC through
-Media Foundation), and stages 1–2 are the work item before a public download.
+Media Foundation); **stages 1–2 are landed** in patches `0022`–`0025` and verified
+on a codec-off build, so a release build is free to drop the two flags. Stage 3
+(a bundled software fallback) is conditional; stage 4 (WebRTC H.264) is optional.
 
 A release build ships FFmpeg as a separate, relinkable DLL (LGPL-2.1+) — so
 `is_component_ffmpeg = true` for a release, and a *signed* `ffmpeg.dll`, because the
@@ -664,7 +667,7 @@ and `out/Dev` is a ninja build (`use_siso = false`, because siso cannot read the
 overlay junction). A C++ change is an `autoninja -C out/Dev chrome` away — minutes,
 not hours — and a WebUI-only change is a resource repack.
 
-Step 1 is complete, in `overlay/src/hook/` and ten small patches:
+Step 1 is complete, in `overlay/src/hook/` and the first patches:
 
 - `chrome://hook`, served from our own `hook_resources.pak`;
 - the live tab list over mojom (`common/hook.mojom`, `browser/tabs/`), registered
@@ -787,10 +790,12 @@ Three constraints decided the shape, and each cost an attempt to learn:
 3. **`DownloadToString` has a 5 MB cap** (`kMaxBoundedStringDownloadSize`) and
    `DCHECK`s above it, so the reply bound is that constant, not a hopeful number.
 
-The transport (`browser/ui/transport.ts`) polls `getChat` every ~350 ms while the
-chat says `busy`, and emits the dock's `delta` events from the text that grew.
-That is enough for the typing to read as live, and it leaves the dock's event
-contract untouched for the day a real stream (or the sidecar) arrives.
+The transport (`browser/ui/transport.ts`) opens the host's
+`GET /chats/<id>/events` stream and draws each frame; a host too old to know the
+route answers 404, and the transport falls back to polling `getChat` every
+~350 ms while the chat says `busy`, emitting the dock's `delta` events from the
+text that grew. That is enough for the typing to read as live, and it leaves the
+dock's event contract untouched.
 
 The dock is the account's chat, so it draws the account's view of it: on open it
 asks the host for advanced mode (`GetSettings` → `GET /settings`), and with it on
@@ -800,7 +805,7 @@ the simple view never reads them. Polling is why the panel's thinking appears wh
 a model call ends rather than token by token — the saved message has it, the
 snapshot in between does not.
 
-The sidecar this stands in for is Step 3's shipping shape: auth and the turn out
-of process, published at the same routes, with `browser/ui/transport.ts` as the
-only file that changes. `docs/browser-poc-plan.md`, "What shipping needs", lists
-the rest.
+The host process this runs against is built: auth and the turn out of process,
+published at the same routes, with `browser/ui/transport.ts` as the only file
+that changes. `docs/browser-host.md` has the rest; packaging it beside
+`chrome.exe` is step 5.

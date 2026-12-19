@@ -1,17 +1,22 @@
 # Hook Browser — architecture
 
-> **Status: designed, not built.** Nothing in this document is implemented. It
-> records the approach and the reasoning behind it so the decisions are not
-> relitigated every few months. Feature UX is deliberately out of scope; the
-> order of work for the first proof of concept is `docs/browser-poc-plan.md`.
+> **Status: built.** Hook Browser is a working Chromium fork in `browser/`: the
+> overlay, the patch stack, the dock, the New Tab page, the sign-in gate, the
+> browser's own `hook-host`, page reading and the dev tooling all exist, and
+> `pnpm browser:check` is the smoke matrix. This document records the standing
+> architecture and the decisions behind it; the dev loop and the tree are in
+> [`browser/README.md`](../browser/README.md), and the order the first proof of
+> concept was built in is [`browser-poc-plan.md`](browser-poc-plan.md). Feature
+> UX is still deliberately out of scope. Some sections below are still design —
+> memory policy, ad blocking, the vault — and each says what exists.
 
 **Hook Browser** is the third Hook product: a Chromium-based browser that is used
 by the user and driven by agents, sharing the account, the backend, the design
 system and the chat surface that `apps/chat` and `apps/workspace` already share.
 
-Paths below are final, not placeholders: the overlay lives at `Hook/browser/`
-and appears inside the Chromium checkout as `src/hook/`; `apps/browser` is held
-for the product shell once the fork builds.
+The overlay lives at `browser/overlay/src/hook/` and appears inside the Chromium
+checkout as `src/hook/`. There is no `apps/browser` Tauri shell; the product is
+the fork itself, with `crates/hook-host` as the windowless backend it starts.
 
 ## Why Chromium
 
@@ -92,17 +97,27 @@ reviewer or model can meaningfully verify it.
 
 ## Repository layout
 
+`browser/` in this repository:
+
 ```
-src/hook/
-  browser/            C++ — agent controller, tab model, ad interception,
-                      password store implementation
-  common/             mojom IDL for the WebUI ↔ browser IPC
-  app/                branding, icons, .grd strings, resources
-  browser/resources/  WebUI: the React surfaces
-  rust/               hook-core, Tauri-free, built as a rust_static_library
-                      or run as an out-of-process binary
-  tests/              our own browser tests
+browser/
+  VERSION               the pinned Chromium tag
+  args.gn               the dev GN args, copied into out/Dev
+  overlay/src/hook/     new paths only; junctioned into the checkout as src/hook
+    app/                branding, icons, .grd strings, theme resources
+    browser/            C++: account, cdp, channel, host, navigation, service,
+                        startup, tabs, ui/{views,webui}
+    common/             mojom IDL for WebUI <-> browser IPC, URL constants
+    resources/          hook.html/ts/css, newtab, panel.html, panel.mjs
+                        (generated), greeting.generated.ts (generated)
+  patches/series        the only edits to upstream files, in apply order
+  patches/*.patch       one reviewable hunk per file
+  tools/                sync, build, verify, patch, smoke, bundle
+  ui/                   the dock's own Vite project (builds panel.mjs)
 ```
+
+`crates/hook-host/` is the windowless backend the browser starts; it is not
+compiled into Chromium. `browser/README.md` is the dev loop.
 
 ### Where the tree lives
 
@@ -204,12 +219,12 @@ they compile into WebUI assets and render in a `chrome://` surface largely as-is
 Chromium's own WebUI pipeline is Lit and ships no React, so the browser builds
 these packages with Vite as a static bundle that the overlay serves from its pak;
 `build_webui` packages the output, it does not compile the components.
-Two module-scope imports currently break that claim — `packages/chat/src/open.ts`
-and `packages/ui/src/window.ts` import `@tauri-apps/api` — and both become an
-injected opener and a host check before the browser links either package. Only
-the transports change behind them. Forking a chat component into the browser would
-break the property that all three products look and behave alike — the same rule
-AGENTS.md already states for the two existing apps.
+The two Tauri imports that would have broken that claim are lazy and cached
+(`packages/chat/src/open.ts`, `packages/ui/src/window.ts`): with no
+`__TAURI_INTERNALS__` they fall back to `window.open` and a no-op window API, so
+the same bundle runs in Chromium. Only the transports change behind them. Forking
+a chat component into the browser would break the property that all the products
+look and behave alike — the same rule `AGENTS.md` states for the other apps.
 
 ## Memory
 
@@ -221,7 +236,7 @@ not engineering:
   off in a fresh profile; it is worth around 60% of a session.
 - **Cap the back-forward cache.** Whole documents are retained otherwise.
 - **Trim prerender and `NoStatePrefetch`.** Latency win, real memory cost.
-- **One daemon, not one per window.**
+- **One host, not one per window.**
 - **One UI renderer**, shared.
 - **Ad and tracker blocking**, which removes 10–25% of renderer memory on
   ad-heavy pages.
@@ -304,11 +319,13 @@ stays affordable. They are also another slow loop; run them in CI, not locally.
   Retain notices.
 - **No Google trademarks.** No "Chrome", no Chrome logo. The product needs its
   own name.
-- **Google API keys** are ours to obtain (Safe Browsing, geolocation, timezone,
-  translate). Shipping without Safe Browsing is not acceptable.
-- **Codecs are off by default** (`proprietary_codecs`, `ffmpeg_branding`). Without
-  them H.264 and AAC do not play. Chosen: decode through the OS's Media Foundation
-  instead of shipping a decoder — `docs/browser-os-decoders.md`.
+- **Google API keys** are ours to obtain (geolocation, timezone, translate).
+  Safe Browsing is deliberately off, not merely unkeyed: see
+  `docs/browser-branding.md`, "Safe Browsing, in full".
+- **Codecs are off by default** (`proprietary_codecs`, `ffmpeg_branding`). In an
+  unpatched Chromium tree that means H.264 and AAC do not play; Hook Browser's
+  OS-decoder patches make a codec-off Windows build play them through Media
+  Foundation (`docs/browser-os-decoders.md`). The dev build keeps FFmpeg's.
 - **Widevine is a separate licence from Google.** Without it, Netflix, Disney+
   and Spotify web do not work. This is a decision to make consciously, not to
   discover after launch.
@@ -333,11 +350,12 @@ Still open:
 
 - Widevine: license it, or ship without DRM playback.
 - Vault scope: local-only, or synced — and if synced, on which construction.
-- Chromium release channel and how security patch releases are tracked.
 
 Settled later than this document: the tabstrip is restyled in Views, minimally
-(patch 0010), and H.264/AAC reach a shipped build through Windows' Media
-Foundation rather than an FFmpeg we ship (`docs/browser-os-decoders.md`).
+(patch 0010); H.264/AAC reach a shipped build through Windows' Media Foundation
+rather than an FFmpeg we ship (`docs/browser-os-decoders.md`); and the release
+channel is to ride Chromium's train (`browser/README.md`, "Upgrading
+Chromium").
 
 ## Non-goals for now
 

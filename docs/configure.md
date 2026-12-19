@@ -5,7 +5,7 @@ Everything a build compiles in: `harness.config.toml`, its sections, and what ea
 Everything lives in **`harness.config.toml`** at the repo root. It is compiled
 into the binary with `include_str!`, so the build's endpoint and model cannot be
 changed at runtime. The one deliberate override is a user's own model endpoint
-in Settings (see [Credits, models and your own provider](plans.md)): it replaces the
+in Settings (see [Credits, models and your own provider](credits.md)): it replaces the
 provider and model for that product only, and it is stored on the machine, never
 in this config:
 
@@ -123,9 +123,11 @@ token a message uses, and the service asks the image endpoint with its own key
 compiled into a desktop binary is a key anyone who extracts strings from it has,
 and Hook's model key already lives on the server for exactly that reason.
 
-What comes back is an ordinary attachment: the bytes are stored in the chat's own
-image folder, uploaded by the sync engine, drawn by the same strip and opened by
-the same lightbox as a screenshot. `enabled = false` is for a standalone build
+What comes back is an ordinary attachment: the bytes are stored in
+`<product data>/pictures/<id>.<ext>`, named by the computed id, uploaded by the
+sync engine, drawn by the same strip and opened by the same lightbox as a
+screenshot. `images/<chat>/` is read only, for chats written before pictures had
+ids. `enabled = false` is for a standalone build
 with no account service behind it; a mock or offline build has no pictures to
 make either.
 
@@ -155,9 +157,9 @@ The shape is the model's own choice, from the ratios the endpoint lists
 ratio is dropped instead of forwarded.
 
 The service decides what a picture costs the account — which, today, is nothing:
-pictures are not sold. They are launched above the free tier only
-(`PICTURES_PLANS` in `server/images.mjs`), so the free tier is told the feature
-is coming soon and never reaches the endpoint. `docs/plans.md` has the rule.
+pictures are not sold. They are switched on above the `free` plan label
+(`PICTURES_PLANS` in `server/images.mjs`), so a free account is told the feature
+is coming soon and never reaches the endpoint. `docs/credits.md` has the rule.
 
 ---
 

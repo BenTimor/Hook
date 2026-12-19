@@ -79,9 +79,11 @@ so every account may set it; nothing about the display is sold.
   message of each turn is drawn. Everything before it — earlier messages,
   thinking, tool calls — is hidden and belongs to Advanced. The prompt always
   says that the final message must contain the complete answer, so the same
-  reply works in both views. The Workspace dock always has this view; the chat
-  window and the phone can turn Advanced on. A sub-agent uses the same view
-  as any other conversation, because it is the same engine.
+  reply works in both views. Every product that draws a conversation follows the
+  account's setting: `ChatDock` asks its transport (`advancedMode()`) each time it
+  opens, Workspace answers from `get_settings`, and the chat window and the phone
+  do the same. A sub-agent uses the same view as any other conversation, because
+  it is the same engine.
 - **Automatic compaction is drawn as what it is.** A long conversation is
   summarized rather than replayed forever (see [Configure](configure.md),
   `[compact]`); the summary is a hidden message, so the simple view shows only

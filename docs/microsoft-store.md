@@ -221,10 +221,10 @@ file per field, ready to select and paste without Markdown or rich text:
 
 | | HookChat | HookWorkspace |
 | --- | --- | --- |
-| `short-description.txt` | 219 characters (limit 256) | 218 |
-| `full-description.txt` | about 9,600 characters (limit 10,000) | about 7,600 |
+| `short-description.txt` | 216 characters (limit 256) | 218 |
+| `full-description.txt` | about 9,300 characters (limit 10,000) | about 7,600 |
 | `feature-bullets.txt` | 20 lines, each under 200 characters | 20 |
-| `release-notes.txt` | one section per version, newest first; copy only the newest (0.6.9 is 1,318, limit 1,500) | one section, 0.1.11 (1,060) |
+| `release-notes.txt` | one section per version, newest first; copy only the newest (0.6.9 is 1,322, limit 1,500) | one section, 0.1.11 (1,084) |
 
 The two `release-notes.txt` files differ on purpose: HookChat keeps its history
 (HookCode sections included — that is what shipped), and HookWorkspace's file

@@ -38,7 +38,7 @@ Password:       <REVIEW_GOOGLE_PASSWORD>
 2FA backup code: <REVIEW_GOOGLE_BACKUP_CODE>
 ```
 
-The app creates an approved free account on the first Google sign-in, so a
+The app creates an approved account on the first Google sign-in, so a
 reviewer's own Google account is accepted without a separate website signup.
 That account starts with no credits, and Hook's catalogue is empty at zero, so
 the dedicated funded account above is still what makes the default models and a
@@ -73,7 +73,7 @@ without one.
 
 ## AI-generated content notes
 
-- Hook is a generative-AI chat app. Replies and coding-agent output are
+- Hook is a generative-AI chat app. Replies and agent output are
   model-generated.
 - Every reply has **Report**; a preview can report a task comment or document.
   Reports are reviewed through `scripts/ai-reports.sh`.

@@ -3,9 +3,11 @@
 Thanks for taking the time. This is a small project with a lot of surface area,
 so the notes below are the shortest path to a change that can be merged.
 
-**Read [AGENTS.md](AGENTS.md) first.** It is the real map: what lives where, the
-invariants that are not obvious from the tree, and the traps that cost an hour
-each. This file covers how to *contribute*; that file covers how Hook *works*.
+**Read [AGENTS.md](AGENTS.md) first.** It is the onboarding: commands, the tree
+in one screen, and the invariants that are not obvious from it. The file-by-file
+map is [docs/repo-map.md](docs/repo-map.md); the cross-layer recipes are
+[docs/change-map.md](docs/change-map.md). This file covers how to *contribute*;
+those cover how Hook *works*.
 
 ## Before you start
 
@@ -91,10 +93,11 @@ The 50 MB cap rejected legitimate assets ...
 ## Cross-layer changes
 
 Hook is a workspace of products sharing one backend. Most bugs come from
-changing one side of a boundary and forgetting the other. AGENTS.md has a
-**Touch every layer** section with the checklist for each kind of change — a
-new IPC command, a new chat-agent tool, a sync change, a Workspace entity. Read
-the matching entry before you start, not after.
+changing one side of a boundary and forgetting the other.
+[The change map](docs/change-map.md) has the checklist for each kind of change —
+a new IPC command, a new chat-agent tool, a sync change, a Workspace entity — in
+the order the pieces have to agree. Read the matching entry before you start, not
+after.
 
 ## Contribution licensing — please read
 
@@ -140,8 +143,9 @@ be merged, and it wastes your work.
 - Update the docs in the same commit. If your change alters a command, a config
   key, a file path, a data path, a user-visible flow or the architecture, update
   the matching file under `docs/` (its index is `docs/README.md`), plus
-  `AGENTS.md` when it is about working on the code. A change that makes a
-  sentence in AGENTS.md wrong should fix that sentence.
+  `docs/repo-map.md` or `docs/change-map.md` when it changes the map or a
+  cross-layer recipe. A change that makes a sentence in AGENTS.md wrong should
+  fix that sentence.
 - Say what you tested and on which platform.
 
 ## Things that will get a pull request closed

@@ -23,8 +23,10 @@ what you pay for, and a request is only served when the balance covers it. Chats
 settings and providers sync to the account so the same work continues on another
 computer; with the account left out, nothing leaves the machine at all.
 
-> Working on the code? Start with [AGENTS.md](AGENTS.md) — commands, repo map,
-> and the constraints that are not obvious from the tree.
+> Working on the code? Start with [AGENTS.md](AGENTS.md) — commands, the tree,
+> and the constraints that are not obvious from it. The file-by-file map and the
+> cross-layer recipes are in [docs/repo-map.md](docs/repo-map.md) and
+> [docs/change-map.md](docs/change-map.md).
 
 ## What it does
 
@@ -68,7 +70,7 @@ Ten seconds of the real UI, driven against the mock backend (`pnpm dev`):
 
 ## Quick start
 
-Prerequisites: Node 20+, Rust stable and the native toolchain — MSVC plus the
+Prerequisites: Node 22.13 or newer, Rust stable and the native toolchain — MSVC plus the
 WebView2 runtime on Windows, Xcode Command Line Tools on macOS. The chat app
 builds on both; Hook Workspace also builds on macOS, and the phone app ships
 through the mobile stores.
@@ -103,13 +105,14 @@ app are in [Getting started](docs/getting-started.md).
 | [Getting started](docs/getting-started.md) | Run it, build it, what it leaves behind |
 | [Configure](docs/configure.md) | `harness.config.toml` and what each key changes |
 | [Using Hook](docs/hook.md) | Settings, advanced mode, commands, keyboard |
+| [Hook appearance](docs/design.md) | The palette, dark mode, and the states a surface has |
 | [Architecture](docs/architecture.md) | How it is put together |
 
 | The rest | What it answers |
 | --- | --- |
 | [The agent engine](docs/agent-engine.md) · [Your machines](docs/machines.md) | The one loop, its `execute_code` API, and running work on another computer |
 | [Hook Workspace](docs/workspace.md) · [Hook on a phone](docs/mobile.md) | The other two products |
-| [Sync](docs/sync.md) · [Credits and models](docs/plans.md) | What travels, what merges, what costs money |
+| [Sync](docs/sync.md) · [Credits and models](docs/credits.md) | What travels, what merges, what costs money |
 | [Memory](docs/memory.md) · [Data layout](docs/data-layout.md) | What is remembered, and every file it is written to |
 | [Account service](docs/server.md) · [Model proxy](docs/model-proxy.md) | The container on the VPS |
 | [Releasing](docs/releasing.md) · [Microsoft Store](docs/microsoft-store.md) | How an installer ships and how it updates |

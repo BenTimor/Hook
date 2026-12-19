@@ -10,7 +10,8 @@ syncing a personal endpoint between machines belong to **every signed-in
 account**; the only thing that turns them off is the account's own switch. The
 `plan` column survives on `waitlist_signups` as a **label** — `planOf()` still
 answers, `usage_events` and `client_events` still record it — and nothing
-branches on it. `server/plans.mjs` is what is left: the sync switch.
+branches on it. `server/plans.mjs` is what is left: the sync switch, the same
+switch for the relay, and `planOf`.
 
 And an account is optional. A computer that never signs in runs Hook on its own:
 no sync, no relay, and no request to hookcode.io at all.
@@ -101,7 +102,7 @@ exactly one way to use Hook's models, which is its own provider:
 ```
 
 What is not metered: **pictures**. They are not sold, and they are not launched
-on `free` either — the route answers the free tier with `403 image_unavailable`
+on `free` either — the route answers the `free` label with `403 image_unavailable`
 and "it's coming soon" before it looks at the key or the body
 (`PICTURES_PLANS` in `server/images.mjs`). Above `free` they work, and the
 deployment pays the image endpoint for them.
@@ -152,9 +153,6 @@ for is never refused for what it is.
   admin adds them. The Credits card in Settings shows the balance and the
   **Add credits** button says buying is coming soon rather than opening a page
   that cannot take money. `grant` is the only writer a payment needs.
-- **Adding a provider on the phone.** The phone lists, picks and deletes every
-  endpoint the account has; it does not have the add form. The login screen says
-  exactly that: sign in and the providers from the computer arrive.
 - **A price you can look up from inside Hook.** The catalogue is a file per
   provider on the server; nothing fetches a price page on a schedule. A new
   provider or a price change is a commit (`capturedAt` says when it was read).
@@ -162,7 +160,7 @@ for is never refused for what it is.
 ## Picking a model
 
 One control, in the composer beside the attach button, in the chat window, the
-phone and a coding chat: `Provider · Model`, with the provider dimmed so the two
+phone and Workspace's dock: `Provider · Model`, with the provider dimmed so the two
 never read as one word. It is a list first (grouped by provider, the user's own
 endpoints above Hook's) and a search box second. `packages/chat/src/ModelPicker.tsx`
 is the whole component; `modelGroupsFrom` turns the catalogue plus

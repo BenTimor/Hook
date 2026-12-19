@@ -39,7 +39,7 @@ Android 15+ requirement; `apps/mobile/src-tauri/build.rs` requests it.
 - The APK extracted from the bundle carries Hook's own launcher icon, not the Tauri template icon (`pnpm tauri icon` was run before the final build), and the adaptive-icon background is Hook's `#191817`.
 - `pnpm typecheck` passes for every package, and `cargo test -p hook-core`
   passes (377 tests, 3 ignored).
-- A first Google sign-in creates an approved free account (the phone's native
+- A first Google sign-in creates an approved account (the phone's native
   route and the website the desktop uses); a revoked account is still refused.
   The phone route is covered by `server/platform.test.mjs`.
 - `pnpm waitlist:test` passes (168 tests), including full account deletion:

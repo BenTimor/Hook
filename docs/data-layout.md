@@ -42,8 +42,6 @@ theirs in the application-data root, which nothing virtualizes.
   trash\                   undoable deletions: a chat is <chat id>.json, and
                            projects\<project id>\ is a removed project's folder,
                            listed in projects.json and deleted after seven days
-                           (the project's git repository on the account is what
-                           holds its code after that)
   pictures\                every picture this computer holds, one file per
                            picture named by its id (`pic_….png`); a chat, a
                            document and a tool call all name the same file
@@ -92,7 +90,7 @@ its channel where the browser reads it). Delete `%APPDATA%\hook-dev\` and
 `~/Library/Application Support/hook-dev/`) to reset it.
 
 Hook Workspace writes to `%APPDATA%\app.hook.workspace\` and reads the same
-`%USERPROFILE%\.hook\account.json`, so the two products never ask for a sign-in
+`%USERPROFILE%\.hook\account.json`, so no product asks for a sign-in
 twice; its cached data and the service it talks to are documented in
 [Hook Workspace](workspace.md).
 

@@ -1,4 +1,4 @@
-Run coding agents on any computer signed in to your account — start, steer or stop a run from another PC or from HookChat on your phone, in a project that computer already has or one you create there.
+Run agents on any computer signed in to your account — start, steer or stop a run from another PC or from HookChat on your phone, in a project that computer already has or one you create there.
 Watch a run live — its answer, plan, tool calls and preview — wherever it is running; a remote preview opens through a short-lived link.
 Pick Hook's model or your own endpoint: Hook's are paid from prepaid credits, and your own key costs nothing from us.
 Add any OpenAI-compatible endpoint: Hook finds its models, and the endpoint, key or model list can be edited later without starting over.
@@ -7,7 +7,7 @@ An agent can stop and ask: up to six questions in one card, as a list, checkboxe
 Format a reply with colour, highlights, keycaps and callout boxes; pasted elsewhere it is plain prose again.
 Read and write right to left: a reply in Arabic or Hebrew lays itself out on its own, and Copy leaves the markers out.
 Formulas, charts, sketches and diagrams draw as what they are, and the source shows again only while you edit it.
-Attach a screenshot or picture and ask about it; point a coding agent at one in the chat or on this computer, and it works from that one.
+Attach a screenshot or picture and ask about it; point a sub-agent at one in the chat or on this computer, and it works from that one.
 A roadmap, a brainstorm, a board, a task or a document the agent made opens beside the chat; a board follows its saved view, and a document can be a stack of pages.
 Advanced mode shows the model's thinking, every tool call and a running agent's transcript; thinking reads at its full length, so the conversation is the only thing that scrolls.
 Memory carries preferences and decisions between conversations; pin, edit or forget anything.

@@ -1,19 +1,20 @@
 # The agent engine
 
-> **Status: phases 0–5 are built, and phase 6 is built.** The engine replaces
+> **Status: phases 0–6 are built.** The engine replaces
 > `pi` and collapses the chat agent and the coding agent into one loop; the
 > desktop turn runs on it, and sub-agents are ordinary child conversations with
 > their own tree and inspector. `pi`, its guard, bridge, supervisor, session
 > driver and runtime are gone. A script runs in a browser Worker as well as in
 > QuickJS, and `pnpm web:dev` opens a tab that is a real Hook: the same loop, the
 > same prompt, the same API, its own storage, and — verified in a browser — a
-> script that logs, returns a value and has `fs` refused. What is still open is
-> addressing a browser as a *machine*. The phases at the end say what is done and
-> what is not.
+> script that logs, returns a value and has `fs` refused. A browser is also a
+> machine: a script sent to Hook Browser runs in its page's Worker, and another
+> device can read or drive a tab. Phase 7 (extracting the crates) is optional and
+> not built. The phases at the end say what is done and what is not.
 
 ## Built so far
 
-Phases 0–5 are in the tree.
+Phases 0–6 are in the tree.
 
 | Piece | Where |
 | --- | --- |
@@ -29,6 +30,8 @@ Phases 0–5 are in the tree.
 | The code box | `packages/chat/src/WorkSteps.tsx`, `chat.css` |
 | The agent tree and inspector, now fed by sub-agent conversations | `apps/chat/src/components/{AgentTree,AgentInspector}.tsx` |
 | The browser sandbox: the Worker, the wire protocol, and the one table both runtimes are held to | `crates/hook-code/src/{wire,worker,wrapper}.rs`, `packages/sandbox` |
+| Hook in a tab and Workspace in a tab | `crates/hook-web`, `apps/web`, `apps/workspace-web`, `packages/account` |
+| Hook Browser's host, and page reading from another device | `crates/hook-host`, `crates/hook-core/src/{browser,browser_run}.rs` |
 
 The engine is the only path. The old JSON-tool loop, `pi`, `agent.rs`,
 `coding.rs`, `bridge.rs`, `guard.rs` and `runtime.rs` are deleted; the legacy
@@ -37,9 +40,10 @@ into ordinary conversations. `turn.rs::build_history` remains as an unreachable
 serializer with its tests; it should go once that coverage is ported to
 `engine_history`.
 
-Not built: git and preview functions, and the browser's own wiring. The sandbox
-runs in a Worker, but nothing addresses a browser as a machine yet — that is the
-rest of phase 6.
+Not built: git and preview functions. The browser's own wiring is built
+(phase 6): the tab is a machine with the phone's abilities, and a page's tab can
+be read and driven from another device — see "The browser is a machine as well"
+below.
 
 ## The question
 
@@ -590,9 +594,9 @@ the status line says what the agent says it is doing. The window freezes the
 live reasoning and narration into a step at each `ToolStarted`, so the live
 transcript has the same order as the stored one. The provider adapter is tested
 against a local SSE server with a real tool round.
-*Still open:* a manual pass
-with `pnpm mock` and the desktop window, and a Stop during a remote run leaves
-the remote script to its own 50-second limit.
+*At that point:* a manual pass
+with `pnpm mock` and the desktop window was still to do, and a Stop during a
+remote run leaves the remote script to its own 50-second limit.
 
 **Phase 4 — local tools and machines. Built, with two gaps.** `fs`, `shell` and
 `cwd` are in `local_tools.rs`; `code.run` lets a controller run a whole script on

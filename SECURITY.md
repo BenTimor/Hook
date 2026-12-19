@@ -46,9 +46,11 @@ AGENTS.md so that a reviewer can reason about them:
   app token (`scope='app'`) is what reads chats and spends model credits. Any
   path that puts an app token into a project, a URL or an agent environment is a
   finding.
-- **The direct-agent bridge** (`bridge.rs`) runs an agent as the signed-in user.
-  Its token is minted per chat and should grant only the names in that agent's
-  `tools.json`, on loopback only. Anything broader is a finding.
+- **The engine's host boundary** (`crates/hook-engine`, `crates/hook-code`,
+  `engine_turn.rs`) runs the model's script as the signed-in user. Every host
+  access goes through `Host::call`; a path that reaches a file, process,
+  network or credential without passing that boundary is a finding. The sandbox
+  has no ambient authority, and the app token never enters it.
 - **Workspace permissions are server-side.** Viewer/editor/manager/owner is
   checked on every request; UI gating is cosmetic. A client-side-only check is a
   finding.

@@ -61,7 +61,7 @@ away, and buys nothing the process does not.
 
 `Product` is already `Chat | Workspace | Mobile`, and `Capabilities` already trims
 the prompt and the toolset per product without touching the data model
-(`AGENTS.md`, "New product"). The browser host is a fourth entry, not a special
+(`docs/change-map.md`, "New product"). The browser host is a fourth entry, not a special
 case:
 
 - `Product::Browser` and `Capabilities::browser()` in `hook-core` — no coding

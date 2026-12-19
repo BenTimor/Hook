@@ -21,7 +21,7 @@ saves the verified email, and returns the visitor to the page they started on.
 The same flow handles new and returning accounts, including accounts that
 previously stopped partway through the optional onboarding screens.
 
-Signing in **creates an approved account on the free plan** — there is no
+Signing in **creates an approved account** — there is no
 waitlist to join and no approval step. A first Google sign-in from the website,
 the desktop device flow or the phone's native sheet creates the same row, so the
 apps and the model proxy work straight away.

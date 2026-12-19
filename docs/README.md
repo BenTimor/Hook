@@ -4,8 +4,8 @@ Everything about Hook, by task. The repository root keeps the short
 [README](../README.md); this folder is the reference behind it.
 
 Working on the code? [AGENTS.md](../AGENTS.md) is the onboarding for coding
-agents and the fastest map of the tree — commands, invariants, and why the
-obvious fix is sometimes wrong.
+agents — commands, the constraints, and the map. The two reference documents
+behind it are [the repository map](repo-map.md) and [the change map](change-map.md).
 
 ## Start here
 
@@ -14,16 +14,15 @@ obvious fix is sometimes wrong.
 | [Getting started](getting-started.md) | Prerequisites, `pnpm app`, the mock provider, a build, and the outputs it leaves |
 | [Configure](configure.md) | `harness.config.toml`: the provider, the model, `[engine]`, `[coding]` (context window), `[memory]`, `[compact]` |
 | [Using Hook](hook.md) | The Settings dialog, advanced mode (thinking, tool calls, commands, compaction), the keyboard |
+| [Hook appearance](design.md) | The palette's roles, dark mode, states and rendering. `packages/ui/src/tokens.css` is the source of truth |
 
 ## Products
 
 | Document | What it answers |
 | --- | --- |
-| [Using Hook](hook.md) | The chat window itself |
-| [Coding agents](coding-agents.md) | **Historical.** The `pi` engine phase 5 removed; read for the old behaviour and the migration only |
-| [Your machines](machines.md) | Running work on another computer of the same account |
 | [Hook Workspace](workspace.md) | Projects, boards, tasks, documents, roadmaps, roles, the service behind them, and the same product in a browser tab |
-| [Hook on a phone](mobile.md) | Hook: the same account and the same chat surface, account-only code on the phone, no folder |
+| [Hook on a phone](mobile.md) | The same account and chat surface, account-only code on the phone, no folder |
+| [Your machines](machines.md) | Running work on another computer of the same account, and reading a page through Hook Browser |
 | [Pictures](pictures.md) | One id per picture: where the bytes live, how a document references one, and the agent's `pictures` tool |
 | [Questions](questions.md) | The agent stopping to ask: written choices, free text, notes, and the turn that waits for the answer |
 
@@ -32,9 +31,11 @@ obvious fix is sometimes wrong.
 | Document | What it answers |
 | --- | --- |
 | [Architecture](architecture.md) | The crate map, the one agent and its child conversations, streaming, cancellation, persistence |
+| [The repository map](repo-map.md) | What each crate, app, package and service file is for — the detail behind AGENTS.md's one-screen tree |
+| [The change map](change-map.md) | The checklist for each kind of cross-layer change, in the order the pieces have to agree |
 | [Where the data lives](data-layout.md) | Every file under `%APPDATA%` (or `~/Library/Application Support`), and what a debug build does differently |
 | [Sync between computers](sync.md) | What travels, what merges, what never leaves the machine |
-| [Credits, models and your own provider](plans.md) | No plans: prepaid credits, the model catalogue and its prices, a personal endpoint, using Hook with no account at all |
+| [Credits, models and your own provider](credits.md) | No plans: prepaid credits, the model catalogue and its prices, a personal endpoint, using Hook with no account at all |
 | [Memory](memory.md) | What the agent remembers, how frames reach a chat, why the request prefix is append-only |
 | [Importing from ChatGPT or Claude](import.md) | Turning a vendor export into ordinary chats |
 
@@ -69,13 +70,17 @@ obvious fix is sometimes wrong.
 | --- | --- |
 | [Document Markdown](document-markdown.md) | The Workspace dialect: rules, scope, what stays literal — the same file the model reads |
 | [Relay protocol](relay-protocol.md) | The WebSocket contract between a controller and a host |
-| [Remote control status](remote-control-status.md) | **Historical.** The handoff written before phase 5; the current relay is in [Relay protocol](relay-protocol.md) and [Your machines](machines.md) |
-| [The agent engine](agent-engine.md) | One agent, one `execute_code` tool; phases 0–5 are built, including sub-agents and the `pi` removal; the browser runtime is next |
+| [The agent engine](agent-engine.md) | One agent, one `execute_code` tool; phases 0–6 are built, including the browser runtime; phase 7 (extraction) is optional and not built |
 | [Agent tool reliability and scratch](agent-tool-reliability.md) | **Built:** predictable `shell.run`, trustworthy empty output, `fs.search`, and per-conversation scratch values and working folder |
-| [Browser architecture](browser-architecture.md) | Hook Browser: designed, not built |
-| [Browser POC plan](browser-poc-plan.md) | The build order behind that design |
-| [Browser host](browser-host.md) | The browser's own host process: step 1 in, the sidecar still designed |
-| [OS decoders](browser-os-decoders.md) | The platform-decoder path for H.264/AAC: decided, not started |
+
+## Hook Browser
+
+| Document | What it covers |
+| --- | --- |
+| [Browser architecture](browser-architecture.md) | The built fork: the three layers, why Chromium, what is reused, memory policy, security boundaries |
+| [Browser POC plan](browser-poc-plan.md) | **Completed.** The order the first proof of concept was built in, kept as the build record and because source comments name its steps |
+| [Browser host](browser-host.md) | The browser's own `hook-host` process: steps 1–4 are in; packaging (step 5) is left |
+| [OS decoders](browser-os-decoders.md) | The Windows decoder path for H.264 and AAC: landed and verified on a codec-off build; stage 3 is conditional |
 | [The browser's name, and what it carries](browser-branding.md) | Why anything gets removed (lean, not anti-Google), the name and icon, the services, Safe Browsing, Widevine |
 | [Browser dev loop](../browser/README.md) | `browser/`: the checkout, the overlay, the patch stack, the tools |
 
@@ -84,7 +89,7 @@ obvious fix is sometimes wrong.
 | File | What it is |
 | --- | --- |
 | [README](../README.md) | The short version |
-| [AGENTS.md](../AGENTS.md) | Onboarding for coding agents; commands, repo map, hard constraints |
+| [AGENTS.md](../AGENTS.md) | Onboarding for coding agents; commands, the tree, hard constraints |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | How to send a change, and the CLA |
 | [SECURITY.md](../SECURITY.md) | Reporting a vulnerability |
 | [CLA.md](../CLA.md) · [CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md) | Legal and community ground rules |
@@ -95,6 +100,8 @@ obvious fix is sometimes wrong.
 ## Keeping this honest
 
 A change that alters a command, a config key, a file layout, a data path or a
-user-visible flow updates the matching document here in the same commit, and
-[AGENTS.md](../AGENTS.md) points at it. The documents are meant to be read
+user-visible flow updates the matching document here in the same commit —
+including [the repository map](repo-map.md) or [the change map](change-map.md)
+when it moves a file or a boundary — and [AGENTS.md](../AGENTS.md) points at it.
+The documents are meant to be read
 instead of guessed from the tree — when one drifts, it is a bug.

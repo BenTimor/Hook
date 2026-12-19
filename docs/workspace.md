@@ -1,6 +1,6 @@
 # Hook Workspace
 
-Projects, boards, tasks, documents, roadmaps, permissions ׳’ג‚¬ג€ and the service behind all of it.
+Projects, boards, tasks, documents, roadmaps, permissions — and the service behind all of it.
 
 ![A document in the preview panel: a callout, a checklist, a table and keyboard keys](assets/hook-document.png)
 
@@ -13,6 +13,25 @@ them, and can nest. It is its own installer
 the same account and the same chat beside it — and, on macOS, it is also inside
 Hook's chat window.
 
+Contents:
+[The window](#the-window-and-two-doors) ·
+[Home and the rail](#home-and-the-rail) ·
+[The tree](#the-tree) ·
+[The project overview](#the-project-overview) ·
+[Boards and properties](#boards-and-properties) ·
+[Tasks, views and filters](#tasks-views-and-filters) ·
+[Roles and the service](#roles-and-the-service-behind-the-window) ·
+[Assignments and change tracking](#assignments-and-change-tracking) ·
+[Documents](#documents) ·
+[Roadmaps, brainstorms and comments](#roadmaps-brainstorms-and-comments) ·
+[The agent in Workspace](#the-agent-in-workspace) ·
+[Previews and the dock](#previews-and-the-dock) ·
+[Folders, sync and the window](#folders-sync-and-the-window) ·
+[Versioning](#versioning) ·
+[Hook Workspace in a browser](#hook-workspace-in-a-browser)
+
+## The window, and two doors
+
 **Two doors, one Workspace.** The macOS Hook window switches between Chat and
 Workspace at the top of either rail. The Workspace view is this product's own
 UI: the same rail and tree, boards, documents, properties, templates, editor,
@@ -24,6 +43,8 @@ installer above remains the Windows product, and the same UI also builds as a
 standalone macOS app/DMG (`pnpm --dir apps/workspace run app:bundle`, unsigned,
 native traffic lights, no bundled engine or MinGit); a macOS window uses the
 system's traffic lights, so the chat window's chrome is the only one drawn.
+
+## Home and the rail
 
 Home surfaces pending invitations before the getting-started actions, with the
 project name, inviter profile when available, and Accept/Decline buttons. Accept
@@ -39,8 +60,10 @@ command, with Refresh balance and Add credits actions matching Hook Chat.
 Opening the page loads the balance; a refresh failure keeps the last known
 amount and shows an error with a retry action.
 
+## The tree
+
 One rail, one tree: projects read as special folders (they are the unit of
-sharing), and everything inside one ׳’ג‚¬ג€ nested folders, boards, documents ׳’ג‚¬ג€ is a
+sharing), and everything inside one — nested folders, boards, documents — is a
 row under it. Nothing lives in a second column. Right-click anything in the
 tree to rename, delete, create inside it, or move it to another folder; the
 same menu opens from the plus on a project or folder. A board opens as a table
@@ -57,6 +80,9 @@ dragging. Editors, managers and owners can move items within their project;
 viewers cannot. A folder cannot contain itself or its descendants. Order and
 folder changes are saved together by `PATCH /projects/:id/tree` and shared
 with the project; expansion is still saved only on this device.
+
+## The project overview
+
 The project overview is a complete library: All, Boards, Documents, Roadmaps,
 Brainstorms and Folders tabs share a name/folder search and Project order,
 Name A–Z or Last updated sorting. The list shows name, type, last updated time
@@ -79,6 +105,9 @@ menu for opening, favoriting, renaming and moving to a folder. Viewer accounts
 can browse and manage personal favorites, while shared edits still require an
 editor role. Folder moves use the same server-validated tree operation as the
 sidebar, with cycles excluded from the destination picker.
+
+## Boards and properties
+
 Creating a board opens a **template picker** grouped for personal use, study,
 product/engineering and business, plus a blank board. Templates are data, not
 features: each one is just a name suggestion, a set of properties, a default
@@ -94,6 +123,8 @@ timeline, progress, URL, email and phone. Values live in the task's `fields`
 object (status and assignees stay first-class columns), so adding a property
 never requires a new database table. Simple boards only show the properties
 their template chose; the table no longer invents an assignee column.
+
+## Tasks, views and filters
 
 Opening or creating a board task shows its details, description and comments in
 a full task view with a properties sidebar for status, multiple assignees and
@@ -125,6 +156,8 @@ loading so it never flashes an unfiltered board. Manual task order uses
 position, creation time and id everywhere; filtered drags preserve the slots
 of hidden tasks and a property sort disables manual dragging.
 
+## Roles, and the service behind the window
+
 The important structural decision: **the workspace service is the product; the
 window is a client.** `server/workspace.mjs` owns projects, memberships,
 invitations, folders, boards, tasks, comments and documents, and enforces roles
@@ -135,8 +168,10 @@ to write: a device applies `/api/ws/changes` and converges.
 Roles: `viewer` reads, `editor` creates and edits, `manager` also invites
 viewers and editors, `owner` deletes the project and transfers ownership. A
 manager cannot mint another manager, and ownership only moves to someone who
-accepted the invitation and is already a manager ׳’ג‚¬ג€ the Workspace dialog says
+accepted the invitation and is already a manager — the Workspace dialog says
 that it is permanent and cannot be undone.
+
+## Assignments and change tracking
 
 - **Work is assigned by account, or by address before the account joins.** A
 task holds an `assignees` list, so several people can own it; `assignee` mirrors
@@ -164,19 +199,22 @@ rows written before this rule are adopted when the service starts.
   latest version cancels the old pending autosave. Task and milestone
   descriptions also follow changes while their editor is clean. This uses
   revision-based refresh, without introducing simultaneous text merging.
+
+## Documents
+
 - **Documents are Markdown.** The buffer is the document, so there is no
   round-trip to lose formatting. A formatting toolbar adds headings, lists,
   checklists, links, inline styles, code blocks, dividers and Markdown tables.
   The formatted editor is the default and lets people edit table cells directly.
 - **Formatting beyond Markdown is a directive, not HTML.** Inline styles are
-  written in the text itself ׳’ג‚¬ג€ `:red[׳’ג‚¬ֲ¦]`, `:green[׳’ג‚¬ֲ¦]`, `:blue[׳’ג‚¬ֲ¦]`, `:purple[׳’ג‚¬ֲ¦]`,
-  `:mark[׳’ג‚¬ֲ¦]`, `:underline[׳’ג‚¬ֲ¦]`, `:kbd[׳’ג‚¬ֲ¦]` ׳’ג‚¬ג€ and a callout is a block:
-  `:::note[Title]` ׳’ג‚¬ֲ¦ `:::` (also `tip`, `warning`, `danger`). A label holds
+  written in the text itself — `:red[…]`, `:green[…]`, `:blue[…]`, `:purple[…]`,
+  `:mark[…]`, `:underline[…]`, `:kbd[…]` — and a callout is a block:
+  `:::note[Title]` … `:::` (also `tip`, `warning`, `danger`). A label holds
   ordinary Markdown, so `:red[a **bold** word]` works, and blocks nest by adding
-  a colon (`::::note[׳’ג‚¬ֲ¦]` around `:::tip[׳’ג‚¬ֲ¦]`). A word that is not a registered
+  a colon (`::::note[…]` around `:::tip[…]`). A word that is not a registered
   rule, an empty label and a block word used in a sentence all stay exactly as
   typed, so prose like `localhost:8080` is never reformatted. Raw HTML is not
-  rendered at all ׳’ג‚¬ג€ it is shown as the text it is ׳’ג‚¬ג€ which is why every surface
+  rendered at all — it is shown as the text it is — which is why every surface
   (the Workspace window, the chat side panel and the phone) draws the same
   document the same way, without a sanitizer.
   **Alignment is a block directive too**, not an HTML attribute or a class:
@@ -200,11 +238,11 @@ rows written before this rule are adopted when the service starts.
   preview pick it up together. Reading draws the page with `.hook-doc`
   (`packages/ui/src/tokens.css`), whose numbers are the formatted editor's, so
   the chat side panel, the phone sheet and the dashboard tile show a document
-  the way the Workspace window does ׳’ג‚¬ג€ direction and line breaks included.
+  the way the Workspace window does — direction and line breaks included.
   Editing behaves the way a word processor does:
   inline markup is invisible, so an edit only ever changes the text it wraps and
   the markers are put back around whatever survived. The caret stops at the
-  content edge of a run ׳’ג‚¬ג€ never on a marker ׳’ג‚¬ג€ so an arrow key always crosses a
+  content edge of a run — never on a marker — so an arrow key always crosses a
   visible character, a click at the end of a run lands inside it (typing
   continues the run), and Backspace removes a character rather than the colour.
   Delete the whole content and the construct goes with it. A callout or a picture is a unit instead: deleting at
@@ -330,6 +368,9 @@ rows written before this rule are adopted when the service starts.
   A write carries the revision it was based
   on; a stale one is refused with the current copy rather than silently overwriting
   someone else's paragraph.
+
+### Editing a document by the piece
+
 - **The agent changes a document by the piece, never by the whole.**
   `workspace_documents` with action `edit` carries a list of operations and
   writes them back as one revision: `replace` (an exact run of text, refused if
@@ -348,6 +389,9 @@ rows written before this rule are adopted when the service starts.
   leave a `:::note[…]` callout unclosed is refused rather than written. A refused
   write hands back the current headings, so re-aiming the change is a correction
   instead of a re-read.
+
+## Roadmaps, brainstorms and comments
+
 - **A roadmap is a project item; milestones live inside it.** A roadmap sits in
   the tree and the project overview like a board or document. It opens as a
   horizontal timeline where each milestone is a large circle carrying its date,
@@ -443,6 +487,9 @@ rows written before this rule are adopted when the service starts.
   "via Hook agent" instead of mistaking it for something the user typed. The
   author can edit or delete their own comment; a manager or owner can edit or
   delete any comment on the task.
+
+## The agent in Workspace
+
 - **The chat agent can do everything a person can, except transfer ownership.**
   `workspace_projects`, `workspace_folders`, `workspace_boards`,
   `workspace_tasks`, `workspace_comments`, `workspace_documents`,
@@ -481,6 +528,9 @@ rows written before this rule are adopted when the service starts.
   and never a name match. The block is built in `hook-core`, so the desktop
   window, the 380px dock, Hook Browser's dock and the phone answer the same
   way.
+
+## Previews and the dock
+
 - **Previews.** `workspace_preview` puts a task, board, document, roadmap or brainstorm in the preview
   panel. It is a second kind of preview next to the HTML page an agent can show,
   and the panel renders it directly instead of in an iframe. A roadmap
@@ -493,11 +543,14 @@ rows written before this rule are adopted when the service starts.
   `EngineHost`: the agent's turn and a sub-agent's turn both call
   `turn::workspace_tool`, which is the tool plus the panel half, so a preview
   asked for from either appears exactly as it does from the chat agent.
+
+## Folders, sync and the window
+
 - **Folders are rows, not a client feature.** A folder carries a name, an
   optional parent and a position; a board, a document, a roadmap or a
-  brainstorm carries a `folderId`. Deleting a folder deletes what it holds ׳’ג‚¬ג€ nested folders, boards with their
+  brainstorm carries a `folderId`. Deleting a folder deletes what it holds — nested folders, boards with their
   tasks and comments, documents, roadmaps and their milestones, brainstorms
-  and their ideas ׳’ג‚¬ג€ each row a tombstone of its own, and the
+  and their ideas — each row a tombstone of its own, and the
   dialog counts what goes before it happens. Two people see the same tree
   because it is the project's, not theirs.
 - **The window is online-first.** The server is the source of truth, so the app
@@ -511,7 +564,7 @@ rows written before this rule are adopted when the service starts.
   It starts at 380px and can be widened,
   not a reduced panel: the same greeting and suggestions on an empty
   conversation, the same thread and composer, and one button that covers the
-  column with the conversation list ׳’ג‚¬ג€ search and new chat included ׳’ג‚¬ג€ because a
+  column with the conversation list — search and new chat included — because a
   panel inside a panel cannot show both. The thread, the messages and the
   composer are the ones the chat window renders, so there is one chat surface
   to fix, not two. It has no preview panel; a preview is a
@@ -521,9 +574,12 @@ rows written before this rule are adopted when the service starts.
   pictures open in the same lightbox. Draft text and pictures survive hiding
   the dock; starting or selecting another chat clears them. A failed send keeps
   them available to retry. The window tells
-  the backend what it is showing ׳’ג‚¬ג€ project, board, open task, selected text ׳’ג‚¬ג€ and
+  the backend what it is showing — project, board, open task, selected text — and
   that rides on the next request as context, so "summarise this board" means the
   board on screen. The context is never stored in the chat.
+
+## Versioning
+
 - **Its own version slot.** `/api/releases/workspace` publishes the Workspace
   version and floor; the chat app keeps its historical URL. Workspace ships
   through the Microsoft Store like the chat app, so the server serves no
@@ -577,4 +633,4 @@ never run.
 
 ---
 
-[Documentation](README.md) ײ²ֲ· [Hook](../README.md)
+[Documentation](README.md) · [Hook](../README.md)

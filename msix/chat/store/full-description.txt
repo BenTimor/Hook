@@ -22,7 +22,7 @@ Hook knows who it is talking to: the agent is told the name of the account it an
 
 Keep long conversations healthy: when one grows large, Hook folds the older turns into a summary before the model reads it, so replies keep arriving instead of failing on a full context. Your messages stay where they are; only what the model reads is shortened.
 
-Start a sub-agent in plain language on any computer signed in to your account, not only the one in front of you. Watch its conversation live - its answer and the page it is building - then stop it.
+Ask the chat agent for a sub-agent on any computer signed in to your account, not only the one in front of you. Watch its conversation live - its answer and the page it is building - then stop it.
 
 A board, task, document, roadmap or brainstorm from HookWorkspace opens in the panel beside the chat, so a plan the agent built is something you read. A roadmap draws its milestones on a timeline, a brainstorm draws its central word with the ideas around it, and a board follows the view it was saved in: its filters, its hidden columns and its default view.
 
@@ -52,7 +52,7 @@ Your chats and pictures are saved to your Hook account, on hookcode.io, so the s
 
 LIVE GENERATIVE AI
 
-HookChat uses live generative AI. Every reply and every coding-agent step is produced by an AI model in response to what you type. AI output can be wrong, incomplete or inappropriate - check important results before relying on them. Use Report on any reply to send it to us for review, optionally with the whole conversation.
+HookChat uses live generative AI. Every reply and every agent step is produced by an AI model in response to what you type. AI output can be wrong, incomplete or inappropriate - check important results before relying on them. Use Report on any reply to send it to us for review, optionally with the whole conversation.
 
 BUILT FOR CODING
 

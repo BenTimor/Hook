@@ -127,7 +127,7 @@ It is the same code, not a second implementation:
   The desktop asks for a code, opens the browser, and polls. A phone calls
   `GET /api/auth/config` for the web client id, opens Android's Credential
   Manager sheet (`plugins/google-signin`), and posts the ID token to
-  `POST /api/auth/google`, which creates the approved free account if this is its
+  `POST /api/auth/google`, which creates an approved account if this is its
   first sign-in (a revoked account is still refused) and mints the same app
   token. There is no deep link and no second account flow. The token belongs in
   the OS keystore, not in a file the way `account.json` works on Windows.

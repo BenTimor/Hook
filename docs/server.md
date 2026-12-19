@@ -172,8 +172,10 @@ the VPS or your machine.
 
 ## Accounts and access
 
-Signing in creates an approved account on the `free` plan: there is no waitlist
-and no approval step. The website's Google callback and the phone's native
+Signing in creates an approved account: there is no waitlist
+and no approval step. The `plan` column is a label (`free` by default); no
+entitlement branches on it (the one temporary exception is the pictures rollout
+switch, `PICTURES_PLANS`). The website's Google callback and the phone's native
 `POST /api/auth/google` both create the row on first sight; the desktop device
 flow uses the website, so it gets the same account. The app and the model proxy
 work straight away. The admin script runs inside the container, from

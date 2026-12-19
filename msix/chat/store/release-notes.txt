@@ -2,9 +2,9 @@ HookChat 0.6.9
 
 Your sign-in moved to one folder that every Hook product on this computer shares, so HookChat and Hook Workspace no longer ask you to sign in separately.
 
-A new account works from the first minute: sign up with Google, and sync, your other machines and coding agents are available straight away.
+A new account works from the first minute: sign up with Google, and sync, your other machines and agents are available straight away.
 
-Credits are the only thing that decides whether a model runs, and there are no plans. Sync, your other machines, coding agents and Workspace all work on any signed-in account; while the balance is empty Hook's models stay out of the picker instead of offering something that cannot be paid for, and your own endpoint works as before.
+Credits are the only thing that decides whether a model runs, and there are no plans. Sync, your other machines, agents and Workspace all work on any signed-in account; while the balance is empty Hook's models stay out of the picker instead of offering something that cannot be paid for, and your own endpoint works as before.
 
 A picture now reaches every model that can read one. Hook asks each endpoint what its models can do, remembers the answer per model rather than once for the whole app, and shows "sees images" in the picker only where the gateway agrees. A model whose card says nothing is still given the picture; one that refuses it gets the same turn retried without it, and the picture stays in the conversation instead of being dropped.
 

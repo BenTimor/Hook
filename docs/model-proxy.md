@@ -54,9 +54,9 @@ Every request is tagged with headers from the client:
 
 | Header | Meaning |
 |---|---|
-| `X-Hook-Surface` | `chat` or `coding` |
+| `X-Hook-Surface` | `chat` from every current product (the server records `api` when a caller sends none). `coding` survives only in old usage rows |
 | `X-Hook-Chat-Id` | Conversation id, so usage can be grouped per chat |
-| `X-Hook-Agent-Id` | Coding-agent run id, set per spawned process |
+| `X-Hook-Agent-Id` | Historical: the old coding-agent run id. No current client sets it; the server still stores it when an older one does |
 | `X-Hook-Message-Id` | The user message this request belongs to; repeated by every call of one turn |
 | `X-Hook-Client` / `X-Hook-App-Version` | Client build |
 

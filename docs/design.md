@@ -57,7 +57,7 @@ composer's border owns its textarea focus indicator, avoiding a second box.
 The shared `ModelProviders` form has one primary Add provider action: discover models,
 then save them for the chat picker. Discovery shows a compact inline status
 panel with a CPU mark and a moving ring; reduced motion keeps a static ring.
-Only empty/failed discovery opens the shared manual-model dialog. On both products it
+Only empty/failed discovery opens the shared manual-model dialog. On every product it
 accepts comma-separated IDs, with all models saved and the first as default. Provider rows
 show explicit Edit and Remove actions; edits retain the stored API key when its
 field is blank. Name/default-model changes save directly, while connection
@@ -172,3 +172,7 @@ through a temporary renderer fixture in both themes. Sampled stable rendered
 text and 32 token foreground/surface pairs met 4.5:1. This is a contrast sample,
 not a full accessibility certification. Recheck hover, focus, theme changes,
 print/export and narrow screens when changing these roles.
+
+---
+
+[Documentation](README.md) · [Hook](../README.md)

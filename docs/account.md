@@ -4,19 +4,22 @@ One sign-in, one device id, one relay — and how a device proves who it is.
 
 ## An account is optional
 
-Every product works without one. The login screen carries a second button —
-"Continue without an account" ("Use this phone on its own" on a phone) — which
-sets `local_only` in that product's `settings.json` and opens the window with no
-session at all. From then on the window behaves like a signed-in one whose
-account service is asleep:
+Hook and Hook on a phone work without one. (Hook Workspace does not: its
+projects, boards, tasks and documents are account data, so its window opens on
+the sign-in card.) On Hook and the phone the login screen carries a second
+button — "Continue without an account" ("Use this phone on its own" on a
+phone) — which sets `local_only` in that product's `settings.json` and opens the
+window with no session at all. From then on the window behaves like a signed-in
+one whose account service is asleep:
 
 - chats, projects, memory, the agent and the preview are local files and a
   local process, so they work;
 - sync and the relay idle on their own — both are gated on a token that is not
   there, so a local window has no way to upload anything;
 - the update check is skipped (the release index is on hookcode.io), the picture
-  tools are not offered (pictures are made by Hook's service), and Workspace and
-  the machines list are empty (they are account data);
+  tools are not offered (pictures are made by Hook's service), and Workspace
+  inside the chat window and the machines list are empty (they are account
+  data);
 - **a model provider is the only way to chat.** Hook serves no model without an
   account, so Settings' model form is the first thing a local window needs.
 
@@ -32,7 +35,7 @@ A phone's login screen says the useful half out loud: sign in and the chats,
 settings and model providers from the computer arrive, so there is no key to
 type on a phone.
 
-See [Credits, models and your own provider](plans.md) for what local mode does
+See [Credits, models and your own provider](credits.md) for what local mode does
 not have, and `crates/hook-core/src/{auth,settings}.rs` for the flag.
 
 ## What the products share
@@ -78,7 +81,7 @@ server and needs no custom URL scheme or local callback listener:
    a short code like `ABCD-EFGH`;
 2. it opens `https://hookcode.io/authorize?code=ABCD-EFGH` in the system browser;
 3. the user signs in with Google and approves the device — a Google identity
-   with no Hook account gets an approved free one at sign-in, so only a revoked
+   with no Hook account gets an approved one at sign-in, so only a revoked
    account is refused;
 4. the app polls `POST /api/auth/device/poll` and receives an opaque `hk_…` token
    once. Only its SHA-256 hash is stored in SQLite.
@@ -97,7 +100,7 @@ A phone signs in with its **own account sheet** instead. `GET /api/auth/config`
 answers the web client id (public, and it is in every page of the site), Android
 Credential Manager shows the Google accounts on the device, and
 `POST /api/auth/google` checks the ID token it returns, creates the approved
-free `waitlist_signups` row if this identity has none (a revoked row is left
+`waitlist_signups` row if this identity has none (a revoked row is left
 revoked), and mints the same kind of `hk_…` token. Nothing leaves the app for
 the browser, and the app asks the server for the client id rather than carrying
 one build's. The device flow stays in the phone as "Use a code instead",

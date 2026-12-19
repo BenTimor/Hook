@@ -38,13 +38,15 @@ host and syncs its own conversation.
   and only reaches the active preview for that conversation.
 - **Reading a page.** A machine running Hook Browser can be read by a script
   that names it. `list_tabs`, `read_page` and `find_in_page` are ordinary
-  functions inside `execute_code`; the machine with the browser answers
-  (`docs/browser-host.md`, "Reading a page"). `machines.list` marks the ones
-  that can be read (`can_read_pages`). The browser is a controller, not a host,
-  so `can_host` does not decide this: the relay lets the `browser.*` family
-  target any device that advertises a browser. What crosses the relay is the
-  slice of the page the model asked for, never a whole page, and a read is a
-  view of the page at that moment — it cannot click, type or change anything.
+  functions inside `execute_code`; `run_js` evaluates a script with the page
+  helpers installed and `browser_cdp` sends one raw DevTools protocol command;
+  `open_tab`, `switch_tab`, `close_tab` and `navigate` are the strip. The machine
+  with the browser answers (`docs/browser-host.md`, "Reading a page").
+  `machines.list` marks the ones that can be read (`can_read_pages`). The browser
+  is a controller, not a host, so `can_host` does not decide this: the relay lets
+  the `browser.*` family target any device that advertises a browser. Only what
+  a tool asked for crosses the relay — never a whole page — and slicing and
+  searching happen on the machine that owns the tab.
 - **Requirements.** Remote control needs a signed-in account and cloud sync
   on. Every account has both; there is no plan to buy. An account with the
   switch off can still run local code and cannot reach another machine.

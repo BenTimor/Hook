@@ -7,8 +7,10 @@ not a second store: conversations still travel through `/api/sync`, and a viewer
 that missed frames catches up by reloading the chat.
 
 The machine that actually runs an agent is the **host**. Every other device is a
-**controller**. Hook (the chat app) and `hookd` are hosts; Hook on a phone
-and Hook Workspace are controllers. A machine can have one host connection and
+**controller**. Hook's desktop app is the host (`Product::Chat` with
+`coding_agents`), and `hook --headless` is the same backend with no window; Hook
+on a phone, Hook Workspace, the two web tabs and Hook Browser's `hook-host` are
+controllers. A machine can have one host connection and
 any number of controller connections — Hook and Workspace on the same computer
 share one device id, and a command for that machine always goes to the host.
 
@@ -20,8 +22,9 @@ Authorization: Bearer <app token>
 x-hook-device: <device id from account.json>
 ```
 
-The server resolves the token with `apiUser` (scope `app`), checks the account
-may use remote control (`plan != free`, `cloud_sync != 0`), and verifies the
+The server resolves the token with `apiUser` (scope `app`), checks the account's
+cloud-sync switch (`remoteRefusal`; every account may use remote control while
+the switch is on), and verifies the
 device id matches the token row when one is recorded. A refused connection is
 answered before the upgrade with the usual JSON error shape.
 
@@ -41,7 +44,10 @@ The first frame must be `hello`:
     "product": "chat",
     "role": "host",
     "canHost": true,
-    "capabilities": { "codingAgents": true, "projects": true, "previewPages": true },
+    "capabilities": {
+      "codingAgents": true, "projects": true, "previewPages": true,
+      "previewWorkspace": true, "workspaceTools": true, "browser": false
+    },
     "specs": { "cpuCores": 16, "projects": 4 }
   }
 }
@@ -85,7 +91,7 @@ Server → client:
 | `error` | `{code, message, id?}` | A frame was refused. `id` names the RPC when one exists. |
 
 `payload` inside `event` is owned by the app, not the relay. It is the same
-`StreamEvent` / coding record / agent update the local supervisor emits, so the
+`StreamEvent` / agent update the local engine emits, so the
 renderer does not learn that the run is remote.
 
 ### RPC
@@ -116,13 +122,17 @@ renderer does not learn that the run is remote.
   sends one gets `unknown_method`; the server keeps the route only for old
   clients. `question.answer` / `question.decline` remain for a question whose
   turn is parked on a host, including a sub-agent's.
-- `browser.tabs`, `browser.read`, `browser.find`, `browser.eval` and
+- `browser.tabs`, `browser.read`, `browser.find`, `browser.open`,
+  `browser.focus`, `browser.close`, `browser.navigate`, `browser.eval` and
   `browser.cdp` are answered by a machine running Hook Browser. The first three
-  read a tab; `browser.eval` runs a script there with the page helpers installed,
-  and `browser.cdp` sends one raw DevTools protocol command. They target a device
-  by *browser*, not by `can_host`, because a browser is a controller rather than
-  a place agents run. Their own budgets are set to fit under the 60-second RPC
-  timeout below: a protocol call waits 50 seconds, and a script is stopped at 40.
+  read a tab; the rest open, focus, close or navigate one, or act in it — `eval`
+  runs a script with the page helpers installed and `cdp` sends one raw DevTools
+  protocol command. The model-facing names are the API paths (`read_page`,
+  `switch_tab`, `run_js`, …); `Op::method` is what crosses the relay. They target
+  a device by *browser*, not by `can_host`, because a browser is a controller
+  rather than a place agents run. Their own budgets are set to fit under the
+  60-second RPC timeout below: a protocol call waits 50 seconds, and a script is
+  stopped at 40.
 - `projects.create` creates a folder on the host from a name and an optional
   description; `projects.delete` takes the name `projects.list` showed and moves
   the folder into the host's trash; `projects.trash` lists it and
@@ -174,7 +184,10 @@ renderer does not learn that the run is remote.
   "role": "host",
   "remoteAllowed": true,
   "lastSeen": "2026-11-22T09:45:14.000Z",
-  "capabilities": { "codingAgents": true },
+  "capabilities": {
+    "codingAgents": true, "projects": true, "previewPages": true,
+    "previewWorkspace": true, "workspaceTools": true, "browser": false
+  },
   "specs": { "cpuCores": 16, "projects": 4 }
 }
 ```

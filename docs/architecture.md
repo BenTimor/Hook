@@ -30,9 +30,14 @@ crates/hook-core/src/          the backend every product links
                 entry points; the prompt itself is `hook-api`
   subagents.rs  the `agents.*` functions, child conversations, completion
                 notes and parent wakes; the tree and inspector read these chats
+  browser.rs    `list_tabs`/`read_page`/`find_in_page`/`run_js`/`browser_cdp`
+  browser_run.rs  one script sent to a page over the browser channel
+  question.rs   `ask_user_question`, the parked turn and its answer
+  pictures.rs   one computed id per picture, its bytes, and the `pictures` tool
   compact.rs    folding a long conversation into a summary
   slash.rs      the composer's commands (a registry, the parser, the runner)
   tools.rs      tool implementations; hook-api declares them
+  preview.rs    the loopback preview server and the remote tunnel's reader
   update.rs     release index, update policy, checksum-checked installer
   settings.rs   projects folder, memory switch, light/dark palette,
                 advanced-mode fallback, the personal endpoint and its change
@@ -54,6 +59,11 @@ crates/hook-engine/            the one agent: messages, Model + RuntimeBook,
                                compiles for wasm32)
 crates/hook-code/              the sandbox: oxc, QuickJS, Host::call, limits,
                                errors, source maps (no Hook tools, wasm32)
+crates/hook-api/               the universal API and prompt: no I/O, so a
+                               browser can build them too
+crates/hook-web/               Hook in a browser tab: the real loop, a model
+                               over an injected Transport, SSE framing,
+                               host routing, one turn, sync, Capabilities::web()
 crates/hook-host/              Hook Browser's host (no Tauri, no window):
                                the same backend, `%APPDATA%\app.hook.browser`
 apps/chat/                     the chat product (and Workspace, on macOS)
@@ -65,24 +75,34 @@ apps/chat/                     the chat product (and Workspace, on macOS)
   src/styles/        this product's layout (the foundation lives in packages/ui)
 apps/workspace/                Hook Workspace; `App.tsx` exports the tree the
                                chat window mounts (`onChat`, `windowControls`)
-apps/mobile/                   Hook on a phone (no agents, no folder)
+apps/workspace-web/            Workspace in a tab, mounting that same tree over
+                               `/api/ws` (workspace.hookcode.io)
+apps/web/                      Hook in a tab (chat.hookcode.io): the wasm module,
+                               IndexedDB storage, the device flow, sync
+apps/mobile/                   Hook on a phone (no local folder; it can drive a
+                               host on another machine)
   src/components/    AppHeader, ChatDrawer, Home, Conversation,
                      WorkspaceTasks, PreviewSheet, SettingsSheet
   src/mobile.css     the phone's re-skin of the shared thread and composer
-packages/ui/                   tokens.css, window chrome, primitives, the mark
+packages/ui/                   tokens.css, window chrome, primitives, SettingsLayout
+packages/account/              the account half the two web tabs share
 packages/chat/                 Thread, Composer, ChatDock, Markdown, greeting…
-  src/preview/       a board, a task and a document, drawn from preview JSON
+  src/preview/       a board, a task, a document, a roadmap and a brainstorm,
+                     drawn from preview JSON
+packages/markdown/             the document dialect: rules, parser, live
+                               editor, export, pictures
+packages/sandbox/              the browser half of hook-code's Worker runtime
 ```
 
-The account service holds two more modules that every desktop product talks
-to:
-`server/git.mjs` (smart HTTP over `git http-backend`, one bare repo per project,
-the `git-policy.mjs` size hook) and `server/sync.mjs` (cursor, chat merge,
-project metadata, content-addressed media). Both are mounted under `/api`; git
-is mounted before any JSON parser because pushes are binary streams.
-`server/provider.mjs` is the third: the account's personal model endpoint, kept
-apart from `/sync` because its key needs its own rule (AES-256-GCM at rest,
-metadata and secret on separate routes).
+The account service holds the modules every product talks to:
+`server/sync.mjs` (cursor, chat merge, project metadata, content-addressed media),
+`server/provider.mjs` (the account's personal model endpoint, AES-256-GCM at rest,
+metadata and secret on separate routes), `server/workspace.mjs` (projects, boards,
+tasks, documents and permissions), `server/pictures.mjs` (the pictures a document
+shows) and `server/relay.mjs` (presence, remote commands and live frames).
+`server/git.mjs` is still mounted, but project repositories are switched off:
+the route answers `git_sync_disabled` until `HOOK_GIT_SYNC=1`. Git is mounted
+before any JSON parser because a push is a binary stream.
 
 Details worth knowing:
 
