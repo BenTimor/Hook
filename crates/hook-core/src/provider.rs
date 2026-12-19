@@ -546,6 +546,74 @@ pub struct Capabilities {
     /// from the name asked for when the service resolves a default (`hook`) to
     /// the deployment's own model, and that model is the one worth remembering.
     pub model: Option<String>,
+    /// The context window the card published, when it published one.
+    pub context: Option<u64>,
+}
+
+/// One card from an endpoint's `/models`: what an answer belongs to.
+///
+/// Two facts are kept, and both are optional because a card may say nothing about
+/// either: whether the model reads pictures, and how many tokens its window holds.
+/// A card without an id is not a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Card {
+    pub id: String,
+    /// `None` when the card says nothing about image parts. Silence is not a
+    /// "no": see [`ModelCards::sees`].
+    pub vision: Option<bool>,
+    /// The window, in tokens. Compaction measures against it — a build's config
+    /// knows what was compiled, not what the chat's model was switched to.
+    pub context: Option<u64>,
+}
+
+impl Card {
+    fn from_json(value: &serde_json::Value) -> Option<Self> {
+        Some(Self {
+            id: value.get("id")?.as_str()?.to_string(),
+            vision: stated_vision(value),
+            context: stated_context(value),
+        })
+    }
+}
+
+/// The context window a card publishes, under any of the names providers use for
+/// it. `None` when it says nothing usable, never a guess: the build's own number
+/// is a better answer than an invented one.
+///
+/// `context_window` is Hook's own catalogue (`server/deepseek.mjs`); the rest are
+/// what OpenAI-compatible gateways publish.
+pub fn stated_context(card: &serde_json::Value) -> Option<u64> {
+    for name in [
+        "context_window",
+        "context_length",
+        "max_context_tokens",
+        "max_input_tokens",
+    ] {
+        if let Some(value) = window_value(card.get(name)) {
+            return Some(value);
+        }
+    }
+    // OpenRouter nests it under `top_provider`.
+    card.get("top_provider")
+        .and_then(|provider| provider.get("context_length"))
+        .and_then(|value| window_value(Some(value)))
+}
+
+fn window_value(value: Option<&serde_json::Value>) -> Option<u64> {
+    match value? {
+        serde_json::Value::Number(number) => {
+            let tokens = number
+                .as_u64()
+                .or_else(|| number.as_f64().map(|value| value as u64))?;
+            (tokens > 0).then_some(tokens)
+        }
+        serde_json::Value::String(text) => text
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|tokens| *tokens > 0),
+        _ => None,
+    }
 }
 
 /// One model at one endpoint: what a capability answer belongs to.
@@ -578,7 +646,7 @@ impl ModelKey {
     }
 }
 
-/// Whether each model can see pictures, remembered per endpoint and model.
+/// What each model's `/models` card said, remembered per endpoint and model.
 ///
 /// This used to be one flag for the whole process, and that was the bug: a
 /// reply on a vision model and one on a text-only model share this process, and
@@ -587,29 +655,37 @@ impl ModelKey {
 /// so a picture was withheld from a model that could see it — or, after saving a
 /// personal endpoint, sent to one that could not.
 ///
-/// Three answers, not two: yes, no, and *nobody said*. The last one sends, because
-/// a silence from `/models` is not a claim that the model is blind.
+/// It holds two answers now, for the same reason. Whether the model reads pictures
+/// has three values, not two: yes, no, and *nobody said* — and the last one sends,
+/// because a silence from `/models` is not a claim that the model is blind. The
+/// context window is the other: a build's `[coding] context_window` is a copy of a
+/// number that belongs to the model, and a chat can be switched to another one.
 #[derive(Debug, Default)]
-pub struct VisionBook {
+pub struct ModelCards {
     inner: std::sync::Mutex<Book>,
 }
 
 #[derive(Debug, Default)]
 struct Book {
-    /// What the card said.
+    /// What the card said about pictures.
     known: std::collections::HashMap<ModelKey, bool>,
+    /// The window each card published, in tokens.
+    windows: std::collections::HashMap<ModelKey, u64>,
     /// The endpoint refused image parts anyway. A card can promise more than the
     /// endpoint delivers, and an endpoint that refuses once will keep refusing.
     refused: std::collections::HashSet<ModelKey>,
 }
 
-impl VisionBook {
+impl ModelCards {
     /// Remember what a card said. A card that says the model sees pictures also
     /// clears an earlier refusal: an endpoint that refused a picture for its own
     /// reasons, or that changed since, gets another try.
-    pub fn record(&self, key: ModelKey, vision: bool) {
+    pub fn record(&self, key: ModelKey, vision: bool, context: Option<u64>) {
         let mut book = self.lock();
         book.known.insert(key.clone(), vision);
+        if let Some(window) = context {
+            book.windows.insert(key.clone(), window);
+        }
         if vision {
             book.refused.remove(&key);
         }
@@ -634,14 +710,28 @@ impl VisionBook {
         !book.refused.contains(key) && book.known.get(key).copied().unwrap_or(true)
     }
 
+    /// The context window this model's card published, if it published one.
+    pub fn window(&self, key: &ModelKey) -> Option<u64> {
+        self.lock().windows.get(key).copied()
+    }
+
     /// What every card of one endpoint says, read in one request.
-    pub fn record_cards(&self, host: &str, cards: Vec<(String, bool)>) {
+    ///
+    /// A card that says nothing about pictures is not recorded as saying "no" —
+    /// that is the whole point of `sees` — but its window is still worth keeping,
+    /// which is why the list carries every card with an id.
+    pub fn record_cards(&self, host: &str, cards: Vec<Card>) {
         let mut book = self.lock();
-        for (id, vision) in cards {
-            let key = ModelKey::at(host, &id);
-            book.known.insert(key.clone(), vision);
-            if vision {
-                book.refused.remove(&key);
+        for card in cards {
+            let key = ModelKey::at(host, &card.id);
+            if let Some(vision) = card.vision {
+                book.known.insert(key.clone(), vision);
+                if vision {
+                    book.refused.remove(&key);
+                }
+            }
+            if let Some(window) = card.context {
+                book.windows.insert(key, window);
             }
         }
     }
@@ -653,11 +743,7 @@ impl VisionBook {
 
 /// Ask one endpoint for its `/models` cards. Never fails: a provider without a
 /// usable `/models` answers `None`, and what is already known stays in place.
-async fn fetch_cards(
-    cfg: &HarnessConfig,
-    token: &str,
-    byok: bool,
-) -> Option<Vec<(String, bool)>> {
+async fn fetch_cards(cfg: &HarnessConfig, token: &str, byok: bool) -> Option<Vec<Card>> {
     if token.trim().is_empty() {
         return None;
     }
@@ -687,14 +773,12 @@ async fn fetch_cards(
         .get("data")
         .or_else(|| body.get("models"))?
         .as_array()?;
+    // Every card with an id is kept, not only the ones that say something about
+    // pictures: a card that is silent about images can still publish the window
+    // this model has. Silence about either is `None`, never a made-up answer.
     Some(
         list.iter()
-            .filter_map(|card| {
-                // A card that says nothing is not a claim of blindness, so it is
-                // not recorded as one. See `VisionBook::sees`.
-                let vision = stated_vision(card)?;
-                Some((card.get("id")?.as_str()?.to_string(), vision))
-            })
+            .filter_map(Card::from_json)
             .collect(),
     )
 }
@@ -718,11 +802,13 @@ pub async fn fetch_capabilities(cfg: &HarnessConfig, token: &str, byok: bool) ->
         // Taking the first card there gave every model the first model's eyes.
         if let Some(cards) = fetch_cards_at(cfg, token, byok, Some(&cfg.model.name)).await {
             if cards.len() == 1 {
-                if let Some((id, vision)) = cards.into_iter().next() {
+                if let Some(card) = cards.into_iter().next() {
                     return Capabilities {
                         known: true,
-                        vision,
-                        model: Some(id),
+                        // A card that says nothing is not a "no": see `sees`.
+                        vision: card.vision.unwrap_or(true),
+                        model: Some(card.id),
+                        context: card.context,
                     };
                 }
             }
@@ -733,10 +819,11 @@ pub async fn fetch_capabilities(cfg: &HarnessConfig, token: &str, byok: bool) ->
         None => return Capabilities::default(),
     };
     match find_card(&cards, &cfg.model.name) {
-        Some(vision) => Capabilities {
+        Some(card) => Capabilities {
             known: true,
-            vision,
+            vision: card.vision.unwrap_or(true),
             model: None,
+            context: card.context,
         },
         None => Capabilities::default(),
     }
@@ -748,7 +835,7 @@ async fn fetch_cards_at(
     token: &str,
     byok: bool,
     model: Option<&str>,
-) -> Option<Vec<(String, bool)>> {
+) -> Option<Vec<Card>> {
     let name = model.map(str::trim).filter(|value| !value.is_empty())?;
     let mut request = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(6))
@@ -779,13 +866,7 @@ async fn fetch_cards_at(
         .get("data")
         .or_else(|| body.get("models"))?
         .as_array()?;
-    let cards: Vec<(String, bool)> = list
-        .iter()
-        .filter_map(|card| {
-            let vision = stated_vision(card)?;
-            Some((card.get("id")?.as_str()?.to_string(), vision))
-        })
-        .collect();
+    let cards: Vec<Card> = list.iter().filter_map(Card::from_json).collect();
     if cards.is_empty() {
         None
     } else {
@@ -812,14 +893,17 @@ fn encode_query(raw: &str) -> String {
 
 /// Which card in an endpoint's list belongs to our model: the one named like it,
 /// or — when the endpoint serves exactly one model — that one.
-fn find_card(cards: &[(String, bool)], name: &str) -> Option<bool> {
-    if let Some((_, vision)) = cards.iter().find(|(id, _)| id.eq_ignore_ascii_case(name)) {
-        return Some(*vision);
+fn find_card<'a>(cards: &'a [Card], name: &str) -> Option<&'a Card> {
+    if let Some(card) = cards
+        .iter()
+        .find(|card| card.id.eq_ignore_ascii_case(name))
+    {
+        return Some(card);
     }
     // One model listed and none of them named like ours: it is still the only
     // thing the endpoint serves.
     if cards.len() == 1 {
-        return cards.first().map(|(_, vision)| *vision);
+        return cards.first();
     }
     None
 }
@@ -1234,23 +1318,97 @@ mod tests {
         })));
     }
 
+    fn card(id: &str, vision: Option<bool>, context: Option<u64>) -> Card {
+        Card {
+            id: id.to_string(),
+            vision,
+            context,
+        }
+    }
+
     #[test]
     fn the_card_is_matched_by_name_even_with_different_case() {
         let cards = vec![
-            ("other-model".to_string(), false),
-            ("DeepSeek-Flash".to_string(), true),
+            card("other-model", Some(false), None),
+            card("DeepSeek-Flash", Some(true), None),
         ];
-        assert_eq!(find_card(&cards, "deepseek-flash"), Some(true));
-        assert_eq!(find_card(&cards, "missing"), None);
+        assert_eq!(
+            find_card(&cards, "deepseek-flash").map(|card| card.vision),
+            Some(Some(true))
+        );
+        assert_eq!(find_card(&cards, "missing").map(|card| card.id.as_str()), None);
     }
 
     #[test]
     fn one_card_answers_for_an_endpoint_that_lists_nothing_else() {
         // A gateway that serves one model and names it something else is still
         // answering for ours; two cards and no name match is not an answer.
-        let single = vec![("their-name".to_string(), true)];
-        assert_eq!(find_card(&single, "our-name"), Some(true));
-        assert_eq!(find_card(&[], "our-name"), None);
+        let single = vec![card("their-name", Some(true), Some(200_000))];
+        let found = find_card(&single, "our-name").expect("the only card");
+        assert_eq!(found.vision, Some(true));
+        assert_eq!(found.context, Some(200_000));
+        assert!(find_card(&[], "our-name").is_none());
+    }
+
+    /// The window is the model's, under whichever name its endpoint gives it. A
+    /// card that says nothing about a window is `None`, never an invented number:
+    /// the build's own fallback is a better answer than a guess.
+    #[test]
+    fn the_window_is_read_from_the_card_under_the_names_providers_use() {
+        assert_eq!(
+            stated_context(&serde_json::json!({ "id": "x", "context_window": 1_000_000 })),
+            Some(1_000_000)
+        );
+        assert_eq!(
+            stated_context(&serde_json::json!({ "id": "x", "context_length": 131_072 })),
+            Some(131_072)
+        );
+        assert_eq!(
+            stated_context(&serde_json::json!({
+                "id": "x",
+                "top_provider": { "context_length": 200_000 }
+            })),
+            Some(200_000)
+        );
+        // A number written as text, and one written as a float, both count.
+        assert_eq!(
+            stated_context(&serde_json::json!({ "id": "x", "context_length": "32768" })),
+            Some(32_768)
+        );
+        assert_eq!(
+            stated_context(&serde_json::json!({ "id": "x", "context_length": 128000.0f64 })),
+            Some(128_000)
+        );
+        // Nothing usable: absent, zero, a word, or the nested key missing.
+        assert_eq!(stated_context(&serde_json::json!({ "id": "x" })), None);
+        assert_eq!(
+            stated_context(&serde_json::json!({ "id": "x", "context_length": 0 })),
+            None
+        );
+        assert_eq!(
+            stated_context(&serde_json::json!({ "id": "x", "context_window": "many" })),
+            None
+        );
+        assert_eq!(
+            stated_context(&serde_json::json!({ "id": "x", "top_provider": {} })),
+            None
+        );
+    }
+
+    /// A card that publishes a window but says nothing about pictures is still a
+    /// card: its window is kept, and its silence does not turn into a "no".
+    #[test]
+    fn a_card_that_is_silent_about_images_still_gives_its_window() {
+        let book = ModelCards::default();
+        book.record_cards(
+            "api.openai.com",
+            vec![card("gpt-4.1", None, Some(1_000_000))],
+        );
+        let key = ModelKey::at("api.openai.com", "gpt-4.1");
+        assert_eq!(book.window(&key), Some(1_000_000));
+        assert!(book.sees(&key), "silence is not a no");
+        // A card that says nothing at all is a window we do not have.
+        assert_eq!(book.window(&ModelKey::at("api.openai.com", "other")), None);
     }
 
     #[test]
@@ -1258,12 +1416,12 @@ mod tests {
         // The bug this replaces: one flag for the process, so a personal
         // endpoint that could see pictures made Hook's text model look like it
         // could too, and the other way round.
-        let book = VisionBook::default();
+        let book = ModelCards::default();
         let hook = ModelKey::at("hookcode.io", "deepseek/deepseek-v4.1-flash");
         let own = ModelKey::at("127.0.0.1", "fake-text");
 
-        book.record(hook.clone(), true);
-        book.record(own.clone(), false);
+        book.record(hook.clone(), true, None);
+        book.record(own.clone(), false, None);
         assert!(book.sees(&hook));
         assert!(!book.sees(&own));
     }
@@ -1274,12 +1432,12 @@ mod tests {
     /// model behind one of them never received a picture.
     #[test]
     fn a_silent_card_does_not_make_a_model_blind() {
-        let book = VisionBook::default();
+        let book = ModelCards::default();
         let unknown = ModelKey::at("api.openai.com", "gpt-4o");
         assert!(book.sees(&unknown), "nobody said, so try it");
 
         // A neighbour's answer is not this model's answer — but silence still is.
-        book.record_cards("api.openai.com", vec![("gpt-4.1".to_string(), false)]);
+        book.record_cards("api.openai.com", vec![card("gpt-4.1", Some(false), None)]);
         assert!(!book.sees(&ModelKey::at("api.openai.com", "gpt-4.1")));
         assert!(book.sees(&unknown));
 
@@ -1290,9 +1448,9 @@ mod tests {
 
     #[test]
     fn a_refused_picture_sticks_until_a_card_says_otherwise() {
-        let book = VisionBook::default();
+        let book = ModelCards::default();
         let key = ModelKey::at("hookcode.io", "deepseek/deepseek-v4-pro");
-        book.record(key.clone(), true);
+        book.record(key.clone(), true, None);
         assert!(book.sees(&key));
 
         // The endpoint rejected image parts despite the card.
@@ -1300,7 +1458,7 @@ mod tests {
         assert!(!book.sees(&key));
 
         // A card that still promises vision is what gives it another try.
-        book.record(key.clone(), true);
+        book.record(key.clone(), true, None);
         assert!(book.sees(&key));
     }
 
@@ -1455,13 +1613,22 @@ mod tests {
 
     #[test]
     fn a_card_list_is_recorded_for_the_endpoint_it_came_from() {
-        let book = VisionBook::default();
+        let book = ModelCards::default();
         book.record_cards(
             "hookcode.io",
             vec![
-                ("deepseek/deepseek-v4.1-flash".to_string(), true),
-                ("opencode/glm-5".to_string(), false),
+                card("deepseek/deepseek-v4.1-flash", Some(true), Some(1_000_000)),
+                card("opencode/glm-5", Some(false), None),
             ],
+        );
+        // The window came along with the eyes, per model.
+        assert_eq!(
+            book.window(&ModelKey::at("hookcode.io", "deepseek/deepseek-v4.1-flash")),
+            Some(1_000_000)
+        );
+        assert_eq!(
+            book.window(&ModelKey::at("hookcode.io", "opencode/glm-5")),
+            None
         );
         assert!(book.sees(&ModelKey::at("hookcode.io", "deepseek/deepseek-v4.1-flash")));
         assert!(!book.sees(&ModelKey::at("hookcode.io", "opencode/glm-5")));
@@ -1721,11 +1888,23 @@ pub async fn refresh_capabilities(state: &Arc<AppState>) {
                         cards.len(),
                         cards
                             .iter()
-                            .map(|(id, vision)| format!("{id}={}", if *vision { "images" } else { "text" }))
+                            .map(|card| format!(
+                                "{}={}{}",
+                                card.id,
+                                match card.vision {
+                                    Some(true) => "images",
+                                    Some(false) => "text",
+                                    None => "?",
+                                },
+                                match card.context {
+                                    Some(window) => format!(" ({window} tokens)"),
+                                    None => String::new(),
+                                }
+                            ))
                             .collect::<Vec<_>>()
                             .join(" ")
                     );
-                    state.vision.record_cards(&host, cards);
+                    state.cards.record_cards(&host, cards);
                 }
                 None => eprintln!("hook: {host} did not answer /models"),
             }
@@ -1736,9 +1915,12 @@ pub async fn refresh_capabilities(state: &Arc<AppState>) {
                 // Under the name a request carries, and under the model the service
                 // said that name resolves to — the second is what a chat's own
                 // choice will be matched against.
-                state.vision.record(ModelKey::of(&hook.cfg), caps.vision);
+                let key = ModelKey::of(&hook.cfg);
+                state.cards.record(key.clone(), caps.vision, caps.context);
                 if let Some(model) = caps.model {
-                    state.vision.record(ModelKey::at(&host, &model), caps.vision);
+                    state
+                        .cards
+                        .record(ModelKey::at(&host, &model), caps.vision, caps.context);
                 }
             }
         }
@@ -1758,7 +1940,7 @@ pub async fn refresh_capabilities(state: &Arc<AppState>) {
         };
         let host = target.cfg.provider.host();
         if let Some(cards) = fetch_cards(&target.cfg, &target.token, target.byok).await {
-            state.vision.record_cards(&host, cards);
+            state.cards.record_cards(&host, cards);
         }
     }
 }

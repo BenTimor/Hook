@@ -131,7 +131,9 @@ Contents:
   `NO_SCRATCH`; the phone refuses the whole local family.
 - `crates/hook-core/compact.rs` — folding a long chat into a summary: the token
   estimate (over the stored chat and over the request body), `Rules::resolve`
-  (the account's switches against this model's window), the share-of-window test,
+  (the account's switches against this model's window — the one its `/models` card
+  published, else `[compact] window`, else `[coding] context_window`, 1M by
+  default), the share-of-window test,
   the cut (always on a user turn, so no call is separated from its result), the
   15% bands the agent is reminded at, the summary request, and the hidden
   `role: "compaction"` message both folds write — Hook's own in `run`, the
@@ -630,9 +632,9 @@ the roles; the tokens below are the values.
   product shares: grouped categories on the left, one page on the right, and the
   chosen page remembered in `localStorage`. A host supplies the pages and a
   `storageKey`; account, sync and model behaviour stay in the product. Hook's
-  pages are General, Account & Credits, Models, Memory, Data & Sync, Devices &
-  Projects and About; Workspace has the subset it owns, and the phone presents
-  the same page names as an index.
+  pages are General, Conversations, Account & Credits, Models, Memory, Data &
+  Sync, Devices & Projects and About; Workspace has the subset it owns, and the
+  phone presents the same page names as an index.
 
 ## The account service
 

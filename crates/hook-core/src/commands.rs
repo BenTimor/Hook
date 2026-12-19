@@ -1172,7 +1172,7 @@ fn settings_view(state: &AppState) -> SettingsView {
     let compact = state.compact_preferences();
     // `at` is the share the build would use when nobody chose one, so a slider
     // that has never been touched shows the number the turn actually obeys.
-    let rules = crate::compact::Rules::resolve(&state.cfg, compact, false);
+    let rules = crate::compact::Rules::resolve(&state.cfg, compact, None);
     SettingsView {
         projects_dir: projects_dir.to_string_lossy().to_string(),
         projects,

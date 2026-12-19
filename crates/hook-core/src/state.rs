@@ -63,10 +63,11 @@ pub struct AppState {
     /// Deltas waiting for the next relay frame of a chat this machine hosts.
     /// Coalesced so a fast model cannot outrun the relay's frame budget.
     pub mirror: turn::MirrorState,
-    /// Whether each model can see pictures, from its `/models` card: one answer
-    /// per endpoint and model, because a conversation on a vision model and one
-    /// on a text-only model share this process (`provider::VisionBook`).
-    pub vision: Arc<provider::VisionBook>,
+    /// What each model's `/models` card said — whether it reads pictures, and the
+    /// window it has — one answer per endpoint and model, because a conversation
+    /// on a vision model and one on a text-only model share this process
+    /// (`provider::ModelCards`).
+    pub cards: Arc<provider::ModelCards>,
     /// Set when the endpoint refused a context frame sent as a trailing
     /// `system` message, so later turns send it as `user` instead. A card can
     /// promise more than the endpoint delivers; so can a config.
@@ -158,14 +159,13 @@ impl AppState {
     /// and the agent's own `context.compact` — so the cut and the threshold are
     /// the ones the next turn will use.
     pub fn compact_rules(&self, chat_id: &str) -> crate::compact::Rules {
-        match self.target_for(chat_id) {
-            Some(target) => crate::compact::Rules::resolve(
-                &target.cfg,
-                self.compact_preferences(),
-                target.byok,
-            ),
-            None => crate::compact::Rules::resolve(&self.cfg, self.compact_preferences(), false),
-        }
+        let target = self.target_for(chat_id);
+        let cfg = target
+            .as_ref()
+            .map(|target| &target.cfg)
+            .unwrap_or(&self.cfg);
+        let card = self.cards.window(&provider::ModelKey::of(cfg));
+        crate::compact::Rules::resolve(cfg, self.compact_preferences(), card)
     }
 
     /// Where this conversation's messages go, resolved the way a turn resolves
@@ -185,7 +185,7 @@ impl AppState {
     /// Whether the model this conversation answers with can be handed a picture.
     pub fn sees_images(&self, chat_id: &str) -> bool {
         self.target_for(chat_id)
-            .map(|target| self.vision.sees(&provider::ModelKey::of(&target.cfg)))
+            .map(|target| self.cards.sees(&provider::ModelKey::of(&target.cfg)))
             .unwrap_or(false)
     }
 

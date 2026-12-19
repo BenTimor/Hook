@@ -49,12 +49,12 @@ executable no longer yields a usable model key.
 
 The chat agent's instructions, the engine's limits and the sub-agent caps have
 their own optional sections. `[coding]` keeps its historical name so an existing
-config still parses; it no longer launches anything. The one value the engine
-reads is the context window compaction measures against.
+config still parses; it no longer launches anything. The one value read from it
+is the context window compaction falls back to.
 
 ```toml
 [coding]
-# The model's context window; a smaller real window makes compaction late.
+# The window compaction falls back to when the model's /models card has none.
 context_window = 1000000
 
 [agent]
@@ -87,7 +87,7 @@ context_role = "system"  # "user" for an endpoint that rejects a trailing
 enabled = true   # false: this build never compacts on its own
 at = 0.70        # the share of the window, when the person has not chosen one
 keep_turns = 3   # recent user turns kept verbatim after the summary
-window = 0       # 0 = [coding] context_window; the share is measured against it
+window = 0       # 0 = the model's card, then [coding] context_window
 
 [image]
 enabled = true   # false = the tools are never offered
@@ -109,7 +109,21 @@ model call of its own that repeats the user's message id, so the turn counts as
 one message in `usage_events`. See [Advanced mode](hook.md#advanced-mode) for how
 the cut is drawn.
 
-**The person's switches win over this section.** Settings → Conversations holds
+****The window is the model's, not the build's.** `[compact] window` and
+`[coding] context_window` are only the fallback. `compact::Rules::resolve` first
+asks what the conversation's `/models` card published — `context_window`,
+`context_length`, or OpenRouter's nested `top_provider.context_length` — and only
+an endpoint that publishes nothing falls back to this section: `[compact] window`,
+else `[coding] context_window`, which defaults to **1,048,576**, the number Hook's
+own service advertises. There is no smaller ceiling for a personal endpoint: a
+128k assumption folded a model with a million tokens of room at a fifth of it, and
+an endpoint that publishes nothing and has less is caught by the overflow path
+below. Cards are read at boot and whenever a provider or model changes
+(`provider::refresh_capabilities`) and remembered per endpoint and model
+(`provider::ModelCards`), so two conversations on two models are measured against
+their own windows.
+
+The person's switches win over this section.** Settings → Conversations holds
 three account-wide values: whether long conversations fold automatically, the
 share of the window that triggers it (40–95%, 70% by default), and whether the
 agent may fold its own context during a run. They are account state like

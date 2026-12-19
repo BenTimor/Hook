@@ -113,7 +113,7 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
     // Whether each model can see pictures. Written from the provider's card
     // before it is needed, never guessed here: the endpoint says what a model
     // can do, and one that cannot answer simply records nothing.
-    let vision = Arc::new(crate::provider::VisionBook::default());
+    let cards = Arc::new(crate::provider::ModelCards::default());
     // Git is still what a project push is made of, even though account
     // repositories are switched off (`git::ACCOUNT_SYNC`). A product with no
     // projects (the phone, the browser's host) skips the lookup, so it never
@@ -241,7 +241,7 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
         relay: relay.clone(),
         remote_chats: Arc::new(Mutex::new(HashSet::new())),
         mirror: Default::default(),
-        vision: vision.clone(),
+        cards: cards.clone(),
         context_role_off: Arc::new(Default::default()),
         imports: Arc::new(crate::import::Importer::new()),
         workspace,

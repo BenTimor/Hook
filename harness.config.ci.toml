@@ -102,7 +102,8 @@ enabled = true
 at = 0.70
 # Recent user turns kept verbatim after the summary.
 keep_turns = 3
-# The window the share is measured against. 0 uses [coding] context_window.
+# The window the share is measured against, when the model's /models card says
+# nothing. 0 uses [coding] context_window, which itself defaults to 1M.
 window = 0
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -113,8 +114,9 @@ window = 0
 #  window compaction measures against.
 
 [coding]
-# The model's context window. Keep this in step with HOOK_CONTEXT_WINDOW on the
-# server and the `/models` card; a smaller real window makes compaction late.
+# The window compaction falls back to when the model's /models card publishes
+# none. The card wins when it exists: it is the only number that belongs to the
+# model a conversation is on, and a chat can be switched to another one.
 context_window = 1000000
 
 [agent]

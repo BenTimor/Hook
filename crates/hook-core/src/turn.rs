@@ -357,11 +357,7 @@ async fn compact_turn(
             .find(|message| message.role == "user")
             .map(|message| message.id.clone())
     });
-    let rules = crate::compact::Rules::resolve(
-        &target.cfg,
-        state.compact_preferences(),
-        target.byok,
-    );
+    let rules = state.compact_rules(&chat_id);
     if let Err(error) = crate::compact::run(
         &state,
         &chat_id,

@@ -92,16 +92,21 @@ pub fn summary(chat: &Chat) -> Option<&str> {
     (!text.is_empty()).then_some(text)
 }
 
-/// The window the share is measured against. A personal endpoint has no promise
-/// of the build's number, so it gets the conservative ceiling the engine is
-/// told too (`runtime::write_agent_home`).
-pub fn window(cfg: &HarnessConfig, byok: bool) -> u64 {
-    let window = cfg.compact.window(&cfg.coding).max(MIN_WINDOW);
-    if byok {
-        window.min(131_072)
-    } else {
-        window
-    }
+/// The window the share is measured against when the model's card did not say.
+///
+/// A card's own number wins over this — see [`Rules::resolve`] — because a build
+/// knows what it was compiled with and a chat can be switched to another model.
+/// So this is only the fallback: `[compact] window`, else `[coding]
+/// context_window` (1,048,576 by default, the number Hook's own service
+/// publishes).
+///
+/// There is no smaller ceiling for a personal endpoint any more. A build cannot
+/// know a window it never asked about, and assuming 128k folded a model with a
+/// million tokens of room at a fifth of it; an endpoint that publishes nothing and
+/// has less is caught by the overflow path, which folds the chat once the turn is
+/// over instead of guessing low forever.
+pub fn window(cfg: &HarnessConfig) -> u64 {
+    cfg.compact.window(&cfg.coding).max(MIN_WINDOW)
 }
 
 /// What one product on this machine believes about compaction, before the
@@ -152,13 +157,20 @@ pub struct Rules {
 }
 
 impl Rules {
-    pub fn resolve(cfg: &HarnessConfig, preference: Preference, byok: bool) -> Self {
+    /// Resolve the rules one conversation obeys.
+    ///
+    /// `card` is the window the model's `/models` card published, when the endpoint
+    /// published one. It wins over the build's numbers because it is the only one
+    /// that belongs to *this* model: a conversation can be switched to a model with
+    /// a different window, and the compiled config has never heard of it. Absent,
+    /// the config answers — 1,048,576 unless a build set something else.
+    pub fn resolve(cfg: &HarnessConfig, preference: Preference, card: Option<u64>) -> Self {
         Self {
             enabled: cfg.compact.enabled && preference.auto.unwrap_or(true),
             at: preference.share().unwrap_or_else(|| cfg.compact.share()),
             keep_turns: cfg.compact.keep_turns.max(1),
             self_compact: preference.self_compact.unwrap_or(true),
-            window: window(cfg, byok),
+            window: card.filter(|window| *window > 0).unwrap_or_else(|| window(cfg)),
         }
     }
 
@@ -788,7 +800,7 @@ mod tests {
         cfg.compact.at = 0.30;
         cfg.compact.keep_turns = 2;
         cfg.coding.context_window = 10_000;
-        let rules = Rules::resolve(&cfg, Preference::default(), false);
+        let rules = Rules::resolve(&cfg, Preference::default(), None);
         let mut chat = chat(&[
             ("user", "one"),
             ("assistant", &"x".repeat(2_400)),
@@ -803,6 +815,41 @@ mod tests {
         assert!(wanted(&chat, &rules).is_some());
     }
 
+    /// The window is the model's when its endpoint publishes one. It is the only
+    /// number that belongs to the model the conversation is actually on: a build's
+    /// `[coding] context_window` is a copy of one model's, and a chat can be
+    /// switched to another. Absent, the fallback is the 1M Hook advertises — there
+    /// is no smaller ceiling for a personal endpoint any more.
+    #[test]
+    fn the_card_decides_the_window_and_the_build_is_the_fallback() {
+        let mut cfg = cfg();
+        cfg.compact.window = 0;
+        cfg.coding.context_window = 1_048_576;
+        assert_eq!(
+            Rules::resolve(&cfg, Preference::default(), None).window,
+            1_048_576,
+            "the 1M default, not a conservative fraction of it"
+        );
+
+        let small = Rules::resolve(&cfg, Preference::default(), Some(131_072));
+        assert_eq!(small.window, 131_072);
+        assert_eq!(small.threshold(), 131_072 * 70 / 100);
+
+        // An explicit `[compact] window` is still the admin's number, and the card
+        // still wins over it when the endpoint has one.
+        cfg.compact.window = 32_768;
+        assert_eq!(
+            Rules::resolve(&cfg, Preference::default(), Some(1_000_000)).window,
+            1_000_000
+        );
+        assert_eq!(Rules::resolve(&cfg, Preference::default(), None).window, 32_768);
+        // Zero is not a window.
+        assert_eq!(
+            Rules::resolve(&cfg, Preference::default(), Some(0)).window,
+            32_768
+        );
+    }
+
     /// The person's switch answers, and only when they have not chosen does the
     /// build's `[compact]` section. A deployment that turns compaction off never
     /// compacts, whatever a settings file says.
@@ -812,7 +859,7 @@ mod tests {
         cfg.compact.at = 0.30;
         cfg.coding.context_window = 131_072;
 
-        let defaults = Rules::resolve(&cfg, Preference::default(), false);
+        let defaults = Rules::resolve(&cfg, Preference::default(), None);
         assert!(defaults.enabled);
         assert!(defaults.self_compact);
         // No choice yet: the build's own number is the answer.
@@ -823,7 +870,7 @@ mod tests {
             at_percent: Some(70),
             self_compact: Some(false),
         };
-        let rules = Rules::resolve(&cfg, chosen, false);
+        let rules = Rules::resolve(&cfg, chosen, None);
         assert!((rules.at - 0.70).abs() < 1e-6);
         assert_eq!(rules.threshold(), 131_072 * 70 / 100);
         assert!(!rules.self_compact);
@@ -832,9 +879,9 @@ mod tests {
             auto: Some(false),
             ..Preference::default()
         };
-        assert!(!Rules::resolve(&cfg, off, false).enabled);
+        assert!(!Rules::resolve(&cfg, off, None).enabled);
         cfg.compact.enabled = false;
-        assert!(!Rules::resolve(&cfg, Preference::default(), false).enabled);
+        assert!(!Rules::resolve(&cfg, Preference::default(), None).enabled);
     }
 
     /// The reminder follows the conversation up and down: one line per band, so a
@@ -845,7 +892,7 @@ mod tests {
         let mut cfg = cfg();
         cfg.compact.at = 0.70;
         cfg.coding.context_window = 10_000;
-        let rules = Rules::resolve(&cfg, Preference::default(), false);
+        let rules = Rules::resolve(&cfg, Preference::default(), None);
         // 10 000 tokens of window, and each message estimates at four characters
         // per token: 400 characters is one point of it.
         let mut chat = chat(&[("user", "one"), ("assistant", &"x".repeat(1_600))]);
@@ -876,7 +923,7 @@ mod tests {
         let mut cfg = cfg();
         cfg.compact.at = 0.70;
         cfg.coding.context_window = 100_000;
-        let rules = Rules::resolve(&cfg, Preference::default(), false);
+        let rules = Rules::resolve(&cfg, Preference::default(), None);
         let quiet = reminder_text(&rules, 40);
         assert!(quiet.contains("40%"), "{quiet}");
         assert!(quiet.contains("70%"));
@@ -889,7 +936,7 @@ mod tests {
     }
 
     fn rules() -> Rules {
-        Rules::resolve(&cfg(), Preference::default(), false)
+        Rules::resolve(&cfg(), Preference::default(), None)
     }
 
     fn cfg() -> HarnessConfig {

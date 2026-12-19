@@ -95,8 +95,10 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     let user_initiated = turn::user_is_waiting(&chat);
 
     // How this conversation is folded, resolved once: the person's switches, the
-    // account's answer and the build's section, against this model's window.
-    let rules = crate::compact::Rules::resolve(&cfg, state.compact_preferences(), byok);
+    // account's answer and the build's section, against this model's window — the
+    // one its `/models` card published, when the endpoint published one.
+    let card_window = state.cards.window(&ModelKey::of(&cfg));
+    let rules = crate::compact::Rules::resolve(&cfg, state.compact_preferences(), card_window);
 
     // A long conversation is folded before the engine sees it. The summary is
     // the first system message of the history and the cut is on a user turn, so
@@ -148,7 +150,7 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
 
     // What this model can see, and which pictures fit in its budget.
     let vision_key = ModelKey::of(&cfg);
-    let vision = state.vision.sees(&vision_key);
+    let vision = state.cards.sees(&vision_key);
     let send_images = if vision {
         turn::newest_image_ids(&chat, &assistant_id, cfg.provider.max_images)
     } else {

@@ -20,7 +20,9 @@ crates/hook-api/src/           the universal API and prompt: no I/O, so a
   prompt.rs     DEFAULT_SYSTEM_PROMPT, then the API it heads
 crates/hook-core/src/          the backend every product links
   config.rs     include_str! the TOML, expose typed config
-  provider.rs   OpenAI-compatible SSE client + streamed tool_calls
+  provider.rs   OpenAI-compatible SSE client + streamed tool_calls, and the
+                per-model /models cards: eyes, window, and the model a name
+                resolves to
   store.rs      atomic JSON persistence, pin/delete/restore/search
   engine_turn.rs  the desktop half of the engine: provider adapter, host,
                   store write-back, compaction, and the machine book
