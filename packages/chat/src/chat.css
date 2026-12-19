@@ -2372,7 +2372,9 @@
   bottom: calc(100% + 8px);
   inset-inline-start: 0;
   width: min(340px, calc(100vw - 32px));
-  max-height: min(60vh, 460px);
+  /* The first paint, before the effect measures the room it really has. Keep
+     this in step with MAX_PANEL_HEIGHT in ModelPicker.tsx. */
+  max-height: min(56vh, 380px);
   display: flex;
   flex-direction: column;
   border: 1px solid var(--line, rgba(0, 0, 0, 0.12));

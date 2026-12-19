@@ -33,6 +33,39 @@ export interface ModelGroup {
   models: ModelChoice[];
 }
 
+/**
+ * The tallest the list may be.
+ *
+ * A picker is a list a person reads a line or three from, not a page: at 460px
+ * it covered half a laptop window and pushed its own search box against the
+ * top of the screen. Twelve rows is enough to choose from and to search.
+ */
+const MAX_PANEL_HEIGHT = 380;
+
+/**
+ * The band of the window a panel anchored inside `el` may occupy.
+ *
+ * The window alone is the wrong answer: a home screen scrolls inside its own
+ * container, and an absolutely positioned panel that is measured against the
+ * viewport opens above that container's top edge and is then clipped by it. The
+ * panel's own top is the first thing to go, so the search field disappears and
+ * the first visible row is a group heading. Walk the ancestors and let every
+ * one that clips narrow the band.
+ */
+function visibleBand(el: Element | null): { top: number; bottom: number } {
+  let top = 0;
+  let bottom = window.innerHeight;
+  for (let node = el?.parentElement ?? null; node; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    // `clip` keeps its position in the flow but clips exactly as `hidden` does.
+    if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+    const rect = node.getBoundingClientRect();
+    top = Math.max(top, rect.top);
+    bottom = Math.min(bottom, rect.bottom);
+  }
+  return { top, bottom };
+}
+
 export interface ModelPickerProps {
   /** The ref in force; empty means "the default". */
   value?: string | null;
@@ -75,9 +108,10 @@ export function ModelPicker({
 }: ModelPickerProps) {
   const [open, setOpen] = useState(false);
   // A list that opens upward needs the room above the composer. On a home
-  // screen the composer sits mid-window and there is not enough, so the panel
-  // opens on whichever side has more room and is capped to it: a panel taller
-  // than the window cannot be scrolled into view.
+  // screen the composer sits low and there is not enough, so the panel opens on
+  // whichever side has more room and is capped to it: a panel taller than the
+  // room cannot be scrolled into view, and the part that goes first is its own
+  // top — the search field.
   const [below, setBelow] = useState(false);
   const [maxHeight, setMaxHeight] = useState<number | undefined>(undefined);
   // How far above the block the list sits when it opens upwards: it has to
@@ -148,6 +182,9 @@ export function ModelPicker({
     if (open) {
       setQuery("");
       const rect = root.current?.getBoundingClientRect();
+      // The window is not the only edge: the panel is a child of whatever
+      // scrolls behind it (`.hero` on a home screen), so that box ends it too.
+      const band = visibleBand(root.current);
       // Under the input, the list is measured against the input, not against
       // the little block: opening upwards has to clear the box, and opening
       // downwards has to clear the block.
@@ -159,18 +196,21 @@ export function ModelPicker({
         placement === "under"
           ? root.current?.closest(".composer-model-under")?.getBoundingClientRect()
           : null;
-      const above = box ? box.top - 12 : rect ? rect.top - 16 : 0;
+      const above = box ? box.top - band.top - 12 : rect ? rect.top - band.top - 16 : 0;
       const under = block
-        ? window.innerHeight - block.bottom - 12
+        ? band.bottom - block.bottom - 12
         : rect
-          ? window.innerHeight - rect.bottom - 16
+          ? band.bottom - rect.bottom - 16
           : 0;
       // Below the input the room under the block is the room the list can
       // use, so it wins whenever there is enough of it.
       const down =
         placement === "under" ? under >= 220 || under > above : above < 320 && under > above;
       setBelow(down);
-      setMaxHeight(Math.round(Math.max(180, Math.min(460, down ? under : above))));
+      // Never taller than the room it has. A floor here is what pushed the
+      // panel past the edge it was measured against, and the part over the edge
+      // is the top — the search field. A short list beats a headless one.
+      setMaxHeight(Math.round(Math.min(MAX_PANEL_HEIGHT, Math.max(0, down ? under : above))));
       // The panel is positioned against the block it hangs under, so opening
       // upwards needs the height of the input box on top of it.
       setLift(
