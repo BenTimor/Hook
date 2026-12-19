@@ -435,8 +435,9 @@ startup says why there.
 `build.mjs` picks that up and writes its path into `out/Dev/args.gn` at `gn gen`
 time, so **re-run `build.mjs --gen-only` after building the host** if you built
 the browser first. A debug host is fine: the browser launches it with
-`HOOK_DATA_DIR` pinned to `app.hook.browser` under the shared folder, so it does
-not vanish into `%APPDATA%\hook-dev\` (`docs/browser-host.md`, "Starting it").
+`HOOK_DATA_DIR` pinned to `%APPDATA%\app.hook.browser` and `HOOK_SHARED_DIR` to
+the browser's own shared folder, so it does not resolve `%USERPROFILE%\.hook-dev\`
+and vanish (`docs/browser-host.md`, "Starting it").
 
 Two failure paths are worth provoking on purpose, because both are what a person
 will actually see:
@@ -751,7 +752,7 @@ yes.
 
 The dock's real backend is a *running* Hook host, not a server: `hook-core`'s
 `channel.rs` binds an ephemeral loopback port and writes
-`%APPDATA%\app.hook\browser-channel.<product>.json` (`port`, `token`, `pid`,
+`%USERPROFILE%\.hook\browser-channel.<product>.json` (`port`, `token`, `pid`,
 `product`, `version`) beside the shared account file, atomically and `0600` on
 unix — `browser-channel.browser.json` for `hook-host`, `.chat.json` for Hook,
 `.workspace.json` for Hook Workspace. One file per product, because the folder is
@@ -761,10 +762,10 @@ name first and falls back to the others (and to the bare `browser-channel.json`
 of a host that has not been rebuilt), so a machine with no `hook-host` still
 works. When nothing answers, **the browser starts its own**.
 
-A debug build writes its descriptor with its own data instead, under
-`%APPDATA%\hook-dev\app.hook\`, so a development Hook never takes over the
-installed app's channel — which is why the browser launches the host with
-`HOOK_DATA_DIR` naming the folder its gate reads. Quitting Hook removes its
+A debug build writes its descriptor under `%USERPROFILE%\.hook-dev\` instead, so
+a development Hook never takes over the installed app's channel — which is why
+the browser launches the host with `HOOK_SHARED_DIR` and `HOOK_DATA_DIR` naming
+the folders it reads. Quitting Hook removes its
 descriptor; a killed process leaves it behind, which is why "available" means
 **`/health` answered**, not "a file exists".
 

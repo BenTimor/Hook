@@ -12,10 +12,8 @@
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
-  xmlns:virtualization="http://schemas.microsoft.com/appx/manifest/virtualization/windows10"
   xmlns:uap17="http://schemas.microsoft.com/appx/manifest/uap/windows10/17"
-  IgnorableNamespaces="uap rescap desktop6 virtualization uap17"
+  IgnorableNamespaces="uap rescap uap17"
 >
   <Identity
     Name="{{IDENTITY_NAME}}"
@@ -40,20 +38,6 @@
       why the in-app Store button closes the app before it hands over.
     -->
     <uap17:UpdateWhileInUse>defer</uap17:UpdateWhileInUse>
-
-    <!--
-      The workspace cache and the shared account live in AppData under
-      app.hook.workspace and app.hook. MSIX normally redirects AppData writes
-      into a per-package folder, which would hide the data an existing install
-      wrote and split it from the direct build.
-    -->
-    <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
-    <virtualization:FileSystemWriteVirtualization>
-      <virtualization:ExcludedDirectories>
-        <virtualization:ExcludedDirectory>$(KnownFolder:RoamingAppData)\{{DATA_FOLDER}}</virtualization:ExcludedDirectory>
-        <virtualization:ExcludedDirectory>$(KnownFolder:RoamingAppData)\app.hook</virtualization:ExcludedDirectory>
-      </virtualization:ExcludedDirectories>
-    </virtualization:FileSystemWriteVirtualization>
   </Properties>
 
   <Dependencies>
@@ -86,7 +70,14 @@
   </Applications>
 
   <Capabilities>
+    <!-- A full-trust desktop app: its window, its folders and its save dialogs.
+
+         `unvirtualizedResources` is deliberately not requested. The account file
+         — one sign-in and one device id shared with HookChat on this machine —
+         needs to escape the per-package AppData redirection MSIX applies, and it
+         does that by living at `%USERPROFILE%\.hook` rather than in `AppData`
+         (`hook-core`'s `lib::shared_dir`). Workspace's own cache, its chats and
+         its settings stay in the package's AppData, where MSIX manages them. -->
     <rescap:Capability Name="runFullTrust" />
-    <rescap:Capability Name="unvirtualizedResources" />
   </Capabilities>
 </Package>

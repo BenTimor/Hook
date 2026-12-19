@@ -149,14 +149,20 @@ const problemsOf = (client) =>
 /**
  * The account file the browser's gate reads, so the check knows what to expect
  * when nothing forces the answer. Only the presence of a token matters.
+ *
+ * `hook-core`'s `lib::shared_dir`: `%USERPROFILE%\.hook` on Windows — outside
+ * `AppData`, out of which an MSIX package's writes are redirected — and below the
+ * platform's application-data directory everywhere else.
  */
 function sharedDir() {
+  if (process.platform === "win32") {
+    const home = process.env.USERPROFILE;
+    return home ? join(home, ".hook") : null;
+  }
   const dir =
-    process.platform === "win32"
-      ? process.env.APPDATA
-      : process.platform === "darwin"
-        ? join(process.env.HOME ?? "", "Library", "Application Support")
-        : (process.env.XDG_DATA_HOME ?? join(process.env.HOME ?? "", ".local", "share"));
+    process.platform === "darwin"
+      ? join(process.env.HOME ?? "", "Library", "Application Support")
+      : (process.env.XDG_DATA_HOME ?? join(process.env.HOME ?? "", ".local", "share"));
   return dir ? join(dir, "app.hook") : null;
 }
 
@@ -550,7 +556,7 @@ async function startCodeHost(root) {
 
   const dir = sharedDir();
   if (!dir) {
-    console.error(fail("no app.hook folder to publish a channel in."));
+    console.error(fail("no shared folder to publish a channel in."));
     server.close();
     return null;
   }

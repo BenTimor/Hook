@@ -40,7 +40,7 @@ not have, and `crates/hook-core/src/{auth,settings}.rs` for the flag.
 Hook is a family of products that share one account, and the account is the
 family's centre of gravity:
 
-- **One sign-in.** `%APPDATA%\app.hook\account.json` holds the session and this
+- **One sign-in.** `%USERPROFILE%\.hook\account.json` holds the session and this
   installation's device id. Any product reads it at launch, so installing the
   second one does not ask again. Signing out writes an empty session back, which
   signs out every product — it is an account decision, not a product one.
@@ -83,8 +83,10 @@ server and needs no custom URL scheme or local callback listener:
 4. the app polls `POST /api/auth/device/poll` and receives an opaque `hk_…` token
    once. Only its SHA-256 hash is stored in SQLite.
 
-The token lives in `%APPDATA%\app.hook\account.json`, which every Hook product on
-the machine shares: signing in to one signs in all of them, and signing out of
+The token lives in `%USERPROFILE%\.hook\account.json` on Windows
+(`~/Library/Application Support/app.hook/account.json` on macOS), which every Hook
+product on the machine shares: signing in to one signs in all of them, and
+signing out of
 one signs out all of them. Each product keeps its own `auth.json` mirror so a
 downgrade still starts signed in. The chat agent sends the token
 as a bearer token. The token stays in the backend process; it is never written

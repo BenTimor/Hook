@@ -3,7 +3,8 @@
 What the chat agent remembers, how it reaches a conversation without rewriting the request prefix, and what it costs.
 
 The chat agent remembers things across conversations. Memory is **account**
-data, not product data: it lives in `%APPDATA%\app.hook\memory\`, one file per
+data, not product data: it lives in `%USERPROFILE%\.hook\memory\` on Windows
+(`~/Library/Application Support/app.hook/memory/` on macOS), one file per
 account, so the chat inside Hook Workspace knows what the chat inside Hook knows
 and a different account on the same machine reads a different file.
 

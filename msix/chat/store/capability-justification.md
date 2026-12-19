@@ -1,10 +1,10 @@
-# Capability justifications — HookChat 0.6.7
+# Capability justifications — HookChat 0.6.8
 
 Partner Center → your product → the capability questions. Paste one answer per
 field. (These are the chat app's answers; Workspace's are in
 `msix/workspace/store/capability-justification.md`.)
 
-Package: `HookChat-0.6.7-x64.msix`
+Package: `HookChat-0.6.8-x64.msix`
 Identity: `BenTimor.HookCode` · Publisher `CN=62C8B736-…` · Display name `HookChat`
 
 ## Why do you need the runFullTrust capability, and how will it be used in your product?
@@ -25,12 +25,13 @@ Evergreen WebView2 runtime, and it needs full trust for four concrete things:
    icon and the standard system dialogs. "Export as PDF" asks for a destination
    with the Windows save dialog and the window writes the PDF itself with
    WebView2's PrintToPdf; adding a picture opens the standard file picker.
-4. Reading and writing the user's own data in their roaming profile:
-   `%APPDATA%\app.hook.chat` (conversations, settings, picture cache, imported
-   history) and the shared `%APPDATA%\app.hook` folder, where `account.json` holds
-   the signed-in account and the device id that every Hook product on the machine
-   uses. Requests to the user's account go to https://hookcode.io over HTTPS; a
-   model endpoint the user adds is called directly with the key the user entered.
+4. Reading and writing the user's own data: `%APPDATA%\app.hook.chat`
+   (conversations, settings, picture cache, imported history) and
+   `%USERPROFILE%\.hook` (the shared folder described under
+   `unvirtualizedResources` below, holding the signed-in account and the device
+   id that every Hook product on the machine uses). Requests to the user's
+   account go to https://hookcode.io over HTTPS; a model endpoint the user adds
+   is called directly with the key the user entered.
 
 HookChat opens only the folders named above. It does not scan or enumerate the
 file system, and the commands it runs are the ones an agent writes while working
@@ -43,45 +44,45 @@ runtime, so it must run as a full-trust desktop process rather than in the app
 sandbox. It uses that trust to run its agent engine in-process and its bundled
 git in a project folder the user chooses, to serve a loopback-only preview of the
 page an agent is building, to write a PDF where the user chooses in the save
-dialog, to keep conversations and settings in `%APPDATA%pp.hook.chat`, and to
-share the signed-in account and device id with the other Hook products through
-`%APPDATA%pp.hookccount.json`. It opens no folder the user did not choose and
+dialog, to keep conversations and settings in `%APPDATA%\app.hook.chat`, and to
+read and write the account file every Hook product on the computer shares,
+`%USERPROFILE%\.hook\account.json`. It opens no folder the user did not choose and
 runs only commands the agent asks for in that folder.
 
-## Why do you need the unvirtualizedResources capability, and how will it be used in your product?
+## unvirtualizedResources — not requested
 
-MSIX normally redirects writes under `%APPDATA%` into a private per-package
-folder. HookChat is distributed two ways — this Store package and the direct
-installer from hookcode.io — and its data folders are shared with the other Hook
-products on the same PC, so that redirection would break three things:
+This package does not declare `unvirtualizedResources`, and it does not use
+`desktop6:FileSystemWriteVirtualization` or the `virtualization:` namespace. If
+the submission form asks why the capability is absent, the answer is:
 
-1. The Store build and the direct build would stop seeing each other's
-   conversations, settings and sign-in state, so a user who installed both would
-   be signed out on one of them and the same computer would look like two devices
-   on the account.
-2. HookChat and HookWorkspace would stop sharing `%APPDATA%\app.hook`, which holds
-   `account.json` (one sign-in for every product), the device id and the memory
-   folder. Signing in to one product is supposed to sign in all of them.
-3. Uninstalling the Store package would discard the virtual copy, which looks like
-   the app deleted conversations the direct build still uses and needs.
+The one thing this app needs to be visible outside its own package is the account
+file shared with Hook Workspace and with Hook on the user's phone — one sign-in
+and one device id for every Hook product on the machine. MSIX would redirect a
+package's writes under `%APPDATA%` into a private per-package folder, so each
+product would keep its own copy. Rather than ask for the restricted capability
+that turns that redirection off, the shared folder lives at `%USERPROFILE%\.hook`,
+outside `AppData` entirely, where MSIX writes through untouched. Each product is
+still isolated in its own `%APPDATA%\app.hook.<product>` folder for its
+conversations, settings and cache; only the account file, the memory files and
+the browser channel descriptor sit in the shared folder, and all three are plain
+JSON the app itself writes.
 
-The manifest therefore declares `unvirtualizedResources`, disables file-system
-write virtualization for the package (`desktop6:FileSystemWriteVirtualization`),
-and — for Windows 10 versions that only understand the older form — excludes
-exactly two directories: `%APPDATA%\app.hook.chat` and the shared
-`%APPDATA%\app.hook`. Nothing outside the user's own profile is written by the
-app: it keeps JSON conversations, settings, a picture cache, sync state, the
-shared account file, project folders the user chose, and the files the user
-exports or asks to save. It writes no system folder, no registry key and no
-location shared with other users.
+Nothing outside the user's own profile is written: no system folder, no registry
+key, and no location shared with other users.
 
-Shorter version, if the field is limited:
+## Support and developer URLs
 
-MSIX would redirect `%APPDATA%` writes into a per-package folder, which would hide
-the conversations and sign-in that the direct installer wrote, stop this product
-from sharing `%APPDATA%\app.hook\account.json` (one sign-in and one device id for
-HookChat, Hook Workspace and Hook on a phone), and make uninstalling look like it
-deleted the user's conversations. The capability is used to disable file-system
-write virtualization for exactly two folders, `%APPDATA%\app.hook.chat` and
-`%APPDATA%\app.hook`, so the Store package writes the same ordinary user data as
-the direct build. No system folder or registry key is written.
+Partner Center requires these as listing fields of their own
+(Properties → Support contact / Website / Privacy policy), not as text in a
+capability answer. A submission that leaves them blank is refused with "a valid
+support contact or a developer website URL".
+
+| Field | Value |
+| --- | --- |
+| Support contact | `https://hookcode.io/faq` |
+| Support email | `support@hookcode.io` |
+| Website | `https://hookcode.io` |
+| Privacy policy | `https://hookcode.io/privacy` |
+
+`waitlist/publicContent.ts` holds the routes those pages answer on, and
+`waitlist/SiteLinks.tsx` is where the site links them.

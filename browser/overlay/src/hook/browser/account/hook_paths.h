@@ -3,7 +3,7 @@
 // Both the sign-in gate (which reads the account) and the browser channel (which
 // reads the descriptor a running Hook app publishes) need the same folder, so the
 // platform mapping is written once: the equivalent of `hook-core`'s
-// `app_data_dir().parent()`.
+// `lib::shared_dir`.
 
 #ifndef HOOK_BROWSER_ACCOUNT_HOOK_PATHS_H_
 #define HOOK_BROWSER_ACCOUNT_HOOK_PATHS_H_
@@ -14,10 +14,21 @@
 
 namespace hook::paths {
 
-// `%APPDATA%\app.hook` on Windows, `~/Library/Application Support/app.hook` on
+// `%USERPROFILE%\.hook` on Windows, `~/Library/Application Support/app.hook` on
 // macOS, `$XDG_DATA_HOME/app.hook` (or `~/.local/share/app.hook`) elsewhere.
 // Empty when the platform directory cannot be resolved.
+//
+// Windows keeps it out of `AppData` because an MSIX package's AppData writes are
+// redirected into a private per-package folder: a Store build that kept the
+// account there would be invisible to every other Hook product on the machine.
 base::FilePath SharedDir();
+
+// The base a product's own data folder hangs off — `%APPDATA%` on Windows,
+// `~/Library/Application Support` on macOS, the XDG data home elsewhere, which is
+// `hook-core`'s `lib::appdata_dir`. Hook Browser's host is launched with its data
+// folder named against this, so a debug host does not nest itself where the
+// browser never looks.
+base::FilePath DataDir();
 
 // The account every Hook product shares: `SharedDir()/account.json`.
 base::FilePath AccountFile();

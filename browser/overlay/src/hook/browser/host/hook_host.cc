@@ -39,16 +39,17 @@ constexpr base::TimeDelta kPollInterval = base::Milliseconds(250);
 #if BUILDFLAG(IS_WIN)
 constexpr char kHostBinary[] = "hook-host.exe";
 constexpr wchar_t kDataDirVariable[] = L"HOOK_DATA_DIR";
+constexpr wchar_t kSharedDirVariable[] = L"HOOK_SHARED_DIR";
 #else
 constexpr char kHostBinary[] = "hook-host";
 constexpr char kDataDirVariable[] = "HOOK_DATA_DIR";
+constexpr char kSharedDirVariable[] = "HOOK_SHARED_DIR";
 #endif
 
 // The browser's own host, so the browser's own folder: `Product::Browser` in
-// `hook-core` keeps its chats in `%APPDATA%\app.hook.browser`, beside the account
-// every product shares. Naming it here is what keeps the browser's gate and the
-// channel looking at one account even when this host is a dev build (which would
-// otherwise nest itself under `hook-dev`).
+// `hook-core` keeps its chats in `%APPDATA%\app.hook.browser`. Naming it here
+// keeps a dev build of the host from nesting itself under `hook-dev`, where a
+// packaged browser would never look for it.
 constexpr char kHostProductFolder[] = "app.hook.browser";
 
 // A packaged browser ships the host next to itself. A dev tree has no such file,
@@ -192,17 +193,23 @@ class Launcher {
     options.start_hidden = true;
 #endif
 
-    // The host has to see the same account this browser's gate reads, or the card
-    // would say "signed in" while the channel served nothing. A *debug* host keeps
-    // its data under `%APPDATA%\hook-dev\app.hook\` (`lib.rs::resolve_data_dir`)
-    // and publishes its channel there, where a browser reading `%APPDATA%\app.hook\`
-    // never looks — so the folder is named explicitly, and the two agree whichever
-    // build each of them is. (`HOOK_DATA_DIR` is `hook-core`'s own override.)
+    // The host has to look at the same account this browser's gate reads, or the
+    // card would say "signed in" while the channel served nothing. Both folders are
+    // named explicitly, because a dev build would otherwise resolve them itself:
+    //
+    // * `HOOK_SHARED_DIR` is exactly what `paths::SharedDir()` answers, so the
+    //   descriptor is published where this browser looks for it whatever build the
+    //   host is (`hook-core`'s `lib::shared_dir`).
+    // * `HOOK_DATA_DIR` is the browser's own data folder rather than a folder
+    //   inferred from the shared one, which now lives under `%USERPROFILE%`.
     const base::FilePath shared = paths::SharedDir();
     if (!shared.empty()) {
-      const base::FilePath host_dir =
-          shared.DirName().AppendASCII(kHostProductFolder);
-      options.environment.emplace(kDataDirVariable, host_dir.value());
+      options.environment.emplace(kSharedDirVariable, shared.value());
+    }
+    base::FilePath app_data = paths::DataDir();
+    if (!app_data.empty()) {
+      options.environment.emplace(
+          kDataDirVariable, app_data.AppendASCII(kHostProductFolder).value());
     }
 
     base::Process launched = base::LaunchProcess(command_line, options);

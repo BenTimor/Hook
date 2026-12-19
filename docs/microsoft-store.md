@@ -118,14 +118,36 @@ display name: an upload whose identity does not match the reservation is
 rejected. A genuinely new product (HookWorkspace) gets a new identity and id of
 its own.
 
-The package declares `runFullTrust` (the engine reads, writes and runs code in
-the user's project folders, and serves the local preview) and
-`unvirtualizedResources`.
-The latter opts `%APPDATA%\app.hook.chat` (and, for Workspace, `app.hook` too)
-out of MSIX AppData virtualization, so the Store and direct builds share chats,
-sign-in and project notes — and uninstalling the Store app does not delete them.
-Both need the Evergreen WebView2 Runtime, which is preinstalled on Windows 11 and
-on Windows 10 machines with Edge; the listing states the requirement.
+The package declares `runFullTrust` (Hook's engine reads, writes and runs code in
+the user's project folders and serves the local preview; Workspace's window,
+dialogs and project notes) and **nothing else**. `unvirtualizedResources` is
+deliberately not requested — it is a restricted capability Microsoft reviews, and
+it was refused for HookWorkspace. See **The shared folder is outside AppData**
+below. Both need the Evergreen WebView2 Runtime, which is preinstalled on Windows
+11 and on Windows 10 machines with Edge; the listing states the requirement.
+
+## The shared folder is outside AppData
+
+An MSIX package's writes under `%APPDATA%` are redirected into a private
+per-package folder, merged at run time so the app still sees the real one. Two
+Store packages therefore keep two copies of anything they write there — fine for
+their own chats and settings, fatal for the one file that has to be the *same*
+file in both: `account.json`, which carries the sign-in and the device id, so one
+sign-in serves every Hook product and one computer is one machine on the account.
+
+`unvirtualizedResources` was the way that used to be solved (it is the gate on
+`desktop6:FileSystemWriteVirtualization`), and Microsoft refused it for
+HookWorkspace with "remove the restricted capability and resubmit". The folder is
+`%USERPROFILE%\.hook` instead — outside `AppData` entirely, where MSIX writes
+through as an ordinary file (`crates/hook-core/src/lib.rs::shared_dir`). The
+capability is not needed to get the sharing, so neither listing asks for it, and
+`scripts/msix.test.mjs` fails if a template starts asking again.
+
+Each product's own data folder — `%APPDATA%\app.hook.chat`,
+`%APPDATA%\app.hook.workspace`, `%APPDATA%\app.hook.browser` — stays virtualized,
+which is what MSIX is for: the package owns it and removes it on uninstall.
+Conversations, memory and pictures come back from the account on the next
+sign-in; the sign-in itself survives, because it is not in `AppData`.
 
 `makeappx` is taken from the newest installed Windows SDK, which must know the
 `uap17` namespace the manifest uses (the 10.0.26100 SDK does; anything from
@@ -202,7 +224,7 @@ file per field, ready to select and paste without Markdown or rich text:
 | `short-description.txt` | 219 characters (limit 256) | 218 |
 | `full-description.txt` | about 9,600 characters (limit 10,000) | about 7,600 |
 | `feature-bullets.txt` | 20 lines, each under 200 characters | 20 |
-| `release-notes.txt` | one section per version, newest first; copy only the newest (0.6.8 is 1,181, limit 1,500) | one section, 0.1.10 (929) |
+| `release-notes.txt` | one section per version, newest first; copy only the newest (0.6.8 is 1,318, limit 1,500) | one section, 0.1.10 (1,060) |
 
 The two `release-notes.txt` files differ on purpose: HookChat keeps its history
 (HookCode sections included — that is what shipped), and HookWorkspace's file
@@ -211,14 +233,20 @@ starts with its first Store release.
 `store-logo-300.png` is the 300×300 listing logo, rendered from the product's
 `src-tauri/icons/icon.png` and kept beside the copy.
 
-`capability-justification.md` in each product's folder holds the answers to
-Partner Center's two required capability questions — `runFullTrust` and
-`unvirtualizedResources` — with a short variant of each for a field that has a
-tight limit. The chat app's answer is about the engine it runs; Workspace's is
-about the account data it shares. They travel with
-the listing because the reasons are about this product's data layout, not about
-the package: the shared `%APPDATA%pp.hook` account file and the two installer
-channels are what the `unvirtualizedResources` opt-out is for.
+`capability-justification.md` in each product's folder holds the answer to
+Partner Center's required capability question, `runFullTrust`, with a short
+variant for a field that has a tight limit — plus a paragraph to paste where the
+form asks about `unvirtualizedResources`, since the honest answer is now that the
+package does not use it and why it does not need to. The chat app's answer is
+about the engine it runs; Workspace's is about the account data it shares. They
+travel with the listing because the reasons are about this product's data layout,
+not about the package.
+
+The same file carries the support and website URLs. Partner Center wants those as
+listing fields of their own (Properties → Support contact / Website / Privacy
+policy), not as text in a capability answer, and a submission that leaves them
+blank is refused with "a valid support contact or a developer website URL" — part
+of the boilerplate attached to a restricted-capability rejection.
 
 `screenshots/` holds six 1920×1080 PNGs per product with `captions.txt` beside
 them (one `file.png | caption` line each; Partner Center takes up to ten and a

@@ -1,9 +1,15 @@
 //! What the chat agent remembers between conversations.
 //!
 //! Memory is account data, not product data: both Hook windows read the same
-//! files under `%APPDATA%\app.hook\memory\`, one file per account, so the chat in
-//! Hook Workspace knows what the chat in Hook knows. A different account gets a
+//! files under `<shared>/memory`, one file per account, so the chat in Hook
+//! Workspace knows what the chat in Hook knows. A different account gets a
 //! different file and therefore never sees another person's memories.
+//!
+//! `<shared>` is `lib::shared_dir()` — `%USERPROFILE%\.hook` on Windows, out of
+//! `AppData` so a Store package writes the same file the other products read —
+//! and the account, not the folder, is what merges two machines' memories:
+//! `sync.rs` pushes the changed entries and applies what comes back, so a
+//! product that was never running when an entry was written still learns it.
 //!
 //! There are two shapes on purpose:
 //!
@@ -115,21 +121,46 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The shared folder both products write to, next to `account.json`.
+/// The shared folder's `memory/`, or this product's own on a phone.
 ///
-/// Not on a phone: the parent of an app's data directory is the system's, so
-/// memory becomes app-private — which is also what the account file is there.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn shared_dir(data_dir: &Path) -> PathBuf {
-    match data_dir.parent() {
-        Some(parent) => parent.join("app.hook").join("memory"),
+/// Not derived from `data_dir` on a desktop: an MSIX package's AppData writes are
+/// redirected per package, so a folder inside `AppData` would give each product
+/// its own list. A phone has no folder to share with, and its data directory is
+/// its own container, so memory is app-private there.
+fn shared_dir(data_dir: &Path, shared: Option<PathBuf>) -> PathBuf {
+    match shared {
+        Some(root) => root.join("memory"),
         None => data_dir.join("memory"),
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
-fn shared_dir(data_dir: &Path) -> PathBuf {
-    data_dir.join("memory")
+/// The folder memory lived in before it moved out of `AppData`, copied once so a
+/// signed-out account keeps what it remembered on this machine. A signed-in
+/// account pulls the same entries from the server instead, so a copy that does
+/// not happen costs a sync cycle, not the memory.
+fn adopt_legacy_dir(data_dir: &Path, dir: &Path) {
+    let Some(parent) = data_dir.parent() else {
+        return;
+    };
+    let legacy = parent.join("app.hook").join("memory");
+    if legacy == dir || dir.exists() || !legacy.is_dir() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(&legacy) else {
+        return;
+    };
+    if fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        if let (Some(name), Ok(bytes)) = (path.file_name(), fs::read(&path)) {
+            let _ = fs::write(dir.join(name), bytes);
+        }
+    }
 }
 
 fn account_key(account: &str) -> String {
@@ -171,8 +202,9 @@ fn stamp_of(path: &Path) -> Option<SystemTime> {
 }
 
 impl MemoryStore {
-    pub fn new(data_dir: &Path, caps: MemoryConfig) -> Self {
-        let dir = shared_dir(data_dir);
+    pub fn new(data_dir: &Path, shared: Option<PathBuf>, caps: MemoryConfig) -> Self {
+        let dir = shared_dir(data_dir, shared);
+        adopt_legacy_dir(data_dir, &dir);
         let _ = fs::create_dir_all(&dir);
         Self {
             dir,
@@ -1013,14 +1045,24 @@ fn forget(store: &MemoryStore, args: &Value) -> String {
 mod tests {
     use super::*;
 
+    /// The shared folder a real install gets from `lib::shared_dir()`, named
+    /// beside the test's product folder so each test keeps its own.
+    fn shared_of(dir: &Path) -> Option<PathBuf> {
+        dir.parent().map(|parent| parent.join("app.hook"))
+    }
+
     fn open(dir: &Path) -> MemoryStore {
-        MemoryStore::new(dir, MemoryConfig::default())
+        MemoryStore::new(dir, shared_of(dir), MemoryConfig::default())
+    }
+
+    fn open_with(dir: &Path, caps: MemoryConfig) -> MemoryStore {
+        MemoryStore::new(dir, shared_of(dir), caps)
     }
 
     fn temp() -> PathBuf {
         let root = std::env::temp_dir().join(format!("hook-memory-{}", uuid::Uuid::new_v4()));
-        // `new` puts the shared folder beside the product folder, so the product
-        // folder has to exist for the layout to match a real install.
+        // A real install keeps the product folder in AppData and the shared folder
+        // somewhere else entirely; a test keeps both under one root.
         let data = root.join("app.hook.chat");
         fs::create_dir_all(&data).unwrap();
         data
@@ -1084,7 +1126,7 @@ mod tests {
         let dir = temp();
         let mut caps = MemoryConfig::default();
         caps.max_pinned = 2;
-        let store = MemoryStore::new(&dir, caps);
+        let store = open_with(&dir, caps);
         store.bind(Some("acct-1"));
         store.add("One thing.", Some("user"), Some(true), None).unwrap();
         store.add("Another thing.", Some("user"), Some(true), None).unwrap();
@@ -1101,7 +1143,7 @@ mod tests {
         let dir = temp();
         let mut caps = MemoryConfig::default();
         caps.pinned_budget_chars = 120;
-        let store = MemoryStore::new(&dir, caps);
+        let store = open_with(&dir, caps);
         store.bind(Some("acct-1"));
         for word in ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"] {
             store

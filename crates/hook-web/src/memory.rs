@@ -6,8 +6,9 @@
 //! second dialect here.
 //!
 //! What is different is where it lives and when it reaches a request. A desktop
-//! keeps one file per account under the shared `%APPDATA%\app.hook\memory\` and
-//! injects a frame into the conversation so the prefix stays append-only. A tab
+//! keeps one file per account under the shared folder's `memory\` (`hook_core`'s
+//! `lib::shared_dir`; `%USERPROFILE%\.hook` on Windows) and injects a frame into
+//! the conversation so the prefix stays append-only. A tab
 //! keeps the same document in its own storage and adds the same frame, built by
 //! `frames` here: one hidden system message at the top of the request, so a chat
 //! that has it never loses it and a chat that does not gain it once.

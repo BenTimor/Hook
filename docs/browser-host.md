@@ -25,7 +25,8 @@ is not obvious, because the channel is started in `hook-core`'s shared `setup()`
 - **The data is per product.** `app_data_dir()` is the product's own folder
   (`%APPDATA%\app.hook.chat`, `app.hook.workspace`, `app.hook.mobile`), so a
   Workspace host would serve *Workspace's* chats, not the chat app's. Only the
-  account (`%APPDATA%\app.hook\account.json`) is shared.
+  account (`%USERPROFILE%\.hook\account.json` on Windows,
+  `~/Library/Application Support/app.hook/account.json` on macOS) is shared.
 - **The browser ignores which one answered.** `/health` reports `"product"`, and
   nothing in `browser/channel/` reads it.
 
@@ -128,12 +129,14 @@ The browser starts the host, on demand, once per browser run — implemented in
 2. Wait for the descriptor and require its `pid` to be the child's. A descriptor
    written by another product is not ours to use, and a stale one must not send
    the browser to a dead port.
-3. Launch it with `HOOK_DATA_DIR` set to `<shared dir>/app.hook.browser`. The host
-   must see the account this browser's gate reads, and a *debug* host would
-   otherwise keep its data under `%APPDATA%\hook-dev\app.hook\`
-   (`lib.rs::resolve_data_dir`) and publish its channel where the browser never
-   looks. Naming the folder makes a dev host and a packaged browser agree, which
-   is what makes `pnpm browser:smoke --host` testable in a dev tree at all.
+3. Launch it with both folders named: `HOOK_DATA_DIR` is
+   `%APPDATA%\app.hook.browser` (the browser's own data folder), and
+   `HOOK_SHARED_DIR` is exactly `paths::SharedDir()`. The host has to see the
+   account this browser's gate reads, and a *debug* host would otherwise resolve
+   its own shared folder to `%USERPROFILE%\.hook-dev\` (`lib.rs::shared_dir`)
+   and publish its channel where the browser never looks. Naming both makes a dev
+   host and a packaged browser agree, which is what makes
+   `pnpm browser:smoke --host` testable in a dev tree at all.
 4. `--hook-no-host` disables the launch entirely, so a machine that runs Hook by
    hand and the smoke check can prove the signed-out card without a host. Any
    `--hook-signin-state` does too: a test seam must not leave processes behind.

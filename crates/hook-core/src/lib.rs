@@ -529,6 +529,68 @@ fn dev_data_dir(_dir: &Path) -> Option<PathBuf> {
     None
 }
 
+/// The folder every Hook product on this machine shares: `account.json`, the
+/// per-account memory files, and the browser channel each host publishes.
+///
+/// On Windows it is `%USERPROFILE%\.hook`, deliberately *outside* `AppData`.
+/// MSIX redirects a package's AppData writes into a private per-package folder,
+/// so two Store packages would each keep their own copy of `account.json` — two
+/// sign-ins, two device ids, and one computer listed twice on the account. A
+/// folder outside `AppData` is written as an ordinary file by both, which is
+/// what makes one sign-in serve every product *without* the
+/// `unvirtualizedResources` restricted capability, and what lets the sign-in
+/// outlive an uninstall.
+///
+/// macOS keeps `~/Library/Application Support/app.hook`: nothing virtualizes it
+/// there, and moving it would sign out every existing Mac install for nothing.
+///
+/// A debug build gets its own folder, for the same reason its data folder is
+/// nested (`in_place`): a dev Hook must not join the installed one's account,
+/// device id or memory.
+///
+/// `HOOK_SHARED_DIR` names the folder outright. Hook Browser's launcher uses it
+/// so the host it starts publishes its channel exactly where the browser reads
+/// it, whichever build each of the two is.
+///
+pub fn shared_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("HOOK_SHARED_DIR").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    platform_shared_dir()
+}
+
+/// `%USERPROFILE%\.hook`, or `%USERPROFILE%\.hook-dev` for a debug build.
+#[cfg(windows)]
+fn platform_shared_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from)?;
+    let name = if cfg!(debug_assertions) {
+        ".hook-dev"
+    } else {
+        ".hook"
+    };
+    Some(home.join(name))
+}
+
+/// `~/Library/Application Support/app.hook` on macOS, `$XDG_DATA_HOME/app.hook`
+/// on Linux, `hook-dev/app.hook` below either for a debug build. Unchanged by
+/// the Windows move: neither platform virtualizes it.
+#[cfg(all(not(windows), not(any(target_os = "android", target_os = "ios"))))]
+fn platform_shared_dir() -> Option<PathBuf> {
+    let base = appdata_dir().ok()?;
+    Some(if cfg!(debug_assertions) {
+        base.join("hook-dev").join("app.hook")
+    } else {
+        base.join("app.hook")
+    })
+}
+
+/// A phone has no folder to share with a computer, and the per-app `auth.json`
+/// is the whole answer there.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn platform_shared_dir() -> Option<PathBuf> {
+    None
+}
+
 #[cfg(feature = "desktop")]
 fn setup(
     app: &mut tauri::App,

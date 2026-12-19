@@ -175,16 +175,28 @@ copy, not a committed template. `pnpm workspace:web` is the old browser UI.
 
 A **debug build** (`pnpm app`, `cargo run`) keeps its data in
 `%APPDATA%\hook-dev\<identifier>`, one folder deeper than an installed product's,
-with its own `app.hook\account.json` beside it: its own sign-in, device id, chats
-and sync cursor. That is what lets a dev Hook and the Store one run at the same
-time. `HOOK_DATA_DIR` overrides the folder — point it at `%APPDATA%\app.hook.chat`
-to read the installed app's data from a debug build. A release build is the
-installed product and is never redirected on its own.
+and its shared folder in `%USERPROFILE%\.hook-dev\`: its own sign-in, device id,
+chats and sync cursor. That is what lets a dev Hook and the Store one run at the
+same time. `HOOK_DATA_DIR` overrides the product folder — point it at
+`%APPDATA%\app.hook.chat` to read the installed app's data from a debug build —
+and `HOOK_SHARED_DIR` overrides the shared one (Hook Browser's launcher sets it).
+A release build is the installed product and is never redirected on its own.
+
+**The shared folder — `account.json`, `memory/` and the browser channel
+descriptor — is `%USERPROFILE%\.hook` on Windows, not `%APPDATA%\app.hook`.** MSIX
+redirects a package's AppData writes into a private per-package folder, so a
+shared file kept there would give HookChat and Hook Workspace one copy each: two
+sign-ins and two device ids for one computer. Outside `AppData` every package
+writes it as an ordinary file, which is what lets one sign-in serve every product
+without the `unvirtualizedResources` capability Microsoft refused. Product data
+stays in `%APPDATA%\<identifier>` and is still virtualized for a Store package.
+`lib.rs::shared_dir` is the one rule; `docs/data-layout.md` has the tree.
 
 On macOS the same layout lives under `~/Library/Application Support/`:
 `app.hook.chat/` for an installed or release build, `hook-dev/app.hook.chat/`
 for a debug one, and the shared `app.hook/` beside them (`account.json`,
-`memory/`, the channel descriptor). `HOOK_DATA_DIR` wins there too.
+`memory/`, the channel descriptor) — unchanged, because nothing virtualizes it
+there. `HOOK_DATA_DIR` and `HOOK_SHARED_DIR` win there too.
 
 No ESLint, Prettier or rustfmt config. Match the file you are editing.
 
@@ -378,7 +390,7 @@ bash.
 - `crates/hook-core/src/memory.rs` — what the chat agent remembers between
   conversations: entries (text, kind, pin, source chat), the pinned block, the
   frames that carry it into a chat, `memory_search`, and per-account files in
-  the shared `%APPDATA%\app.hook\memory\` folder.
+  the shared folder's `memory\` (`lib.rs::shared_dir`).
 - `crates/hook-core/src/tools.rs` — the tool schemas and implementations the
   universal API is generated from. The engine dispatches a schema through
   `EngineHost`, not through a second loop.
@@ -480,7 +492,8 @@ bash.
   command needs no host branch, and a capability that only makes sense with a
   window must not be read from the backend's shared code.
 - `crates/hook-core/src/auth.rs` — device flow, the shared
-  `%APPDATA%\app.hook\account.json`, per-product mirrors, git-token rotation,
+  `account.json` under `lib.rs::shared_dir()`, per-product mirrors, git-token
+  rotation,
   and the account side of entitlements: the plan, the account-wide cloud-sync
   switch, the shared advanced-mode preference and the free message window
   (`/api/auth/me`, `/api/auth/preferences`).
@@ -976,9 +989,12 @@ bash.
   Store listing per product: `store/short-description.txt`, `full-description.txt`,
   `feature-bullets.txt`, `release-notes.txt`, `store-logo-300.png` and
   `store/screenshots/` (1920×1080 PNGs plus `captions.txt`), and Workspace's
-  `store/capability-justification.md` (Partner Center asks why `runFullTrust` and
-  `unvirtualizedResources` are needed; the answers cite the shared
-  `%APPDATA%pp.hook` account file and the two installer channels). The display
+  `store/capability-justification.md` (Partner Center asks why `runFullTrust` is
+  needed; the answer cites the project folders, the loopback preview, the save
+  dialogs and the shared account folder). It also carries the support and website
+  URLs, which Partner Center wants as listing fields of its own. No product asks
+  for `unvirtualizedResources` any more — see **The shared folder is outside
+  AppData** above, and `scripts/msix.test.mjs` keeps it that way. The display
   name and the package filename come from `storeName` in `scripts/products.mjs`,
   not from the manifest, so a rename is one line there plus its templates.
 - `play/mobile/` — the Google Play release of the phone product: the signed
@@ -1598,8 +1614,9 @@ Changing one side of a boundary is the most common way to break this repo.
   (`browser-channel.<slug>.json`, from `Product::slug()`), because two hosts
   running at once is normal: `hook_paths::ChannelDescriptorFiles()` lists what the
   browser reads, in order, and a file that exists but cannot be parsed stops the
-  search. A debug build publishes under `%APPDATA%\hook-dev\app.hook\` and
-  `--channel` follows the installed app, not `pnpm app`
+  search. Hook Browser's launcher names both folders for the host it starts
+  (`HOOK_SHARED_DIR` and `HOOK_DATA_DIR`), so a debug host publishes where the
+  browser reads, and `--channel` follows the installed app, not `pnpm app`
   (`browser/README.md`, **The channel**). A
   `chrome://` renderer cannot make these requests itself (Chromium kills it for
   "Incorrect scheme"), so the call stays in the browser process, and the
@@ -1974,20 +1991,26 @@ Changing one side of a boundary is the most common way to break this repo.
   `hook:picture/pic_…`. A picture a document shows belongs to the document's
   project on the account (`ws_pictures` + `WORKSPACE_PICTURES_ROOT`), because
   the people it is shared with have to be able to fetch it.
-- **The account file is shared.** `%APPDATA%\app.hook\account.json` is read by
+- **The account file is shared.** `%USERPROFILE%\.hook\account.json` on Windows
+  (`~/Library/Application Support/app.hook/account.json` on macOS) is read by
   every product; writes go through `auth.rs` (atomic, unique temp name) and a
   sign-out must clear the session for all of them. Never write a product-specific
   token there. A personal model key is exactly that kind of thing: it lives in
   the product's `settings.json`, never in the account file, and it leaves this
   computer only for the endpoint it names — plus the encrypted account copy
-  below. `%APPDATA%\app.hook\memory\` is the same kind of shared,
+  below. The `memory\` folder beside it is the same kind of shared,
   account-scoped data: one file per account, atomic writes with a unique temp
   name, and never uploaded to a different account (the file name is a hash of
-  the account). The shared folder is the *parent* of a product's data folder
-  (`auth.rs::shared_account_path`), which is why a debug build's data lives in
-  `%APPDATA%\hook-dev\<identifier>`: its account file, device id and memory move
-  with it (`lib.rs::resolve_data_dir`). Do not flatten that nesting — a debug
-  build beside an installed one would join its account and its chats.
+  the account).
+  **The shared folder is not derived from a product's data folder.** It used to
+  be `<parent of the data folder>\app.hook`, which is also where an MSIX package's
+  writes under `AppData` get redirected per package — the exact reason the two
+  Store products could not share a sign-in. `lib.rs::shared_dir()` names it
+  explicitly and a debug build gets `.hook-dev` for the same reason its data
+  folder is nested: a dev build beside an installed one must not join its
+  account, device id or memory. `HOOK_SHARED_DIR` overrides it. Do not put the
+  shared folder back inside `AppData`: that brings `unvirtualizedResources` back
+  with it, and the capability is refused.
 - **A personal model key is a credential, and the account keeps only ciphertext.**
   It reaches another product only through `server/provider.mjs`: AES-256-GCM with
   the account subject as additional data, the key derived from
@@ -2137,7 +2160,8 @@ reference lives in `docs/`. Read the document instead of guessing:
   `docs/microsoft-store.md`
 - Google Play release of the phone product → `play/mobile/README.md` (listing,
   screenshots, signing and the Play Console checklist)
-- Local data layout (`%APPDATA%\app.hook*`, `~/Library/Application Support/app.hook*`)
+- Local data layout (`%USERPROFILE%\.hook` for the shared folder,
+  `%APPDATA%\app.hook*` for product data, `~/Library/Application Support/app.hook*`)
   → `docs/data-layout.md`
 - What syncs, merges and is refused → `docs/sync.md`
 - Landing page, OAuth → `docs/waitlist.md`; the container, deploy and model

@@ -1,5 +1,7 @@
 HookWorkspace 0.1.10
 
+Your sign-in moved to one folder that every Hook product on this computer shares, so Hook Workspace and HookChat no longer ask you to sign in separately.
+
 An exported PDF now reads like the page on screen: the paragraph spacing the editor measured is kept, a sheet is a minimum height rather than a clipped one, and no sheet carries a page number of its own.
 
 A document saves exactly what you typed. A trailing space, a final newline and the space after an empty heading's # are no longer trimmed on save, and an older service cannot erase a just-typed space.

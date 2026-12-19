@@ -25,6 +25,18 @@ function propertiesOf(xml) {
   return match[0];
 }
 
+function capabilitiesOf(xml) {
+  const match = xml.match(/<Capabilities>[\s\S]*?<\/Capabilities>/);
+  assert.ok(match, "AppxManifest.xml has no <Capabilities> block");
+  return match[0];
+}
+
+// The templates explain in comments why a capability is *not* asked for, so a
+// check that reads the file as text has to drop the comments first.
+function withoutComments(xml) {
+  return xml.replace(/<!--[\s\S]*?-->/g, "");
+}
+
 // Only a desktop product is packaged as MSIX. A phone build has no Partner
 // Center identity and no `msix/<id>/` folder; the stores own that pipeline.
 const products = Object.values(PRODUCTS).filter((product) => product.kind === "desktop");
@@ -152,5 +164,47 @@ test("the taskbar icon never sits on an accent-coloured plate", () => {
         );
       }
     }
+  }
+});
+
+/**
+ * `unvirtualizedResources` is a restricted capability that Microsoft reviews,
+ * and it was denied for HookWorkspace on the grounds that the app could work
+ * without it. It is not needed: it was only ever the gate on
+ * `desktop6:FileSystemWriteVirtualization`, which stops MSIX from redirecting a
+ * package's `%APPDATA%` writes into a private per-package folder, and the one
+ * thing that had to escape that redirection — the account file every Hook
+ * product shares — now lives at `%USERPROFILE%\.hook`, outside `AppData`
+ * entirely (`crates/hook-core/src/lib.rs::shared_dir`).
+ *
+ * Asking for it again is a resubmission that gets denied again, so the guard is
+ * both halves: no capability, and no virtualisation opt-out that would silently
+ * need it. `runFullTrust` stays — it is approved and unrelated.
+ */
+test("no product asks for the unvirtualizedResources capability", () => {
+  for (const product of products) {
+    const xml = withoutComments(manifestFor(product));
+    assert.doesNotMatch(
+      capabilitiesOf(xml),
+      /unvirtualizedResources/,
+      `${product.msix} requests unvirtualizedResources; the shared account lives outside AppData instead`,
+    );
+    assert.doesNotMatch(
+      xml,
+      /FileSystemWriteVirtualization/,
+      `${product.msix} disables AppData write virtualisation, which needs unvirtualizedResources`,
+    );
+    // The namespaces those elements live in. A leftover declaration is how the
+    // capability comes back: add the element back and it parses.
+    assert.doesNotMatch(
+      xml,
+      /xmlns:(desktop6|virtualization)=/,
+      `${product.msix} still declares a virtualisation namespace`,
+    );
+    assert.match(
+      xml,
+      /<rescap:Capability Name="runFullTrust" \/>/,
+      `${product.msix} lost runFullTrust, which it still needs`,
+    );
   }
 });

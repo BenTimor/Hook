@@ -67,7 +67,7 @@ not the product surface — it is the seam.
 | Browser tools | **None** | No tab or navigation tools in `tools.rs` or the engine's host. The agent is told the page it is looking at; it cannot act on it. |
 
 Working identifier for the data folder: `app.hook.browser` (`%APPDATA%\app.hook.browser`).
-The account file stays shared at `%APPDATA%\app.hook\account.json`.
+The account file is shared, outside `AppData`: `%USERPROFILE%\.hook\account.json`.
 
 ## What "done" means
 
@@ -487,7 +487,7 @@ is instead of here:
   build keeps FFmpeg until stages 1–2 land; those are **queued, not started** — they
   begin when asked for, and they are the gate on any release build.
 - ~~Whether the browser can run without another product's daemon.~~ Done: the
-  browser starts its own `hook-host` (`Product::Browser`, `%APPDATA%pp.hook.browser`,
+  browser starts its own `hook-host` (`Product::Browser`, `%APPDATA%\app.hook.browser`,
   no Tauri), and `browser:smoke --host` proves the launch, the descriptor and the
   reaping. What is left there is packaging (`docs/browser-host.md`, step 5).
 - Which surfaces ship as WebUI beyond New Tab, the dock and sign-in.

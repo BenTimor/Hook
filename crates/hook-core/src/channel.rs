@@ -15,7 +15,7 @@
 //! Security, in order of what matters:
 //!
 //! * loopback only, one ephemeral port, and a token minted per process;
-//! * the token lives in `%APPDATA%\app.hook\browser-channel.json`, beside the
+//! * the token lives in `<shared>/browser-channel.<product>.json`, beside the
 //!   account file (mode 0600 where the OS has modes), and is required on every
 //!   route but `/health`;
 //! * nothing is served while signed out, so a signed-out machine has no window
@@ -44,7 +44,6 @@ const MAX_HEAD: usize = 16 * 1024;
 // sees as a browser that never answered.
 const MAX_BODY: usize = 8 * 1024 * 1024;
 const DESCRIPTOR_PREFIX: &str = "browser-channel";
-const CHANNEL_DIR: &str = "app.hook";
 
 /// What the HTTP surface asks the application for.
 ///
@@ -288,9 +287,13 @@ impl Channel {
 
     /// Bind, publish the descriptor, and serve until the process ends.
     ///
-    /// `data_dir` is this product's folder; the descriptor goes beside the shared
-    /// account file, because that is the one place every product already agrees on.
-    pub fn serve(self: &Arc<Self>, backend: Arc<dyn ChannelBackend>, data_dir: &std::path::Path) {
+    /// `shared` is `lib::shared_dir()`; the descriptor goes there because that is
+    /// the one place every product — and Hook Browser — already agrees on.
+    pub fn serve(
+        self: &Arc<Self>,
+        backend: Arc<dyn ChannelBackend>,
+        shared: Option<&std::path::Path>,
+    ) {
         if std::env::var("HOOK_CHANNEL").map(|value| value == "0").unwrap_or(false) {
             return;
         }
@@ -301,7 +304,7 @@ impl Channel {
                 return;
             }
         };
-        if let Some(path) = descriptor_path(data_dir, backend.product()) {
+        if let Some(path) = descriptor_path(shared, backend.product()) {
             match write_descriptor(&path, port, &self.token, backend.as_ref()) {
                 Ok(()) => *lock(&self.descriptor) = Some(path),
                 Err(error) => eprintln!("hook: could not publish the browser channel: {error}"),
@@ -369,20 +372,15 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-/// Where this product's descriptor goes: `browser-channel.<product>.json` beside
-/// the shared account file.
+/// Where this product's descriptor goes: `browser-channel.<product>.json` inside
+/// `lib::shared_dir()`, beside the account file.
 ///
 /// One file per product, because the folder is shared and two hosts running at
 /// once is the normal case once the browser is a product of its own: a Hook app
 /// in the tray and the browser's own host must not overwrite each other's token,
 /// and a browser must be able to tell which of them answered.
-fn descriptor_path(data_dir: &std::path::Path, product: &str) -> Option<PathBuf> {
-    let parent = data_dir.parent()?;
-    Some(
-        parent
-            .join(CHANNEL_DIR)
-            .join(format!("{DESCRIPTOR_PREFIX}.{product}.json")),
-    )
+fn descriptor_path(shared: Option<&std::path::Path>, product: &str) -> Option<PathBuf> {
+    Some(shared?.join(format!("{DESCRIPTOR_PREFIX}.{product}.json")))
 }
 
 fn write_descriptor(
@@ -1389,10 +1387,12 @@ mod tests {
     #[test]
     fn the_descriptor_is_written_beside_the_account_file() {
         let base = std::env::temp_dir().join(format!("hook-channel-{}", std::process::id()));
-        let data = base.join("app.hook.chat");
-        std::fs::create_dir_all(&data).expect("dir");
+        // The shared folder, which `lib::shared_dir()` names in a real install and
+        // which the account file sits in. Not a sibling of the product folder.
+        let shared = base.join("app.hook");
+        std::fs::create_dir_all(&shared).expect("dir");
         let backend = Fake::new();
-        let path = descriptor_path(&data, "chat").expect("path");
+        let path = descriptor_path(Some(shared.as_path()), "chat").expect("path");
         write_descriptor(&path, 4242, "abc", backend.as_ref()).expect("write");
         let raw = std::fs::read_to_string(&path).expect("read");
         let parsed: Value = serde_json::from_str(&raw).expect("json");

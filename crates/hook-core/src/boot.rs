@@ -67,11 +67,22 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
     let settings = Arc::new(crate::settings::SettingsStore::new(&data_dir));
     let projects = Arc::new(crate::projects::ProjectsStore::new(&data_dir));
     let cfg = Arc::new(crate::config::get().map_err(std::io::Error::other)?.clone());
+    // The account, the memory and the browser channel are one folder shared by
+    // every product on this computer, and it is deliberately not inside this
+    // product's data folder: a Store package's `AppData` writes are redirected
+    // into a private per-package folder, which would give each product its own
+    // copy of the account (`lib.rs::shared_dir`).
+    let shared = crate::shared_dir();
     // Memory lives beside the account file, not beside the chats: both products
     // read the same store, and a different account reads a different file.
-    let memory = Arc::new(crate::memory::MemoryStore::new(&data_dir, cfg.memory.clone()));
+    let memory = Arc::new(crate::memory::MemoryStore::new(
+        &data_dir,
+        shared.clone(),
+        cfg.memory.clone(),
+    ));
     let auth = Arc::new(crate::auth::AuthStore::new(
         &data_dir,
+        shared.clone(),
         &cfg.auth.base_url,
         cfg.auth.required,
         &cfg.provider.api_key,
@@ -241,13 +252,13 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
     });
     let _ = state_cell.set(state.clone());
 
-    // Hook Browser reads this: a loopback channel beside the account file, with
-    // the same store and the same turn the window uses. Off with HOOK_CHANNEL=0.
+    // Hook Browser reads this: a loopback channel in the shared folder, with the
+    // same store and the same turn the window uses. Off with HOOK_CHANNEL=0.
     state.channel.serve(
         Arc::new(crate::channel::LiveBackend {
             state: state.clone(),
         }),
-        &data_dir,
+        shared.as_deref(),
     );
     // One connection per running product: a host for Hook, a controller for the
     // phone and Workspace. It waits for a session and reconnects on its own.

@@ -10,10 +10,8 @@
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
-  xmlns:virtualization="http://schemas.microsoft.com/appx/manifest/virtualization/windows10"
   xmlns:uap17="http://schemas.microsoft.com/appx/manifest/uap/windows10/17"
-  IgnorableNamespaces="uap rescap desktop6 virtualization uap17"
+  IgnorableNamespaces="uap rescap uap17"
 >
   <Identity
     Name="{{IDENTITY_NAME}}"
@@ -40,21 +38,6 @@
       button closes Hook before it hands over.
     -->
     <uap17:UpdateWhileInUse>defer</uap17:UpdateWhileInUse>
-
-    <!--
-      Chats, auth.json, projects.json and agent sessions live in the roaming
-      AppData folder under app.hook.chat. MSIX normally redirects AppData writes
-      into a per-package folder, which would hide an existing install's history
-      and split it from the direct build. This is a full-trust desktop app, so
-      it opts out for its own folder; on Windows 10 the broader AppData opt-out
-      is the only mechanism available.
-    -->
-    <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
-    <virtualization:FileSystemWriteVirtualization>
-      <virtualization:ExcludedDirectories>
-        <virtualization:ExcludedDirectory>$(KnownFolder:RoamingAppData)\{{DATA_FOLDER}}</virtualization:ExcludedDirectory>
-      </virtualization:ExcludedDirectories>
-    </virtualization:FileSystemWriteVirtualization>
   </Properties>
 
   <Dependencies>
@@ -98,9 +81,16 @@
   </Applications>
 
   <Capabilities>
-    <!-- Hook runs a bundled Node runtime and coding agents in project folders,
-         and keeps its data in the same AppData folder as the direct build. -->
+    <!-- Hook runs a coding agent in the project folders the user chooses and
+         serves a loopback preview of what it builds.
+
+         `unvirtualizedResources` is deliberately not requested. It was the only
+         way to keep a Store package's `%APPDATA%` writes from being redirected
+         into a per-package folder, and the account file — one sign-in and one
+         device id for every Hook product on the machine — needs to be shared.
+         The shared folder lives at `%USERPROFILE%\.hook` instead, which MSIX
+         writes through untouched (`hook-core`'s `lib::shared_dir`), so the
+         capability is not needed to get that. -->
     <rescap:Capability Name="runFullTrust" />
-    <rescap:Capability Name="unvirtualizedResources" />
   </Capabilities>
 </Package>

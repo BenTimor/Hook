@@ -52,7 +52,7 @@ HookWorkspace is a controller, never a host. It can start, steer and stop a codi
 
 ACCOUNT AND MODELS
 
-Sign in with your Hook account - the same one HookChat and HookChat on your phone use, with the same projects, boards and documents. Hook's models are paid from a prepaid balance: a request runs only while the balance covers the prompt plus the model's whole output ceiling, and you are charged for what it used. Add an OpenAI-compatible endpoint of your own and it bills you directly and never passes through us; the key stays in this product's folder on this computer unless you turn on the encrypted account copy.
+Sign in with your Hook account - the same one HookChat and Hook on your phone use, with the same projects, boards and documents. Hook's models are paid from a prepaid balance: a request runs only while the balance covers the prompt plus the model's whole output ceiling, and you are charged for what it used. Add an OpenAI-compatible endpoint of your own and it bills you directly and never passes through us; the key stays in this product's folder on this computer unless you turn on the encrypted account copy.
 
 Settings has Account & Credits with your balance and Sign out, Models, appearance and the account-wide cloud-sync switch. Dark and light are per device; advanced mode follows the account, so the thinking and tool calls you turned on in HookChat are here too.
 

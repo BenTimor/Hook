@@ -112,7 +112,6 @@ const filled = manifest
   .replaceAll("{{PUBLISHER_DISPLAY_NAME}}", (identity.publisherDisplayName || product.name).trim())
   .replaceAll("{{DISPLAY_NAME}}", storeName)
   .replaceAll("{{EXECUTABLE}}", exeName)
-  .replaceAll("{{DATA_FOLDER}}", product.identifier)
   .replaceAll("{{VERSION}}", version)
   .replaceAll("{{ARCH}}", arch);
 await writeFile(join(stage, "AppxManifest.xml"), filled);

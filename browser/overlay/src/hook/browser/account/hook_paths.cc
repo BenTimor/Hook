@@ -10,9 +10,21 @@
 namespace hook::paths {
 namespace {
 
+// The folder every Hook product on this machine shares. Windows puts it directly
+// under `%USERPROFILE%`, outside `AppData`: an MSIX package's AppData writes are
+// redirected into a private per-package folder, so a Store build of one product
+// would not see the account another product wrote. `hook-core`'s
+// `lib::shared_dir` is the same rule; the two must agree, or the gate says "signed
+// in" while the channel serves nothing.
+#if BUILDFLAG(IS_WIN)
+constexpr char kSharedDirName[] = ".hook";
+#else
 constexpr char kSharedDirName[] = "app.hook";
+#endif
 
-base::FilePath PlatformDataDir() {
+// `%APPDATA%`, `~/Library/Application Support`, or the XDG data home — the base a
+// product's own folder hangs off, and `hook-core`'s `lib::appdata_dir`.
+base::FilePath DataDirImpl() {
   base::FilePath dir;
 #if BUILDFLAG(IS_WIN)
   if (!base::PathService::Get(base::DIR_ROAMING_APP_DATA, &dir)) {
@@ -23,8 +35,6 @@ base::FilePath PlatformDataDir() {
     return base::FilePath();
   }
 #else
-  // `hook-core` writes under Tauri's app data dir, whose parent on Linux is the
-  // XDG data home.
   const char* data_home = std::getenv("XDG_DATA_HOME");
   if (data_home && *data_home) {
     dir = base::FilePath(data_home);
@@ -39,9 +49,22 @@ base::FilePath PlatformDataDir() {
 
 }  // namespace
 
+base::FilePath DataDir() {
+  return DataDirImpl();
+}
+
 base::FilePath SharedDir() {
-  const base::FilePath dir = PlatformDataDir();
+#if BUILDFLAG(IS_WIN)
+  // Not `DataDir()`: `%APPDATA%` is the folder MSIX virtualizes.
+  base::FilePath home;
+  if (!base::PathService::Get(base::DIR_HOME, &home) || home.empty()) {
+    return base::FilePath();
+  }
+  return home.AppendASCII(kSharedDirName);
+#else
+  const base::FilePath dir = DataDirImpl();
   return dir.empty() ? base::FilePath() : dir.AppendASCII(kSharedDirName);
+#endif
 }
 
 base::FilePath AccountFile() {

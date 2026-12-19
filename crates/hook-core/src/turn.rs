@@ -2821,7 +2821,11 @@ mod tests {
         let root = std::env::temp_dir().join(format!("hook-turn-memory-{}", uuid::Uuid::new_v4()));
         let data = root.join("app.hook.chat");
         std::fs::create_dir_all(&data).unwrap();
-        let store = crate::memory::MemoryStore::new(&data, Default::default());
+        let store = crate::memory::MemoryStore::new(
+            &data,
+            Some(root.join("app.hook")),
+            Default::default(),
+        );
         store.bind(Some("acct"));
         (root, store)
     }

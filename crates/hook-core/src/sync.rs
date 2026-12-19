@@ -1783,12 +1783,18 @@ mod tests {
     }
 
     fn fixture(base_url: &str) -> Fixture {
-        // One product's data directory, one level below the family root: the
-        // shared account file lives next to it, so each test gets its own.
+        // One product's data directory and the shared folder a real install gets
+        // from `lib::shared_dir()`, both under this test's own root.
         let root = std::env::temp_dir().join(format!("hook-sync-{}", uuid::Uuid::new_v4()));
         let base = root.join("app.hook.chat");
         fs::create_dir_all(&base).unwrap();
-        let auth = Arc::new(AuthStore::new(&base, base_url, true, ""));
+        let auth = Arc::new(AuthStore::new(
+            &base,
+            Some(root.join("app.hook")),
+            base_url,
+            true,
+            "",
+        ));
         auth.save_session(&StoredSession {
             token: "hk_test_sync_token_0123456789abcdef".into(),
             email: "member@example.test".into(),
@@ -1824,7 +1830,11 @@ mod tests {
             fixture.store.clone(),
             fixture.projects.clone(),
             fixture.settings.clone(),
-            Arc::new(MemoryStore::new(&fixture.base, Default::default())),
+            Arc::new(MemoryStore::new(
+                &fixture.base,
+                fixture.base.parent().map(|parent| parent.join("app.hook")),
+                Default::default(),
+            )),
             None,
         )
     }
@@ -2117,7 +2127,11 @@ mod tests {
             fixture.store.clone(),
             Arc::new(ProjectsStore::new(&fixture.base)),
             fixture.settings.clone(),
-            Arc::new(MemoryStore::new(&fixture.base, Default::default())),
+            Arc::new(MemoryStore::new(
+                &fixture.base,
+                fixture.base.parent().map(|parent| parent.join("app.hook")),
+                Default::default(),
+            )),
             None,
         );
         engine.cycle().await.expect("one cycle");

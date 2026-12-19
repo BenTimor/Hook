@@ -8,9 +8,13 @@
 //!   3. the signed-in, approved user approves that code;
 //!   4. `POST /api/auth/device/poll` returns the opaque API token once.
 //!
-//! The token is kept in a *shared* account file, `%APPDATA%\app.hook\account.json`,
-//! so signing in to one Hook product signs in all of them on this machine. Each
-//! product still mirrors the old per-app `auth.json` so a downgrade keeps working.
+//! The token is kept in a *shared* account file, `%USERPROFILE%\.hook\account.json`
+//! on Windows (`~/Library/Application Support/app.hook/account.json` on macOS),
+//! so signing in to one Hook product signs in all of them on this machine. It
+//! sits outside `AppData` on purpose: MSIX redirects a package's AppData writes
+//! into a private per-package folder, and a Store build that could not share the
+//! file would ask every product's user to sign in separately. Each product still
+//! mirrors the old per-app `auth.json` so a downgrade keeps working.
 //! The token is what the chat agent and the model proxy present. A project's git
 //! credential is separate and scoped to git.
 
@@ -69,23 +73,36 @@ fn load_or_create_device(data_dir: &Path) -> String {
 
 /// The one account file the whole Hook family on this machine shares.
 ///
-/// A product's own data directory is `%APPDATA%\app.hook.<product>`; the account
-/// lives one level up, next to all of them, so installing a second product finds
-/// the first one's sign-in instead of asking again.
+/// The folder is `lib::shared_dir()`: `%USERPROFILE%\.hook` on Windows, so a
+/// Store package's copy is the same ordinary file the other products read and
+/// write, and `~/Library/Application Support/app.hook` on macOS. It is not
+/// derived from a product's data directory, because an MSIX package's data
+/// directory is virtualized per package and the point of the account file is to
+/// be shared between them.
 ///
-/// A phone has no such folder. Android's app data directory is
-/// `/data/user/0/<package>` and its parent belongs to the system, so the desktop
-/// rule would try to write `/data/user/0/app.hook/` and be refused. Each app on a
-/// phone has its own container, there is no sibling to share with, and the
-/// per-app `auth.json` this store also keeps is the whole answer.
+/// A phone has no such folder (`lib::shared_dir` is `None`): Android's app data
+/// directory is `/data/user/0/<package>` and its parent belongs to the system,
+/// each app has its own container, and the per-app `auth.json` this store also
+/// keeps is the whole answer.
+fn account_path(shared: &Path) -> PathBuf {
+    shared.join("account.json")
+}
+
+/// Where the account file lived before it moved out of `AppData`:
+/// `%APPDATA%\app.hook\account.json`, one level above this product's folder.
+///
+/// Read once, at startup, and copied to the new place. A Store package's writes
+/// under `AppData` were redirected into a per-package folder, which is exactly
+/// why the account moved; an install that was already signed in must not be
+/// asked again because of it.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn shared_account_path(data_dir: &Path) -> Option<PathBuf> {
+fn legacy_account_path(data_dir: &Path) -> Option<PathBuf> {
     let parent = data_dir.parent()?;
     Some(parent.join("app.hook").join("account.json"))
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn shared_account_path(_data_dir: &Path) -> Option<PathBuf> {
+fn legacy_account_path(_data_dir: &Path) -> Option<PathBuf> {
     None
 }
 
@@ -337,12 +354,13 @@ struct ApiErrorBody {
 impl AuthStore {
     pub fn new(
         data_dir: &Path,
+        shared: Option<PathBuf>,
         base_url: &str,
         required: bool,
         fallback_token: &str,
     ) -> Self {
         let path = data_dir.join("auth.json");
-        let account = shared_account_path(data_dir);
+        let account = shared.as_deref().map(account_path);
         let legacy_session = || {
             fs::read_to_string(&path)
                 .ok()
@@ -353,7 +371,26 @@ impl AuthStore {
         // adopt it, so the first launch after an update keeps the sign-in. Once
         // the shared file exists it is authoritative — otherwise a sign-out in
         // one product would be undone by another product's old mirror.
-        let account_present = account.as_deref().map(|p| p.exists()).unwrap_or(false);
+        let account_present = match account.as_deref() {
+            Some(account_path) if account_path.exists() => true,
+            Some(account_path) => {
+                // One-time: the account used to sit in `%APPDATA%\app.hook`, where
+                // a Store package could not share it. Copy it forward rather than
+                // sign the person in again. Nothing on Windows can have written
+                // to the new location before this release.
+                let carried = legacy_account_path(data_dir)
+                    .filter(|legacy| legacy.exists() && legacy != account_path)
+                    .and_then(|legacy| read_shared(&legacy));
+                match carried {
+                    Some(old) => {
+                        let _ = write_shared(account_path, &old);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            None => false,
+        };
         let mut shared = account.as_deref().and_then(read_shared).unwrap_or_default();
         if shared.version == 0 {
             shared.version = 1;
@@ -1079,11 +1116,20 @@ mod tests {
 
     fn store() -> (AuthStore, PathBuf) {
         let base = std::env::temp_dir().join(format!("hook-auth-{}", uuid::Uuid::new_v4()));
-        // A product's data directory is one level below the family root, which
-        // is where the shared account file lives.
+        // A product's data directory and the shared folder are named separately:
+        // the shared one is `lib::shared_dir()` in a real install, not a sibling.
         let dir = base.join("app.hook.chat");
         fs::create_dir_all(&dir).unwrap();
-        (AuthStore::new(&dir, "https://hookcode.io/", true, ""), base)
+        (
+            AuthStore::new(
+                &dir,
+                Some(base.join("app.hook")),
+                "https://hookcode.io/",
+                true,
+                "",
+            ),
+            base,
+        )
     }
 
     #[test]
@@ -1111,7 +1157,13 @@ mod tests {
             advanced_mode: None,
         };
         auth.save_session(&session).unwrap();
-        let reopened = AuthStore::new(&dir.join("app.hook.chat"), "https://hookcode.io", true, "");
+        let reopened = AuthStore::new(
+            &dir.join("app.hook.chat"),
+            Some(dir.join("app.hook")),
+            "https://hookcode.io",
+            true,
+            "",
+        );
         let view = reopened.view();
         assert!(view.signed_in);
         assert_eq!(view.state, "signed_in");
@@ -1136,14 +1188,26 @@ mod tests {
         let base = std::env::temp_dir().join(format!("hook-auth-{}", uuid::Uuid::new_v4()));
         let dir = base.join("app.hook.chat");
         fs::create_dir_all(&dir).unwrap();
-        let auth = AuthStore::new(&dir, "http://127.0.0.1:8787", false, "");
+        let auth = AuthStore::new(
+            &dir,
+            Some(base.join("app.hook")),
+            "http://127.0.0.1:8787",
+            false,
+            "",
+        );
         let view = auth.view();
         assert!(view.signed_in);
         assert_eq!(view.state, "signed_in");
         assert_eq!(auth.token().as_deref(), Some("mock-local"));
         assert!(!dir.join("app.hook.chat").join("auth.json").exists());
 
-        let direct = AuthStore::new(&dir, "https://api.example.test", false, "sk-direct");
+        let direct = AuthStore::new(
+            &dir,
+            Some(base.join("app.hook")),
+            "https://api.example.test",
+            false,
+            "sk-direct",
+        );
         assert_eq!(direct.token().as_deref(), Some("sk-direct"));
         fs::remove_dir_all(base).ok();
     }
@@ -1155,7 +1219,7 @@ mod tests {
         let workspace_dir = base.join("app.hook.workspace");
         fs::create_dir_all(&chat_dir).unwrap();
 
-        let chat = AuthStore::new(&chat_dir, "https://hookcode.io", true, "");
+        let chat = AuthStore::new(&chat_dir, Some(base.join("app.hook")), "https://hookcode.io", true, "");
         chat.save_session(&StoredSession {
             token: "hk_shared".into(),
             email: "member@example.test".into(),
@@ -1170,7 +1234,8 @@ mod tests {
         .unwrap();
 
         // The second product starts from the same account without signing in.
-        let workspace = AuthStore::new(&workspace_dir, "https://hookcode.io", true, "");
+        let workspace =
+            AuthStore::new(&workspace_dir, Some(base.join("app.hook")), "https://hookcode.io", true, "");
         assert_eq!(workspace.token().as_deref(), Some("hk_shared"));
         assert_eq!(workspace.subject().as_deref(), Some("subject-1"));
         // ...and the server sees one installation, not two computers.
@@ -1178,8 +1243,49 @@ mod tests {
 
         // Signing out of either one signs both out.
         workspace.clear_session();
-        let reopened = AuthStore::new(&chat_dir, "https://hookcode.io", true, "");
+        let reopened = AuthStore::new(&chat_dir, Some(base.join("app.hook")), "https://hookcode.io", true, "");
         assert!(reopened.token().is_none());
+        fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
+    fn an_account_file_from_the_appdata_folder_is_carried_over() {
+        let base = std::env::temp_dir().join(format!("hook-auth-{}", uuid::Uuid::new_v4()));
+        let chat_dir = base.join("app.hook.chat");
+        fs::create_dir_all(&chat_dir).unwrap();
+
+        // An install from before the move: the account sat in `%APPDATA%\app.hook`,
+        // a sibling of the product folder, which is where MSIX would have given
+        // every package its own copy of it.
+        let legacy = base.join("app.hook").join("account.json");
+        write_shared(
+            &legacy,
+            &SharedAccount {
+                version: 1,
+                device_id: "dev_legacy_install_0123456789".into(),
+                session: Some(StoredSession {
+                    token: "hk_from_appdata".into(),
+                    email: "member@example.test".into(),
+                    name: Some("Member".into()),
+                    subject: "subject-1".into(),
+                    signed_in_at: 1,
+                    git_token: None,
+                    plan: None,
+                    cloud_sync: None,
+                    advanced_mode: None,
+                }),
+            },
+        )
+        .unwrap();
+
+        // The new home is somewhere else entirely, and nothing has written there.
+        let home = base.join("home").join(".hook");
+        let auth = AuthStore::new(&chat_dir, Some(home.clone()), "https://hookcode.io", true, "");
+        assert_eq!(auth.token().as_deref(), Some("hk_from_appdata"));
+        assert_eq!(auth.device_id(), "dev_legacy_install_0123456789");
+        // Carried over once, so the next product reads the new folder and never
+        // looks in `AppData`.
+        assert!(home.join("account.json").exists());
         fs::remove_dir_all(base).ok();
     }
 
@@ -1201,7 +1307,7 @@ mod tests {
         };
         fs::write(dir.join("auth.json"), serde_json::to_string(&legacy).unwrap()).unwrap();
 
-        let auth = AuthStore::new(&dir, "https://hookcode.io", true, "");
+        let auth = AuthStore::new(&dir, Some(base.join("app.hook")), "https://hookcode.io", true, "");
         assert_eq!(auth.token().as_deref(), Some("hk_legacy"));
         // The shared file was written, so the next product finds it too.
         assert!(base.join("app.hook").join("account.json").exists());
