@@ -354,7 +354,8 @@ everyone makes and it is tolerated, but `{type=line height=240}` is the form.
   you edit and nothing else can edit a picture.
 - If a block cannot be read, it draws what is wrong with it — `line 3: “angle”
 is not a setting of particle` — and keeps the body underneath, so nothing is
-ever lost silently.
+ever lost silently. The body is the block's own syntax, so it reads left to
+right wherever the reply does.
 
 ### Charts
 
@@ -455,6 +456,12 @@ gw[Gateway] --> Auth[Authentication]
   itself, so `Gateway --> Service` needs no labels.
 - `id[Label]` is a box whose words differ from its id: write `gw[Gateway]` once
   and every later `gw` draws "Gateway".
+- **A name is a word in any language.** `מחשב, טלפון --> esp[ESP32]` is the same
+  diagram as `pc, phone --> esp[ESP32]`: the id is one word in the script the
+  reader reads, so a reply in Hebrew or Arabic names its boxes in Hebrew or
+  Arabic. Words with a space in them go inside the brackets —
+  `esp[לוח ESP32]` — which is also where the words go when they differ from the
+  id.
 - **One into several, and several into one.** `Gateway --> Service, Cache` fans
   out; `Auth, Gateway --> Service` joins; `A, B --> C, D` is all four arrows on
   one line.

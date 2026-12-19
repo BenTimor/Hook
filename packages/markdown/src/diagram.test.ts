@@ -185,6 +185,37 @@ test("words past the last line are cut, and say so", () => {
   assert.ok(lines[2].endsWith("…"), "a reader can tell there were more");
 });
 
+test("a box is named in the script the reply is written in", () => {
+  // The diagram that found this: a reply in Hebrew about an ESP32 board, whose
+  // first line was `מחשב, טלפון --> esp[ESP32]`. It failed as `line 1: “מחשב” is
+  // not a node` and drew nothing, because a name was only allowed to be ASCII.
+  const diagram = parseDiagram(
+    [
+      "מחשב, טלפון --> esp[ESP32 · Wi-Fi AP + WebSocket + BLE + OTA]",
+      "esp --> rp[RP2040 · PIO]",
+      "fe --> rp",
+      "fe --> dut[לוח בקרה · ראש מתחלף עם ID]",
+    ].join("\n"),
+  );
+  assert.equal(diagram.problem, undefined);
+  assert.deepEqual(
+    diagram.nodes.map((node) => node.label),
+    ["מחשב", "טלפון", "ESP32 · Wi-Fi AP + WebSocket + BLE + OTA", "RP2040 · PIO", "fe", "לוח בקרה · ראש מתחלף עם ID"],
+  );
+  // Two sources fan into the board, and `fe` reaches both of the boxes below it.
+  assert.equal(diagram.edges.filter((edge) => edge.to === "esp").length, 2);
+  assert.equal(diagram.edges.filter((edge) => edge.from === "fe").length, 2);
+});
+
+test("a vocalised word is one name, not two", () => {
+  const diagram = parseDiagram("שָׁלוֹם --> עוֹלָם");
+  assert.equal(diagram.problem, undefined);
+  assert.deepEqual(
+    diagram.nodes.map((node) => node.id),
+    ["שָׁלוֹם", "עוֹלָם"],
+  );
+});
+
 test("the type shrinks with the drawing, so a label stays inside its box", () => {
   const wide = diagramLayout(
     parseDiagram(["a --> b", "b --> c", "c --> d", "d --> e", "e --> f"].join("\n")),

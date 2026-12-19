@@ -35,7 +35,18 @@ export interface Diagram {
   problem?: string;
 }
 
-const NODE = /^([A-Za-z][\w-]*)(?:\[([^\]]*)\])?$/;
+/**
+ * A box's name: one word, or `id[Label]` when the words a reader sees are not
+ * the id.
+ *
+ * `\p{L}`, not `[A-Za-z]`: a diagram in a Hebrew or Arabic reply names its
+ * boxes in the words the reply is about - `מחשב, טלפון --> esp[ESP32]` - and
+ * that is the same diagram as `pc, phone --> esp[ESP32]`. A name in ASCII only
+ * is what made a good Hebrew diagram fail with `line 1: “מחשב” is not a node`,
+ * which is the renderer's rule leaking into what a person may write. A mark is
+ * allowed inside a name, so a vocalised Hebrew word is still one word.
+ */
+const NODE = /^([\p{L}\p{N}_][\p{L}\p{N}\p{M}_-]*)(?:\[([^\]]*)\])?$/u;
 
 export function parseDiagram(body: string): Diagram {
   const nodes = new Map<string, DiagramNode>();

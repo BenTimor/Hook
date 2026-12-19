@@ -974,6 +974,13 @@ textarea {
   margin: 0 0 8px;
   color: var(--danger);
   font-size: 0.9em;
+  /* The sentence is the renderer's: English, with the word it choked on quoted —
+     and in a Hebrew or Arabic reply the block would otherwise lay it out in the
+     paragraph's direction, which puts `line 1:` on the wrong end of it and
+     mirrors the quotes around a word nobody can then find. Code is left to
+     right, like `.md .code-block` below. */
+  direction: ltr;
+  text-align: left;
 }
 
 .hook-block-source {
@@ -988,6 +995,12 @@ textarea {
   font-family: var(--font-mono);
   font-size: 0.82em;
   white-space: pre-wrap;
+  /* The body is the block's own syntax - `מחשב --> esp`, a table, a drawing
+     command - so it reads left to right wherever the reply does. In an RTL
+     paragraph bidi turns every `-->` into `<--` and moves the box behind its
+     arrow, which reads as a diagram that says the opposite of what was drawn. */
+  direction: ltr;
+  text-align: left;
 }
 
 /* A block still drawing: the box is already the right size, so a document does
