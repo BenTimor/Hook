@@ -189,6 +189,12 @@ const CHAR_WIDTH = 7.2;
 /** The type a box is drawn in before the drawing is scaled to fit. */
 const FONT_SIZE = 12.5;
 const LINE_HEIGHT = 15;
+/** The type on an arrow, as a fraction of a box's. */
+export const ARROW_LABEL_RATIO = 0.86;
+/** The room one character of an arrow's label takes, before scaling. */
+const ARROW_LABEL_CHAR_WIDTH = CHAR_WIDTH * ARROW_LABEL_RATIO;
+/** Breathing room on either side of the words in the gap they sit in. */
+const ARROW_LABEL_PADDING = 12;
 /** How much of a label goes on one line, and how many lines a box takes. */
 const LABEL_CHARS = 18;
 const MAX_LINES = 3;
@@ -214,6 +220,8 @@ export interface DiagramArrow {
   head: string;
   labelX: number;
   labelY: number;
+  /** The room the label's words take, so a test can see it stays in the gap. */
+  labelWidth: number;
 }
 
 export interface DiagramLayout {
@@ -314,6 +322,19 @@ export function diagramLayout(diagram: Diagram, room: number, maxHeight = 0): Di
   sweep(incoming);
   sweep(outgoing);
 
+  // The words on an arrow sit in the gap between the columns they join, so
+  // that gap is at least as wide as the longest label crossing it. Otherwise
+  // the label is drawn straight over the boxes on either side of it.
+  const columnGaps = columns.slice(0, -1).map(() => GAP_X);
+  for (const edge of diagram.edges) {
+    if (!edge.label) continue;
+    const from = layer.get(edge.from);
+    const to = layer.get(edge.to);
+    if (from === undefined || to === undefined || to !== from + 1) continue;
+    const needed = Math.round(edge.label.length * ARROW_LABEL_CHAR_WIDTH + ARROW_LABEL_PADDING);
+    columnGaps[from] = Math.max(columnGaps[from] ?? GAP_X, needed);
+  }
+
   const boxes = new Map<string, DiagramBox>();
   // A label is wrapped, not run on: a box as wide as its sentence is what made
   // eleven boxes in a 640px document collapse on top of each other.
@@ -352,7 +373,7 @@ export function diagramLayout(diagram: Diagram, room: number, maxHeight = 0): Di
     }
     columnTops[column] = PADDING;
     columnBottoms[column] = y - GAP_Y;
-    x += columnWidths[column] + GAP_X;
+    x += columnWidths[column] + (columnGaps[column] ?? GAP_X);
   }
 
   // Every column is as tall as the tallest, and sits in the middle of it.
@@ -383,11 +404,24 @@ export function diagramLayout(diagram: Diagram, room: number, maxHeight = 0): Di
   const at = (id: string) => placed.find((box) => box.node.id === id);
 
   const arrows: DiagramArrow[] = [];
+  // One word per fan: `A --> B, C : what it carries` is one label read once,
+  // not the same words stamped over each other once per arrow. A label is
+  // dropped where an earlier arrow with the same words already left the same
+  // box (a fan-out) or already arrived at the same box (a fan-in).
+  const labelled: Array<{ label: string; from: DiagramBox; to: DiagramBox }> = [];
   for (const edge of diagram.edges) {
     const from = at(edge.from);
     const to = at(edge.to);
     if (!from || !to) continue;
-    arrows.push(...arrowBetween(from, to, edge.label, scale));
+    const label = edge.label;
+    const repeated =
+      label !== undefined &&
+      labelled.some(
+        (earlier) =>
+          earlier.label === label && (earlier.from === from || earlier.to === to),
+      );
+    if (label !== undefined && !repeated) labelled.push({ label, from, to });
+    arrows.push(...arrowBetween(from, to, repeated ? undefined : label, scale));
   }
 
   return {
@@ -463,7 +497,8 @@ function arrowBetween(from: DiagramBox, to: DiagramBox, label: string | undefine
   const head = arrowHead(control, end);
   const labelX = (start[0] + end[0]) / 2;
   const labelY = (start[1] + end[1]) / 2 - 6;
-  return [{ from, to, label, path, head, labelX, labelY }];
+  const labelWidth = label ? label.length * ARROW_LABEL_CHAR_WIDTH * scale : 0;
+  return [{ from, to, label, path, head, labelX, labelY, labelWidth }];
 }
 
 function arrowHead(from: [number, number], to: [number, number], size = 8): string {

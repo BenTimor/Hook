@@ -465,7 +465,10 @@ gw[Gateway] --> Auth[Authentication]
 - **One into several, and several into one.** `Gateway --> Service, Cache` fans
   out; `Auth, Gateway --> Service` joins; `A, B --> C, D` is all four arrows on
   one line.
-- `A --> B : what it carries` puts a word on the arrow.
+- `A --> B : what it carries` puts a word on the arrow. The words sit in the
+  gap between the two columns, so that gap widens to hold the longest one on an
+  arrow: a long label makes the drawing wider (and, on a narrow page, smaller)
+  rather than being drawn over the boxes beside it.
 - A line with nothing but a word is a box on its own.
 - `#` starts a comment, and a blank line is nothing.
 - **Boxes go in columns**, one to the right of whatever feeds them, and a box

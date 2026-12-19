@@ -225,3 +225,35 @@ test("the type shrinks with the drawing, so a label stays inside its box", () =>
   assert.ok(wide.fontSize < 12.5, `${wide.fontSize} is scaled`);
   assert.ok(Math.abs(wide.fontSize - 12.5 * wide.scale) < 0.01, "the type keeps its proportion");
 });
+
+test("the words on an arrow stay in the gap, not over the boxes on either side", () => {
+  // The diagram that found this: a four-box chain whose arrows carried the
+  // whole sentence of what each step did, drawn over the boxes it ran between.
+  const layout = diagramLayout(
+    parseDiagram(
+      [
+        "Agent --> Watcher : writes and starts detail.exe",
+        "Watcher --> Setup : detail.exe gone → /P /UPDATE /R",
+        "Setup --> Hook : relaunch",
+      ].join("\n"),
+    ),
+    640,
+  );
+  for (const arrow of layout.arrows) {
+    const left = arrow.from.x + arrow.from.width;
+    const right = arrow.to.x;
+    assert.ok(
+      arrow.labelX - arrow.labelWidth / 2 >= left && arrow.labelX + arrow.labelWidth / 2 <= right,
+      `“${arrow.label}” (${arrow.labelWidth}) is drawn inside the ${left}–${right} gap`,
+    );
+  }
+});
+
+test("a label on a fan is read once, not stamped over itself", () => {
+  const layout = diagramLayout(parseDiagram("Gateway --> Service, Cache : https"), 600);
+  assert.equal(layout.arrows.length, 2);
+  assert.equal(layout.arrows.filter((arrow) => arrow.label === "https").length, 1);
+  const into = diagramLayout(parseDiagram("Auth, Gateway --> Service : https"), 600);
+  assert.equal(into.arrows.length, 2);
+  assert.equal(into.arrows.filter((arrow) => arrow.label === "https").length, 1);
+});

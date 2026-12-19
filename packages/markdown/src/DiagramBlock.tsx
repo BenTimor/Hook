@@ -2,7 +2,7 @@ import { memo, useMemo } from "react";
 
 import type { DataBlock } from "./blocks.ts";
 import { BlockShell, useElement, useMeasuredWidth } from "./BlockShell.tsx";
-import { diagramHeight, diagramLayout, parseDiagram } from "./diagram.ts";
+import { ARROW_LABEL_RATIO, diagramHeight, diagramLayout, parseDiagram } from "./diagram.ts";
 
 /**
  * The diagram, drawn in the reader's browser: rectangles, a word in each, and a
@@ -53,7 +53,7 @@ export const DiagramBlock = memo(function DiagramBlock({ block }: { block: DataB
                 {arrow.label ? (
                   <text
                     className="hook-diagram-label"
-                    style={{ fontSize: layout.fontSize * 0.86 }}
+                    style={{ fontSize: layout.fontSize * ARROW_LABEL_RATIO }}
                     x={arrow.labelX}
                     y={arrow.labelY}
                     textAnchor="middle"
