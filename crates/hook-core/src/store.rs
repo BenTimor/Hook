@@ -44,7 +44,8 @@ pub struct Usage {
     pub completion_tokens: u32,
     /// Input tokens of the turn's last round: how large the context the model
     /// last answered from was. Zero on messages saved before this was kept, so
-    /// a reader falls back to `promptTokens`.
+    /// a reader falls back to the conversation's own estimate
+    /// (`compact::request_size`) rather than to the turn's spend above.
     #[serde(default)]
     pub context_tokens: u32,
     /// Milliseconds the provider's streams were live during the turn, summed

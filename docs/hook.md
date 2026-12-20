@@ -175,6 +175,13 @@ Web and the phone.
     `GET /chats/<id>/events`; Hook Web adds streamed characters to its own count
     and adopts each round's usage. The completed answer's `contextTokens` plus the
     reply itself is what a reopened chat reads back (`compact::estimate_from`).
+    A conversation last answered before that field existed carries only the
+    turn's spend (`promptTokens`), summed over its rounds; that is not a request
+    size, so the reading is cut to the estimate of the conversation before that
+    answer (`compact::request_size`, and the same rule in `hook-web`) and the
+    first turn to run afterwards replaces it with the provider's own count. That
+    is what a meter reading `12.4M / 1.05M` was: one 26-round turn's spend read as
+    a single request.
   - Backend: the `chat_context` IPC command (desktop and phone) and the
     `GET /chats/<id>/context` channel route (Hook Browser) answer
     `{usedTokens, windowTokens, thresholdPercent, auto}` from the same

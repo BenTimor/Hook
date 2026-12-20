@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use crate::state::AppState;
 use crate::config::HarnessConfig;
 use crate::provider::{self, CancelToken, Chunk, Outcome, RequestContext};
-use crate::store::{now_ms, Chat, Compaction, Message};
+use crate::store::{now_ms, Chat, Compaction, Message, Usage};
 use crate::turn::{self, StreamEvent};
 
 /// Roughly four characters per token, the same rule the memory caps use.
@@ -195,31 +195,42 @@ fn estimate_from(chat: &Chat, start: usize) -> u64 {
         .iter()
         .rposition(|message| message.role == "assistant" && message.usage.is_some())
     {
-        // `promptTokens` is the turn's spend across its rounds, which is larger
-        // than any one request carried; `contextTokens` is the size of the last
-        // request the model answered from, which is what the next one grows
-        // from. A message saved before that field existed answers with the old
-        // number.
-        let usage = messages[index]
-            .usage
-            .as_ref()
-            .map(|u| {
-                if u.context_tokens > 0 {
-                    u.context_tokens as u64
-                } else {
-                    u.prompt_tokens as u64
-                }
-            })
-            .unwrap_or(0);
+        // `contextTokens` is the size of the last request the model answered
+        // from, which is what the next one grows from. The turn's spend is not:
+        // see `request_size`.
+        let reported = match messages[index].usage.as_ref() {
+            Some(usage) if usage.context_tokens > 0 => usage.context_tokens as u64,
+            Some(usage) => {
+                let carried: u64 = messages[..index].iter().map(estimate_message).sum();
+                request_size(usage, carried)
+            }
+            None => 0,
+        };
         // The answer the last request produced is sent back with the next one,
         // so the reply itself counts: the provider's reported input is the size
         // of the request *before* those tokens were generated. A streaming
         // placeholder is empty here, which is what its absence should count as.
         let replied = estimate_message(&messages[index]);
         let since: u64 = messages[index + 1..].iter().map(estimate_message).sum();
-        return usage + replied + since;
+        return reported + replied + since;
     }
     messages.iter().map(estimate_message).sum()
+}
+
+/// The request size a saved answer reported when it has no `contextTokens`:
+/// only the turn's spend, `promptTokens`, which is summed over its rounds and
+/// so is tens of millions on a long turn — far more than the window it was
+/// answering inside. A request cannot have carried more than the conversation
+/// before that answer, so the estimate of those messages is the bound the old
+/// number is cut to. The first turn to run afterwards stores the provider's own
+/// count and this path is no longer taken.
+fn request_size(usage: &Usage, carried: u64) -> u64 {
+    let spend = usage.prompt_tokens as u64;
+    if carried == 0 {
+        spend
+    } else {
+        spend.min(carried)
+    }
 }
 
 fn estimate_message(message: &Message) -> u64 {
@@ -803,6 +814,34 @@ mod tests {
         assert_eq!(before, 700 + reply);
         chat.messages.push(message("user", "and one more"));
         assert_eq!(estimate(&chat), 700 + reply + estimate_message(&chat.messages[2]));
+    }
+
+    /// A chat saved before `contextTokens` existed keeps only the turn's spend,
+    /// `promptTokens`, which is the sum over the turn's model rounds. Read as a
+    /// request's size it reports a real chat as twelve million tokens against a
+    /// one-million window. The estimate of the messages before the answer is
+    /// the bound it falls back to.
+    #[test]
+    fn an_old_usage_block_does_not_report_the_turns_whole_spend() {
+        let mut chat = chat(&[
+            ("user", "hello"),
+            ("assistant", ""),
+            ("tool", "a tool result"),
+            ("assistant", "here is the answer"),
+        ]);
+        chat.messages[1].tool_calls = Some(vec![crate::store::ToolCallRecord {
+            id: "call_1".into(),
+            name: "execute_code".into(),
+            arguments: "{\"code\":\"1\"}".into(),
+        }]);
+        chat.messages[3].usage = Some(crate::store::Usage {
+            prompt_tokens: 12_414_993,
+            completion_tokens: 16_935,
+            context_tokens: 0,
+            stream_ms: 9_000,
+        });
+        let conversation: u64 = chat.messages.iter().map(estimate_message).sum();
+        assert_eq!(estimate(&chat), conversation);
     }
 
     #[test]

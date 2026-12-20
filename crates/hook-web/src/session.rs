@@ -532,8 +532,26 @@ impl WebSession {
             let last = usage
                 .get("contextTokens")
                 .and_then(serde_json::Value::as_u64)
-                .or_else(|| usage.get("promptTokens").and_then(serde_json::Value::as_u64))
-                .unwrap_or(0);
+                .filter(|value| *value > 0)
+                .unwrap_or_else(|| {
+                    // A document saved before `contextTokens` existed carries
+                    // only the turn's spend, summed over its rounds — a long
+                    // turn reads as tens of millions against a one-million
+                    // window. A request never carried more than the
+                    // conversation before that answer, so that estimate bounds
+                    // the old number (the desktop's `compact::request_size`
+                    // does the same).
+                    let spend = usage
+                        .get("promptTokens")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0);
+                    let carried = tail(0).saturating_sub(tail(index));
+                    if carried > 0 {
+                        spend.min(carried)
+                    } else {
+                        spend
+                    }
+                });
             if last > 0 {
                 // The answer that request produced is replayed with the next
                 // one, so it counts too (the desktop's estimate does the same).
