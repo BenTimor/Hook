@@ -750,6 +750,25 @@ anti-drift rule this repo keeps relearning, made mechanical.
 `hook-code` to their own repository as a submodule. Nothing in them names Hook,
 so this is a move.
 
+## A turn that is cut off is continued, not lost
+
+The loop reports every finished round to its sink (`EngineEvent::Round`, the
+message list so far). `engine_turn.rs` checkpoints that list into the chat as a
+finished transcript with a fresh streaming placeholder after it, reusing one row
+id per message across checkpoints and the turn's own end, so what the reader saw
+while the turn ran is what the chat keeps. A reply a suspended app or a quit
+stops between two rounds is therefore stored with the rounds it did finish and a
+row in the `interrupted` status — `turn::recover_streams` settles the leftover
+streaming placeholder at boot. `turn::continue_chat` (the `continue_turn`
+command) appends a hidden `continue` user frame saying the reply was interrupted
+and the finished work must not be repeated, then starts the turn again:
+`user_is_waiting` treats that frame as the user's word, so scripts that only run
+because the user asked for them still run. The frame is the last message of the
+request, so the prefix before it is the one the cut-off request carried and the
+provider's cache is reused. A turn with no finished round yet has nothing to
+continue from and stays an error to send again; an endpoint refusal (an overflow)
+stays an `error` too, because sending again after the fold is the answer.
+
 ## Testing
 
 - **The loop** is tested with a scripted model and a mock runtime: tool rounds,

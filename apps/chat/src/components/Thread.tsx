@@ -36,6 +36,7 @@ export function Thread() {
     s.activeId ? s.streams[s.activeId]?.steps : undefined,
   );
   const regenerate = useChatStore((s) => s.regenerate);
+  const continueTurn = useChatStore((s) => s.continueTurn);
   const edit = useChatStore((s) => s.edit);
   const answerQuestion = useChatStore((s) => s.answerQuestion);
   const declineQuestion = useChatStore((s) => s.declineQuestion);
@@ -60,6 +61,7 @@ export function Thread() {
         showDetails={showDetails}
         finalOnly={!coding}
         onRegenerate={coding ? undefined : () => void regenerate()}
+        onContinue={coding ? undefined : () => void continueTurn()}
         onEdit={coding ? undefined : (id, text) => void edit(id, text)}
         onReport={setReporting}
         onAnswer={(message, answers) => void answerQuestion(message.id, answers)}

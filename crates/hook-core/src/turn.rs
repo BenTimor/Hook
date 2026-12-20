@@ -21,6 +21,102 @@ use crate::tools::{self, ToolEnv};
 /// without producing a message.
 const STATUS_CONSUMED: &str = "consumed";
 
+/// The hidden user frame a continued turn starts from: the model is told its
+/// last reply was cut off and where to pick the work up. Stored like any other
+/// message, so it is part of the conversation the next request carries, but
+/// never drawn as something the person typed.
+pub const KIND_CONTINUE: &str = "continue";
+
+/// What a continued turn is told, appended after whatever rounds did finish.
+/// Deliberately short and at the end of the request: the prefix before it is
+/// byte-identical to the request that was cut off, so the provider's cached
+/// conversation is reused.
+pub const CONTINUE_TEXT: &str = "Your reply was interrupted before it finished. The work and the scripts from the rounds before this message already happened: do not repeat them. Continue from where you left off and finish answering the user's last message.";
+
+/// A reply that was cut off mid-way: not an error the person has to start over
+/// from, and not a stopped turn they asked to stop. Its finished rounds are in
+/// the chat already, and a continue picks the turn up from them.
+pub const STATUS_INTERRUPTED: &str = "interrupted";
+
+/// The hidden user message that continues an interrupted reply.
+pub fn continue_frame() -> Message {
+    let mut frame = Message::new("user", CONTINUE_TEXT, "complete");
+    frame.hidden = true;
+    frame.kind = Some(KIND_CONTINUE.to_string());
+    frame
+}
+
+/// Whether this conversation's last word is an interrupted reply: the one
+/// state a continue applies to.
+pub fn can_continue(chat: &Chat) -> bool {
+    chat.messages
+        .iter()
+        .rev()
+        .find(|m| !m.hidden && (m.role == "user" || m.role == "assistant"))
+        .map(|m| m.role == "assistant" && m.status == STATUS_INTERRUPTED)
+        .unwrap_or(false)
+}
+
+/// Continue an interrupted reply: keep every round that finished, add the
+/// hidden frame that tells the model where it stopped, and run the turn again.
+pub fn continue_chat(state: &Arc<AppState>, chat_id: &str) -> Result<(), String> {
+    let chat = state.store.load(chat_id)?;
+    if state.turns.is_busy(chat_id) {
+        return Err("A reply is already streaming in this chat.".into());
+    }
+    if !can_continue(&chat) {
+        return Err("There is no interrupted reply to continue.".into());
+    }
+    state.store.update(chat_id, |stored| {
+        stored.messages.push(continue_frame());
+        stored.meta.updated_at = now_ms();
+    })?;
+    state.sync.wake();
+    spawn_turn(state.clone(), chat_id.to_string());
+    Ok(())
+}
+
+/// A reply that was still streaming when the process died: the stream is gone
+/// because the process that owned it is gone, so the message stops claiming to
+/// be live and becomes one a continue can pick up from its last checkpointed
+/// round.
+///
+/// Only this machine's own ordinary conversations are touched. A sub-agent is
+/// settled by `subagents::recover` (its state is a child's, not a reply a person
+/// continues), and a cached copy of a chat another machine owns is left alone:
+/// the owner knows what happened to its turn.
+pub fn recover_streams(store: &crate::store::Store) {
+    let Ok(metas) = store.list() else {
+        return;
+    };
+    for meta in metas {
+        if meta.agent.is_some() || meta.remote || meta.is_local_only() {
+            continue;
+        }
+        let Ok(chat) = store.load(&meta.id) else {
+            continue;
+        };
+        if !chat
+            .messages
+            .iter()
+            .any(|message| message.role == "assistant" && message.status == "streaming")
+        {
+            continue;
+        }
+        let _ = store.update(&meta.id, |chat| {
+            for message in &mut chat.messages {
+                if message.role == "assistant" && message.status == "streaming" {
+                    message.status = STATUS_INTERRUPTED.to_string();
+                    if message.error.is_none() {
+                        message.error = Some("Hook closed before this reply finished.".into());
+                    }
+                }
+            }
+            chat.meta.updated_at = now_ms();
+        });
+    }
+}
+
 /// Upper bound on pictures carried by one progress batch.
 const MAX_BATCH_IMAGES: usize = 4;
 
@@ -598,7 +694,7 @@ fn title_hint(chat: &Chat) -> Option<String> {
     if chat.meta.title != crate::store::DEFAULT_TITLE {
         return None;
     }
-    if chat.messages.iter().filter(|m| m.role == "user").count() != 1 {
+    if chat.messages.iter().filter(|m| m.role == "user" && !m.hidden).count() != 1 {
         return None;
     }
     Some(
@@ -1960,8 +2056,8 @@ pub(crate) fn user_is_waiting(chat: &Chat) -> bool {
     chat.messages
         .iter()
         .rev()
-        .find(|m| !m.hidden && (m.role == "user" || m.role == "assistant"))
-        .map(|m| m.role == "user")
+        .find(|m| m.kind.as_deref() == Some(KIND_CONTINUE) || (!m.hidden && (m.role == "user" || m.role == "assistant")))
+        .map(|m| m.kind.as_deref() == Some(KIND_CONTINUE) || m.role == "user")
         .unwrap_or(false)
 }
 
@@ -2383,6 +2479,45 @@ mod tests {
         let mut chat = Chat::new();
         chat.messages = messages;
         chat
+    }
+
+    #[test]
+    fn a_continued_turn_is_a_user_turn_and_needs_an_interrupted_reply() {
+        let interrupted = chat_with(vec![
+            Message::new("user", "build it", "complete"),
+            Message::new("assistant", "Halfway", "interrupted"),
+        ]);
+        assert!(can_continue(&interrupted));
+        assert!(!can_continue(&chat_with(vec![
+            Message::new("user", "hi", "complete"),
+            Message::new("assistant", "Done.", "complete"),
+        ])));
+
+        // The hidden continue frame is the user's word: scripts that only run
+        // because the user asked for them still run in a continued turn.
+        let mut continued = interrupted.clone();
+        continued.messages.push(continue_frame());
+        assert!(user_is_waiting(&continued));
+        // And it is not a coding-agent note waiting to be answered.
+        assert!(pending_notes(&continued, "x").is_empty());
+    }
+
+    #[test]
+    fn a_stream_left_behind_by_a_dead_process_becomes_interrupted() {
+        let dir = std::env::temp_dir().join(format!("hook-streams-{}", uuid::Uuid::new_v4()));
+        let store = crate::store::Store::new(dir.clone()).expect("a store");
+        let mut chat = Chat::new();
+        chat.messages = vec![
+            Message::new("user", "hi", "complete"),
+            Message::new("assistant", "Halfway", "streaming"),
+        ];
+        let id = chat.meta.id.clone();
+        store.create(&mut chat).expect("a chat");
+        recover_streams(&store);
+        let after = store.load(&id).expect("the chat");
+        assert_eq!(after.messages[1].status, "interrupted");
+        assert!(can_continue(&after));
+        std::fs::remove_dir_all(dir).ok();
     }
 
     fn signed_in(name: Option<&str>, email: &str, subject: &str) -> crate::auth::StoredSession {
@@ -3504,4 +3639,5 @@ name = "test-model"
         assert!(!text.contains("git history on the account"));
         assert!(!text.contains("pulls the latest version first"));
     }
+
 }

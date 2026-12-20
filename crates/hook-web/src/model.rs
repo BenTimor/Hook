@@ -251,6 +251,7 @@ mod tests {
                 EngineEvent::Usage(usage) => format!("usage:{}", usage.input_tokens),
                 EngineEvent::ToolStarted { .. } => "tool-started".into(),
                 EngineEvent::ToolFinished { .. } => "tool-finished".into(),
+                EngineEvent::Round { .. } => "round".into(),
             };
             self.0.lock().unwrap().push(label);
         }

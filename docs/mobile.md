@@ -22,9 +22,12 @@ It is the same code, not a second implementation:
 - **The turn runs on the device.** The same `engine_turn.rs` over
   `hook-engine`, the same `execute_code` API and the same `/api/v1` endpoint;
   there is no second system prompt to keep in step. The trade is that iOS
-  suspends the app: a reply that is still streaming when the screen locks is
-  persisted as it stands and finishes as an error you can retry, rather than
-  completing in the background.
+  suspends the app: a reply that is still streaming when the screen locks stops
+  there. Every finished round is checkpointed into the chat as it happens, so
+  the reply is marked **Interrupted** under its last words — its rounds are
+  kept and **Continue** picks it up from the last one that finished, instead of
+  starting the answer again. (A turn with no finished round yet has nothing to
+  continue from and is an error to send again.)
 - **The chat surface is `packages/chat`.** `mobile.css` is the phone's re-skin of
   the same thread and composer, the way `dock.css` is the 380px re-skin. The
   composer's **+** opens a compact popover anchored above it: Camera, Photos,

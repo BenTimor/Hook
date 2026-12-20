@@ -1042,6 +1042,13 @@ export const mock = {
       if (lastAssistant === -1) throw "Nothing to regenerate yet.";
       chat.messages = chat.messages.slice(0, lastAssistant);
       reply = REPLY;
+    } else if (command === "continue_turn") {
+      if (!chatId) throw "Chat not found";
+      chat = chats[chatId];
+      if (!chat) throw "Chat not found";
+      const last = [...chat.messages].reverse().find((m) => !m.hidden && m.role === "assistant");
+      if (!last || last.status !== "interrupted") throw "There is no interrupted reply to continue.";
+      reply = REPLY;
     } else if (command === "edit_message") {
       if (!chatId) throw "Chat not found";
       chat = chats[chatId];

@@ -30,6 +30,7 @@ export function Conversation() {
   const back = useMobileChat((s) => s.back);
   const answerQuestion = useMobileChat((s) => s.answerQuestion);
   const declineQuestion = useMobileChat((s) => s.declineQuestion);
+  const continueTurn = useMobileChat((s) => s.continueTurn);
   const showDetails = useMobileChat((s) => Boolean(s.settings?.advancedMode));
 
   const [reporting, setReporting] = useState<Message | null>(null);
@@ -71,6 +72,7 @@ export function Conversation() {
         onReport={setReporting}
         onAnswer={(message, answers) => void answerQuestion(message.id, answers)}
         onDecline={(message) => void declineQuestion(message.id)}
+        onContinue={coding ? undefined : () => void continueTurn()}
         renderExtras={(message) => (
           <MessageImages
             chatId={activeId}

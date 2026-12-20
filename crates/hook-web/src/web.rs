@@ -327,6 +327,9 @@ fn event_json(event: &EngineEvent) -> Option<String> {
             "output": output_tokens,
             "cached": cached_input_tokens,
         }),
+        // A checkpoint of the rounds so far is the host's business, not the
+        // page's: the tab has nothing it could do with it.
+        EngineEvent::Round { .. } => return None,
     };
     Some(value.to_string())
 }

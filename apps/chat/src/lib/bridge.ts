@@ -372,6 +372,12 @@ export const api = {
       ? invoke<void>("regenerate", { chatId })
       : streamMock("regenerate", { chatId }).then(() => undefined),
 
+  /** Resume a reply that was cut off before it finished. */
+  continueTurn: (chatId: string): Promise<void> =>
+    isTauri()
+      ? invoke<void>("continue_turn", { chatId })
+      : streamMock("continue_turn", { chatId }).then(() => undefined),
+
   editMessage: (chatId: string, messageId: string, text: string): Promise<void> =>
     isTauri()
       ? invoke<void>("edit_message", { chatId, messageId, text })

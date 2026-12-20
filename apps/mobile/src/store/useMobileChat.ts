@@ -93,6 +93,8 @@ interface MobileState {
   removeChat: (id: string) => Promise<void>;
   send: () => Promise<void>;
   stop: () => Promise<void>;
+  /** Resume an interrupted reply from the last round it finished. */
+  continueTurn: () => Promise<void>;
   /** Answer a question the agent is parked on; the turn carries on by itself. */
   answerQuestion: (messageId: string, answers: ChatQuestionAnswers) => Promise<void>;
   /** Skip the questions: the agent decides and carries on. */
@@ -474,6 +476,12 @@ export const useMobileChat = create<MobileState>((set, get) => ({
     const chatId = get().activeId;
     if (!chatId) return;
     await mobile.stopStream(chatId).catch(() => undefined);
+  },
+
+  async continueTurn() {
+    const chatId = get().activeId;
+    if (!chatId) return;
+    await mobile.continueTurn(chatId).catch((error) => set({ error: message(error) }));
   },
 
   async answerQuestion(messageId, answers) {

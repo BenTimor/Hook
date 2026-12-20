@@ -297,6 +297,7 @@ pub fn builder(
             commands::regenerate,
             commands::edit_message,
             commands::stop_stream,
+            commands::continue_turn,
             commands::get_settings,
             commands::slash_commands,
             commands::set_projects_dir,

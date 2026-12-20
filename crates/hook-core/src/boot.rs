@@ -270,6 +270,10 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
     // The same for a summary that was being written when the window closed: its
     // marker never carried text and must not hold the chat out of sync.
     crate::compact::recover(&state.store);
+    // A reply that was still streaming when the last process ended: its stream
+    // is gone, so the row stops claiming to be live and becomes one a Continue
+    // picks up from the last round it checkpointed.
+    crate::turn::recover_streams(&state.store);
     sync.spawn();
 
     // One request tells us what the model can see. If the card says images, the

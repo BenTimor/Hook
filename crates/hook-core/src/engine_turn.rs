@@ -201,15 +201,31 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     // What the engine reads after the agent folds its own context. The chat in
     // the store is the only truth at that moment: this turn's rounds are inside
     // the summary the agent wrote, and the store has the marker.
+    // Every row this turn puts in the chat, shared with the reload closure so a
+    // rebuild after a fold reads the conversation without them: the checkpointed
+    // rounds are this turn's own news, and the engine is holding them already.
+    let owned_rows: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
+    {
+        owned_rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(assistant_id.clone());
+    }
     let reload: hook_engine::Reload = {
         let state = state.clone();
         let chat_id = chat_id.clone();
         let exclude = assistant_id.clone();
         let images = send_images.clone();
+        let owned = owned_rows.clone();
         Arc::new(move || {
-            let Ok(chat) = state.store.load(&chat_id) else {
+            let Ok(mut chat) = state.store.load(&chat_id) else {
                 return Vec::new();
             };
+            {
+                let owned = owned.lock().unwrap_or_else(|error| error.into_inner());
+                chat.messages
+                    .retain(|message| !owned.contains(&message.id) && message.id != exclude);
+            }
             let read = |attachment: &Attachment| -> Option<String> {
                 if !images.contains(&attachment.id) {
                     return None;
@@ -306,7 +322,7 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
         cancel.clone(),
         true,
     ));
-    let sink = EngineSink::new(state.clone(), chat_id.clone(), assistant_id.clone(), rules);
+    let sink = EngineSink::new(state.clone(), chat_id.clone(), assistant_id.clone(), rules, owned_rows.clone());
     // The meter starts from the conversation's own estimate; each round's
     // reported usage then replaces it with the provider's true count.
     sink.seed_context(crate::compact::estimate(&chat));
@@ -352,7 +368,7 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     let result = match result {
         Ok(outcome) => {
             let cancelled = outcome.stop == TurnStop::Cancelled;
-            let mut converted = stored_from_engine(&outcome.messages, &assistant_id);
+            let (mut converted, owned, live) = sink.finalize(&outcome.messages);
 
             if converted.is_empty() && !content.trim().is_empty() {
                 let mut stored = StoredMessage::new(
@@ -360,7 +376,14 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
                     &content,
                     if cancelled { "aborted" } else { "complete" },
                 );
-                stored.id = assistant_id.clone();
+                stored.id = live;
+                stored.reasoning = Some(reasoning).filter(|text| !text.trim().is_empty());
+                converted.push(stored);
+            } else if cancelled && !content.trim().is_empty() {
+                // Stopped mid-stream after a finished round: the words that had
+                // arrived so far stay where the reader saw them.
+                let mut stored = StoredMessage::new("assistant", &content, "aborted");
+                stored.id = live;
                 stored.reasoning = Some(reasoning).filter(|text| !text.trim().is_empty());
                 converted.push(stored);
             }
@@ -399,7 +422,10 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
             }
 
             let saved = turn::change_chat(&state, &chat_id, &mut chat, |stored| {
-                stored.messages.retain(|message| message.id != assistant_id);
+                // Every row this turn put in the chat — the checkpoints the
+                // rounds left behind and the placeholder they streamed into —
+                // becomes the one finished transcript of the whole turn.
+                stored.messages.retain(|message| !owned.contains(&message.id));
                 stored.messages.extend(converted);
                 stored.meta.updated_at = now_ms();
             });
@@ -471,32 +497,44 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
             if overflow {
                 message.push_str("\n\nHook is folding the older turns of this conversation now. Send your message again and it will fit.");
             }
-            let mut converted = stored_from_engine(&messages, &assistant_id);
+            let (mut converted, owned, live) = sink.finalize(&messages);
 
             if converted.is_empty() {
+                // No round finished, so there is nothing to continue from: the
+                // reply is an error the person retries, as it always was.
                 let mut stored = StoredMessage::new(
                     "assistant",
                     &content,
                     if cancelled { "aborted" } else { "error" },
                 );
-                stored.id = assistant_id.clone();
+                stored.id = live;
                 if !cancelled {
                     stored.error = Some(message.clone());
                 }
                 stored.reasoning = Some(reasoning).filter(|text| !text.trim().is_empty());
                 converted.push(stored);
             } else if !cancelled {
-                // The rounds before the failure already ran; keep them and add
-                // the failure after them, so a script that changed a file is
-                // still in the transcript.
-                let mut stored = StoredMessage::new("assistant", &content, "error");
-                stored.error = Some(message.clone());
+                // The rounds before the failure already ran and are saved, so
+                // the reply can be continued from the last of them. An overflow
+                // is the exception: it is answered by sending again after the
+                // fold, and the sentence saying so has to be read as an error.
+                // A Stop that came after a round is a stopped turn, not a
+                // failure: it keeps its "Stopped", and Continue is still there.
+                let status = if overflow {
+                    "error"
+                } else if cancelled {
+                    "aborted"
+                } else {
+                    "interrupted"
+                };
+                let mut stored = StoredMessage::new("assistant", &content, status);
+                stored.error = (!cancelled).then(|| message.clone());
                 stored.reasoning = Some(reasoning).filter(|text| !text.trim().is_empty());
                 converted.push(stored);
             }
 
             let _ = turn::change_chat(&state, &chat_id, &mut chat, |chat| {
-                chat.messages.retain(|entry| entry.id != assistant_id);
+                chat.messages.retain(|entry| !owned.contains(&entry.id));
                 chat.messages.extend(converted);
                 chat.meta.updated_at = now_ms();
             });
@@ -546,17 +584,24 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
 /// The engine's new messages as the store keeps them. The first assistant reply
 /// takes the placeholder's id, so the window's in-flight bubble becomes the
 /// saved message instead of a second one appearing beside it.
-fn stored_from_engine(messages: &[EngineMessage], assistant_id: &str) -> Vec<StoredMessage> {
+fn stored_from_engine(messages: &[EngineMessage], ids: &[String]) -> Vec<StoredMessage> {
     let mut converted = Vec::new();
-    let mut first_assistant = true;
+    // Only assistant messages and tool results are rows; the ids were handed
+    // out for those in this order, so the count skips what is not written.
+    let mut rows = 0usize;
     for message in messages {
+        let role = &message.role;
+        if !matches!(role, Role::Assistant | Role::Tool) {
+            continue;
+        }
+        let Some(id) = ids.get(rows) else {
+            continue;
+        };
+        rows += 1;
         match message.role {
             Role::Assistant => {
                 let mut stored = StoredMessage::new("assistant", &message.content, "complete");
-                if first_assistant {
-                    stored.id = assistant_id.to_string();
-                    first_assistant = false;
-                }
+                stored.id = id.clone();
                 stored.reasoning = message
                     .reasoning
                     .clone()
@@ -581,6 +626,7 @@ fn stored_from_engine(messages: &[EngineMessage], assistant_id: &str) -> Vec<Sto
             Role::Tool => {
                 if let Some(result) = &message.tool_result {
                     let mut stored = StoredMessage::new("tool", &message.content, "complete");
+                    stored.id = id.clone();
                     stored.tool_call_id = Some(result.call_id.clone());
                     stored.hidden = true;
                     converted.push(stored);
@@ -686,6 +732,17 @@ fn engine_history(
                 }
             }
             "assistant" => {
+                // A reply that was cut off mid-stream still said what it said:
+                // it is the assistant's half of the conversation so far, and a
+                // continued turn carries on from its words instead of starting
+                // the answer again. Its tool calls (if any were half-arrived)
+                // are not replayed — there is no result to pair them with.
+                if message.status == "interrupted" {
+                    if let Some(entry) = assistant_message(message, Vec::new()) {
+                        history.push(entry);
+                    }
+                    continue;
+                }
                 let calls = message.tool_calls.clone().unwrap_or_default();
                 if calls.is_empty() {
                     if let Some(entry) = assistant_message(message, Vec::new()) {
@@ -701,6 +758,7 @@ fn engine_history(
                         result.role == "tool"
                             && result.id != exclude_id
                             && result.status != "error"
+                            && result.status != "interrupted"
                             && !replayed.contains(&result.id)
                             && result.tool_call_id.as_deref() == Some(call.id.as_str())
                     }) else {
@@ -966,12 +1024,61 @@ impl LiveMeter {
     }
 }
 
+/// The rows a message list is written under: a position already seen keeps its
+/// row, the first new one after them takes over the placeholder whose text was
+/// being streamed into it, and anything past that gets a row of its own.
+/// How many of an engine message list become rows a checkpoint writes: every
+/// assistant message and every tool result, and nothing else.
+fn row_count(messages: &[EngineMessage]) -> usize {
+    messages
+        .iter()
+        .filter(|message| matches!(message.role, Role::Assistant | Role::Tool))
+        .count()
+}
+
+fn assign_rows(book: &mut RoundBook, len: usize) -> Vec<String> {
+    let first_new = book.rows.len();
+    for index in first_new..len {
+        if index == first_new {
+            let live = book.live.clone();
+            book.rows.push(live);
+        } else {
+            let id = uuid::Uuid::new_v4().to_string();
+            book.owned.push(id.clone());
+            book.rows.push(id);
+        }
+    }
+    book.rows[..len].to_vec()
+}
+
+/// The rows one turn has put in the chat while it runs.
+///
+/// The engine reports every finished round (`EngineEvent::Round`), and the
+/// sink writes what the turn has produced so far into the store as a
+/// for-the-moment transcript with a fresh streaming placeholder after it. A
+/// reply cut off by a locked phone, a quit or a crash is then a transcript that
+/// stops between two rounds and can be continued, not a stream that has to
+/// start over.
+#[derive(Default)]
+struct RoundBook {
+    /// The row each message of the turn's list was written under, by position.
+    /// A later checkpoint and the finished turn hand out the same ids, so the
+    /// rows a reader saw while the turn ran are the rows the chat keeps.
+    rows: Vec<String>,
+    /// Every row this turn has put in the chat, the placeholder included. The
+    /// finished turn replaces all of them in one save.
+    owned: Vec<String>,
+    /// The row the answer is streaming into right now.
+    live: String,
+}
+
 struct EngineSink {
     state: Arc<AppState>,
     chat_id: String,
-    /// The placeholder in the store, so a sub-agent's transcript can be read
-    /// while it is still writing. The final save replaces it.
-    assistant_id: String,
+    /// The row ids this turn has in the chat, shared with the reload closure so
+    /// a history rebuilt after a fold leaves this turn's own rounds out.
+    owned_rows: Arc<Mutex<HashSet<String>>>,
+    round: Mutex<RoundBook>,
     content: Mutex<String>,
     reasoning: Mutex<String>,
     last_save: Mutex<Instant>,
@@ -992,11 +1099,18 @@ impl EngineSink {
         chat_id: String,
         assistant_id: String,
         rules: crate::compact::Rules,
+        owned_rows: Arc<Mutex<HashSet<String>>>,
     ) -> Self {
+        let live = assistant_id.clone();
         Self {
             state,
             chat_id,
-            assistant_id,
+            owned_rows,
+            round: Mutex::new(RoundBook {
+                rows: Vec::new(),
+                owned: vec![live.clone()],
+                live,
+            }),
             content: Mutex::new(String::new()),
             reasoning: Mutex::new(String::new()),
             last_save: Mutex::new(Instant::now()),
@@ -1112,12 +1226,135 @@ impl EngineSink {
         }
         let content = self.content();
         let reasoning = self.reasoning();
+        let live = self.live_id();
         let _ = self.state.store.update(&self.chat_id, |chat| {
-            if let Some(message) = chat.messages.iter_mut().find(|m| m.id == self.assistant_id) {
+            if let Some(message) = chat.messages.iter_mut().find(|m| m.id == live) {
                 message.content = content;
                 message.reasoning = Some(reasoning).filter(|text| !text.trim().is_empty());
             }
         });
+    }
+
+    fn live_id(&self) -> String {
+        self.round
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .live
+            .clone()
+    }
+
+    fn assign_rows(&self, book: &mut RoundBook, len: usize) -> Vec<String> {
+        assign_rows(book, len)
+    }
+
+    /// The turn's list as the chat stores it, the ids of every row this turn
+    /// put there (so the finished turn can replace all of them), and the row
+    /// the answer is streaming into.
+    fn finalize(&self, messages: &[EngineMessage]) -> (Vec<StoredMessage>, Vec<String>, String) {
+        let mut book = self.round.lock().unwrap_or_else(|error| error.into_inner());
+        let ids = self.assign_rows(&mut book, row_count(messages));
+        let converted = stored_from_engine(messages, &ids);
+        self.sync_owned(&book);
+        (converted, book.owned.clone(), book.live.clone())
+    }
+
+    /// Mirror the book's row ids into the set the reload closure reads: every
+    /// row this turn wrote must be left out of a history rebuilt mid-fold.
+    fn sync_owned(&self, book: &RoundBook) {
+        let mut owned = self
+            .owned_rows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        owned.clear();
+        owned.extend(book.owned.iter().cloned());
+    }
+
+    /// One round finished: write what the turn has produced so far into the
+    /// chat, with a fresh streaming placeholder after it for the answer still to
+    /// come.
+    ///
+    /// `fresh` is a fold the agent made itself. A summary is already in the
+    /// chat where the cut happened and the round that asked for it is inside
+    /// that summary, so the rows this turn had added are taken back out and the
+    /// next round starts again from the placeholder.
+    fn checkpoint(&self, messages: &[EngineMessage], fresh: bool) {
+        let mut book = self.round.lock().unwrap_or_else(|error| error.into_inner());
+        if fresh {
+            let live = book.live.clone();
+            book.rows.clear();
+            let stale: Vec<String> = book
+                .owned
+                .iter()
+                .filter(|id| **id != live)
+                .cloned()
+                .collect();
+            book.owned = vec![live.clone()];
+            self.sync_owned(&book);
+            drop(book);
+            let _ = self.state.store.update(&self.chat_id, |chat| {
+                chat.messages.retain(|message| !stale.contains(&message.id));
+                if let Some(placeholder) = chat.messages.iter_mut().find(|m| m.id == live) {
+                    placeholder.content.clear();
+                    placeholder.reasoning = None;
+                }
+                chat.meta.updated_at = now_ms();
+            });
+            self.content
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clear();
+            self.reasoning
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clear();
+            return;
+        }
+        let ids = self.assign_rows(&mut book, row_count(messages));
+        let converted = stored_from_engine(messages, &ids);
+        let placeholder = StoredMessage::new("assistant", "", "streaming");
+        book.live = placeholder.id.clone();
+        book.owned.push(placeholder.id.clone());
+        self.sync_owned(&book);
+        let owned = book.owned.clone();
+        drop(book);
+
+        // The rows go back where the placeholder was: a picture or a question
+        // that arrived during the turn stays after them, and a fold's summary
+        // stays where it was written, before them.
+        let _ = self.state.store.update(&self.chat_id, |chat| {
+            let first = chat
+                .messages
+                .iter()
+                .position(|message| owned.contains(&message.id));
+            let mut before = 0usize;
+            let mut kept: Vec<StoredMessage> =
+                Vec::with_capacity(chat.messages.len() + converted.len() + 1);
+            for (index, message) in chat.messages.drain(..).enumerate() {
+                if owned.contains(&message.id) {
+                    continue;
+                }
+                if first.is_some_and(|at| index < at) {
+                    before += 1;
+                }
+                kept.push(message);
+            }
+            let at = if first.is_some() { before } else { kept.len() }.min(kept.len());
+            let tail = kept.split_off(at);
+            kept.extend(converted);
+            kept.push(placeholder);
+            kept.extend(tail);
+            chat.messages = kept;
+            chat.meta.updated_at = now_ms();
+        });
+        // The placeholder is new, so what streams into it starts empty.
+        self.content
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+        self.reasoning
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
     }
 }
 
@@ -1199,6 +1436,9 @@ impl EventSink for EngineSink {
                 // The provider's own count of this round's request is the true
                 // size of the context so far: the estimate is replaced by it.
                 self.settle_context(usage.input_tokens);
+            }
+            EngineEvent::Round { messages, fresh } => {
+                self.checkpoint(&messages, fresh);
             }
         }
     }
@@ -1542,6 +1782,33 @@ mod tests {
         assert_eq!(history[2]["tool_calls"][0]["id"], "call_1");
         assert_eq!(history[2]["reasoning_content"], "because");
         assert_eq!(history[3]["tool_call_id"], "call_1");
+    }
+
+    #[test]
+    fn a_checkpoint_keeps_the_rows_it_showed_and_takes_over_the_placeholder() {
+        let mut book = RoundBook {
+            rows: Vec::new(),
+            owned: vec!["placeholder".into()],
+            live: "placeholder".into(),
+        };
+        // The first round's two messages: the streamed placeholder becomes the
+        // message the model wrote, and the tool result gets a row of its own.
+        let first = assign_rows(&mut book, 2);
+        assert_eq!(first[0], "placeholder");
+        assert_ne!(first[1], "placeholder");
+        assert_eq!(book.owned.len(), 2, "the placeholder and the new result row");
+        // The checkpoint then puts a fresh streaming placeholder after the rows.
+        book.live = "placeholder-2".into();
+        book.owned.push(book.live.clone());
+        // The second round reuses the ids already handed out — the message it
+        // streamed into, and the round before it — and adds its own after.
+        let second = assign_rows(&mut book, 4);
+        assert_eq!(&second[..2], &first[..]);
+        assert_eq!(second[0], "placeholder");
+        assert_eq!(second[1], first[1]);
+        assert_eq!(second[2], "placeholder-2");
+        assert_ne!(second[3], "placeholder-2");
+        assert_eq!(book.owned.len(), 4);
     }
 
     #[test]

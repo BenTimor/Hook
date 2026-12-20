@@ -30,6 +30,11 @@ export interface MessageItemProps<M extends ChatMessage> {
   showActions?: boolean;
   isLastAssistant?: boolean;
   onRegenerate?: () => void;
+  /**
+   * Resume a reply that was cut off before it finished. Only a turn's last
+   * message in the `interrupted` status has anything to continue.
+   */
+  onContinue?: () => void;
   onEdit?: (id: string, text: string) => void;
   onReport?: (message: M) => void;
   /**
@@ -67,6 +72,7 @@ export function MessageItem<M extends ChatMessage>({
   showActions,
   isLastAssistant,
   onRegenerate,
+  onContinue,
   onEdit,
   onReport,
   renderExtras,
@@ -217,6 +223,23 @@ export function MessageItem<M extends ChatMessage>({
         </div>
       )}
       {message.status === "aborted" && <div className="aborted-note">Stopped</div>}
+      {message.status === "interrupted" && (
+        <div className="aborted-note" title={message.error ?? undefined}>
+          Interrupted
+          {isLastAssistant && onContinue ? (
+            <>
+              {" · "}
+              <button
+                type="button"
+                className="continue-link"
+                onClick={() => void onContinue()}
+              >
+                Continue
+              </button>
+            </>
+          ) : null}
+        </div>
+      )}
 
       {/* The turn's speed sits under its answer: the average tokens per second
           the model streamed, from the backend's own timing. Only in advanced

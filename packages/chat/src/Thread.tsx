@@ -50,6 +50,8 @@ export interface ThreadProps<M extends ChatMessage> {
    */
   finalOnly?: boolean;
   onRegenerate?: () => void;
+  /** Continue a reply that was cut off: only an interrupted last answer offers it. */
+  onContinue?: () => void;
   onEdit?: (id: string, text: string) => void;
   onReport?: (message: M) => void;
   /**
@@ -91,6 +93,7 @@ export function Thread<M extends ChatMessage>({
   showDetails,
   finalOnly = true,
   onRegenerate,
+  onContinue,
   onEdit,
   onReport,
   onAnswer,
@@ -326,7 +329,9 @@ export function Thread<M extends ChatMessage>({
             .find((part): part is AnswerTextPart<M> => part.kind === "text");
           const tailStatus =
             message !== undefined &&
-            (message.status === "error" || message.status === "aborted") &&
+            (message.status === "error" ||
+              message.status === "aborted" ||
+              message.status === "interrupted") &&
             lastText?.message.id !== message.id;
 
           if (parts.length === 0 && !tailStatus) return null;
@@ -362,6 +367,11 @@ export function Thread<M extends ChatMessage>({
                       last && lastPart && block.key === lastAnswerKey && !block.live
                     }
                     onRegenerate={last ? onRegenerate : undefined}
+                    onContinue={
+                      last && lastPart && block.key === lastAnswerKey && !block.live
+                        ? onContinue
+                        : undefined
+                    }
                     onReport={last ? onReport : undefined}
                     renderExtras={renderExtras}
                   />
@@ -373,7 +383,12 @@ export function Thread<M extends ChatMessage>({
                   message={message}
                   text=""
                   showActions={false}
-                  isLastAssistant={false}
+                  isLastAssistant={block.key === lastAnswerKey && !block.live}
+                  onContinue={
+                    block.key === lastAnswerKey && !block.live
+                      ? onContinue
+                      : undefined
+                  }
                   renderExtras={renderExtras}
                 />
               ) : null}

@@ -11,6 +11,9 @@ export type MessageStatus =
   | "streaming"
   | "error"
   | "aborted"
+  // A reply cut off before it finished, with its finished rounds in the chat:
+  // the one status a Continue resumes from.
+  | "interrupted"
   // The four states of a `role: "question"` message: the only one that takes an
   // answer is `waiting`, and only while a turn is parked on it.
   | "waiting"

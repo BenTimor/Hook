@@ -530,3 +530,39 @@ impl CodeRuntime for FoldingRuntime {
         Execution::ok(None, String::new(), String::new())
     }
 }
+
+/// A finished round is reported to the host as the whole list so far: the
+/// script's call and its result are in it, so a turn cut off before the next
+/// model call can be continued from exactly there.
+#[test]
+fn each_finished_round_is_reported_as_a_checkpoint() {
+    let model = Arc::new(ScriptedModel::new(vec![
+        call("call-1", "return 1"),
+        call("call-2", "return 2"),
+        Completion::text("Done."),
+    ]));
+    let runtime = Arc::new(MockRuntime::new(vec![
+        Execution::ok(Some(json!(1)), String::new(), String::new()),
+        Execution::ok(Some(json!(2)), String::new(), String::new()),
+    ]));
+    let engine = engine(model.clone(), runtime);
+    let events = Events::default();
+
+    let outcome = futures::executor::block_on(engine.run(input(), host(), &events)).unwrap();
+    assert_eq!(outcome.stop, TurnStop::End);
+
+    let events = events.0.lock().unwrap();
+    let checkpoints: Vec<usize> = events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::Round { messages, fresh } => {
+                assert!(!fresh);
+                Some(messages.len())
+            }
+            _ => None,
+        })
+        .collect();
+    // Two script rounds, and nothing for the answer round: there is no next
+    // model call to resume, so the turn's own end is the end of it.
+    assert_eq!(checkpoints, vec![2, 4]);
+}

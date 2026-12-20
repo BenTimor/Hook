@@ -155,6 +155,8 @@ interface ChatStore {
   send: (text: string) => Promise<void>;
   stop: () => Promise<void>;
   regenerate: () => Promise<void>;
+  /** Resume an interrupted reply from the last round it finished. */
+  continueTurn: () => Promise<void>;
   edit: (messageId: string, text: string) => Promise<void>;
   /** Answer a question the agent is parked on. The turn carries on by itself. */
   answerQuestion: (messageId: string, answers: QuestionAnswers) => Promise<void>;
@@ -1070,6 +1072,16 @@ export const useChatStore = create<ChatStore>((set, get) => {
       if (!activeId) return;
       try {
         await api.regenerate(activeId);
+      } catch (error) {
+        toast.error(textOf(error));
+      }
+    },
+
+    continueTurn: async () => {
+      const { activeId } = get();
+      if (!activeId) return;
+      try {
+        await api.continueTurn(activeId);
       } catch (error) {
         toast.error(textOf(error));
       }

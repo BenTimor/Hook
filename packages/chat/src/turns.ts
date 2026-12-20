@@ -236,7 +236,8 @@ function buildTurn<M extends ChatMessage>(
       !live &&
       answerText(last).trim() === "" &&
       last.status !== "error" &&
-      last.status !== "aborted"
+      last.status !== "aborted" &&
+      last.status !== "interrupted"
         ? [...assistants]
             .reverse()
             .find((message) => answerText(message).trim() !== "")
@@ -247,7 +248,8 @@ function buildTurn<M extends ChatMessage>(
       text.trim() !== "" ||
       (shown === last && streaming) ||
       shown.status === "error" ||
-      shown.status === "aborted";
+      shown.status === "aborted" ||
+      shown.status === "interrupted";
     return {
       type: "answer",
       key: shown.id,

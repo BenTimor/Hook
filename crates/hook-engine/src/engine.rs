@@ -174,6 +174,7 @@ impl Engine {
                 });
             }
 
+            let mut folded = false;
             for call in calls {
                 if call.name != tool::EXECUTE_CODE {
                     let result = Message::tool_result(
@@ -208,6 +209,7 @@ impl Engine {
                         // round is kept. Say why the context just shrank; the next
                         // turn starts from the summary instead.
                         history.push(Message::system(COMPACTED));
+                        folded = true;
                         break;
                     }
                 }
@@ -233,6 +235,25 @@ impl Engine {
                         stop: TurnStop::Cancelled,
                     });
                 }
+            }
+
+            if folded {
+                // The call rewrote the conversation: the list starts over, and a
+                // host must drop the ids it handed out for the rounds that are
+                // inside the summary now.
+                events.event(EngineEvent::Round {
+                    messages: Vec::new(),
+                    fresh: true,
+                });
+            } else {
+                // The round is complete: every script it asked for has run and
+                // its result is in the transcript. A host may checkpoint this
+                // list, so a turn cut off here resumes from the next round
+                // instead of starting over.
+                events.event(EngineEvent::Round {
+                    messages: appended.clone(),
+                    fresh: false,
+                });
             }
         }
     }

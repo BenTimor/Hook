@@ -479,9 +479,16 @@ function mergeChat(stored, incoming) {
   const incomingById = new Map(incoming.messages.map((message) => [message.id, message]));
   const messages = new Map(storedById);
   for (const [id, message] of incomingById) messages.set(id, message);
-  // Never let a half-streamed snapshot replace a finished message.
+  // Never let a half-streamed snapshot replace a finished message. An
+  // `interrupted` reply is the same kind of snapshot: its stream was cut off
+  // and the rounds it finished are in the chat already, so a device that has
+  // the finished answer for the same row keeps it.
   for (const [id, message] of messages) {
-    if (message.status === "streaming" || message.status === "aborted") {
+    if (
+      message.status === "streaming" ||
+      message.status === "aborted" ||
+      message.status === "interrupted"
+    ) {
       const other = incomingById.get(id) ?? storedById.get(id);
       if (other && other.status === "complete") messages.set(id, other);
     }

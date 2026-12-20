@@ -954,6 +954,20 @@ pub fn regenerate(state: State<'_, Arc<AppState>>, chat_id: String) -> Result<()
     Ok(())
 }
 
+/// Continue an interrupted reply from the last round it finished: the rounds
+/// that ran are already in the chat, so this adds the hidden frame telling the
+/// model where it stopped and starts the turn again.
+#[tauri::command]
+pub fn continue_turn(state: State<'_, Arc<AppState>>, chat_id: String) -> Result<(), String> {
+    let chat = state.store.load(&chat_id)?;
+    if let Some(name) = owned_elsewhere(state.inner(), &chat) {
+        return Err(format!(
+            "This sub-agent runs on {name}. Continue it on that machine."
+        ));
+    }
+    turn::continue_chat(state.inner(), &chat_id)
+}
+
 #[tauri::command]
 pub fn edit_message(
     state: State<'_, Arc<AppState>>,

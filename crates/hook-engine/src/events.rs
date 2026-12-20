@@ -5,6 +5,7 @@
 
 use serde_json::Value;
 
+use crate::message::Message;
 use crate::model::Usage;
 
 #[derive(Clone, Debug)]
@@ -32,6 +33,17 @@ pub enum EngineEvent {
     },
     /// One model round's usage. The turn keeps the sum.
     Usage(Usage),
+    /// A round is done and the engine is about to ask the model again. The
+    /// messages are everything this turn has produced so far — the same list a
+    /// finished turn returns — so a host can checkpoint them and resume from
+    /// here if the process does not survive the turn.
+    ///
+    /// An empty list with `fresh` is the other half: the agent folded its own
+    /// context and the accumulated list starts over inside the summary.
+    Round {
+        messages: Vec<Message>,
+        fresh: bool,
+    },
 }
 
 pub trait EventSink: hook_code::MaybeSend {
