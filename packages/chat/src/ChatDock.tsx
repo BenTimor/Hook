@@ -38,11 +38,23 @@ export interface DockMessage extends ChatMessage {
 }
 
 export interface DockEvent {
-  kind: "started" | "delta" | "reasoning" | "done" | "error" | "activity" | "note" | "context";
+  kind:
+    | "started"
+    | "delta"
+    | "reasoning"
+    | "done"
+    | "error"
+    | "activity"
+    | "note"
+    | "context"
+    | "title";
   /** A delta's text, a note's standing description, or a start's nothing. */
   text?: string;
   message?: string;
   messages?: DockMessage[];
+  /** For `title`: the conversation's new name, and its stamp for the list. */
+  title?: string;
+  updatedAt?: number;
   /** For `activity`: the next label, or `null` to end the batch. */
   label?: string | null;
   /** For `context`: the live reading of how full the context window is. */
@@ -433,6 +445,21 @@ export function ChatDock({
           setStreamReasoning("");
           setActivity((current) => current ?? []);
           break;
+        case "title": {
+          const title = event.title;
+          if (!title) break;
+          const updatedAt = event.updatedAt;
+          setChats((current) =>
+            current
+              .map((chat) =>
+                chat.id === chatId
+                  ? { ...chat, title, updatedAt: updatedAt ?? chat.updatedAt }
+                  : chat,
+              )
+              .sort((a, b) => b.updatedAt - a.updatedAt),
+          );
+          break;
+        }
         case "activity": {
           const label = event.label ?? null;
           // `null` ends one batch of labels, not the turn: a finished script

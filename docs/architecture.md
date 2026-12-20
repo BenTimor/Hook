@@ -129,6 +129,10 @@ Details worth knowing:
   first reply names it, the request ends with one line reminding the model
   (`title_hint`), and the tool stays in the list for the whole conversation:
   dropping it between turns would change the request in front of the messages.
+  A successful rename is announced at once as `StreamEvent::Title` (and a
+  `title` frame over Hook Browser's channel, an event in Hook Web), so the
+  sidebar and header show the agent's name while the turn is still running
+  instead of waiting for `Done`; the closing meta carries the same title.
 - **Streaming** arrives on one app-wide `hook://chat` event (user turns and
   agent-woken turns alike); deltas are coalesced per animation frame in the store
   so React re-renders at most ~60×/s, and several chats can stream at once.

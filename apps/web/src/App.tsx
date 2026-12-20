@@ -238,6 +238,16 @@ export function App({ account, authError }: { account: AccountUser | null; authE
     } catch {
       return;
     }
+    if (event.kind === "title") {
+      // The agent named the conversation mid-turn: the list row and the heading
+      // show it now instead of after the turn returns its chat list.
+      setChats((current) =>
+        current.map((chat) =>
+          chat.id === event.chatId ? { ...chat, title: event.title } : chat,
+        ),
+      );
+      return;
+    }
     setState((current) => {
       switch (event.kind) {
         case "text":

@@ -17,7 +17,7 @@
 //!   load(key) -> Promise<json|null>,
 //!   save(key, json) -> Promise<void>,
 //!   note(text) -> void,              // the turn's status line
-//!   event(json) -> void              // one delta, as it arrives
+//!   event(json) -> void              // one stream event, as it arrives
 //! }
 //! ```
 //!
@@ -173,6 +173,19 @@ impl Backend for PageBackend {
     fn note(&self, text: &str) {
         let _ = with_page(|page| {
             page.note.call1(&JsValue::NULL, &JsValue::from_str(text))
+        });
+    }
+
+    fn title(&self, chat_id: &str, title: &str) {
+        let payload = serde_json::json!({
+            "kind": "title",
+            "chatId": chat_id,
+            "title": title,
+        })
+        .to_string();
+        let _ = with_page(|page| {
+            page.event
+                .call1(&JsValue::NULL, &JsValue::from_str(&payload))
         });
     }
 

@@ -178,6 +178,18 @@ export function channelTransport(handler: HookPageHandler): ChatTransport {
           if (frame.kind === "done") stop();
           return;
         }
+        if (frame.kind === "title") {
+          // The agent named the conversation while the turn is still running:
+          // the dock shows the new name as soon as the host has it.
+          if (frame.chat?.title) {
+            emit(chatId, {
+              kind: "title",
+              title: frame.chat.title,
+              updatedAt: frame.chat.updatedAt,
+            });
+          }
+          return;
+        }
         if (frame.kind === "delta") {
           // A delta grows one reply; anything else is a frame for a turn that is
           // no longer on screen.

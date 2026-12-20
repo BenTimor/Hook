@@ -85,6 +85,7 @@ export type ChatEventFrame =
   | { kind: "started"; chat?: ChatSummary; messages?: ChatMessage[] }
   | { kind: "delta"; id?: string; text: string }
   | { kind: "done"; chat?: ChatSummary; messages?: ChatMessage[] }
+  | { kind: "title"; chat?: ChatSummary }
   | { kind: "context"; context: ChatContext }
   | { kind: "error"; error: string };
 

@@ -31,7 +31,8 @@ export type EngineEvent =
       duration_ms: number;
       error: string | null;
     }
-  | { kind: "usage"; input: number; output: number; cached: number };
+  | { kind: "usage"; input: number; output: number; cached: number }
+  | { kind: "title"; chatId: string; title: string };
 
 /** What a finished turn did. */
 export interface TurnSummary {

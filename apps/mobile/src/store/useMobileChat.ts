@@ -842,6 +842,20 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         });
         return;
       }
+      case "title": {
+        // The agent named the conversation while its turn is still running:
+        // the list row shows the new name now instead of after `done`.
+        set({
+          chats: state.chats
+            .map((chat) =>
+              chat.id === chatId
+                ? { ...chat, title: event.title, updatedAt: event.updatedAt }
+                : chat,
+            )
+            .sort((a, b) => b.updatedAt - a.updatedAt),
+        });
+        return;
+      }
       case "delta":
         set({
           streams: {

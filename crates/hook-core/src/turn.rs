@@ -153,6 +153,14 @@ pub enum StreamEvent {
     Note {
         text: Option<String>,
     },
+    /// The conversation's name changed while the turn runs, by the agent's own
+    /// `set_title`. Sent as soon as the store has the new name, so the sidebar
+    /// and the header show it while the turn is still going instead of waiting
+    /// for `Done` to carry the same meta.
+    Title {
+        title: String,
+        updated_at: i64,
+    },
     /// A script the model wrote, sent when it starts. The stored transcript
     /// gets the same call when the turn ends; this is what lets the code box
     /// appear while the script is still running. The arguments are raw JSON,
@@ -1424,16 +1432,27 @@ fn short(text: &str, max: usize) -> String {
 /// un-name a conversation halfway through its first reply.
 pub(crate) fn title_tool_in_store(state: &AppState, chat_id: &str, arguments: &str) -> String {
     let mut answer = String::new();
+    let mut renamed: Option<(String, i64)> = None;
     let result = state.store.update(chat_id, |chat| {
         let args =
             serde_json::from_str::<serde_json::Value>(arguments).unwrap_or_else(|_| json!({}));
-        answer = match tools::title(chat, &args) {
-            Ok(value) => value.to_string(),
-            Err(message) => json!({ "error": message }).to_string(),
-        };
+        match tools::title(chat, &args) {
+            Ok(value) => {
+                renamed = Some((chat.meta.title.clone(), chat.meta.updated_at));
+                answer = value.to_string();
+            }
+            Err(message) => answer = json!({ "error": message }).to_string(),
+        }
     });
     match result {
-        Ok(_) => answer,
+        Ok(_) => {
+            // The store holds the new name now: tell the window at once, so a
+            // renaming script does not stay `Untitled` until the turn ends.
+            if let Some((title, updated_at)) = renamed {
+                emit(state, chat_id, StreamEvent::Title { title, updated_at });
+            }
+            answer
+        }
         Err(error) => json!({ "error": error }).to_string(),
     }
 }
@@ -3638,6 +3657,18 @@ mod activity_tests {
         assert_eq!(
             serde_json::to_value(StreamEvent::Note { text: None }).unwrap(),
             json!({ "kind": "note", "text": null })
+        );
+    }
+
+    #[test]
+    fn the_title_event_carries_the_new_name_and_its_stamp() {
+        assert_eq!(
+            serde_json::to_value(StreamEvent::Title {
+                title: "Pricing".into(),
+                updated_at: 42,
+            })
+            .unwrap(),
+            json!({ "kind": "title", "title": "Pricing", "updatedAt": 42 })
         );
     }
 

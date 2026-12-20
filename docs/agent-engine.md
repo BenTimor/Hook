@@ -524,7 +524,9 @@ The title is required and lives in the call's JSON, so the stored transcript
 keeps it: a card reopened a month later still says what that script did.
 `progress.note({ text })` is a host function with no machine of its own — it
 emits `StreamEvent::Note` for the chat, which is how a script says what it is
-doing without touching the conversation's data.
+doing without touching the conversation's data. `set_title` likewise emits
+`StreamEvent::Title` the moment the store holds the new name, so the rename
+reaches the window (and any controller over the relay) before the turn ends.
 
 The relay gives one RPC 60 seconds; `code.run` caps the sandbox at 50 and the
 error says which limit ended the run. Streaming a long remote run back frame by

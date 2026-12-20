@@ -658,6 +658,15 @@ async fn stream_chat(
     // `GET /chats/<id>/context`.
     let mut context_sent: Option<Value> = None;
     let mut context_at: Option<std::time::Instant> = None;
+    // The name the page last saw. A mid-turn `set_title` sends one `title`
+    // frame as soon as the store carries the new name, instead of leaving the
+    // row `Untitled` until `done`.
+    let mut sent_title = view
+        .get("chat")
+        .and_then(|chat| chat.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
 
     loop {
         if opened.elapsed() > STREAM_MAX {
@@ -673,6 +682,20 @@ async fn stream_chat(
         let (busy, messages, chat) = view_parts(&view);
         if busy {
             seen_busy = true;
+        }
+
+        let title = chat
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if title != sent_title {
+            sent_title = title.to_string();
+            sse(
+                stream,
+                "title",
+                &json!({ "kind": "title", "chat": &chat }),
+            )
+            .await?;
         }
 
         // A running turn carries the conversation's live context as it grows.
@@ -1052,8 +1075,10 @@ mod tests {
                 let letters = self.turns.fetch_add(1, Ordering::SeqCst).min(6);
                 let busy = letters < 6;
                 let text = "abcdef".get(..letters).unwrap_or_default();
+                // The agent renames the chat partway through the turn.
+                let title = if letters < 2 { "First" } else { "Renamed" };
                 return Ok(Some(json!({
-                    "chat": { "id": "c1", "title": "First", "updatedAt": 1, "busy": busy, "unsynced": false },
+                    "chat": { "id": "c1", "title": title, "updatedAt": 1, "busy": busy, "unsynced": false },
                     "messages": [
                         { "id": "m1", "role": "user", "content": "hello", "status": "complete", "hidden": false, "error": null },
                         { "id": "m2", "role": "assistant", "content": text, "status": "streaming", "hidden": false, "error": null },
@@ -1221,6 +1246,11 @@ mod tests {
         assert!(raw.contains("event: started"), "{raw}");
         assert!(raw.contains("\"kind\":\"delta\""), "{raw}");
         assert!(raw.contains("\"text\":\"f\""), "{raw}");
+        // A name set during the turn arrives on its own frame, before `done`.
+        let title_at = raw.find("event: title").unwrap_or_else(|| panic!("{raw}"));
+        let done_at = raw.find("event: done").unwrap_or_else(|| panic!("{raw}"));
+        assert!(title_at < done_at, "{raw}");
+        assert!(raw.contains("\"title\":\"Renamed\""), "{raw}");
         // And the end carries the finished transcript, once.
         assert_eq!(raw.matches("event: done").count(), 1, "{raw}");
         assert!(raw.contains("\"content\":\"abcdef\""), "{raw}");

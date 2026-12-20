@@ -495,6 +495,21 @@ export const useChatStore = create<ChatStore>((set, get) => {
         });
         break;
       }
+      case "title": {
+        // The agent named the conversation in the middle of its turn. The
+        // sidebar and the header show the new name now; `done` carries the
+        // same meta again when the turn settles.
+        set((state) => ({
+          chats: sortMetas(
+            state.chats.map((chat) =>
+              chat.id === chatId
+                ? { ...chat, title: event.title, updatedAt: event.updatedAt }
+                : chat,
+            ),
+          ),
+        }));
+        break;
+      }
       case "reasoning": {
         if (!get().streams[chatId]) break;
         reasoningQueue[chatId] = (reasoningQueue[chatId] ?? "") + event.text;

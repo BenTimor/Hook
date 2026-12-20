@@ -62,6 +62,10 @@ pub trait Backend: MaybeSend {
     /// The turn's status line, drawn by the page. It is not stored.
     fn note(&self, _text: &str) {}
 
+    /// The conversation was renamed by the running turn (`set_title`): the page
+    /// shows the new name now instead of waiting for the turn to end.
+    fn title(&self, _chat_id: &str, _title: &str) {}
+
     /// A picture the turn should show. Drained after the script, like a
     /// desktop's, because a tool result is text-only for every provider.
     fn take_images(&self) -> Vec<HostImage> {
@@ -312,6 +316,7 @@ impl WebHost {
                     )
                     .await
                     .map_err(|message| HostError::failed(message).at(name))?;
+                self.backend.title(&self.chat_id, &title);
                 Ok(json!({
                     "title": title,
                     "note": "The conversation is named this now. Only change it again when the user asks.",
@@ -472,6 +477,7 @@ mod tests {
         documents: Mutex<BTreeMap<String, Value>>,
         calls: Mutex<Vec<HttpCall>>,
         notes: Mutex<Vec<String>>,
+        titles: Mutex<Vec<(String, String)>>,
         /// What the fake service answers, by path.
         answers: Mutex<BTreeMap<String, Value>>,
     }
@@ -503,6 +509,13 @@ mod tests {
 
         fn note(&self, text: &str) {
             self.notes.lock().unwrap().push(text.to_string());
+        }
+
+        fn title(&self, chat_id: &str, title: &str) {
+            self.titles
+                .lock()
+                .unwrap()
+                .push((chat_id.to_string(), title.to_string()));
         }
     }
 
@@ -588,6 +601,12 @@ mod tests {
         assert_eq!(answer["title"], "Invoice parser");
         let stored = backend.documents.lock().unwrap();
         assert_eq!(stored["chat/chat_1/title"]["title"], "Invoice parser");
+        drop(stored);
+        // The page hears about it at once, not only when the turn ends.
+        assert_eq!(
+            *backend.titles.lock().unwrap(),
+            vec![("chat_1".to_string(), "Invoice parser".to_string())]
+        );
     }
 
     #[test]
