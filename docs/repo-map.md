@@ -111,7 +111,7 @@ Contents:
   no capability and the phone answers it as a desktop does. A turn's first
   assistant placeholder is replaced by the engine's first assistant message; a
   cancelled or failed turn leaves an aborted/error message rather than a spinner.
-- `crates/hook-core/src/local_tools.rs` — `fs` (read/write/list/stat/mkdir/
+- `crates/hook-core/src/local_tools.rs` — `fs` (read/write/edit/list/stat/mkdir/
   remove/rename/search), `shell.run` and `cwd.get`/`cwd.set`. Paths resolve
   against `Settings::chat_cwd` on this machine; `cwd` is device-local. `shell.run`
   and `fs` are host functions, not sandbox capabilities. `shell.run` takes a
@@ -122,7 +122,11 @@ Contents:
   stdoutTruncated, stderrTruncated, timedOut, cancelled, durationMs }`. `ok` is
   exit 0 and neither timed out nor cancelled; PowerShell's `-File` exiting 0 for
   a missing command is repaired in the script. `fs.search` is the quoting-free
-  way to grep (path/line/text, `filesSearched`, `truncated`).
+  way to grep (path/line/text, `filesSearched`, `truncated`). `fs.edit` changes
+  a file by the piece: exact anchors, one edit or several in order, refused with
+  the near-miss lines when an anchor is missing or ambiguous, written through a
+  temporary file beside it with the mode kept, and `ifUnchangedSince` (the
+  `modified` stamp) refusing an edit over someone else's write.
 - `crates/hook-core/src/scratch.rs` — `scratch.set/get/list/delete/clear/dir`,
   the conversation's scratch store (`scratch/<chat id>/values.json` and
   `files/`): device-local and unsynced like `cwd`, 64 KB a value, 1 MB and 200

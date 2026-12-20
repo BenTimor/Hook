@@ -539,6 +539,7 @@ mod tests {
         for path in [
             "fs.read",
             "fs.write",
+            "fs.edit",
             "fs.list",
             "fs.search",
             "shell.run",

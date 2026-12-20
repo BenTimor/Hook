@@ -34,6 +34,8 @@ const SHELL_OUTPUT_BYTES: usize = 64 * 1024;
 const SHELL_DEFAULT_MS: u64 = 120_000;
 const SHELL_MAX_MS: u64 = 600_000;
 const LIST_LIMIT: usize = 2_000;
+/// How many near-miss lines a refused anchor names.
+const NEAR_MISSES: usize = 3;
 
 /// How many matching lines `fs.search` returns when the caller does not say.
 const SEARCH_DEFAULT_RESULTS: usize = 200;
@@ -69,6 +71,7 @@ pub fn activity(path: &str, args: &Value) -> Option<String> {
     let text = match path {
         "fs.read" => format!("Reading {}", short(args, "path")),
         "fs.write" => format!("Writing {}", short(args, "path")),
+        "fs.edit" => format!("Editing {}", short(args, "path")),
         "fs.list" => format!("Listing {}", short(args, "path")),
         "fs.stat" => format!("Checking {}", short(args, "path")),
         "fs.mkdir" => format!("Creating {}", short(args, "path")),
@@ -112,6 +115,7 @@ pub fn execute(
     match path {
         "fs.read" => read(state, chat_id, args),
         "fs.write" => write(state, chat_id, args),
+        "fs.edit" => edit(state, chat_id, args),
         "fs.list" => list(state, chat_id, args),
         "fs.stat" => stat(state, chat_id, args),
         "fs.mkdir" => mkdir(state, chat_id, args),
@@ -191,6 +195,279 @@ fn write(state: &AppState, chat_id: &str, args: &Value) -> Result<Value, String>
     }))
 }
 
+/// Change a file by the piece, rather than rewriting all of it.
+///
+/// `fs.write` replaces a file: the only way to create one, and a clumsy way to
+/// change one, because the whole text has to travel back out through the call
+/// and a caller that got one line wrong loses the rest. Here the caller names
+/// the exact text to replace and what goes in its place. Every edit is checked
+/// against the text before anything is written, so an anchor that is missing or
+/// ambiguous is an error rather than a guess.
+fn edit(state: &AppState, chat_id: &str, args: &Value) -> Result<Value, String> {
+    let path = resolve(state, chat_id, arg_str(args, "path")?)?;
+    edit_file(&path, args)
+}
+
+/// The edit itself, over one file: it holds no state, so a test points it at a
+/// file it made.
+fn edit_file(path: &Path, args: &Value) -> Result<Value, String> {
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!(
+                "{} does not exist. fs.edit changes a file that is there; fs.write creates one.",
+                display(path)
+            ));
+        }
+        Err(error) => return Err(format!("Could not read {}: {error}", display(path))),
+    };
+    if meta.is_dir() {
+        return Err(format!("{} is a folder, not a file.", display(path)));
+    }
+    if meta.len() > MAX_READ_BYTES {
+        return Err(format!(
+            "{} is {} bytes; change it with a shell command or in pieces.",
+            display(path),
+            meta.len()
+        ));
+    }
+    let seen = modified_ms(&meta);
+
+    // Refused from the stamp, before the text is read: an edit that has already
+    // read the file has lost the race this check is here for.
+    if let Some(expected) = args.get("ifUnchangedSince") {
+        let expected = expected.as_i64().ok_or_else(|| {
+            "`ifUnchangedSince` is the `modified` number a previous call returned.".to_string()
+        })?;
+        if expected != seen {
+            return Err(format!(
+                "{} has changed since you last saw it (`modified` is {seen}, not {expected}). Read it again, then edit the text that is there now.",
+                display(path)
+            ));
+        }
+    }
+
+    let specs = args
+        .get("edits")
+        .and_then(Value::as_array)
+        .filter(|list| !list.is_empty())
+        .ok_or_else(|| "`edits` is a non-empty array of { old, new, occurrence? }.".to_string())?;
+
+    let bytes = std::fs::read(path)
+        .map_err(|error| format!("Could not read {}: {error}", display(path)))?;
+    let original = String::from_utf8(bytes).map_err(|_| {
+        format!(
+            "{} is not text ({} bytes); use a shell command to inspect it.",
+            display(path),
+            meta.len()
+        )
+    })?;
+
+    let mut text = original.clone();
+    let mut changes: Vec<Value> = Vec::new();
+    for (index, spec) in specs.iter().enumerate() {
+        changes.push(apply_edit(&mut text, index, spec, path)?);
+    }
+    if text == original {
+        return Err(format!("The edits leave {} unchanged.", display(path)));
+    }
+    write_preserving(path, &text)?;
+    let modified = std::fs::metadata(path)
+        .map(|meta| modified_ms(&meta))
+        .unwrap_or(seen);
+
+    Ok(json!({
+        "path": display(path),
+        "edits": changes.len(),
+        "changes": changes,
+        "bytes": text.len(),
+        "modified": modified,
+    }))
+}
+
+/// Apply one `{ old, new, occurrence? }` to the text, in place, and answer the
+/// line it changed.
+fn apply_edit(text: &mut String, index: usize, spec: &Value, path: &Path) -> Result<Value, String> {
+    let old = spec
+        .get("old")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("edits[{index}] needs `old`: the exact text to replace."))?;
+    if old.is_empty() {
+        return Err(format!("edits[{index}].old is empty: name the text to replace."));
+    }
+    let new = spec.get("new").and_then(Value::as_str).ok_or_else(|| {
+        format!("edits[{index}] needs `new`: the text to put in its place (an empty string removes it).")
+    })?;
+    if old == new {
+        return Err(format!("edits[{index}] replaces the text with itself."));
+    }
+    let occurrence = match spec.get("occurrence") {
+        None | Some(Value::Null) => None,
+        Some(value) => match value.as_u64() {
+            Some(position) if position >= 1 => Some(position as usize),
+            _ => {
+                return Err(format!(
+                    "edits[{index}].occurrence is a match number, counting from 1."
+                ))
+            }
+        },
+    };
+
+    // The text exactly as written first, and only then in the file's own line
+    // endings: a script types `\n` and a file on Windows holds `\r\n`, and
+    // "not found" for that would name the wrong problem.
+    let mut positions = find_all(text, old);
+    let (anchor, replacement) = if positions.is_empty() {
+        let (anchor, replacement) = line_endings(text, old, new);
+        positions = find_all(text, &anchor);
+        if anchor == old || positions.is_empty() {
+            return Err(not_found(text, old, index, path));
+        }
+        (anchor, replacement)
+    } else {
+        (old.to_string(), new.to_string())
+    };
+
+    let offset = match occurrence {
+        Some(position) => match positions.get(position - 1) {
+            Some(offset) => *offset,
+            None => {
+                return Err(format!(
+                    "edits[{index}].occurrence is {position}, but the text appears {} in {} ({}).",
+                    times(positions.len()),
+                    display(path),
+                    line_list(text, &positions)
+                ))
+            }
+        },
+        None if positions.len() > 1 => {
+            return Err(format!(
+                "edits[{index}]: the text to replace appears {} in {} ({}). Include more of the surrounding text so it matches once, or set `occurrence` to pick one.",
+                times(positions.len()),
+                display(path),
+                line_list(text, &positions)
+            ))
+        }
+        None => positions[0],
+    };
+
+    let line = line_at(text, offset);
+    let end = offset + anchor.len();
+    let removed = anchor.matches('\n').count() + 1;
+    let added = replacement.matches('\n').count() + 1;
+    text.replace_range(offset..end, &replacement);
+    Ok(json!({
+        "line": line,
+        "linesRemoved": removed,
+        "linesAdded": added,
+    }))
+}
+
+fn find_all(text: &str, anchor: &str) -> Vec<usize> {
+    text.match_indices(anchor).map(|(offset, _)| offset).collect()
+}
+
+fn times(count: usize) -> String {
+    if count == 1 {
+        "1 time".to_string()
+    } else {
+        format!("{count} times")
+    }
+}
+
+fn line_at(text: &str, offset: usize) -> usize {
+    1 + text[..offset].matches('\n').count()
+}
+
+/// "lines 12, 40, 77", and how many more there were.
+fn line_list(text: &str, offsets: &[usize]) -> String {
+    let mut lines: Vec<String> = offsets
+        .iter()
+        .take(5)
+        .map(|offset| line_at(text, *offset).to_string())
+        .collect();
+    if offsets.len() > 5 {
+        lines.push(format!("and {} more", offsets.len() - 5));
+    }
+    format!("lines {}", lines.join(", "))
+}
+
+/// The anchor and the replacement spelled with the line endings the file itself
+/// uses. Only the two texts the caller named change: nothing else in the file
+/// is rewritten, so a file with mixed endings keeps them.
+fn line_endings(text: &str, old: &str, new: &str) -> (String, String) {
+    let file_crlf = text.contains("\r\n");
+    if file_crlf && !old.contains('\r') && old.contains('\n') {
+        return (
+            old.replace('\n', "\r\n"),
+            new.replace("\r\n", "\n").replace('\n', "\r\n"),
+        );
+    }
+    if !file_crlf && old.contains("\r\n") {
+        return (old.replace("\r\n", "\n"), new.replace("\r\n", "\n"));
+    }
+    (old.to_string(), new.to_string())
+}
+
+fn not_found(text: &str, anchor: &str, index: usize, path: &Path) -> String {
+    let hints = near_misses(text, anchor);
+    let hint = if hints.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", hints.join(" "))
+    };
+    format!(
+        "edits[{index}]: the text to replace was not found in {}. It is compared exactly, so spacing, punctuation and case all count.{hint}",
+        display(path)
+    )
+}
+
+/// Where a missing anchor nearly was: its first line is looked for with the
+/// spacing ignored, so the usual mistake — a re-indent, a longer line — names a
+/// line instead of only saying no.
+fn near_misses(text: &str, anchor: &str) -> Vec<String> {
+    let Some(needle) = anchor.lines().map(str::trim).find(|line| !line.is_empty()) else {
+        return Vec::new();
+    };
+    let mut hints = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed == needle {
+            hints.push(format!(
+                "Line {} has the same text with different spacing.",
+                number + 1
+            ));
+        } else if trimmed.contains(needle) {
+            hints.push(format!("Line {} contains it inside a longer line.", number + 1));
+        }
+        if hints.len() == NEAR_MISSES {
+            break;
+        }
+    }
+    hints
+}
+
+/// Put the edited text where the file is: a temporary file beside it, then a
+/// rename over it, the way `store::write_atomic` does. The one difference is
+/// the mode, which is copied to the temporary file first, so editing a script
+/// does not quietly take its executable bit away.
+fn write_preserving(path: &Path, text: &str) -> Result<(), String> {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".to_string());
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
+    std::fs::write(&tmp, text.as_bytes())
+        .map_err(|error| format!("Could not write {}: {error}", display(path)))?;
+    if let Ok(meta) = std::fs::metadata(path) {
+        let _ = std::fs::set_permissions(&tmp, meta.permissions());
+    }
+    std::fs::rename(&tmp, path).map_err(|error| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Could not write {}: {error}", display(path))
+    })
+}
+
 fn list(state: &AppState, chat_id: &str, args: &Value) -> Result<Value, String> {
     let raw = args.get("path").and_then(Value::as_str).unwrap_or(".");
     let path = resolve(state, chat_id, raw)?;
@@ -233,12 +510,7 @@ fn stat(state: &AppState, chat_id: &str, args: &Value) -> Result<Value, String> 
         Ok(meta) => meta,
         Err(_) => return Ok(json!({ "path": display(&path), "exists": false })),
     };
-    let modified = meta
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|since| since.as_millis() as i64)
-        .unwrap_or(0);
+    let modified = modified_ms(&meta);
     Ok(json!({
         "path": display(&path),
         "exists": true,
@@ -969,6 +1241,17 @@ fn display(path: &Path) -> String {
     path.to_string_lossy().to_string()
 }
 
+/// A file's modification time as milliseconds since the epoch: what `fs.stat`
+/// reports as `modified`, what `fs.edit` takes as `ifUnchangedSince`, and the
+/// one stamp both of them compare.
+fn modified_ms(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|since| since.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1378,5 +1661,232 @@ mod tests {
         assert!(glob_parts(&["src", "**", "*.rs"], &["src", "a", "b", "c.rs"]));
         assert!(glob_parts(&["**", "c.rs"], &["c.rs"]));
         assert!(!glob_parts(&["src", "*.rs"], &["src", "a", "b.rs"]));
+    }
+
+    fn edit_fixture(dir: &TempDir, name: &str, text: &str) -> PathBuf {
+        let path = dir.0.join(name);
+        std::fs::write(&path, text).expect("a file");
+        path
+    }
+
+    fn edited(path: &Path, edits: Value) -> Result<Value, String> {
+        edit_file(path, &json!({ "edits": edits }))
+    }
+
+    #[test]
+    fn an_edit_changes_the_text_it_names_and_nothing_else() {
+        let dir = TempDir::new();
+        let path = edit_fixture(&dir, "app.ts", "const a = 1;\nconst timeout = 30;\nconst b = 2;");
+        let answer = edited(
+            &path,
+            json!([{ "old": "const timeout = 30;", "new": "const timeout = 60;" }]),
+        )
+        .expect("an edit");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("the file"),
+            "const a = 1;\nconst timeout = 60;\nconst b = 2;"
+        );
+        assert_eq!(answer["edits"], 1);
+        assert_eq!(answer["changes"][0]["line"], 2);
+        assert_eq!(answer["changes"][0]["linesRemoved"], 1);
+        assert_eq!(answer["changes"][0]["linesAdded"], 1);
+        assert!(answer["modified"].as_i64().unwrap_or(0) > 0, "{answer}");
+        assert_eq!(
+            answer["bytes"].as_u64(),
+            Some(std::fs::metadata(&path).expect("the file").len())
+        );
+        assert_eq!(
+            std::fs::read_dir(&dir.0).expect("the folder").count(),
+            1,
+            "no temporary file is left behind"
+        );
+    }
+
+    #[test]
+    fn an_anchor_that_is_not_there_is_refused_and_the_file_stands() {
+        let dir = TempDir::new();
+        let path = edit_fixture(&dir, "a.txt", "one\ntwo\n");
+        let error = edited(&path, json!([{ "old": "three", "new": "four" }])).expect_err("a refusal");
+        assert!(error.contains("not found"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).expect("the file"), "one\ntwo\n");
+    }
+
+    #[test]
+    fn an_anchor_that_matches_twice_names_the_lines_and_changes_nothing() {
+        let dir = TempDir::new();
+        let path = edit_fixture(&dir, "a.txt", "x = 1\nkeep = 2\nx = 1\n");
+        let error = edited(&path, json!([{ "old": "x = 1", "new": "x = 2" }])).expect_err("a refusal");
+        assert!(error.contains("appears 2 times"), "{error}");
+        assert!(error.contains("lines 1, 3"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("the file"),
+            "x = 1\nkeep = 2\nx = 1\n"
+        );
+
+        edited(
+            &path,
+            json!([{ "old": "x = 1", "new": "x = 2", "occurrence": 2 }]),
+        )
+        .expect("the second one");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("the file"),
+            "x = 1\nkeep = 2\nx = 2\n"
+        );
+
+        let error = edited(
+            &path,
+            json!([{ "old": "x = 2", "new": "x = 3", "occurrence": 2 }]),
+        )
+        .expect_err("a refusal");
+        assert!(error.contains("occurrence is 2"), "{error}");
+    }
+
+    #[test]
+    fn a_near_miss_names_the_line_it_is_close_to() {
+        let dir = TempDir::new();
+        let path = edit_fixture(&dir, "a.rs", "fn main() {\n    let total = 1;\n}\n");
+        let error = edited(
+            &path,
+            json!([{ "old": "        let total = 1;", "new": "        let total = 2;" }]),
+        )
+        .expect_err("a refusal");
+        assert!(error.contains("not found"), "{error}");
+        assert!(error.contains("Line 2"), "{error}");
+        assert!(error.contains("different spacing"), "{error}");
+    }
+
+    #[test]
+    fn several_edits_apply_in_order_and_one_that_fails_writes_nothing() {
+        let dir = TempDir::new();
+        let path = edit_fixture(&dir, "a.txt", "alpha\nbeta\n");
+        let answer = edited(
+            &path,
+            json!([
+                { "old": "alpha", "new": "ALPHA" },
+                { "old": "ALPHA\nbeta", "new": "ALPHA\ngamma" }
+            ]),
+        )
+        .expect("two edits");
+        assert_eq!(answer["edits"], 2);
+        assert_eq!(answer["changes"][0]["line"], 1);
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("the file"),
+            "ALPHA\ngamma\n"
+        );
+
+        let error = edited(
+            &path,
+            json!([
+                { "old": "gamma", "new": "delta" },
+                { "old": "not-here", "new": "x" }
+            ]),
+        )
+        .expect_err("a refusal");
+        assert!(error.contains("edits[1]"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("the file"),
+            "ALPHA\ngamma\n",
+            "the first edit was not written either"
+        );
+    }
+
+    #[test]
+    fn an_anchor_matches_a_file_that_spells_its_line_endings_differently() {
+        let dir = TempDir::new();
+        let path = edit_fixture(&dir, "win.txt", "one\r\ntwo\r\nthree\r\n");
+        edited(&path, json!([{ "old": "one\ntwo", "new": "one\nTWO" }])).expect("an edit across CRLF");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("the file"),
+            "one\r\nTWO\r\nthree\r\n"
+        );
+    }
+
+    #[test]
+    fn an_empty_new_removes_the_text() {
+        let dir = TempDir::new();
+        let path = edit_fixture(&dir, "a.txt", "keep\ndrop this line\nkeep too\n");
+        edited(&path, json!([{ "old": "drop this line\n", "new": "" }])).expect("a delete");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("the file"),
+            "keep\nkeep too\n"
+        );
+    }
+
+    #[test]
+    fn if_unchanged_since_refuses_a_file_someone_else_edited() {
+        let dir = TempDir::new();
+        let path = edit_fixture(&dir, "a.txt", "one\ntwo\n");
+        let first = edited(&path, json!([{ "old": "one", "new": "ONE" }])).expect("an edit");
+        let seen = first["modified"].as_i64().expect("a modified stamp");
+
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&path, "one\ntwo\nthree\n").expect("another writer");
+        let error = edit_file(
+            &path,
+            &json!({
+                "edits": [{ "old": "two", "new": "TWO" }],
+                "ifUnchangedSince": seen
+            }),
+        )
+        .expect_err("a stale stamp is refused");
+        assert!(error.contains("has changed since"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("the file"),
+            "one\ntwo\nthree\n"
+        );
+
+        let now = modified_ms(&std::fs::metadata(&path).expect("the file"));
+        edit_file(
+            &path,
+            &json!({
+                "edits": [{ "old": "two", "new": "TWO" }],
+                "ifUnchangedSince": now
+            }),
+        )
+        .expect("the stamp that is current is accepted");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("the file"),
+            "one\nTWO\nthree\n"
+        );
+    }
+
+    #[test]
+    fn an_edit_does_not_create_a_file() {
+        let dir = TempDir::new();
+        let path = dir.0.join("nope.txt");
+        let error = edited(&path, json!([{ "old": "a", "new": "b" }])).expect_err("a refusal");
+        assert!(error.contains("does not exist"), "{error}");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn an_edit_that_names_nothing_is_refused() {
+        let dir = TempDir::new();
+        let path = edit_fixture(&dir, "a.txt", "one\n");
+        assert!(edit_file(&path, &json!({ "edits": [] }))
+            .expect_err("no edits")
+            .contains("edits"));
+        assert!(edited(&path, json!([{ "old": "one", "new": "one" }]))
+            .expect_err("a no-op")
+            .contains("itself"));
+        assert!(edited(&path, json!([{ "old": "", "new": "x" }]))
+            .expect_err("an empty anchor")
+            .contains("empty"));
+        assert!(edited(&path, json!([{ "old": "one" }]))
+            .expect_err("no replacement")
+            .contains("needs"));
+        assert_eq!(std::fs::read_to_string(&path).expect("the file"), "one\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_edit_keeps_the_files_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new();
+        let path = edit_fixture(&dir, "run.sh", "echo one\n");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("a mode");
+        edited(&path, json!([{ "old": "one", "new": "two" }])).expect("an edit");
+        let mode = std::fs::metadata(&path).expect("the file").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
     }
 }

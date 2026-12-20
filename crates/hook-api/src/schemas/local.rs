@@ -11,6 +11,7 @@ pub fn handles(path: &str) -> bool {
         path,
         "fs.read"
             | "fs.write"
+            | "fs.edit"
             | "fs.list"
             | "fs.stat"
             | "fs.mkdir"
@@ -61,6 +62,37 @@ pub fn definitions() -> Vec<Value> {
                         "content": { "type": "string", "description": "The complete new text." }
                     },
                     "required": ["path", "content"],
+                    "additionalProperties": false
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "fs.edit",
+                "description": "Change a text file by replacing exact runs of text, without rewriting the whole file. Each edit names `old`, the exact text to find, and `new`, what goes in its place (an empty `new` removes it). An edit whose `old` is missing, or matches more than once and names no `occurrence`, is refused with the lines that are close, and nothing is written. Line endings do not have to match: an anchor or a replacement written with plain newlines is matched and written in the file's own (LF or CRLF). `ifUnchangedSince` takes the `modified` number a previous call returned and refuses the edit when the file has changed since, so another writer's work is not overwritten. Edits run in order, each on the result of the one before. Returns the line each edit changed, the file's new size and its new `modified`.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "File to edit." },
+                        "edits": {
+                            "type": "array",
+                            "minItems": 1,
+                            "description": "The replacements, applied in order.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "old": { "type": "string", "description": "The exact text to replace. It must appear once, unless `occurrence` says which match." },
+                                    "new": { "type": "string", "description": "What to put in its place. An empty string removes the text." },
+                                    "occurrence": { "type": "integer", "minimum": 1, "description": "Which match to replace, counting from 1, when `old` appears more than once." }
+                                },
+                                "required": ["old", "new"],
+                                "additionalProperties": false
+                            }
+                        },
+                        "ifUnchangedSince": { "type": "integer", "description": "Refuse the edit unless the file's `modified` is still this number, as `fs.stat` and `fs.edit` return it." }
+                    },
+                    "required": ["path", "edits"],
                     "additionalProperties": false
                 }
             }

@@ -106,6 +106,25 @@ declaration digest in `hook-api`; it was updated with this work.
   characters, so a minified file cannot dump itself into the conversation. The
   answer is sorted by path and line, so the same tree answers the same way every
   time.
+- **`fs.edit`** is the counterpart for changing a file: `fs.write` replaces the
+  whole text, which means the caller has to send all of it back and one wrong
+  line loses the rest. `fs.edit({ path, edits: [{ old, new, occurrence? }],
+  ifUnchangedSince? })` replaces exact runs of text instead. Every edit is
+  checked against the text before anything is written: an anchor that is missing,
+  or that matches more than once and names no `occurrence`, is refused with the
+  lines that are close (`Line 12 has the same text with different spacing.`) and
+  the file stands as it was. Line endings need not match — a plain newline in
+  `old` or `new` is matched and written in the file's own (LF or CRLF) — and
+  nothing else in the file is rewritten. The write is a temporary file beside the
+  target, then a rename over it, with the file's mode copied first so editing a
+  script keeps it executable. `ifUnchangedSince` takes the `modified` number
+  `fs.stat` and `fs.edit` return and refuses the edit when the file has changed
+  since, so a writer the agent did not see is never overwritten. The answer is
+  `{ path, edits, changes: [{ line, linesRemoved, linesAdded }], bytes,
+  modified }`. Hook Web refuses it with the rest of the local family (`NO_FOLDER`);
+  the tests in `local_tools.rs` cover the edit itself, a missing and an ambiguous
+  anchor, the near-miss line, edits in order with nothing written when one
+  fails, CRLF, an empty `new`, a stale stamp and the file mode.
 
 ## 3. Per-conversation scratch and a working folder
 

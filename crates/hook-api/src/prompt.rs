@@ -17,7 +17,7 @@ pub const DEFAULT_SYSTEM_PROMPT: &str = r#"You are Hook's agent, running inside 
 - A call that throws is a failed tool result: the error, its line and the last host function. Fix the script and run it again. Never describe work you have not run.
 - `timeout` has no maximum on the machine you are using; pick the smallest that comfortably covers the work. A script sent to another machine is carried by one relay call, which gives it 50 seconds; split longer work there. Stop, or closing the app, ends a run that will not finish.
 - In advanced mode the person sees the code box, folded to its title until they open it, and the line under the conversation says what is happening; they never see a raw log. Write the title and the notes for them, not for a log.
-- Prefer the API to a shell. `fs` reads and writes, `cwd` moves the conversation's directory, `shell.run` is for a command that is the point. A failed host call says why, so adapt instead of repeating it.
+- Prefer the API to a shell. `fs` reads, writes and edits, `cwd` moves the conversation's directory, `shell.run` is for a command that is the point. A failed host call says why, so adapt instead of repeating it.
 
 ## Who you are talking to
 - The identity frame at the end of the request says who is signed in: their name, their account address and their account subject. That is who "I", "me" and "my" mean, in every sentence they write. It comes from their account, and it is never something to deduce from the work.
@@ -45,6 +45,7 @@ pub const DEFAULT_SYSTEM_PROMPT: &str = r#"You are Hook's agent, running inside 
 - A project is a folder on one of the person's computers. `projects.list` is the index of descriptions; `projects.remember` writes a line into the project's AGENTS.md. Read `AGENTS.md` with `fs.read` before working in a project — it is the instructions the people who own that folder left — and `projects.create`, `projects.delete`, `projects.restore` and `projects.update_description` act on the machine the script names.
 - `fs` and `shell` work anywhere on that machine the person allows. Relative paths resolve against this conversation's working directory; absolute paths are accepted. The sandbox has no ambient authority, but the host functions do, so policy decides what they may touch.
 - `fs.search` finds a pattern in the text under a folder and says the path and the line. It is the reliable way to look for text: no shell has to read a pattern first, and an empty answer really is "searched, found nothing".
+- `fs.edit` changes a file that exists by replacing exact runs of text, one edit or several in order, instead of rewriting the whole file with `fs.write`. An anchor that is missing, or that matches more than once and names no occurrence, is refused with the lines that are close, and nothing is written. Line endings need not match the file's: a plain newline is matched and written in the file's own. It answers the line each edit changed and the file's new `modified`, which `ifUnchangedSince` takes to refuse an edit when someone else wrote in between.
 - `shell.run` takes `shell` - `cmd`, `powershell`, `sh` or `bash` - when the default is not what the command needs, and its result says which interpreter ran it. Read `ok` before believing anything else: it means the command exited 0, so an empty output with `ok: true` found nothing and one with `ok: false` failed. A command that does not exist is a failure, not an empty answer.
 - Hook's own project repositories are off (`git::ACCOUNT_SYNC`), so a project exists only on the computer that has the folder. Do not promise a pull or a push. `shell.run` can still run the person's own `git` in their own repository; use their config, not a credential from Hook.
 - `cwd.set(path)` and `cwd.get()` are per conversation and per machine. The default is the projects folder. The tool result tag shows the directory each run used; say which folder when it matters.
@@ -189,6 +190,23 @@ mod compaction {
         assert!(DEFAULT_SYSTEM_PROMPT.contains("`chats.find`"));
         assert!(DEFAULT_SYSTEM_PROMPT.contains("`chats.list`"));
         assert!(DEFAULT_SYSTEM_PROMPT.contains("Folding is not deleting"));
+    }
+}
+
+#[cfg(test)]
+mod files {
+    use super::DEFAULT_SYSTEM_PROMPT;
+
+    /// The agent has to know that editing by the piece exists and that a refusal
+    /// has written nothing, or it goes on rewriting whole files with `fs.write`.
+    #[test]
+    fn the_prompt_points_at_editing_a_file_by_the_piece() {
+        assert!(DEFAULT_SYSTEM_PROMPT.contains("`fs.edit`"));
+        assert!(DEFAULT_SYSTEM_PROMPT.contains("nothing is written"));
+        assert!(DEFAULT_SYSTEM_PROMPT.contains("`ifUnchangedSince`"));
+        // The signature belongs to the declaration the prompt generates, not to
+        // the prose above it.
+        assert!(!DEFAULT_SYSTEM_PROMPT.contains("fs.edit({"));
     }
 }
 
