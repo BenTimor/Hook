@@ -40,7 +40,14 @@ pub const STATUS_INTERRUPTED: &str = "interrupted";
 
 /// The hidden user message that continues an interrupted reply.
 pub fn continue_frame() -> Message {
-    let mut frame = Message::new("user", CONTINUE_TEXT, "complete");
+    continue_frame_with(CONTINUE_TEXT)
+}
+
+/// The same frame with the words this caller needs the model to hear: an
+/// adoption from another machine says which device went away and what became
+/// unknown with it.
+pub fn continue_frame_with(text: &str) -> Message {
+    let mut frame = Message::new("user", text, "complete");
     frame.hidden = true;
     frame.kind = Some(KIND_CONTINUE.to_string());
     frame
@@ -361,6 +368,104 @@ impl TurnState {
     /// front of it: the person's message was already queued.
     pub fn is_queued(&self, chat_id: &str) -> bool {
         lock(&self.queued).contains(chat_id)
+    }
+}
+
+/// Take a chat over after the machine that was running it went away.
+///
+/// The relay offers an expired lease to the account's other hosts. This host
+/// takes the chat only when it holds a copy of it (sync delivered the rounds
+/// the other machine checkpointed), the copy is its own (not a sub-agent, not
+/// a cached remote chat, not a coding chat), the copy carries the epoch the
+/// expired lease names (not a newer turn), and its last reply is unfinished —
+/// streaming or interrupted. It then claims the lease itself (a plain claim of
+/// an expired lease, with the epoch the relay will hand out next) and runs the
+/// ordinary continue with a frame that tells the model which device went away:
+/// any script that ran there afterwards has an unknown result, and its files
+/// and shell are not reachable from here.
+pub async fn adopt(state: &Arc<AppState>, chat_id: &str, owner_device: &str, epoch: i64) {
+    let Ok(chat) = state.store.load(chat_id) else {
+        return;
+    };
+    if chat.meta.agent.is_some() || chat.meta.remote || chat.meta.is_local_only() {
+        return;
+    }
+    if state.turns.is_busy(chat_id) || crate::remote::is_remote(state, chat_id) {
+        return;
+    }
+    // A copy that already carries a newer epoch belongs to a turn that is
+    // running or ran after the one that expired; do not touch it.
+    let local_epoch = chat.meta.lease_epoch.unwrap_or(0);
+    if local_epoch > epoch {
+        return;
+    }
+    // The last visible reply must be an unfinished assistant turn this host
+    // can continue from: nothing else is an adoption.
+    let unfinished = chat
+        .messages
+        .iter()
+        .rev()
+        .find(|m| !m.hidden && (m.role == "user" || m.role == "assistant"))
+        .is_some_and(|m| m.role == "assistant" && (m.status == "interrupted" || m.status == "streaming"));
+    if !unfinished {
+        return;
+    }
+    match crate::lease::claim(state, chat_id).await {
+        crate::lease::Ownership::Granted(_lease) => {}
+        // Someone else got there first, or there is no relay: stand down.
+        _ => return,
+    }
+    // The streaming row the dead device left becomes one this host continues
+    // from, the same way boot recovery settles a leftover stream.
+    let name = {
+        let view = state.relay.view();
+        view.devices
+            .iter()
+            .find(|device| device.id == owner_device)
+            .map(|device| device.name.clone())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "Another of your machines".to_string())
+    };
+    let frame = continue_frame_with(&format!(
+        "The reply above was interrupted: the work stopped part-way because the machine running it ({name}) went away before this turn finished. Its finished rounds already happened and are in the conversation — do not repeat them. Anything that machine's scripts may have done after the last recorded result is unknown, so check before relying on it, and that machine's own files and shell are not available for the rest of this turn. Continue from the last recorded round and finish the user's request."
+    ));
+    let settled = state.store.update(chat_id, |stored| {
+        for message in &mut stored.messages {
+            if message.role == "assistant" && message.status == "streaming" {
+                message.status = STATUS_INTERRUPTED.to_string();
+                if message.error.is_none() {
+                    message.error = Some(format!("{name} stopped before this reply finished."));
+                }
+            }
+        }
+        stored.meta.lease_device = Some(crate::devices::local_id(state));
+        stored.meta.updated_at = now_ms();
+    });
+    if settled.is_err() {
+        return;
+    }
+    if state
+        .store
+        .update(chat_id, |stored| {
+            stored.messages.push(frame);
+            stored.meta.updated_at = now_ms();
+        })
+        .is_ok()
+    {
+        state.sync.wake();
+        spawn_turn(state.clone(), chat_id.to_string());
+    }
+}
+
+/// Stops a run that stood down before starting: the chat's turn was taken by
+/// another machine, so the slot this run took goes back without marking the
+/// chat as failed and without a note or an activity line the owner did not say.
+pub(crate) fn release_suspended(state: &Arc<AppState>, chat_id: &str) {
+    lock(&state.streams).remove(chat_id);
+    if state.turns.release(chat_id) {
+        // Something queued behind this stand-down runs now, on this machine,
+        // and will claim the lease itself.
+        spawn_turn(state.clone(), chat_id.to_string());
     }
 }
 

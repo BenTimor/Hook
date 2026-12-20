@@ -529,7 +529,28 @@ impl<'a> Syncer<'a> {
 /// Strictly newer: on a tie the account's copy wins, because it is the one that
 /// may already carry another device's message.
 pub fn local_is_newer(mine: &Chat, theirs: &Chat) -> bool {
-    mine.updated_at() > theirs.updated_at()
+    // The account says which copy won; a copy with the higher ownership epoch
+    // owns the turn whatever its clock says, and a leaseless copy loses to one
+    // with an epoch. Same rule as server/sync.mjs.
+    let epoch = |chat: &Chat| {
+        chat.meta
+            .extra
+            .get("leaseEpoch")
+            .and_then(Value::as_i64)
+    };
+    match (epoch(mine), epoch(theirs)) {
+        (Some(mine), Some(theirs)) if mine != theirs => MineOrTheirs::mine(mine > theirs),
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        _ => MineOrTheirs::mine(mine.updated_at() > theirs.updated_at()),
+    }
+}
+
+enum MineOrTheirs {}
+impl MineOrTheirs {
+    fn mine(value: bool) -> bool {
+        value
+    }
 }
 
 /// A conversation deleted here must stay deleted through the pull that follows.

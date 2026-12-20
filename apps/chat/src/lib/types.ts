@@ -309,6 +309,18 @@ export interface DeviceView {
   specs: { cpuCores?: number; projects?: number } | null;
 }
 
+/** Who is running a conversation's turn now, as the account's lease says. */
+export interface TurnView {
+  chatId: string;
+  /** The machine holding the lease, or null when nobody is. */
+  ownerDevice: string | null;
+  ownerName: string | null;
+  epoch: number | null;
+  live: boolean;
+  /** This device is the one running it (or no lease is held at all). */
+  mine: boolean;
+}
+
 /** The relay's view: whether this device is connected, and the account's machines. */
 export interface DevicesView {
   state: "signedOut" | "connecting" | "online" | "refused" | "offline";
@@ -459,6 +471,8 @@ export interface SettingsView {
   providers: CustomProvider[];
   /** The model new chats and coding agents start with, as `provider/model`. */
   model: string | null;
+  /** The machine this device hands a turn to, or null for this one. */
+  runOn: string | null;
 }
 
 export type MemoryKind = "user" | "feedback" | "project" | "reference";

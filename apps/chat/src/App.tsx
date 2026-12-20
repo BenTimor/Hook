@@ -3,6 +3,8 @@ import { Toaster } from "sonner";
 import { useWindowState } from "@hook/ui";
 
 import { isTauri } from "./lib/bridge";
+import { TurnStatus } from "@hook/chat";
+
 import { useChatStore } from "./store/useChatStore";
 import { UPDATE_CHECK_INTERVAL, useUpdateStore } from "./store/useUpdateStore";
 import { AgentBoard } from "./components/AgentBoard";
@@ -29,6 +31,13 @@ export default function App() {
   const streaming = useChatStore((s) =>
     s.activeId ? Boolean(s.streams[s.activeId] || s.activity[s.activeId]) : false,
   );
+  // Who is answering this conversation, when it is another of the account's
+  // machines: the line above the composer says so, and says when that machine
+  // went away and the turn continues here.
+  const turn = useChatStore((s) => (s.activeId ? s.turns[s.activeId] : undefined));
+  // Another machine's abandoned turn can only be taken over by a signed-in
+  // host with the relay up; a local-only build has no other machine to name.
+  const canAdopt = useChatStore((s) => Boolean(s.auth?.signedIn && s.devices?.state === "online"));
 
   const maximized = useWindowState();
   const theme = useChatStore((s) => s.settings?.theme ?? "light");
@@ -165,6 +174,12 @@ export default function App() {
               <Thread />
               <div className="composer-dock">
                 <AgentBoard />
+                <TurnStatus
+                  ownerName={turn?.ownerName ?? turn?.ownerDevice ?? null}
+                  live={turn?.live}
+                  mine={turn?.mine ?? true}
+                  canAdopt={canAdopt}
+                />
                 <Composer />
               </div>
             </>

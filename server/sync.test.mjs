@@ -672,3 +672,53 @@ test("a direct coding chat syncs as a stub, never as its messages", async (t) =>
   assert.equal(refused.status, 400);
   assert.match(refused.body.error.message, /direct coding chat/i);
 });
+test("the newer ownership epoch wins over a newer clock", async (t) => {
+  const { request } = await setup(t);
+  // The phone ran the turn at epoch 1 and was suspended mid-stream.
+  await request("/sync/chats", {
+    method: "POST",
+    body: {
+      chats: [
+        {
+          ...chat("chat-lease", { updatedAt: 1000, messages: [message("m1", "phone partial", 1000, "streaming")] }),
+          meta: { ...chat("chat-lease").meta, updatedAt: 1000, leaseDevice: "device-phone", leaseEpoch: 1 },
+        },
+      ],
+    },
+  });
+  // The laptop claimed the chat at epoch 2 and wrote its rounds; its clock is behind.
+  const adopted = await request("/sync/chats", {
+    method: "POST",
+    token: SECOND_TOKEN,
+    body: {
+      chats: [
+        {
+          ...chat("chat-lease", { updatedAt: 500, messages: [message("m1", "laptop answer", 500, "complete")] }),
+          meta: { ...chat("chat-lease").meta, updatedAt: 500, leaseDevice: "device-laptop", leaseEpoch: 2 },
+        },
+      ],
+    },
+  });
+  assert.equal(adopted.body.results[0].chat.messages[0].content, "laptop answer");
+  assert.equal(adopted.body.results[0].chat.meta.leaseEpoch, 2);
+  // The phone wakes and pushes its stale epoch-1 copy with a newer stamp: it loses.
+  const stale = await request("/sync/chats", {
+    method: "POST",
+    body: {
+      chats: [
+        {
+          ...chat("chat-lease", { updatedAt: 9000, messages: [message("m1", "phone partial", 9000, "streaming")] }),
+          meta: { ...chat("chat-lease").meta, updatedAt: 9000, leaseDevice: "device-phone", leaseEpoch: 1 },
+        },
+      ],
+    },
+  });
+  // The merge keeps the laptop's copy, so the stored chat is unchanged (the
+  // server answers unchanged) — and a pull says whose rounds it holds.
+  assert.equal(stale.body.results[0].unchanged, true);
+  const kept = (await request("/sync/changes?since=0")).body.changes.find(
+    (entry) => entry.id === "chat-lease",
+  );
+  assert.equal(kept.chat.messages[0].content, "laptop answer");
+  assert.equal(kept.chat.meta.leaseEpoch, 2);
+});

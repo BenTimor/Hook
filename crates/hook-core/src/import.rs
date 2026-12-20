@@ -942,6 +942,8 @@ fn build_chat(conversation: &Parsed) -> Chat {
         stub_state: None,
         agent: None,
         model: None,
+        lease_device: None,
+        lease_epoch: None,
     };
     if meta.created_at <= 0 {
         meta.created_at = meta.updated_at;

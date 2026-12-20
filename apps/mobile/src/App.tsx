@@ -70,12 +70,16 @@ export function App() {
     const offDevices = mobile.onDevices((view) =>
       useMobileChat.getState().handleDevices(view),
     );
+    const offTurn = mobile.onTurn((turn) =>
+      useMobileChat.getState().handleTurn(turn),
+    );
     return () => {
       offChat();
       offPreview();
       offAuth();
       offSync();
       offDevices();
+      offTurn();
     };
   }, [init]);
 

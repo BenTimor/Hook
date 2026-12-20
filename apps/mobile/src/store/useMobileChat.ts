@@ -18,6 +18,7 @@ import type {
   StreamEvent,
   SyncEvent,
   SyncView,
+  TurnView,
 } from "../lib/types";
 
 /**
@@ -74,6 +75,8 @@ interface MobileState {
   sync: SyncView | null;
   /** The account's machines and this phone's relay state. */
   devices: DevicesView | null;
+  /** Who is running each open chat's turn, when another machine is. */
+  turns: Record<string, TurnView>;
   preview: PreviewView | null;
   previewOpen: boolean;
 
@@ -124,6 +127,10 @@ interface MobileState {
   setDeviceRemote: (id: string, allowed: boolean) => Promise<void>;
   removeDevice: (id: string) => Promise<void>;
   handleDevices: (view: DevicesView) => void;
+  /** Who is running a chat's turn, from the relay's lease broadcasts. */
+  handleTurn: (turn: TurnView) => void;
+  /** Which machine answers the next message, or null for this phone. */
+  setRunOn: (deviceId: string | null) => Promise<void>;
   /** Re-read the account view (plan, cloud switch, free window). */
   refreshAuth: () => Promise<void>;
   signIn: () => Promise<void>;
@@ -183,6 +190,7 @@ export const useMobileChat = create<MobileState>((set, get) => ({
   commands: [],
   sync: null,
   devices: null,
+  turns: {},
   preview: null,
   previewOpen: false,
 
@@ -439,7 +447,11 @@ export const useMobileChat = create<MobileState>((set, get) => ({
           width: image.width,
           height: image.height,
         })),
+        get().settings?.runOn ?? null,
       );
+      // A new conversation answered on another machine streams over the relay:
+      // subscribe to the id the send just made.
+      if (!activeId) void mobile.subscribeChat(chatId);
       // The `started` event may already have opened this chat (a new chat's
       // stream can beat the command's return value). Only fill the gap if not.
       if (get().activeId !== chatId) {
@@ -613,6 +625,24 @@ export const useMobileChat = create<MobileState>((set, get) => ({
     set({ devices: view });
   },
 
+  /** Who is running a chat's turn, as the relay's lease broadcasts say. */
+  handleTurn(turn) {
+    set((state) => {
+      const turns = { ...state.turns };
+      if (!turn.ownerDevice || turn.mine) delete turns[turn.chatId];
+      else turns[turn.chatId] = turn;
+      return { turns };
+    });
+  },
+
+  async setRunOn(deviceId) {
+    try {
+      set({ settings: await mobile.setRunOn(deviceId) });
+    } catch (error) {
+      set({ error: message(error) });
+    }
+  },
+
   async refreshAuth() {
     try {
       set({ auth: await mobile.authRefresh() });
@@ -707,6 +737,7 @@ export const useMobileChat = create<MobileState>((set, get) => ({
           draftImages: [],
           sync: null,
           devices: null,
+          turns: {},
         });
       }
       return;

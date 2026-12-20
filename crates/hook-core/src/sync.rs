@@ -741,6 +741,33 @@ impl SyncEngine {
         }
     }
 
+    /// Push this machine's changed conversations now and wait for the answer.
+    /// Used before handing a chat's turn to another machine, so its copy of the
+    /// chat is there before the host is asked to run it.
+    /// Pull what the account has now and wait for it. A host asked to run a
+    /// conversation (`turn.start`) calls this first, so the message the other
+    /// device just sent — and the rounds it checkpointed — are here before the
+    /// turn decides what to do with them.
+    pub async fn pull_now(&self) -> Result<(), String> {
+        if !self.auth.required() {
+            return Ok(());
+        }
+        let Some(token) = self.auth.token() else {
+            return Ok(());
+        };
+        self.pull(&token).await
+    }
+
+    pub async fn push_chats_now(&self) -> Result<(), String> {
+        if !self.auth.required() {
+            return Ok(());
+        }
+        let Some(token) = self.auth.token() else {
+            return Ok(());
+        };
+        self.push_chats(&token).await
+    }
+
     async fn push_chats(&self, token: &str) -> Result<(), String> {
         let mut ids = self.store.dirty_ids();
         for id in lock(&self.state).pending_chats.clone() {
@@ -787,10 +814,17 @@ impl SyncEngine {
         for id in &ids {
             match self.store.load(id) {
                 Ok(mut chat) => {
+                    // A reply still streaming is normally kept local until it
+                    // finishes. A chat running under a turn lease is the
+                    // exception: its finished rounds are checkpointed after
+                    // every round, and another of the account's machines needs
+                    // them to take the conversation over if this one stops. The
+                    // lease epoch is what tells the merge whose copy wins.
                     if chat
                         .messages
                         .iter()
                         .any(|message| message.status == "streaming")
+                        && chat.meta.lease_epoch.is_none()
                     {
                         retry.push(id.clone());
                         continue;
@@ -798,6 +832,20 @@ impl SyncEngine {
                     self.upload_media(token, &mut chat).await;
                     let version = chat.meta.updated_at;
                     let mut value = serde_json::to_value(&chat).map_err(|e| e.to_string())?;
+                    // A leased turn's finished rounds travel so another host can
+                    // take the chat over. Its *live* placeholder travels too, but
+                    // marked `interrupted`: a copy saying "streaming" on a device
+                    // with no stream is a bubble that spins forever, while an
+                    // interrupted last reply is exactly what the other hosts look
+                    // for — the chat stopped between two rounds, with everything
+                    // written so far in it.
+                    if let Some(messages) = value.get_mut("messages").and_then(|m| m.as_array_mut()) {
+                        for message in messages.iter_mut() {
+                            if message.get("status").and_then(|s| s.as_str()) == Some("streaming") {
+                                message["status"] = json!("interrupted");
+                            }
+                        }
+                    }
                     if restored.iter().any(|entry| entry == id) {
                         value["restored"] = json!(true);
                     }
@@ -919,6 +967,14 @@ impl SyncEngine {
         let Ok(local) = self.store.load(id) else {
             return false;
         };
+        // Ownership epoch first: the machine that holds the newer turn lease
+        // owns the chat, so its copy is applied even when this machine wrote a
+        // stale round later (a suspended phone's clock may be ahead).
+        let local_epoch = local.meta.lease_epoch.unwrap_or(0);
+        let remote_epoch = remote.meta.lease_epoch.unwrap_or(0);
+        if local_epoch != remote_epoch {
+            return local_epoch > remote_epoch;
+        }
         // A turn that has not finished is never uploaded at all; its stamp may
         // even be equal when two saves share a millisecond.
         local.meta.updated_at > remote_at

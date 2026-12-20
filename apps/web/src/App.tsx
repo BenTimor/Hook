@@ -396,6 +396,40 @@ export function App() {
     engineRef.current?.stop();
   }, []);
 
+  /** Continue an interrupted reply in the open chat, from its last checkpoint. */
+  const continueTurn = useCallback(async () => {
+    const current = engineRef.current;
+    const chatId = state.chatId;
+    if (!current || !chatId || state.busy) return;
+    setState((now) => ({ ...now, busy: true, error: null }));
+    try {
+      const summary = parse<TurnSummary>(await current.continueTurn(chatId));
+      const history = parse<ChatHistory>(await current.history(summary.chat_id));
+      let used: number | null = null;
+      try {
+        used = parse<{ usedTokens: number }>(await current.contextUsed(summary.chat_id)).usedTokens;
+      } catch {
+        // No meter without a measurement.
+      }
+      setState({
+        ...EMPTY,
+        chatId: summary.chat_id,
+        messages: history.messages.map(toChatMessage),
+        error: summary.error,
+        contextUsed: used,
+      });
+      setChats(parse<ChatRow[]>(await current.chatList()));
+      kick();
+      void refreshFootprint(current);
+    } catch (error: unknown) {
+      setState((now) => ({
+        ...now,
+        busy: false,
+        error: error instanceof Error ? error.message : String(error),
+      }));
+    }
+  }, []);
+
   /**
    * Pick the model a reply is answered by.
    *
@@ -794,6 +828,7 @@ export function App() {
                 showDetails={settings?.advanced ?? false}
                 finalOnly
                 showStats={settings?.advanced ?? false}
+                onContinue={continueTurn}
               />
               <div className="composer-dock">
                 {state.error ? <p className="hook-web-error">{state.error}</p> : null}
@@ -903,6 +938,8 @@ function toChatMessage(message: {
   reasoning?: string | null;
   images?: string[];
   created_at: number;
+  status?: string;
+  error?: string | null;
   usage?: {
     promptTokens?: number;
     completionTokens?: number;
@@ -915,7 +952,10 @@ function toChatMessage(message: {
     role: message.role as ChatMessage["role"],
     content: message.content,
     reasoning: message.reasoning ?? undefined,
-    status: "complete",
+    // A saved reply that was cut off keeps the status the store gave it, so the
+    // thread draws the same Interrupted · Continue the desktop and phone do.
+    status: message.status ?? "complete",
+    error: message.error ?? undefined,
     // The turn's speed line reads the same usage block the desktop stores.
     usage: message.usage
       ? {

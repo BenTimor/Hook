@@ -167,6 +167,15 @@ struct QuestionParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct TurnStartParams {
+    chat_id: String,
+    /// The device asking for the run: it gets the live stream mirrored back.
+    #[serde(default)]
+    from: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CodeRunParams {
     chat_id: String,
     #[serde(default)]
@@ -199,6 +208,7 @@ fn fail(code: &str, message: impl Into<String>) -> RpcFailure {
     RpcFailure {
         code: code.to_string(),
         message: message.into(),
+        lease: None,
     }
 }
 
@@ -213,6 +223,11 @@ pub async fn handle(
     params: Value,
 ) -> Result<Value, RpcFailure> {
     match method {
+        // A controller asks this machine to run (or carry on) a conversation's
+        // turn: the chat's messages were delivered by sync, and its lease
+        // passed to this host. The RPC returns at once; the turn's events are
+        // mirrored to the controller over the relay like any run here.
+        "turn.start" => turn_start(state, decode(params)?).await,
         "agent.stop" => {
             let id = params
                 .get("id")
@@ -279,6 +294,79 @@ pub async fn handle(
             format!("Hook does not handle {method}."),
         )),
     }
+}
+
+/// Start a conversation's turn from a controller's request.
+///
+/// The chat's copy must already be here — sync delivers the messages, and this
+/// machine holds the lease the controller passed on. The last reply is marked
+/// interrupted first (the streaming row the previous machine left), so the
+/// continue path picks up from the last checkpointed round rather than
+/// retrying it. Only ordinary conversations this machine owns can be started
+/// this way; a sub-agent or cached remote copy is refused.
+async fn turn_start(state: &Arc<AppState>, params: TurnStartParams) -> Result<Value, RpcFailure> {
+    let chat_id = params.chat_id.trim().to_string();
+    // The controller pushed the conversation (the message just sent, or the
+    // rounds the machine that stopped had checkpointed) a moment before this
+    // call; pull it now rather than wait for the next sync cycle.
+    if let Err(error) = state.sync.pull_now().await {
+        crate::turn::trace(&format!("turn.start could not pull first: {error}"));
+    }
+    let chat = state
+        .store
+        .load(&chat_id)
+        .map_err(|_| fail("unknown_chat", "No copy of that conversation is on this machine yet."))?;
+    if chat.meta.agent.is_some() || chat.meta.remote || chat.meta.is_local_only() {
+        return Err(fail(
+            "not_here",
+            "That conversation cannot be run on this machine.",
+        ));
+    }
+    if state.turns.is_busy(&chat_id) {
+        return Err(fail(
+            "busy",
+            "This machine is already running that conversation.",
+        ));
+    }
+    if !params.from.trim().is_empty() {
+        mark_remote(state, &chat_id);
+    }
+    if crate::turn::can_continue(&chat) {
+        // A reply that was cut off on the other machine: continue from its
+        // last finished round.
+        crate::turn::continue_chat(state, &chat_id).map_err(|error| fail("start_failed", error))?;
+        return Ok(json!({ "chatId": chat_id, "started": true }));
+    }
+    let settled = state
+        .store
+        .update(&chat_id, |stored| {
+            let mut changed = false;
+            for message in &mut stored.messages {
+                if message.role == "assistant" && message.status == "streaming" {
+                    message.status = crate::turn::STATUS_INTERRUPTED.to_string();
+                    changed = true;
+                }
+            }
+            if changed {
+                stored.meta.updated_at = crate::store::now_ms();
+            }
+        })
+        .map_err(|error| fail("start_failed", error))?;
+    if crate::turn::can_continue(&settled) {
+        crate::turn::continue_chat(state, &chat_id).map_err(|error| fail("start_failed", error))?;
+        return Ok(json!({ "chatId": chat_id, "started": true }));
+    }
+    // The conversation needs a fresh turn: the controller's message was pushed
+    // to it and this host is to answer it. The relay mirrors the stream back
+    // while the controller's window is subscribed to the chat.
+    if !crate::turn::can_continue(&settled) && !crate::turn::user_is_waiting(&settled) {
+        return Err(fail(
+            "nothing_to_run",
+            "There is no unanswered message in that conversation.",
+        ));
+    }
+    crate::turn::kick(state.clone(), chat_id.clone());
+    Ok(json!({ "chatId": chat_id, "started": true }))
 }
 
 /// Run one `execute_code` script for a controller. The script is the whole

@@ -27,7 +27,11 @@ It is the same code, not a second implementation:
   the reply is marked **Interrupted** under its last words — its rounds are
   kept and **Continue** picks it up from the last one that finished, instead of
   starting the answer again. (A turn with no finished round yet has nothing to
-  continue from and is an error to send again.)
+  continue from and is an error to send again.) A turn is also leased: while the phone runs
+  it, the lease is renewed over the relay, and if the phone stops renewing (the
+  lock screen, a quit) the account's other hosts are offered the chat — a
+  computer running Hook takes it over from the same checkpoint, and the reply
+  ends on the computer instead.
 - **The chat surface is `packages/chat`.** `mobile.css` is the phone's re-skin of
   the same thread and composer, the way `dock.css` is the 380px re-skin. The
   composer's **+** opens a compact popover anchored above it: Camera, Photos,

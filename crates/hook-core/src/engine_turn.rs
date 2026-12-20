@@ -94,6 +94,84 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
         .map(|message| message.id.clone());
     let user_initiated = turn::user_is_waiting(&chat);
 
+    // Which of the account's own machines may run this turn. A live lease held
+    // by another machine means it is answering this conversation right now:
+    // stand down rather than start a second engine on the same chat. A lease
+    // this machine gets is renewed while the turn runs, so a suspended or
+    // crashed owner stops renewing and another machine may take the chat on.
+    let ownership = crate::lease::claim(&state, &chat_id).await;
+    let lease = match ownership {
+        crate::lease::Ownership::Granted(lease) => Some(lease),
+        crate::lease::Ownership::Held(held) => {
+            let name = crate::lease::owner_name(&state, &held);
+            turn::trace(&format!("lease held by {name}; not running here"));
+            // The chat's turn belongs to another of the account's machines right
+            // now. This machine pushes what it has (the message the person just
+            // sent is in the chat) and asks the holder to run it: while it is
+            // mid-turn the holder answers busy and its own cycle answers the new
+            // message; once its lease lapses the relay offers the chat to the
+            // hosts again.
+            let holder = held.owner_device.clone();
+            let state_for_handoff = state.clone();
+            let chat_for_handoff = chat_id.clone();
+            crate::rt::spawn(async move {
+                if let Err(error) = state_for_handoff.sync.push_chats_now().await {
+                    turn::trace(&format!("handoff push failed: {error}"));
+                }
+                let from = crate::devices::local_id(&state_for_handoff);
+                let answer = state_for_handoff
+                    .relay
+                    .rpc(
+                        &holder,
+                        "turn.start",
+                        serde_json::json!({ "chatId": chat_for_handoff, "from": from }),
+                        Duration::from_secs(20),
+                    )
+                    .await;
+                if let Err(failure) = answer {
+                    turn::trace(&format!("handoff to the lease owner: {}", failure.message));
+                }
+            });
+            turn::emit(
+                &state,
+                &chat_id,
+                StreamEvent::Note {
+                    text: Some(format!("Running on {name}")),
+                },
+            );
+            // Let the reader see the message they sent and that another machine
+            // is taking it: a settled "done" for this window without a reply.
+            let shown = state.store.load(&chat_id).unwrap_or(chat);
+            turn::emit(
+                &state,
+                &chat_id,
+                StreamEvent::Done {
+                    messages: shown.messages.clone(),
+                    meta: shown.meta.clone(),
+                },
+            );
+            crate::turn::release_suspended(&state, &chat_id);
+            return TurnResult::done(String::new());
+        }
+        crate::lease::Ownership::Local => None,
+    };
+    // Stamp the chat with the ownership this turn runs under before anything
+    // is written, so every checkpoint and the final save carry it and sync
+    // prefers them over a stale copy from a machine that lost the lease.
+    if let Some(lease) = &lease {
+        let _ = state.store.update(&chat_id, |stored| {
+            stored.meta.lease_device = Some(lease.owner_device.clone());
+            stored.meta.lease_epoch = Some(lease.epoch);
+        });
+        if let Ok(fresh) = state.store.load(&chat_id) {
+            chat = fresh;
+        }
+    }
+    let lease_cancel = crate::provider::CancelToken::new();
+    let lease_hold = lease
+        .as_ref()
+        .map(|lease| crate::lease::LeaseHold::start(state.clone(), lease, lease_cancel.clone()));
+
     // How this conversation is folded, resolved once: the person's switches, the
     // account's answer and the build's section, against this model's window — the
     // one its `/models` card published, when the endpoint published one.
@@ -256,6 +334,16 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     if cancel.is_cancelled() {
         engine_cancel.cancel();
     }
+    // Losing the lease mid-turn cancels the engine the same way a Stop does:
+    // the machine that took the chat on owns its next rounds.
+    let lost_watch = {
+        let engine_cancel = engine_cancel.clone();
+        let mine = lease_cancel.clone();
+        crate::rt::spawn(async move {
+            mine.wait().await;
+            engine_cancel.cancel();
+        })
+    };
     let turn_cancel = cancel.clone();
     let watched = engine_cancel.clone();
     let watcher = crate::rt::spawn(async move {
@@ -315,6 +403,11 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
         local_runtime,
         remote,
     });
+    // A relayed turn runs with the reading's context: a session the user
+    // started from another device has no window on this machine to say what is
+    // being looked at. The turn's own machine is the local one either way; the
+    // relayed execution context is only what a script started from here would
+    // have been given.
     let host: Arc<dyn Host> = Arc::new(EngineHost::new(
         state.clone(),
         chat_id.clone(),
@@ -357,6 +450,19 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
         )
         .await;
     watcher.abort();
+    lost_watch.abort();
+    // The turn's own engine work is done: give the lease up so another machine
+    // can take the chat on at once (a Continue after a failure, a Stop's own
+    // follow-up), and so the next turn here claims a fresh epoch.
+    // True when another machine took the chat on mid-turn: the rounds this
+    // turn wrote after that belong to the machine that owns the chat now.
+    let lease_lost = if let Some(hold) = lease_hold {
+        let lost = hold.lost();
+        hold.release().await;
+        lost
+    } else {
+        false
+    };
     turn::trace("engine returned");
 
     let content = sink.content();
@@ -368,6 +474,9 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     let result = match result {
         Ok(outcome) => {
             let cancelled = outcome.stop == TurnStop::Cancelled;
+            if lease_lost {
+                turn::trace("the lease moved to another machine; its owner has this chat now");
+            }
             let (mut converted, owned, live) = sink.finalize(&outcome.messages);
 
             if converted.is_empty() && !content.trim().is_empty() {

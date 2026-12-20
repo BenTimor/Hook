@@ -451,6 +451,32 @@ pub fn send(chat_id: Option<String>, text: String) -> Promise {
     })
 }
 
+/// Runs the continue of an interrupted reply in this tab: the last finished
+/// round is in storage already, so this adds the hidden frame telling the model
+/// where it stopped and starts the turn again.
+#[wasm_bindgen(js_name = continueTurn)]
+pub fn continue_turn(chat_id: String) -> Promise {
+    future_to_promise(async move {
+        let session = session().map_err(|error| JsValue::from_str(&error))?;
+        let summary = session
+            .continue_turn(&chat_id, &PageEvents)
+            .await
+            .map_err(|error| JsValue::from_str(&error))?;
+        let value = serde_json::json!({
+            "chat_id": summary.chat_id,
+            "stop": summary.stop,
+            "messages": summary.messages,
+            "error": summary.error,
+            "usage": {
+                "input": summary.usage.input_tokens,
+                "output": summary.usage.output_tokens,
+                "cached": summary.usage.cached_input_tokens,
+            },
+        });
+        Ok(JsValue::from_str(&value.to_string()))
+    })
+}
+
 /// Stops the running turn. Safe to call when nothing is running.
 #[wasm_bindgen]
 pub fn stop() {

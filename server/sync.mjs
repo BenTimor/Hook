@@ -174,6 +174,7 @@ export function purgeAccountData({ env = {}, db, subject, deleteAccount = false 
     db.prepare("DELETE FROM sync_projects WHERE google_subject = ?").run(subject);
     db.prepare("DELETE FROM sync_memory WHERE google_subject = ?").run(subject);
     db.prepare("DELETE FROM sync_remote_chats WHERE google_subject = ?").run(subject);
+    db.prepare("DELETE FROM turn_leases WHERE google_subject = ?").run(subject);
     db.prepare("DELETE FROM sync_media WHERE google_subject = ?").run(subject);
     db.prepare("DELETE FROM account_providers WHERE google_subject = ?").run(subject);
     db.prepare("DELETE FROM account_provider WHERE google_subject = ?").run(subject);
@@ -472,8 +473,28 @@ function mergeChat(stored, incoming) {
     return incoming;
   }
   const incomingNewer = (incoming.meta.updatedAt ?? 0) > (stored.meta.updatedAt ?? 0);
-  const winner = incomingNewer ? incoming : stored;
-  const loser = incomingNewer ? stored : incoming;
+  const newer = incomingNewer ? incoming : stored;
+  // The ownership epoch decides which copy owns the turn when one machine took
+  // a chat over mid-way: a phone suspended on a streaming reply pushes its stale
+  // copy after the laptop adopted the chat and continued it, and its clock may
+  // even be ahead. Compare the epoch first; the newer stamp breaks a tie. A copy
+  // with no lease at all (written before leases existed) loses to one that has
+  // one.
+  const epochOf = (chat) =>
+    Number.isFinite(chat?.meta?.leaseEpoch) ? chat.meta.leaseEpoch : null;
+  const storedEpoch = epochOf(stored);
+  const incomingEpoch = epochOf(incoming);
+  const owner =
+    storedEpoch === incomingEpoch
+      ? newer
+      : storedEpoch === null
+        ? incoming
+        : incomingEpoch === null
+          ? stored
+          : incomingEpoch > storedEpoch
+            ? incoming
+            : stored;
+  const other = owner === incoming ? stored : incoming;
 
   const storedById = new Map(stored.messages.map((message) => [message.id, message]));
   const incomingById = new Map(incoming.messages.map((message) => [message.id, message]));
@@ -489,25 +510,27 @@ function mergeChat(stored, incoming) {
       message.status === "aborted" ||
       message.status === "interrupted"
     ) {
-      const other = incomingById.get(id) ?? storedById.get(id);
-      if (other && other.status === "complete") messages.set(id, other);
+      // The *other* side's copy of this row: the one that is not \`message\` now.
+      const counterpart =
+        incomingById.get(id) === message ? storedById.get(id) : incomingById.get(id);
+      if (counterpart && counterpart.status === "complete") messages.set(id, counterpart);
     }
   }
 
   const ordered = keepToolPairsTogether(
-    mergeOrder(winner.messages, loser.messages).map((message) => messages.get(message.id)),
+    mergeOrder(owner.messages, other.messages).map((message) => messages.get(message.id)),
   );
 
   const merged = {
-    ...winner,
+    ...owner,
     meta: {
-      ...winner.meta,
+      ...owner.meta,
       // The original creation time belongs to whoever started the chat.
       createdAt: Math.min(stored.meta.createdAt, incoming.meta.createdAt),
       // Title and pin follow the newer chat; both are explicit user actions.
-      title: winner.meta.title,
-      pinned: winner.meta.pinned,
-      pinnedAt: winner.meta.pinnedAt,
+      title: newer.meta.title,
+      pinned: newer.meta.pinned,
+      pinnedAt: newer.meta.pinnedAt,
       updatedAt: Math.max(
         stored.meta.updatedAt ?? 0,
         incoming.meta.updatedAt ?? 0,

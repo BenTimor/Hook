@@ -2800,3 +2800,110 @@
   color: var(--ink-faint);
   font-size: 11.5px;
 }
+/* ── which machine is running the turn ───────────────────────────── */
+.turn-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  margin: 0 0 6px 4px;
+  font-size: 11.5px;
+  line-height: 1;
+  letter-spacing: 0.005em;
+  color: var(--ink-3);
+  user-select: none;
+}
+.turn-status svg {
+  flex: 0 0 13px;
+  color: var(--ink-4);
+}
+.turn-status[data-live="true"] svg {
+  color: var(--accent);
+}
+/* ── the run-on picker ──────────────────────────────────────────────
+   A small pill in the composer row, before the model: where the next
+   message is answered. Offline hosts are not offered, so the list is short. */
+.run-on {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.run-on-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 200px;
+  padding: 5px 8px;
+  border: 1px solid var(--line, rgba(0, 0, 0, 0.1));
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.run-on-btn:hover:not(:disabled),
+.run-on-btn.is-open {
+  color: var(--ink-1);
+  border-color: rgba(var(--accent-rgb), 0.35);
+}
+.run-on-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.run-on-btn > svg {
+  flex: 0 0 auto;
+  color: var(--ink-4);
+}
+.run-on-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.run-on-panel {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  min-width: 200px;
+  max-width: 280px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel-strong, var(--panel));
+  box-shadow: var(--shadow-md);
+}
+.run-on-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ink-1);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.run-on-row:hover {
+  background: var(--hover, rgba(0, 0, 0, 0.05));
+}
+.run-on-row.is-active {
+  font-weight: 560;
+}
+.run-on-row svg {
+  color: var(--accent);
+  flex: 0 0 15px;
+}
+.run-on-empty {
+  margin: 4px 9px 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--ink-4);
+}

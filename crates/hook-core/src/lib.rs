@@ -48,6 +48,8 @@ mod git;
 mod history;
 mod imagegen;
 mod import;
+mod lease;
+
 mod local_tools;
 mod markdown_edit;
 mod memory;
@@ -298,6 +300,8 @@ pub fn builder(
             commands::edit_message,
             commands::stop_stream,
             commands::continue_turn,
+            commands::start_turn_on,
+            commands::set_run_on,
             commands::get_settings,
             commands::slash_commands,
             commands::set_projects_dir,

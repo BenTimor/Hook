@@ -294,6 +294,8 @@ let demoProviders: CustomProvider[] =
       }]
     : [];
 let demoModel: string | null = demoParams.get("model") ?? null;
+/** The machine the preview hands a new message to, or null for this phone. */
+let demoRunOn: string | null = null;
 
 const demoAccount = (): Pick<AuthView, "plan" | "cloudSync"> => ({
   plan: "free",
@@ -666,7 +668,13 @@ export const demo = {
       customProvider: demoProviders[0] ?? null,
       providers: demoProviders,
       model: demoModel,
+      runOn: demoRunOn,
     };
+  },
+
+  async setRunOn(deviceId: string | null): Promise<SettingsView> {
+    demoRunOn = deviceId;
+    return demo.getSettings();
   },
 
   async setChatModel(chatId: string, model: string | null): Promise<ChatMeta> {

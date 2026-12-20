@@ -2,6 +2,13 @@ import { WebSocket, WebSocketServer } from "ws";
 import { remoteRefusal } from "./plans.mjs";
 import { apiUser, deviceId } from "./tokens.mjs";
 import { deviceViews } from "./devices.mjs";
+import {
+  claimLease,
+  readLease,
+  releaseLease,
+  renewLease,
+  takeExpiredLeases,
+} from "./leases.mjs";
 
 /**
  * The account's live half: presence, commands and chat fan-out.
@@ -29,8 +36,16 @@ const MAX_PENDING_PER_CONNECTION = 32;
 const MAX_SUBSCRIPTIONS = 100;
 const RPC_TIMEOUT_MS = 60_000;
 const HEARTBEAT_MS = 25_000;
+/** How often expired turn leases are looked at, well inside their 15 s TTL. */
+const LEASE_SWEEP_MS = 1_000;
 const PRESENCE_DEBOUNCE_MS = 250;
 const TOUCH_MS = 5 * 60_000;
+/**
+ * The RPCs the relay answers itself, from the lease table: which of the
+ * account's machines is running a conversation's turn right now. They never
+ * reach a host; the account service is only the referee.
+ */
+const LEASE_METHODS = new Set(["turn.claim", "turn.renew", "turn.release", "turn.lease"]);
 
 /**
  * Every product that may hold a relay connection. `browser` is here and not in
@@ -371,6 +386,38 @@ export function createRelay({ server, db, presence, previewTunnel }) {
       return;
     }
     conn.subscribed.add(chatId);
+    // A window opening the chat learns straight away who is running its turn,
+    // rather than waiting for the next claim or release.
+    sendTurn(conn, chatId);
+  }
+
+  /** One connection's view of who holds a chat's turn, as a `turn` frame. */
+  function sendTurn(conn, chatId) {
+    const lease = readLease(db, conn.subject, chatId);
+    let ownerName = null;
+    for (const other of subjectConnections(conn.subject)) {
+      if (
+        other.hello &&
+        other.deviceId === lease?.ownerDevice &&
+        other.device?.name
+      ) {
+        ownerName = other.device.name;
+        break;
+      }
+    }
+    send(conn, {
+      kind: "turn",
+      chatId,
+      lease: lease
+        ? {
+            ownerDevice: lease.ownerDevice,
+            ownerName,
+            epoch: lease.epoch,
+            expiresAt: lease.expiresAt,
+            live: lease.live,
+          }
+        : null,
+    });
   }
 
   function unsubscribe(conn, frame) {
@@ -400,8 +447,77 @@ export function createRelay({ server, db, presence, previewTunnel }) {
     }
   }
 
+  /**
+   * Tell every subscriber of a chat who holds its turn now. The desk and the
+   * phone draw "Running on <device>" from this while another machine runs the
+   * conversation, and clear it the moment the lease is released or runs out.
+   */
+  function broadcastTurn(subject, chatId) {
+    const lease = readLease(db, subject, chatId);
+    const names = new Map();
+    for (const conn of subjectConnections(subject)) {
+      if (!conn.hello) continue;
+      const name = conn.device?.name ?? conn.device?.id;
+      if (name && !names.has(conn.deviceId)) names.set(conn.deviceId, name);
+    }
+    for (const conn of subjectConnections(subject)) {
+      if (!conn.hello || !conn.subscribed.has(chatId)) continue;
+      send(conn, {
+        kind: "turn",
+        chatId,
+        lease: lease
+          ? {
+              ownerDevice: lease.ownerDevice,
+              ownerName: names.get(lease.ownerDevice) ?? null,
+              epoch: lease.epoch,
+              expiresAt: lease.expiresAt,
+              live: lease.live,
+            }
+          : null,
+      });
+    }
+  }
+
   function rpcError(conn, id, code, message) {
     send(conn, { kind: "rpcResult", id, ok: false, error: { code, message } });
+  }
+
+  /**
+   * The turn lease RPCs, answered here rather than by a host. The caller is
+   * always the connection's own device: a machine cannot claim a lease for
+   * another one. A refusal carries the lease that beat it, so the caller can
+   * say which machine is running the conversation.
+   */
+  function leaseRpc(conn, id, method, params) {
+    const chatId = typeof params.chatId === "string" ? params.chatId.trim() : "";
+    const ttlMs = typeof params.ttlMs === "number" ? params.ttlMs : undefined;
+    const epoch = Number.isInteger(params.epoch) ? params.epoch : 0;
+    if (method === "turn.lease") {
+      const lease = readLease(db, conn.subject, chatId);
+      send(conn, { kind: "rpcResult", id, ok: true, result: { lease } });
+      return;
+    }
+    const outcome =
+      method === "turn.claim"
+        ? claimLease(db, conn.subject, chatId, conn.deviceId, { ttlMs })
+        : method === "turn.renew"
+          ? renewLease(db, conn.subject, chatId, conn.deviceId, epoch, { ttlMs })
+          : releaseLease(db, conn.subject, chatId, conn.deviceId, epoch);
+    if (outcome.ok) {
+      send(conn, { kind: "rpcResult", id, ok: true, result: { lease: outcome.lease } });
+      // A claim that changed ownership, or any release, is news for the
+      // windows watching the chat. A renewal only extends what they know.
+      if (method === "turn.release" || (method === "turn.claim" && outcome.claimed)) {
+        broadcastTurn(conn.subject, chatId);
+      }
+    } else {
+      send(conn, {
+        kind: "rpcResult",
+        id,
+        ok: false,
+        error: { code: outcome.code, message: outcome.message, lease: outcome.lease },
+      });
+    }
   }
 
   function rpc(conn, frame) {
@@ -422,6 +538,7 @@ export function createRelay({ server, db, presence, previewTunnel }) {
       rpcError(conn, id, "bad_rpc", "RPC params must be an object.");
       return;
     }
+    if (LEASE_METHODS.has(method)) return leaseRpc(conn, id, method, frame.params ?? {});
     const targetRow = db
       .prepare(
         "SELECT can_host, remote_allowed, capabilities FROM devices WHERE google_subject = ? AND device_id = ?",
@@ -496,27 +613,26 @@ export function createRelay({ server, db, presence, previewTunnel }) {
     pending.delete(id);
     clearTimeout(entry.timer);
     const ok = frame.ok === true;
+    // Only the relay's own lease answers carry a lease; a host echoing one back
+    // does not make it true for the caller.
+    const error =
+      frame.error && typeof frame.error === "object"
+        ? {
+            code:
+              typeof frame.error.code === "string"
+                ? frame.error.code
+                : "failed",
+            message:
+              typeof frame.error.message === "string"
+                ? frame.error.message
+                : "The machine could not complete that.",
+          }
+        : { code: "failed", message: "The machine could not complete that." };
     send(entry.caller, {
       kind: "rpcResult",
       id,
       ok,
-      ...(ok
-        ? { result: frame.result ?? null }
-        : {
-            error:
-              frame.error && typeof frame.error === "object"
-                ? {
-                    code:
-                      typeof frame.error.code === "string"
-                        ? frame.error.code
-                        : "failed",
-                    message:
-                      typeof frame.error.message === "string"
-                        ? frame.error.message
-                        : "The machine could not complete that.",
-                  }
-                : { code: "failed", message: "The machine could not complete that." },
-          }),
+      ...(ok ? { result: frame.result ?? null } : { error }),
     });
   }
 
@@ -537,6 +653,41 @@ export function createRelay({ server, db, presence, previewTunnel }) {
     }
     if (conn.hello) presence.remove(conn);
     else schedulePresence(conn.subject);
+  }
+
+  /**
+   * Offer an expired lease's chat to the account's other hosts: the phone that
+   * was holding it stopped renewing (a lock screen, a crash, a quit), the turn
+   * is orphaned, and a host that can take it over continues from the last
+   * checkpoint. The owner is never told: its lease ran out, it is not there to
+   * hear. A lease that was simply released is not in the table at all.
+   */
+  function sweepLeases() {
+    let expired;
+    try {
+      expired = takeExpiredLeases(db);
+    } catch {
+      return;
+    }
+    for (const entry of expired) {
+      // Every host of the account is offered it, the dead owner included: a
+      // host that restarted after a crash is the same device reconnecting, and
+      // it may pick its own interrupted turn up again. A host that is still
+      // running the turn is busy and ignores the offer.
+      const conns = [...subjectConnections(entry.subject)].filter(
+        (conn) => conn.hello && conn.role === "host" && conn.device?.capabilities,
+      );
+      for (const conn of conns) {
+        send(conn, {
+          kind: "leaseExpired",
+          chatId: entry.chatId,
+          ownerDevice: entry.ownerDevice,
+          epoch: entry.epoch,
+        });
+      }
+      // The owner is gone: watchers see the turn end ("<device> went away").
+      broadcastTurn(entry.subject, entry.chatId);
+    }
   }
 
   function heartbeat() {
@@ -568,6 +719,8 @@ export function createRelay({ server, db, presence, previewTunnel }) {
 
   const heartbeatTimer = setInterval(heartbeat, HEARTBEAT_MS);
   heartbeatTimer.unref?.();
+  const sweepTimer = setInterval(sweepLeases, LEASE_SWEEP_MS);
+  sweepTimer.unref?.();
 
   server.on("upgrade", onUpgrade);
 
@@ -576,6 +729,7 @@ export function createRelay({ server, db, presence, previewTunnel }) {
       if (closed) return;
       closed = true;
       clearInterval(heartbeatTimer);
+      clearInterval(sweepTimer);
       offPresence();
       for (const timer of presenceTimers.values()) clearTimeout(timer);
       presenceTimers.clear();

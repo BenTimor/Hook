@@ -1,0 +1,187 @@
+/**
+ * Turn leases: which machine is running a conversation's turn right now.
+ *
+ * The account service is only a referee. A machine that starts (or continues) a
+ * turn claims the chat's lease: an owner, a monotonic epoch and an expiry that
+ * the owner renews while the turn runs. Another of the account's own machines
+ * may take the chat over only by claiming it after the lease has expired — the
+ * owner stopped renewing it, which is what a suspended phone, a quit laptop or a
+ * crash looks like from the outside. No turn ever runs here.
+ *
+ * The epoch is the tie-breaker sync uses: every claim bumps it, and a chat copy
+ * written under an older epoch never beats one written under a newer one, no
+ * matter which device's clock is ahead.
+ */
+
+export const LEASE_TTL_MS = 15_000;
+/** A claim may ask for a shorter lease, never a longer one. */
+export const MAX_LEASE_TTL_MS = 60_000;
+
+const CHAT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const DEVICE_ID = /^[A-Za-z0-9_-]{8,64}$/;
+
+/** Thrown as a value, never across an await: every caller is synchronous. */
+function refusal(code, message, lease) {
+  return { ok: false, code, message, lease: lease ?? null };
+}
+
+function leaseOf(row, now) {
+  return {
+    chatId: row.chat_id,
+    ownerDevice: row.owner_device,
+    epoch: row.epoch,
+    expiresAt: row.expires_at,
+    live: row.expires_at > now,
+  };
+}
+
+function ttlOf(requested) {
+  const value = Number(requested);
+  if (!Number.isFinite(value) || value <= 0) return LEASE_TTL_MS;
+  return Math.min(Math.max(Math.floor(value), 1_000), MAX_LEASE_TTL_MS);
+}
+
+export function readLease(db, subject, chatId, now = Date.now()) {
+  if (!CHAT_ID.test(chatId ?? "")) return null;
+  const row = db
+    .prepare("SELECT * FROM turn_leases WHERE google_subject = ? AND chat_id = ?")
+    .get(subject, chatId);
+  return row ? leaseOf(row, now) : null;
+}
+
+/**
+ * Claim a chat's turn. Granted when nobody holds a live lease, when the holder
+ * is this device (a re-claim renews the same epoch), or when the holder let it
+ * expire. A live lease held by another device is refused with the holder's
+ * epoch so the caller can wait or stand down.
+ */
+export function claimLease(db, subject, chatId, device, { ttlMs, now = Date.now() } = {}) {
+  if (!CHAT_ID.test(chatId ?? "")) return refusal("bad_params", "A chat id is required.");
+  if (!DEVICE_ID.test(device ?? "")) return refusal("bad_params", "A device id is required.");
+  const ttl = ttlOf(ttlMs);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const row = db
+      .prepare("SELECT * FROM turn_leases WHERE google_subject = ? AND chat_id = ?")
+      .get(subject, chatId);
+    if (row && row.owner_device !== device && row.expires_at > now) {
+      db.exec("ROLLBACK");
+      return refusal(
+        "lease_held",
+        "Another of your machines is running this conversation.",
+        leaseOf(row, now),
+      );
+    }
+    // A live lease this device already holds is simply renewed under the same
+    // epoch: re-claiming is not a hand-over. Any other claim — a lease that
+    // expired (this device's own or another's), or one that was given up —
+    // starts a new ownership moment and bumps the epoch.
+    const epoch = row && row.owner_device === device && row.expires_at > now
+      ? row.epoch
+      : (row?.epoch ?? 0) + 1;
+    const expiresAt = now + ttl;
+    db.prepare(
+      `INSERT INTO turn_leases (google_subject, chat_id, owner_device, epoch, expires_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(google_subject, chat_id) DO UPDATE SET
+         owner_device = excluded.owner_device,
+         epoch = excluded.epoch,
+         expires_at = excluded.expires_at,
+         updated_at = excluded.updated_at,
+         notified = 0`,
+    ).run(subject, chatId, device, epoch, expiresAt, now);
+    db.exec("COMMIT");
+    return {
+      ok: true,
+      claimed: !row || row.owner_device !== device || row.epoch !== epoch,
+      lease: { chatId, ownerDevice: device, epoch, expiresAt, live: true },
+    };
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // already rolled back
+    }
+    throw error;
+  }
+}
+
+/**
+ * Renew the lease this device already holds under this epoch. Refused once
+ * anyone else has claimed the chat: the hold was lost while this machine was
+ * not looking, and the turn it was running must not overwrite the new owner.
+ */
+export function renewLease(db, subject, chatId, device, epoch, { ttlMs, now = Date.now() } = {}) {
+  if (!CHAT_ID.test(chatId ?? "") || !Number.isInteger(epoch) || epoch < 1) {
+    return refusal("bad_params", "A chat id and an epoch are required.");
+  }
+  const ttl = ttlOf(ttlMs);
+  const row = db
+    .prepare("SELECT * FROM turn_leases WHERE google_subject = ? AND chat_id = ?")
+    .get(subject, chatId);
+  if (!row || row.owner_device !== device || row.epoch !== epoch) {
+    return refusal(
+      "lease_lost",
+      "Another of your machines took this conversation over.",
+      row ? leaseOf(row, now) : null,
+    );
+  }
+  const expiresAt = now + ttl;
+  db.prepare(
+    "UPDATE turn_leases SET expires_at = ?, updated_at = ?, notified = 0 WHERE google_subject = ? AND chat_id = ?",
+  ).run(expiresAt, now, subject, chatId);
+  return {
+    ok: true,
+    lease: { chatId, ownerDevice: device, epoch, expiresAt, live: true },
+  };
+}
+
+/** Give the lease up because the turn is over. Only its holder may. */
+export function releaseLease(db, subject, chatId, device, epoch, { now = Date.now() } = {}) {
+  if (!CHAT_ID.test(chatId ?? "") || !Number.isInteger(epoch) || epoch < 1) {
+    return refusal("bad_params", "A chat id and an epoch are required.");
+  }
+  const row = db
+    .prepare("SELECT * FROM turn_leases WHERE google_subject = ? AND chat_id = ?")
+    .get(subject, chatId);
+  if (!row || row.owner_device !== device || row.epoch !== epoch) {
+    return refusal(
+      "lease_lost",
+      "Another of your machines took this conversation over.",
+      row ? leaseOf(row, now) : null,
+    );
+  }
+  db.prepare("DELETE FROM turn_leases WHERE google_subject = ? AND chat_id = ?").run(
+    subject,
+    chatId,
+  );
+  return { ok: true, lease: { ...leaseOf(row, now), live: false } };
+}
+
+export function purgeLeases(db, subject) {
+  db.prepare("DELETE FROM turn_leases WHERE google_subject = ?").run(subject);
+}
+/**
+ * Leases that have just expired and nobody has been told about yet: the owner
+ * stopped renewing, so the turn they were running is orphaned. Each is returned
+ * once — the row is marked notified in the same write — so the relay's sweep
+ * can offer the chat to the account's other hosts without repeating it.
+ */
+export function takeExpiredLeases(db, now = Date.now()) {
+  const rows = db
+    .prepare(
+      "SELECT * FROM turn_leases WHERE expires_at <= ? AND notified = 0",
+    )
+    .all(now);
+  if (!rows.length) return [];
+  const mark = db.prepare(
+    "UPDATE turn_leases SET notified = 1 WHERE google_subject = ? AND chat_id = ?",
+  );
+  for (const row of rows) mark.run(row.google_subject, row.chat_id);
+  return rows.map((row) => ({
+    subject: row.google_subject,
+    chatId: row.chat_id,
+    ownerDevice: row.owner_device,
+    epoch: row.epoch,
+  }));
+}

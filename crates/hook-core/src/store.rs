@@ -428,6 +428,18 @@ pub struct ChatMeta {
     /// says, so a chat is never rewritten just to move with a setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The machine holding this conversation's turn lease, written on every
+    /// save while the turn runs and on the turn's own last save. Absent on a
+    /// chat no machine has leased.
+    ///
+    /// The account service hands out an `epoch` with each claim and bumps it on
+    /// every hand-over; sync compares the pair before deciding whose copy of a
+    /// chat wins, so a phone that was suspended mid-turn cannot write its stale
+    /// rounds over the laptop that took the conversation on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_epoch: Option<i64>,
 }
 
 impl ChatMeta {
@@ -491,6 +503,8 @@ impl Chat {
                 stub_state: None,
                 agent: None,
                 model: None,
+                lease_device: None,
+                lease_epoch: None,
             },
             messages: Vec::new(),
         }
@@ -852,7 +866,15 @@ impl Store {
     /// check has just called newer than.
     fn save_remote_inner(&self, chat: &mut Chat) -> Result<bool, String> {
         if let Ok(local) = self.load(&chat.meta.id) {
-            if local.meta.updated_at > chat.meta.updated_at {
+            let local_epoch = local.meta.lease_epoch.unwrap_or(0);
+            let remote_epoch = chat.meta.lease_epoch.unwrap_or(0);
+            // The machine holding the newer turn lease owns the chat: its copy
+            // is applied even when this machine wrote a stale round later.
+            if local_epoch != remote_epoch {
+                if local_epoch > remote_epoch {
+                    return Ok(false);
+                }
+            } else if local.meta.updated_at > chat.meta.updated_at {
                 return Ok(false);
             }
         }
@@ -1828,6 +1850,8 @@ mod tests {
             stub_state: Some("running".into()),
             agent: None,
             model: None,
+            lease_device: None,
+            lease_epoch: None,
         };
 
         assert!(store.apply_stub(stub.clone()).unwrap());

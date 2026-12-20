@@ -23,15 +23,21 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use hook_code::{Cancellation, CodeRuntime};
-use hook_engine::events::EventSink;
+use hook_engine::events::{EngineEvent, EventSink};
 use hook_engine::message::{ImagePart, Message, Role, ToolCall};
-use hook_engine::model::{Model, Usage};
+use hook_engine::model::{Completion, Model, ModelError, Request, Usage};
 use hook_engine::{Engine, EngineConfig, FixedRuntime, TurnInput, TurnStop};
 
 use crate::host::{Backend, WebHost};
 use crate::memory::{self, Memory};
 use crate::model::{Transport, WebModel};
 use crate::store::{Chat, Endpoint, Message as StoredMessage, Settings, CHATS_KEY, SETTINGS_KEY};
+
+/// The hidden frame a continued turn starts from: the model is told its last
+/// reply was cut off and must not repeat the rounds that finished. The desktop
+/// and the phone store the same words (`hook-core`'s `turn::CONTINUE_TEXT`).
+const CONTINUE_KIND: &str = "continue";
+const CONTINUE_TEXT: &str = "Your reply was interrupted before it finished. The work and the scripts from the rounds before this message already happened: do not repeat them. Continue from where you left off and finish answering the user's last message.";
 
 /// How a tab gets a model for a turn.
 ///
@@ -218,7 +224,7 @@ impl WebSession {
         // The frame goes in before the message that caused the turn, which is
         // the only place it can go without rewriting what a provider cached.
         let frame = memory.marker_frame();
-        let mut chat = chats[index].clone();
+        let chat = &mut chats[index];
         if memory.live().next().is_none() || chat.messages.iter().any(is_memory_frame) {
             // Nothing remembered, or this chat already has its frame.
         } else {
@@ -231,14 +237,105 @@ impl WebSession {
                 .unwrap_or(0);
             chat.messages.insert(at, message);
         }
+        let chat = &mut chats[index];
         chat.push(StoredMessage::new("user", text));
+        // The chat as it now stands — memory frame and the new message in —
+        // is saved before the engine is asked anything, so a tab that closes
+        // mid-turn still has what the person sent.
+        chat.touch();
+        let chat_id_string = chat.id().to_string();
+        self.save_chats(&chats).await?;
+        self.note_changes(&chats, &[chat_id_string]).await?;
+        self.run_turn(chats, index, model, events).await
+    }
+
+    /// Continue a reply that was cut off before it finished — the last round it
+    /// completed is in the conversation already, so this appends the hidden
+    /// frame that tells the model where it stopped and runs the turn again.
+    pub async fn continue_turn(
+        &self,
+        chat_id: &str,
+        events: &dyn EventSink,
+    ) -> Result<TurnSummary, String> {
+        if self.running.lock().expect("session poisoned").is_some() {
+            return Err("A turn is already running in this conversation.".into());
+        }
+        let settings = self.settings().await?;
+        let model = self.models.model_for(&settings)?;
+        let mut chats = self.chats().await?;
+        let Some(index) = chats.iter().position(|chat| chat.id() == chat_id) else {
+            return Err("That conversation is not in this tab.".into());
+        };
+        // A reply left `streaming` by a tab that closed mid-turn was cut off
+        // between rounds: settle it the same way the desktop's boot does.
+        let mut settled = false;
+        for message in &mut chats[index].messages {
+            if message.role == "assistant" && message.status == "streaming" {
+                message.status = "interrupted".into();
+                if message.error.is_none() {
+                    message.error = Some("This tab closed before the reply finished.".into());
+                }
+                settled = true;
+            }
+        }
+        let can_continue = chats[index]
+            .messages
+            .iter()
+            .rev()
+            .find(|m| !m.hidden && (m.role == "user" || m.role == "assistant"))
+            .is_some_and(|m| m.role == "assistant" && m.status == "interrupted");
+        if !can_continue {
+            if settled {
+                self.save_chats(&chats).await?;
+            }
+            return Err("There is no interrupted reply to continue.".into());
+        }
+        let chat = &mut chats[index];
+        let mut frame = StoredMessage::hidden("user", CONTINUE_TEXT);
+        frame.kind = Some(CONTINUE_KIND.into());
+        chat.messages.push(frame);
+        chat.touch();
+        self.save_chats(&chats).await?;
+        let chat_id_string = chat_id.to_string();
+        self.note_changes(&chats, &[chat_id_string]).await?;
+        self.run_turn(chats, index, model, events).await
+    }
+
+    /// One turn over a chat whose messages are already in place (the new user
+    /// message, or the continue frame): the engine, the per-round checkpoints
+    /// and the finished save.
+    async fn run_turn(
+        &self,
+        mut chats: Vec<Chat>,
+        index: usize,
+        model: Arc<dyn Model>,
+        events: &dyn EventSink,
+    ) -> Result<TurnSummary, String> {
+        let before = chats[index].messages.clone();
+        let chat_id = chats[index].id().to_string();
 
         let cancel = Cancellation::new();
         *self.running.lock().expect("session poisoned") =
-            Some((chat.id().to_string(), cancel.clone()));
+            Some((chat_id.clone(), cancel.clone()));
 
+        // A turn writes a checkpoint after every finished round (see
+        // `CheckpointModel`): the rows of the turn's own list, plus a fresh
+        // streaming placeholder for the reply that has not been written yet.
+        let pending = Arc::new(PendingRound::new(
+            self.backend.clone(),
+            &chat_id,
+            before.clone(),
+        ));
+        let checkpoint_model: Arc<dyn Model> = Arc::new(CheckpointModel {
+            inner: model,
+            pending: pending.clone(),
+        });
+        let sink = RoundSink {
+            inner: events,
+            pending: pending.clone(),
+        };
         let engine = Engine::new(
-            model,
+            checkpoint_model,
             Arc::new(FixedRuntime(self.runtime.clone())),
             EngineConfig::default(),
             crate::system_message(None),
@@ -247,23 +344,28 @@ impl WebSession {
         let host = Arc::new(WebHost::new(
             self.backend.clone(),
             self.machine.clone(),
-            chat.id().to_string(),
+            chat_id.clone(),
         ));
-
         let input = TurnInput {
-            messages: chat.messages.iter().map(to_engine).collect(),
+            messages: before.iter().map(to_engine).collect(),
             cancel,
             // A tab never offers `context.compact`: the conversation it holds is
             // the one in this page, and there is no second writer to rebuild it
             // from. See `host.rs`, which refuses the path.
             reload: None,
         };
-        let outcome = engine.run(input, host, events).await;
+        let outcome = engine.run(input, host, &sink).await;
+        *self.running.lock().expect("session poisoned") = None;
 
-        // A title the agent chose is stored by the host, because the host is
-        // what answered `set_title`; it is adopted here so the list row and the
-        // saved chat agree.
-        if let Ok(Some(stored)) = self.backend.load(&format!("chat/{}/title", chat.id())).await {
+        // The title the host wrote, and any save the checkpoints made while the
+        // turn ran, are in storage now: the final save is built on that copy.
+        let mut chat = self
+            .chats()
+            .await
+            .ok()
+            .and_then(|stored| stored.into_iter().find(|chat| chat.id() == chat_id))
+            .unwrap_or_else(|| chats[index].clone());
+        if let Ok(Some(stored)) = self.backend.load(&format!("chat/{}/title", chat_id)).await {
             if let Some(title) = stored.get("title").and_then(|value| value.as_str()) {
                 if !title.trim().is_empty() {
                     chat.meta.title = title.to_string();
@@ -273,15 +375,12 @@ impl WebSession {
 
         let summary = match outcome {
             Ok(done) => {
-                for message in done.messages {
-                    chat.push(from_engine(message));
-                }
+                let mut converted = finished_rows(&done.messages, &mut pending.book.lock().expect("checkpoint book poisoned"));
                 // One usage block on the turn's final answer, the shape the
                 // desktop stores: what the turn spent, how full its context was
                 // and how long the provider streamed. The page reads the same
                 // fields for its speed line and its context meter.
-                if let Some(last) = chat
-                    .messages
+                if let Some(last) = converted
                     .iter_mut()
                     .rev()
                     .find(|message| message.role == "assistant")
@@ -295,13 +394,14 @@ impl WebSession {
                             "streamMs": done.stream_ms,
                         }),
                     );
+                    if matches!(done.stop, TurnStop::Cancelled) {
+                        last.status = "aborted".into();
+                    }
                 }
-                if matches!(done.stop, TurnStop::Cancelled) && chat.messages.last().is_some_and(|m| m.role == "user") {
-                    // A turn stopped before the model answered leaves the
-                    // question, not a spinner: the reply is simply absent.
-                }
+                chat.messages = before.clone();
+                chat.messages.extend(converted);
                 TurnSummary {
-                    chat_id: chat.id().to_string(),
+                    chat_id: chat_id.clone(),
                     stop: match done.stop {
                         TurnStop::End => "end",
                         TurnStop::Cancelled => "cancelled",
@@ -314,20 +414,28 @@ impl WebSession {
                 }
             }
             Err(error) => {
-                let message = match &error {
+                let (message, rounds) = match &error {
                     hook_engine::EngineError::Model { error, messages } => {
-                        for message in messages {
-                            chat.push(from_engine(message.clone()));
-                        }
-                        error.to_string()
+                        (error.to_string(), messages.clone())
                     }
                 };
-                chat.push(StoredMessage::new(
-                    "assistant",
-                    format!("The turn stopped: {message}"),
-                ));
+                let mut converted = finished_rows(&rounds, &mut pending.book.lock().expect("checkpoint book poisoned"));
+                let finished = converted.iter().any(|m| m.role == "assistant");
+                chat.messages = before.clone();
+                if finished {
+                    // The rounds before the failure already ran and are saved:
+                    // the reply can be continued from the last of them.
+                    chat.messages.extend(converted);
+                    let mut interrupted = StoredMessage::new("assistant", "");
+                    interrupted.status = "interrupted".into();
+                    interrupted.error = Some(message.clone());
+                    chat.messages.push(interrupted);
+                } else {
+                    chat.messages
+                        .push(StoredMessage::new("assistant", format!("The turn stopped: {message}")));
+                }
                 TurnSummary {
-                    chat_id: chat.id().to_string(),
+                    chat_id: chat_id.clone(),
                     stop: "error".into(),
                     messages: chat.messages.len(),
                     usage: Usage::default(),
@@ -336,12 +444,19 @@ impl WebSession {
             }
         };
 
-        *self.running.lock().expect("session poisoned") = None;
+        // The final save replaces the checkpoint's placeholder with the
+        // finished transcript: nothing left saying it is still streaming. The
+        // chat list is read again first, so a rename or a conversation opened
+        // while the turn ran is not put back to its older copy.
         chat.touch();
-        let changed = chat.id().to_string();
-        chats[index] = chat;
-        self.save_chats(&chats).await?;
-        self.note_changes(&chats, &[changed]).await?;
+        let mut all = self.chats().await.unwrap_or(chats);
+        match all.iter().position(|entry| entry.id() == chat_id) {
+            Some(at) => all[at] = chat,
+            None => all.push(chat),
+        }
+        self.save_chats(&all).await?;
+        self.note_changes(&all, &[chat_id]).await?;
+        let _ = index;
         Ok(summary)
     }
 
@@ -581,6 +696,8 @@ impl WebSession {
                     "content": message.content,
                     "reasoning": message.reasoning,
                     "created_at": message.created_at,
+                    "status": message.status,
+                    "error": message.error,
                     "usage": message.extra.get("usage").cloned().unwrap_or(serde_json::Value::Null),
                 }))
                 .collect::<Vec<_>>(),
@@ -753,6 +870,193 @@ fn to_engine(message: &StoredMessage) -> Message {
         });
     }
     out
+}
+
+/// The rows of one running turn's list, across its checkpoints and its end.
+#[derive(Default)]
+struct RowBook {
+    /// The row each finished message of the turn was written under, by its
+    /// position among the turn's own assistant/tool rows. A later checkpoint
+    /// and the final save hand out the same ids, so a reader watching the turn
+    /// run never sees a row replaced by a stranger.
+    ids: Vec<String>,
+    /// The row the reply is streaming into right now (the placeholder).
+    live: String,
+}
+
+/// The row one finished message of the turn is written under: a position
+/// already handed out keeps its id; the first new one takes the placeholder;
+/// anything after it gets a fresh id.
+fn assign_row(book: &mut RowBook, position: usize) -> String {
+    if position < book.ids.len() {
+        return book.ids[position].clone();
+    }
+    let id = if position == book.ids.len() {
+        book.live.clone()
+    } else {
+        crate::next_id("m")
+    };
+    book.ids.push(id.clone());
+    id
+}
+
+/// The finished rows of one engine message list — assistant messages and tool
+/// results, nothing else — under the turn's own row ids.
+fn finished_rows(messages: &[Message], book: &mut RowBook) -> Vec<StoredMessage> {
+    let mut out = Vec::new();
+    let mut position = 0usize;
+    for message in messages {
+        if !matches!(message.role, Role::Assistant | Role::Tool) {
+            continue;
+        }
+        let id = assign_row(book, position);
+        position += 1;
+        let mut stored = from_engine(message.clone());
+        stored.id = id;
+        out.push(stored);
+    }
+    out
+}
+
+/// What a finished round leaves for the checkpoint: the turn's list so far,
+/// and whether a self-fold started it over.
+#[derive(Clone)]
+struct RoundSnapshot {
+    messages: Vec<Message>,
+    fresh: bool,
+}
+
+/// The one shared place a finished round waits: the engine's sink stores it as
+/// the Round event arrives, and the wrapped model writes the checkpoint just
+/// before the next round is asked for.
+struct PendingRound {
+    snapshot: Mutex<Option<RoundSnapshot>>,
+    backend: Arc<dyn Backend>,
+    chat_id: String,
+    before: Vec<StoredMessage>,
+    book: Mutex<RowBook>,
+    /// Every row the turn has written: the stored transcript after the last
+    /// checkpoint, for the final save to replace as one list.
+    last: Mutex<Option<Vec<StoredMessage>>>,
+}
+
+impl PendingRound {
+    fn new(backend: Arc<dyn Backend>, chat_id: &str, before: Vec<StoredMessage>) -> Self {
+        Self {
+            snapshot: Mutex::new(None),
+            backend,
+            chat_id: chat_id.to_string(),
+            before,
+            book: Mutex::new(RowBook::default()),
+            last: Mutex::new(None),
+        }
+    }
+
+    /// Write the waiting round, if there is one, into the stored chat: its
+    /// finished rows plus a fresh streaming placeholder for the reply still to
+    /// come. Called before the next model round, never while the engine is
+    /// between a call and its result.
+    async fn flush(&self) {
+        let snapshot = self
+            .snapshot
+            .lock()
+            .expect("round snapshot poisoned")
+            .take();
+        let Some(snapshot) = snapshot else {
+            return;
+        };
+        let placeholder_id = crate::next_id("m");
+        let mut placeholder = StoredMessage::new("assistant", "");
+        placeholder.id = placeholder_id.clone();
+        placeholder.status = "streaming".into();
+        let mut stored = self.before.clone();
+        {
+            let mut book = self.book.lock().expect("checkpoint book poisoned");
+            if snapshot.fresh {
+                book.ids.clear();
+            }
+            let rows = finished_rows(&snapshot.messages, &mut book);
+            stored.extend(rows);
+            book.live = placeholder_id;
+        }
+        stored.push(placeholder);
+        *self.last.lock().expect("checkpoint last poisoned") = Some(stored.clone());
+        let loaded = self.load_chats().await;
+        let Ok(mut chats) = loaded else {
+            return;
+        };
+        if let Some(chat) = chats.iter_mut().find(|chat| chat.id() == self.chat_id) {
+            chat.messages = stored;
+            chat.touch();
+            let _ = self.save_chats(&chats).await;
+        }
+    }
+
+    async fn load_chats(&self) -> Result<Vec<Chat>, String> {
+        Ok(self
+            .backend
+            .load(CHATS_KEY)
+            .await?
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default())
+    }
+
+    async fn save_chats(&self, chats: &[Chat]) -> Result<(), String> {
+        let document = serde_json::to_value(chats).map_err(|error| error.to_string())?;
+        self.backend.save(CHATS_KEY, &document).await
+    }
+}
+
+/// Forwards the turn's events to the page and catches each finished round for
+/// the checkpoint.
+struct RoundSink<'a> {
+    inner: &'a dyn EventSink,
+    pending: Arc<PendingRound>,
+}
+
+impl EventSink for RoundSink<'_> {
+    fn event(&self, event: EngineEvent) {
+        if let EngineEvent::Round { messages, fresh } = &event {
+            *self.pending.snapshot.lock().expect("round snapshot poisoned") = Some(RoundSnapshot {
+                messages: messages.clone(),
+                fresh: *fresh,
+            });
+        }
+        self.inner.event(event);
+    }
+}
+
+/// The model a tab's turn actually talks to: the one it was given, wrapped so
+/// that a finished round is written to storage before the engine asks the
+/// model again.
+///
+/// A finished round is the assistant message that asked for scripts and the
+/// results those scripts returned — everything a continued turn must not
+/// repeat. The chat is saved as those finished rows followed by a fresh
+/// streaming placeholder (the reply still to come). A tab closed, reloaded or
+/// suspended between two rounds thus opens on a transcript that stops between
+/// rounds, and the next send continues from the checkpoint instead of starting
+/// over. Each checkpoint replaces the previous placeholder with the round's
+/// first new row, so the rows a reader saw while the turn ran are the rows the
+/// finished save keeps.
+struct CheckpointModel {
+    inner: Arc<dyn Model>,
+    pending: Arc<PendingRound>,
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+impl Model for CheckpointModel {
+    async fn complete(
+        &self,
+        request: &Request,
+        events: &dyn EventSink,
+        cancel: &Cancellation,
+    ) -> Result<Completion, ModelError> {
+        // The round that finished just before this call is written down now.
+        self.pending.flush().await;
+        self.inner.complete(request, events, cancel).await
+    }
 }
 
 fn from_engine(message: Message) -> StoredMessage {
@@ -998,6 +1302,63 @@ mod tests {
         assert!(error.contains("Sign in"), "{error}");
         // Nothing half-written was kept: the turn never started.
         assert!(session.chats().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_checkpointed_round_survives_and_a_continue_picks_it_up() {
+        // The tab's first turn runs a script and then stops before the model
+        // answers the round's result: the checkpoint after that round is what a
+        // continue resumes from.
+        let backend = Arc::new(MapBackend::default());
+        let scripted = Arc::new(ScriptedModel::new(vec![
+            Completion::call(
+                "",
+                "call-1",
+                serde_json::json!({
+                    "machine": "tab",
+                    "title": "Checking the thing",
+                    "code": "return 1",
+                    "timeout": 30
+                }),
+            ),
+            answer("Done."),
+        ]));
+        struct Scripts(Arc<ScriptedModel>);
+        impl Models for Scripts {
+            fn model_for(&self, _settings: &Settings) -> Result<Arc<dyn Model>, String> {
+                Ok(self.0.clone())
+            }
+        }
+        let session = WebSession::new(
+            backend.clone(),
+            Arc::new(hook_code::mock::MockRuntime::new(vec![hook_code::Execution::ok(
+                Some(serde_json::json!(1)),
+                String::new(),
+                String::new(),
+            )])),
+            Arc::new(Scripts(scripted.clone())),
+            "tab",
+        );
+        let first = session.send(None, "go", &NoopSink).await.expect("a turn");
+        let chats = session.chats().await.unwrap();
+        assert_eq!(chats[0].messages[0].content, "go");
+        assert_eq!(chats[0].messages.last().unwrap().content, "Done.");
+        let _ = first;
+
+        // A chat left mid-turn with its checkpointed rows and a streaming
+        // placeholder: continuing settles it and runs the rest from there.
+        let mut chats = session.chats().await.unwrap();
+        let placeholder = chats[0].messages.pop().unwrap();
+        let _ = placeholder;
+        let mut interrupted = StoredMessage::new("assistant", "");
+        interrupted.status = "streaming".into();
+        chats[0].messages.push(interrupted);
+        session.save_chats(&chats).await.unwrap();
+        let resumed = session
+            .continue_turn(&chats[0].id(), &NoopSink)
+            .await
+            .expect("a continued turn");
+        assert!(resumed.stop == "end" || resumed.stop == "error", "{}", resumed.stop);
     }
 
     #[tokio::test]

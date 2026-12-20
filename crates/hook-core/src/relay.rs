@@ -50,6 +50,11 @@ pub struct RelayView {
 pub struct RpcFailure {
     pub code: String,
     pub message: String,
+    /// The lease that refused a turn claim or renew, when that is why it
+    /// failed: who holds the chat nown and under which epoch. The relay's
+    /// lease RPCs are the only ones that carry it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -92,6 +97,21 @@ enum Inbound {
         message: String,
         #[serde(default)]
         id: Option<String>,
+    },
+    /// Who is running a chat's turn, broadcast to the chat's subscribers when
+    /// that changes (a claim by another machine, a release, an expiry).
+    Turn {
+        chat_id: String,
+        lease: Option<Value>,
+    },
+    /// A chat's turn lease expired without its owner renewing: the machine
+    /// stopped mid-turn (a lock screen, a crash, a quit). The relay offers the
+    /// chat to this host, which may take it over if it has a copy.
+    LeaseExpired {
+        chat_id: String,
+        owner_device: String,
+        #[serde(default)]
+        epoch: i64,
     },
 }
 
@@ -221,6 +241,7 @@ impl RelayClient {
             return Err(RpcFailure {
                 code: "offline".into(),
                 message,
+                lease: None,
             });
         }
         match tokio::time::timeout(timeout, receiver).await {
@@ -228,12 +249,14 @@ impl RelayClient {
             Ok(Err(_)) => Err(RpcFailure {
                 code: "offline".into(),
                 message: "The relay closed before the machine answered.".into(),
+                lease: None,
             }),
             Err(_) => {
                 lock(&self.inner.pending).remove(&id);
                 Err(RpcFailure {
                     code: "timeout".into(),
                     message: "The machine did not answer in time.".into(),
+                    lease: None,
                 })
             }
         }
@@ -477,6 +500,7 @@ impl RelayClient {
                 let _ = sender.send(Err(RpcFailure {
                     code: "offline".into(),
                     message: "The relay connection closed.".into(),
+                    lease: None,
                 }));
             }
             if !self.inner.stopped.load(Ordering::SeqCst) {
@@ -643,15 +667,51 @@ impl RelayClient {
                         Err(error.unwrap_or(RpcFailure {
                             code: "failed".into(),
                             message: "The machine could not complete that.".into(),
+                            lease: None,
                         }))
                     };
                     let _ = sender.send(outcome);
                 }
             }
+            Inbound::Turn { chat_id, lease } => {
+                let owner = lease
+                    .as_ref()
+                    .and_then(|l| l.get("ownerDevice"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let mine = owner.is_empty() || owner == self.device_id();
+                let _ = (self.inner.emit)(
+                    "hook://turn",
+                    json!({
+                        "chatId": chat_id,
+                        "ownerDevice": owner,
+                        "ownerName": lease.as_ref().and_then(|l| l.get("ownerName")).cloned().unwrap_or(Value::Null),
+                        "epoch": lease.as_ref().and_then(|l| l.get("epoch")).cloned().unwrap_or(Value::Null),
+                        "live": lease.as_ref().and_then(|l| l.get("live")).and_then(Value::as_bool).unwrap_or(false),
+                        "mine": mine,
+                    }),
+                );
+            }
+            Inbound::LeaseExpired {
+                chat_id,
+                owner_device,
+                epoch,
+            } => {
+                // Only a host can take a conversation's turn over. The work is
+                // done off the socket thread: it reads the chat and claims the
+                // lease over the relay.
+                if state.capabilities.coding_agents && !chat_id.trim().is_empty() {
+                    let state = state.clone();
+                    crate::rt::spawn(async move {
+                        crate::turn::adopt(&state, &chat_id, &owner_device, epoch).await;
+                    });
+                }
+            }
             Inbound::Error { code, message, id } => {
                 if let Some(id) = id {
                     if let Some(sender) = lock(&self.inner.pending).remove(&id) {
-                        let _ = sender.send(Err(RpcFailure { code, message }));
+                        let _ = sender.send(Err(RpcFailure { code, message, lease: None }));
                         return;
                     }
                 }

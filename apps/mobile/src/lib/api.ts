@@ -23,6 +23,7 @@ import type {
   StreamEvent,
   SyncEvent,
   SyncView,
+  TurnView,
 } from "./types";
 
 /**
@@ -229,9 +230,10 @@ export const mobile = {
     chatId: string | null,
     text: string,
     images: { dataUrl: string; width: number; height: number }[] = [],
+    runOn: string | null = null,
   ): Promise<string> =>
     isTauri()
-      ? invoke<string>("send_message", { chatId, text, images })
+      ? invoke<string>("send_message", { chatId, text, images, runOn })
       : demo.sendMessage(chatId, text),
 
   stopStream: (chatId: string): Promise<void> =>
@@ -427,6 +429,16 @@ export const mobile = {
   /** The relay's presence changed, or this phone's connection did. */
   onDevices: (listener: (view: DevicesView) => void): (() => void) =>
     subscribe("hook://devices", listener),
+
+  /** Which machine answers the next message, or null for this phone. */
+  setRunOn: (deviceId: string | null): Promise<SettingsView> =>
+    isTauri()
+      ? invoke<SettingsView>("set_run_on", { deviceId })
+      : demo.getSettings(),
+
+  /** Who is running an open chat's turn, when that changes (a hand-over, a release, an expiry). */
+  onTurn: (listener: (turn: TurnView) => void): (() => void) =>
+    subscribe("hook://turn", listener),
 };
 
 function subscribe<T>(event: string, listener: (payload: T) => void): () => void {

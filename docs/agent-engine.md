@@ -769,6 +769,19 @@ provider's cache is reused. A turn with no finished round yet has nothing to
 continue from and stays an error to send again; an endpoint refusal (an overflow)
 stays an `error` too, because sending again after the fold is the answer.
 
+**A tab does the same.** `hook-web/src/session.rs` wraps the tab's model in
+`CheckpointModel`: every `EngineEvent::Round` the engine emits while a model
+call streams is captured by `RoundSink` and written to the tab's storage before
+the next round is asked for — the turn's finished rows plus a fresh `streaming`
+placeholder, under the same row ids across checkpoints and the final save.
+`continue_turn` (exported to the page as `continueTurn`) settles a reply left
+`streaming` by a closed tab, appends the hidden `continue` user frame and runs
+the turn again; the engine's history conversion skips that frame as a user
+message (the storage keeps it), and `history()` reports each message's
+`status`/`error` so the shared thread draws the same **Interrupted · Continue**
+the desktop and phone do. The tab's `local_is_newer` also obeys `leaseEpoch`,
+the same merge rule the desktop and `server/sync.mjs` follow.
+
 ## Testing
 
 - **The loop** is tested with a scripted model and a mock runtime: tool rounds,

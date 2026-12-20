@@ -49,6 +49,9 @@ export interface StoredMessage {
   reasoning?: string | null;
   images?: string[];
   created_at: number;
+  /** complete | streaming | error | aborted | interrupted */
+  status?: string;
+  error?: string | null;
   /** What the turn spent, on its final answer: the same block the desktop stores. */
   usage?: {
     promptTokens?: number;
@@ -156,6 +159,8 @@ interface EngineModule {
   default: (input?: unknown) => Promise<unknown>;
   boot: (config: unknown) => Promise<string>;
   send: (chatId: string | null, text: string) => Promise<string>;
+  /** Continue an interrupted reply from the last finished round. */
+  continueTurn: (chatId: string) => Promise<string>;
   stop: () => void;
   chatList: () => Promise<string>;
   searchChats: (query: string) => Promise<string>;

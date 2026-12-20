@@ -12,6 +12,10 @@ export { WorkGroup, ReasoningStepView, ToolStepView } from "./WorkSteps";
 export { buildBlocks, toolStepFromTranscript } from "./turns";
 export { Composer, fileToDraftImage } from "./Composer";
 export { TurnStats, ContextMeter } from "./usage-ui";
+export { TurnStatus } from "./TurnStatus";
+export { RunOnPicker } from "./RunOnPicker";
+export type { RunOnMachine, RunOnPickerProps } from "./RunOnPicker";
+export type { TurnStatusProps } from "./TurnStatus";
 export type { ContextMeterProps } from "./usage-ui";
 export {
   contextLevel,

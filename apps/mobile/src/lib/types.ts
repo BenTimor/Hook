@@ -185,6 +185,20 @@ export interface SettingsView {
   customProvider: CustomProvider | null;
   providers: CustomProvider[];
   model: string | null;
+  /** The machine this phone hands a turn to, or null for this device. */
+  runOn: string | null;
+}
+
+/** Who is running a conversation's turn now, as the account's lease says. */
+export interface TurnView {
+  chatId: string;
+  /** The machine holding the lease, or null when nobody is. */
+  ownerDevice: string | null;
+  ownerName: string | null;
+  epoch: number | null;
+  live: boolean;
+  /** This device is the one running it (or no lease is held at all). */
+  mine: boolean;
 }
 
 export interface SyncView {

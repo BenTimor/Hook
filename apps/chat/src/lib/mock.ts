@@ -525,6 +525,8 @@ let MOCK_PROVIDER: CustomProvider | null =
     : null;
 /** The model the browser preview answers with, and its pretend balance. */
 let MOCK_MODEL: string | null = mockParams.get("model") ?? null;
+/** The machine the preview hands a new message to, or null for this device. */
+let MOCK_RUN_ON: string | null = null;
 let MOCK_CREDITS = Number(mockParams.get("credits") ?? "12.40");
 
 const mockAuth: AuthView = {
@@ -1225,9 +1227,15 @@ export const mock = {
       customProvider: MOCK_PROVIDER,
       providers: MOCK_PROVIDER ? [MOCK_PROVIDER] : [],
       model: MOCK_MODEL,
+      runOn: MOCK_RUN_ON,
       projects: MOCK_PROJECTS,
       trashed: MOCK_TRASH,
     };
+  },
+
+  async setRunOn(deviceId: string | null): Promise<SettingsView> {
+    MOCK_RUN_ON = deviceId;
+    return mock.getSettings();
   },
 
   async setProjectsDir(path: string): Promise<SettingsView> {

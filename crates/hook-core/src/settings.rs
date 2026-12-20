@@ -242,6 +242,12 @@ pub struct Settings {
     /// product's settings rather than in the account.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_folders: Vec<String>,
+    /// The machine this device asks to run a conversation's turns: another of
+    /// the account's hosts, by device id, or `None` to answer here. A choice
+    /// about this device, not the account: a phone that hands its work to the
+    /// laptop and the laptop that answers it itself keep different answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_on: Option<String>,
 }
 
 /// How many starred folders one machine keeps. A longer list is a folder tree,
@@ -558,6 +564,36 @@ impl SettingsStore {
         data.compact_at_percent = preference.at_percent;
         data.compact_self = preference.self_compact;
         self.save_locked(&data)
+    }
+
+    /// The machine this device hands its turns to, or `None` to run them
+    /// here. An empty string or `None` clears it.
+    pub fn run_on(&self) -> Option<String> {
+        lock(&self.data)
+            .run_on
+            .clone()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    }
+
+    pub fn set_run_on(&self, device: Option<&str>) -> Result<Option<String>, String> {
+        let value = device
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        if let Some(ref value) = value {
+            if value.len() > 64
+                || !value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
+                return Err("That is not a machine id.".into());
+            }
+        }
+        let mut data = lock(&self.data);
+        data.run_on = value.clone();
+        self.save_locked(&data)?;
+        Ok(value)
     }
 
     /// This product's palette. A file written before the setting existed is

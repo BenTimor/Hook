@@ -89,6 +89,8 @@ Server → client:
 | `rpc` | `{id, from, method, params}` | A controller asks this host to act. |
 | `rpcResult` | `{id, ok, result?, error?}` | The answer to an RPC this device sent. |
 | `error` | `{code, message, id?}` | A frame was refused. `id` names the RPC when one exists. |
+| `leaseExpired` | `{chatId, ownerDevice, epoch}` | A turn lease expired without its owner renewing: hosts of the account are offered the chat. |
+| `turn` | `{chatId, lease}` | Who holds a chat's turn, to its subscribers: on subscribing, and again whenever a claim changes the owner or epoch, a release happens, or a lease expires. `lease` is `{ownerDevice, ownerName, epoch, expiresAt, live}` or `null`.
 
 `payload` inside `event` is owned by the app, not the relay. It is the same
 `StreamEvent` / agent update the local engine emits, so the
@@ -96,6 +98,35 @@ renderer does not learn that the run is remote.
 
 ### RPC
 
+- **Turn leases** are answered by the relay itself, never by a host. A chat has
+  one lease at a time — `{chatId, ownerDevice, epoch, expiresAt, live}` — and
+  the account service is only the referee; no turn runs there.
+  `turn.claim` `{chatId, ttlMs?}` takes it (15 s by default, at most 60 s): granted
+  when nobody holds a live lease, when the caller already holds it (renews under
+  the same epoch), or when it expired — a hand-over bumps the epoch. A live lease
+  held by another device is refused `lease_held` with the holder's lease in the
+  error. `turn.renew` `{chatId, epoch}` extends the caller's own lease and is
+  refused `lease_lost` (with the current lease) once someone else claimed it;
+  `turn.release` `{chatId, epoch}` gives a finished turn's lease up;
+  `turn.lease` `{chatId}` reads it. The caller is always the connection's own
+  device; a `to` naming another device does not claim on its behalf.
+- **`turn.start`** `{chatId, from?}` asks a host to run (or carry on) a
+  conversation's turn: the host continues from the last checkpointed round when
+  the reply was cut off (`interrupted`, or a leftover `streaming` row it first
+  settles), otherwise answers the last unanswered message, and mirrors the turn
+  back to the caller. Its copy of the chat must already have arrived through sync.
+- **Watching a turn.** A chat's subscribers get a `turn` frame when they subscribe
+  and whenever the holder changes, the lease is released, or it expires — so a
+  window can show "Running on <device>" and, when the owner stopped renewing,
+  "<device> went away — continuing here" on a host that takes it over.
+- When a lease expires and its owner does not renew it (a locked phone, a quit, a
+  crash), the relay offers the chat to the account's hosts as `leaseExpired`
+  `{chatId, ownerDevice, epoch}`. A host takes it over only if it holds this
+  machine's own copy of the chat, the copy's epoch is no newer than the expired
+  one, and the last reply is unfinished: it claims the lease itself, settles the
+  leftover streaming row as `interrupted`, and continues with a frame telling
+  the model which machine went away — so whatever that machine's scripts did
+  after the last recorded result is treated as unknown, never retried.
 - `to` is the target **device id**, not a connection. The server routes it to
   that device's host connection. If no host is online the caller gets
   `rpcResult {ok:false, error:{code:"device_offline"}}` immediately; v1 does not

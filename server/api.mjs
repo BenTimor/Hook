@@ -997,6 +997,23 @@ function openWaitlist(dbPath = "waitlist-data/signups.sqlite") {
     CREATE INDEX IF NOT EXISTS device_owner
       ON devices (google_subject, last_seen_at);
 
+    -- Which machine is running a conversation's turn right now. The account
+    -- service only referees it (server/leases.mjs): a claim carries the owner,
+    -- a monotonic epoch and an expiry the owner renews while the turn runs. A
+    -- lease that expired may be claimed by another of the account's machines,
+    -- and the epoch it hands out is what sync uses to tell which copy of the
+    -- chat was written by the machine that really held the turn.
+    CREATE TABLE IF NOT EXISTS turn_leases (
+      google_subject TEXT NOT NULL REFERENCES waitlist_signups(google_subject) ON DELETE CASCADE,
+      chat_id TEXT NOT NULL,
+      owner_device TEXT NOT NULL,
+      epoch INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      notified INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (google_subject, chat_id)
+    ) STRICT;
+
     -- An account's one endpoint, from a database written before there could be
     -- several. It becomes the "custom" entry — the id that device already used
     -- for it — for an account this table has nothing to say about yet, so a

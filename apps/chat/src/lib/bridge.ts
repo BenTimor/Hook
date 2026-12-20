@@ -34,6 +34,7 @@ import type {
   StreamEvent,
   SyncEvent,
   SyncView,
+  TurnView,
   UpdateEvent,
   UpdateInfo,
 } from "./types";
@@ -49,6 +50,7 @@ type AuthListener = (view: AuthView) => void;
 type UpdateListener = (event: UpdateEvent) => void;
 type SyncListener = (event: SyncEvent) => void;
 type DevicesListener = (view: DevicesView) => void;
+type TurnListener = (turn: TurnView) => void;
 type ImportListener = (event: ImportProgress) => void;
 
 const chatListeners = new Set<ChatListener>();
@@ -58,6 +60,7 @@ const authListeners = new Set<AuthListener>();
 const updateListeners = new Set<UpdateListener>();
 const syncListeners = new Set<SyncListener>();
 const devicesListeners = new Set<DevicesListener>();
+const turnListeners = new Set<TurnListener>();
 const importListeners = new Set<ImportListener>();
 
 function dispatch(chatId: string, event: StreamEvent) {
@@ -157,6 +160,43 @@ export function onAuthEvent(listener: AuthListener): () => void {
  * The relay's view changed: a machine connected or went away, or this device
  * lost its own connection. The Settings sheet and the machine picker read it.
  */
+/** Who is running a chat's turn, as the relay's lease broadcasts say. */
+export function onTurnEvent(listener: TurnListener): () => void {
+  if (!isTauri()) {
+    turnListeners.add(listener);
+    return () => turnListeners.delete(listener);
+  }
+  let off: (() => void) | null = null;
+  let cancelled = false;
+  // The Rust side emits the lease fields with the chat id beside them.
+  void listen<Record<string, unknown>>("hook://turn", (event) => {
+    const payload = event.payload as {
+      chatId?: string;
+      ownerDevice?: string | null;
+      ownerName?: string | null;
+      epoch?: number | null;
+      live?: boolean;
+      mine?: boolean;
+    };
+    if (!payload?.chatId) return;
+    listener({
+      chatId: payload.chatId,
+      ownerDevice: payload.ownerDevice ?? null,
+      ownerName: payload.ownerName ?? null,
+      epoch: payload.epoch ?? null,
+      live: Boolean(payload.live),
+      mine: Boolean(payload.mine),
+    });
+  }).then((unlisten) => {
+    if (cancelled) unlisten();
+    else off = unlisten;
+  });
+  return () => {
+    cancelled = true;
+    off?.();
+  };
+}
+
 export function onDevicesEvent(listener: DevicesListener): () => void {
   if (!isTauri()) {
     devicesListeners.add(listener);
@@ -319,9 +359,10 @@ export const api = {
     text: string,
     images: { dataUrl: string; width: number; height: number }[] = [],
     paths: MessagePath[] = [],
+    runOn: string | null = null,
   ): Promise<string> =>
     isTauri()
-      ? invoke<string>("send_message", { chatId, text, images, paths })
+      ? invoke<string>("send_message", { chatId, text, images, paths, runOn })
       : streamMock("send_message", { chatId, text, images, paths }),
 
   /**
@@ -415,6 +456,12 @@ export const api = {
     isTauri()
       ? invoke<SettingsView>("set_projects_dir", { path })
       : mock.setProjectsDir(path),
+
+  /** Which machine this device hands a turn to, or null for this one. */
+  setRunOn: (deviceId: string | null): Promise<SettingsView> =>
+    isTauri()
+      ? invoke<SettingsView>("set_run_on", { deviceId })
+      : mock.setRunOn(deviceId),
 
   /**
    * Remove a project from this computer and from the account. The folder moves

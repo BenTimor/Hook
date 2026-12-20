@@ -18,7 +18,12 @@ Several independent mechanisms are at work:
   is written at the top of a chat although it is created after the question),
   a finished copy beats a stale in-flight one, titles and pins
   follow the newer chat, a deletion is a tombstone, and an explicit restore
-  revives it. A chat that is streaming is never uploaded, and never overwritten:
+  revives it. **Ownership outranks the clock:** a chat written while a turn
+  ran carries the turn lease it ran under (`leaseDevice`, `leaseEpoch`), and a
+  copy with the higher epoch wins the merge whatever its `updatedAt` says — so a
+  phone suspended mid-reply cannot push its stale rounds over the laptop that
+  took the conversation on (see [the relay protocol](relay-protocol.md), turn
+  leases). A copy with no lease yet loses to one that carries one. A chat that is streaming is never uploaded, and never overwritten:
   the check is on the copy **on this machine**, because the incoming copy cannot
   show a turn that has not been uploaded yet. Before that fix, the account's
   older copy could land on top of a reply mid-stream, the reply would be lost,

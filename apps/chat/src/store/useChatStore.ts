@@ -10,6 +10,7 @@ import {
   onDevicesEvent,
   onPreviewEvent,
   onSyncEvent,
+  onTurnEvent,
 } from "../lib/bridge";
 import type {
   AgentsOverview,
@@ -30,6 +31,7 @@ import type {
   StreamEvent,
   SyncView,
   DevicesView,
+  TurnView,
 } from "../lib/types";
 import type { StreamStep } from "@hook/chat";
 
@@ -110,6 +112,12 @@ interface ChatStore {
   sync: SyncView | null;
   /** The account's machines and this device's relay state. */
   devices: DevicesView | null;
+  /**
+   * Who is running each open chat's turn, as the relay's lease broadcasts
+   * say. A chat absent from the map has no answer yet (and this machine's own
+   * turn is the ordinary case).
+   */
+  turns: Record<string, TurnView>;
   /** Why the cached copy of a remote chat could not refresh, if it could not. */
   remoteErrors: Record<string, string>;
   settingsOpen: boolean;
@@ -191,6 +199,8 @@ interface ChatStore {
   /** Re-read the machines list (the relay pushes it too). */
   refreshDevices: () => Promise<void>;
   renameDevice: (id: string, name: string) => Promise<void>;
+  /** Which machine answers the next message, or null for this device. */
+  setRunOn: (deviceId: string | null) => Promise<void>;
   setDeviceRemote: (id: string, allowed: boolean) => Promise<void>;
   removeDevice: (id: string) => Promise<void>;
   /** Save this product's own model endpoint and key. Throws with a readable reason. */
@@ -334,6 +344,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
       credits: null,
       commands: [],
       sync: null,
+      turns: {},
       settingsOpen: false,
       inspectAgentId: null,
     });
@@ -683,6 +694,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
     commands: [],
     sync: null,
     devices: null,
+    turns: {},
     remoteErrors: {},
     settingsOpen: false,
     inspectAgentId: null,
@@ -758,6 +770,16 @@ export const useChatStore = create<ChatStore>((set, get) => {
       });
       unsubscribeDevices?.();
       unsubscribeDevices = onDevicesEvent((view) => set({ devices: view }));
+      onTurnEvent((turn) =>
+        set((state) => {
+          const turns = { ...state.turns };
+          // The thread only needs the one answer; when nobody holds the lease
+          // the chat goes back to the ordinary local look.
+          if (!turn.ownerDevice || turn.mine) delete turns[turn.chatId];
+          else turns[turn.chatId] = turn;
+          return { turns };
+        }),
+      );
       onAgentsEvent((overview) => set({ agents: overview }));
       onPreviewEvent((preview) => {
         if (!preview.active) {
@@ -1016,13 +1038,27 @@ export const useChatStore = create<ChatStore>((set, get) => {
       if (activeId && get().streams[activeId] && !coding) return;
       set({ draft: "", draftImages: [], draftPaths: [], pendingNewChat: !activeId });
       try {
+        // The machine this device hands turns to, when one is chosen and it is
+        // still online. A host that went offline falls back to this machine
+        // inside the backend, so the message is never lost.
+        const runOn = get().settings?.runOn ?? null;
+        // A new conversation answered on another machine streams back over the
+        // relay: its events reach only subscribers, and nothing subscribed to
+        // this id yet. Subscribe first under a provisional key would be wrong
+        // (the id is made by the backend), so the send subscribes the id it
+        // returns at once — before the host's first event can arrive, since
+        // the host is only asked after the id exists.
         const id = await api.sendMessage(
           activeId,
           trimmed,
           images.map(({ dataUrl, width, height }) => ({ dataUrl, width, height })),
           paths,
+          runOn,
         );
-        if (!activeId) set({ activeId: id, inspectAgentId: null });
+        if (!activeId) {
+          void api.subscribeChat(id);
+          set({ activeId: id, inspectAgentId: null });
+        }
       } catch (error) {
         set({
           draft: trimmed,
@@ -1062,6 +1098,15 @@ export const useChatStore = create<ChatStore>((set, get) => {
       if (!activeId) return;
       try {
         await api.stopStream(activeId);
+      } catch (error) {
+        toast.error(textOf(error));
+      }
+    },
+
+    setRunOn: async (deviceId) => {
+      try {
+        const view = await api.setRunOn(deviceId);
+        set({ settings: view });
       } catch (error) {
         toast.error(textOf(error));
       }

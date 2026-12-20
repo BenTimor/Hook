@@ -1,0 +1,247 @@
+//! Turn leases: which of the account's own machines is running a chat's turn.
+//!
+//! The account service only referees (see `server/leases.mjs`): this module asks
+//! it to claim, renew and release a chat's lease over the relay, and the relay
+//! answers from its lease table. Nothing here runs a turn on another machine.
+//!
+//! A local turn claims its chat's lease before the first model call and renews
+//! it while it runs. A claim held by another live machine means that machine is
+//! answering this conversation right now: this one must not start a second
+//! engine on the same chat. A renewal refused because the lease moved on means
+//! this machine lost the turn mid-way — the turn is cancelled rather than
+//! allowed to write stale rounds over the machine that took over.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::provider::CancelToken;
+use crate::state::AppState;
+
+/// How long a claim lasts before another machine may take the chat over.
+pub const TTL: Duration = Duration::from_secs(15);
+/// The owner renews well inside one TTL: a few missed renewals (a busy
+/// runtime, a slow relay) must not hand the chat away while the turn is alive.
+pub const RENEW_EVERY: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Lease {
+    pub chat_id: String,
+    pub owner_device: String,
+    pub epoch: i64,
+    pub expires_at: i64,
+    #[serde(default)]
+    pub live: bool,
+}
+
+/// What claiming a chat's turn got this machine.
+#[derive(Clone, Debug)]
+pub enum Ownership {
+    /// This machine holds the lease: run the turn and renew it while it runs.
+    Granted(Lease),
+    /// Another of the account's machines holds a live lease: do not run here.
+    Held(Lease),
+    /// There is no lease to be had — signed out, an account with sync off, or
+    /// the relay is not connected. The turn runs local only, as before.
+    Local,
+}
+
+fn device_name(state: &AppState, device_id: &str) -> String {
+    state
+        .relay
+        .view()
+        .devices
+        .into_iter()
+        .find(|device| device.id == device_id)
+        .map(|device| device.name)
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "another of your machines".to_string())
+}
+
+pub fn owner_name(state: &AppState, lease: &Lease) -> String {
+    device_name(state, &lease.owner_device)
+}
+
+fn lease_from(value: &serde_json::Value) -> Option<Lease> {
+    serde_json::from_value::<Lease>(value.clone()).ok()
+}
+
+/// Claim the right to run this chat's turn, if there is a lease to be had.
+pub async fn claim(state: &Arc<AppState>, chat_id: &str) -> Ownership {
+    if !state.auth.required() || state.auth.token().is_none() {
+        return Ownership::Local;
+    }
+    if state.relay.view().state != "online" {
+        return Ownership::Local;
+    }
+    let to = state.relay.device_id();
+    if to.is_empty() {
+        return Ownership::Local;
+    }
+    let answer = state
+        .relay
+        .rpc(
+            &to,
+            "turn.claim",
+            json!({ "chatId": chat_id, "ttlMs": TTL.as_millis() as u64 }),
+            Duration::from_secs(8),
+        )
+        .await;
+    match answer {
+        Ok(value) => match value.get("lease").and_then(lease_from) {
+            Some(lease) => Ownership::Granted(lease),
+            None => Ownership::Local,
+        },
+        Err(failure) if failure.code == "lease_held" => match failure.lease.as_ref().and_then(lease_from) {
+            Some(lease) => Ownership::Held(lease),
+            None => Ownership::Local,
+        },
+        // An older service that does not know the method, or a relay that went
+        // away between the check and the call: no lease, run local.
+        Err(_) => Ownership::Local,
+    }
+}
+
+/// A lease this machine holds for one running turn. Dropping it stops the
+/// renewals; `release` at the end of the turn gives the lease up politely.
+pub struct LeaseHold {
+    state: Arc<AppState>,
+    chat_id: String,
+    epoch: i64,
+    lost: Arc<AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl LeaseHold {
+    /// Start renewing a granted lease while the turn runs. A renewal refused
+    /// with `lease_lost` means another machine has taken the chat over: the
+    /// turn's own cancel token is pulled, so it stops instead of writing stale
+    /// rounds over the machine that owns the chat now.
+    pub fn start(state: Arc<AppState>, lease: &Lease, cancel: CancelToken) -> Self {
+        let lost = Arc::new(AtomicBool::new(false));
+        let chat_id = lease.chat_id.clone();
+        let epoch = lease.epoch;
+        let task = {
+            let state = state.clone();
+            let chat_id = chat_id.clone();
+            let lost = lost.clone();
+            crate::rt::spawn(async move {
+                let mut ticker = tokio::time::interval(RENEW_EVERY);
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                // The first tick completes at once; the claim has just been
+                // granted, so skip it and renew on the next period.
+                ticker.tick().await;
+                loop {
+                    ticker.tick().await;
+                    if cancel.is_cancelled() {
+                        return;
+                    }
+                    let to = state.relay.device_id();
+                    if to.is_empty() {
+                        return;
+                    }
+                    let answer = state
+                        .relay
+                        .rpc(
+                            &to,
+                            "turn.renew",
+                            json!({
+                                "chatId": chat_id,
+                                "epoch": epoch,
+                                "ttlMs": TTL.as_millis() as u64,
+                            }),
+                            Duration::from_secs(8),
+                        )
+                        .await;
+                    match answer {
+                        Ok(_) => {}
+                        Err(failure) if failure.code == "lease_lost" => {
+                            lost.store(true, Ordering::SeqCst);
+                            cancel.cancel();
+                            return;
+                        }
+                        // A dropped connection or a timeout is not a lost
+                        // lease: the next tick tries again while the TTL runs.
+                        Err(_) => {}
+                    }
+                }
+            })
+        };
+        Self {
+            state,
+            chat_id,
+            epoch,
+            lost,
+            task,
+        }
+    }
+
+    /// True once the lease was lost to another machine mid-turn.
+    pub fn lost(&self) -> bool {
+        self.lost.load(Ordering::SeqCst)
+    }
+
+    /// The turn is over: stop renewing and give the lease up, unless it was
+    /// already lost to another machine (which owns it now).
+    pub async fn release(self) {
+        self.task.abort();
+        if self.lost.load(Ordering::SeqCst) {
+            return;
+        }
+        let to = self.state.relay.device_id();
+        if to.is_empty() {
+            return;
+        }
+        let _ = self
+            .state
+            .relay
+            .rpc(
+                &to,
+                "turn.release",
+                json!({ "chatId": self.chat_id, "epoch": self.epoch }),
+                Duration::from_secs(5),
+            )
+            .await;
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lease_reads_the_relays_answer() {
+        let lease: Lease = serde_json::from_str(
+            r#"{"chatId":"c1","ownerDevice":"device-phone","epoch":2,"expiresAt":123,"live":true}"#,
+        )
+        .unwrap();
+        assert_eq!(lease.chat_id, "c1");
+        assert_eq!(lease.owner_device, "device-phone");
+        assert_eq!(lease.epoch, 2);
+        assert!(lease.live);
+        let gone: Lease = serde_json::from_str(
+            r#"{"chatId":"c1","ownerDevice":"device-phone","epoch":2,"expiresAt":123,"live":false}"#,
+        )
+        .unwrap();
+        assert!(!gone.live);
+    }
+
+    #[test]
+    fn an_rpc_failure_carries_the_lease_that_refused_it() {
+        let failure: crate::relay::RpcFailure = serde_json::from_str(
+            r#"{"code":"lease_held","message":"Another of your machines is running this conversation.","lease":{"chatId":"c1","ownerDevice":"device-host","epoch":4,"expiresAt":99,"live":true}}"#,
+        )
+        .unwrap();
+        assert_eq!(failure.code, "lease_held");
+        let lease: Lease = serde_json::from_value(failure.lease.expect("a lease")).unwrap();
+        assert_eq!(lease.owner_device, "device-host");
+        assert_eq!(lease.epoch, 4);
+        // A failure with no lease field still reads, for every ordinary RPC.
+        let plain: crate::relay::RpcFailure =
+            serde_json::from_str(r#"{"code":"failed","message":"no"}"#).unwrap();
+        assert!(plain.lease.is_none());
+    }
+}

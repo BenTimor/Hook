@@ -529,3 +529,213 @@ test("removing a machine closes it and revokes its credentials", async (t) => {
   assert.equal(left.body.devices.some((d) => d.id === "device-host"), false);
   assert.equal((await request("/devices", { token: HOST_TOKEN })).status, 401);
 });
+test("a turn lease is claimed, renewed and released by one machine at a time", async (t) => {
+  const { connect } = await setup(t);
+  const host = await connect(HOST_TOKEN, "device-host");
+  host.send(hello("device-host"));
+  await host.next((frame) => frame.kind === "ready");
+  const phone = await connect(PHONE_TOKEN, "device-phone");
+  phone.send(
+    hello("device-phone", {
+      name: "Phone",
+      kind: "mobile",
+      product: "mobile",
+      role: "controller",
+      canHost: false,
+    }),
+  );
+  await phone.next((frame) => frame.kind === "ready");
+
+  const call = async (client, to, id, method, params) => {
+    client.send({ kind: "rpc", id, to, method, params });
+    return client.next((frame) => frame.kind === "rpcResult" && frame.id === id);
+  };
+
+  // The phone claims the chat: it is granted epoch 1.
+  const first = await call(phone, "device-phone", "lease-1", "turn.claim", { chatId: "chat-lease", ttlMs: 5000 });
+  assert.equal(first.ok, true);
+  assert.equal(first.result.lease.ownerDevice, "device-phone");
+  assert.equal(first.result.lease.epoch, 1);
+
+  // The desktop cannot take a live lease from the phone.
+  const denied = await call(host, "device-host", "lease-2", "turn.claim", { chatId: "chat-lease", ttlMs: 5000 });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.error.code, "lease_held");
+  assert.equal(denied.error.lease.ownerDevice, "device-phone");
+  assert.equal(denied.error.lease.epoch, 1);
+
+  // Renewal by the holder keeps the same epoch; a stranger is refused.
+  const renewed = await call(phone, "device-phone", "lease-3", "turn.renew", { chatId: "chat-lease", epoch: 1, ttlMs: 5000 });
+  assert.equal(renewed.ok, true);
+  assert.equal(renewed.result.lease.epoch, 1);
+  const stole = await call(host, "device-host", "lease-4", "turn.renew", { chatId: "chat-lease", epoch: 1 });
+  assert.equal(stole.ok, false);
+  assert.equal(stole.error.code, "lease_lost");
+
+  // A read says who holds it.
+  const read = await call(host, "device-host", "lease-5", "turn.lease", { chatId: "chat-lease" });
+  assert.equal(read.ok, true);
+  assert.equal(read.result.lease.ownerDevice, "device-phone");
+  assert.equal(read.result.lease.live, true);
+
+  // After it expires, the desktop claims it: the epoch moves on.
+  const short = await call(phone, "device-phone", "lease-6", "turn.claim", { chatId: "chat-lease", ttlMs: 1000 });
+  assert.equal(short.ok, true);
+  await new Promise((done) => setTimeout(done, 1100));
+  const adopted = await call(host, "device-host", "lease-7", "turn.claim", { chatId: "chat-lease", ttlMs: 5000 });
+  assert.equal(adopted.ok, true);
+  assert.equal(adopted.result.lease.ownerDevice, "device-host");
+  assert.equal(adopted.result.lease.epoch, 2);
+
+  // The old epoch can no longer renew or release: the chat is the desktop one now.
+  const late = await call(phone, "device-phone", "lease-8", "turn.renew", { chatId: "chat-lease", epoch: 1 });
+  assert.equal(late.ok, false);
+  assert.equal(late.error.code, "lease_lost");
+  assert.equal(late.error.lease.epoch, 2);
+  const releaseOld = await call(phone, "device-phone", "lease-9", "turn.release", { chatId: "chat-lease", epoch: 1 });
+  assert.equal(releaseOld.ok, false);
+
+  const release = await call(host, "device-host", "lease-10", "turn.release", { chatId: "chat-lease", epoch: 2 });
+  assert.equal(release.ok, true);
+  const gone = await call(host, "device-host", "lease-11", "turn.lease", { chatId: "chat-lease" });
+  assert.equal(gone.result.lease, null);
+});
+
+test("a lease RPC runs only for the caller own device, and deleting the account clears it", async (t) => {
+  const { request, connect } = await setup(t);
+  const phone = await connect(PHONE_TOKEN, "device-phone");
+  phone.send(
+    hello("device-phone", {
+      name: "Phone",
+      kind: "mobile",
+      product: "mobile",
+      role: "controller",
+      canHost: false,
+    }),
+  );
+  await phone.next((frame) => frame.kind === "ready");
+  // Naming another device in `to` does not claim on its behalf.
+  phone.send({ kind: "rpc", id: "lease-x", to: "device-host", method: "turn.claim", params: { chatId: "chat-x" } });
+  const answer = await phone.next((frame) => frame.kind === "rpcResult" && frame.id === "lease-x");
+  assert.equal(answer.ok, true);
+  assert.equal(answer.result.lease.ownerDevice, "device-phone");
+  // Deleting the account removes its leases with the rest of its data.
+  const wiped = await request("/sync/account", { method: "DELETE" });
+  assert.ok(wiped.status < 500);
+  phone.send({ kind: "rpc", id: "lease-y", method: "turn.lease", params: { chatId: "chat-x" } });
+  const after = await phone.next((frame) => frame.kind === "rpcResult" && frame.id === "lease-y");
+  assert.equal(after.result.lease, null);
+});
+test("the relay keeps its lease table to itself: a host cannot answer for it", async (t) => {
+  const { connect } = await setup(t);
+  const host = await connect(HOST_TOKEN, "device-host");
+  host.send(hello("device-host"));
+  await host.next((frame) => frame.kind === "ready");
+  const phone = await connect(PHONE_TOKEN, "device-phone");
+  phone.send(
+    hello("device-phone", {
+      name: "Phone",
+      kind: "mobile",
+      product: "mobile",
+      role: "controller",
+      canHost: false,
+    }),
+  );
+  await phone.next((frame) => frame.kind === "ready");
+  // Claim the chat for the phone first, so a forged release would matter.
+  phone.send({ kind: "rpc", id: "lease-a", method: "turn.claim", params: { chatId: "chat-forge" } });
+  const claimed = await phone.next((frame) => frame.kind === "rpcResult" && frame.id === "lease-a");
+  assert.equal(claimed.ok, true);
+  const epoch = claimed.result.lease.epoch;
+  // A host that answers an ordinary RPC with a lease-shaped error does not get
+  // that lease through to the caller.
+  phone.send({ kind: "rpc", id: "lease-b", to: "device-host", method: "turn.forge", params: {} });
+  const call = await host.next((frame) => frame.kind === "rpc");
+  host.send({
+    kind: "rpcResult",
+    id: "lease-b",
+    ok: false,
+    error: { code: "lease_lost", message: "mine now", lease: { chatId: "chat-forge", ownerDevice: "device-host", epoch: epoch + 5, expiresAt: 9, live: true } },
+  });
+  const answer = await phone.next((frame) => frame.kind === "rpcResult" && frame.id === "lease-b");
+  assert.equal(answer.ok, false);
+  assert.equal(answer.error.lease, undefined, "a host cannot hand out a lease");
+  // And a host cannot answer a lease RPC: the relay handles those itself and
+  // the host never sees the frame. The "to" is ignored for the caller's own
+  // device, so the phone's renew succeeds under its own epoch.
+  phone.send({ kind: "rpc", id: "lease-c", to: "device-host", method: "turn.renew", params: { chatId: "chat-forge", epoch } });
+  const renewed = await phone.next((frame) => frame.kind === "rpcResult" && frame.id === "lease-c");
+  assert.equal(renewed.ok, true);
+  assert.equal(renewed.result.lease.ownerDevice, "device-phone");
+  assert.equal((await host.quiet()).filter((frame) => frame.kind === "rpc").length, 0, "the host never saw a lease RPC");
+});
+test("a chat's subscribers learn who holds its turn when that changes", async (t) => {
+  const { connect } = await setup(t);
+  const host = await connect(HOST_TOKEN, "device-host");
+  host.send(hello("device-host"));
+  await host.next((frame) => frame.kind === "ready");
+  const phone = await connect(PHONE_TOKEN, "device-phone");
+  phone.send(
+    hello("device-phone", {
+      name: "Ben's iPhone",
+      kind: "mobile",
+      product: "mobile",
+      role: "controller",
+      canHost: false,
+    }),
+  );
+  await phone.next((frame) => frame.kind === "ready");
+  const tablet = await connect(TABLET_TOKEN, "device-tablet");
+  tablet.send(
+    hello("device-tablet", {
+      name: "Tablet",
+      kind: "mobile",
+      product: "mobile",
+      role: "controller",
+      canHost: false,
+    }),
+  );
+  await tablet.next((frame) => frame.kind === "ready");
+
+  // Only a subscriber hears about a chat's turn, and subscribing says who
+  // holds it right now: nobody, before anything is claimed.
+  phone.send({ kind: "subscribe", chatId: "chat-turn" });
+  const quiet = await host.quiet();
+  assert.equal(quiet.filter((frame) => frame.kind === "turn").length, 0);
+  const none = await phone.next((frame) => frame.kind === "turn" && frame.chatId === "chat-turn");
+  assert.equal(none.lease, null);
+
+  // The phone claims the turn: everyone watching sees it is running there.
+  phone.send({ kind: "rpc", id: "turn-1", method: "turn.claim", params: { chatId: "chat-turn", ttlMs: 5000 } });
+  const claimed = await phone.next((frame) => frame.kind === "rpcResult" && frame.id === "turn-1");
+  assert.equal(claimed.ok, true);
+  const seen = await phone.next((frame) => frame.kind === "turn" && frame.chatId === "chat-turn");
+  assert.equal(seen.lease.ownerDevice, "device-phone");
+  assert.equal(seen.lease.ownerName, "Ben's iPhone");
+  assert.equal(seen.lease.live, true);
+  assert.equal(seen.lease.epoch, claimed.result.lease.epoch);
+
+  // A renewal is not news: it keeps the same owner and epoch.
+  const renew = await phone.next((frame) => frame.kind === "turn" && frame.chatId === "chat-turn").catch(() => null);
+  assert.equal(renew, null);
+
+  // Releasing ends the turn for the watchers.
+  phone.send({ kind: "rpc", id: "turn-2", method: "turn.release", params: { chatId: "chat-turn", epoch: claimed.result.lease.epoch } });
+  await phone.next((frame) => frame.kind === "rpcResult" && frame.id === "turn-2");
+  const released = await phone.next((frame) => frame.kind === "turn" && frame.chatId === "chat-turn");
+  assert.equal(released.lease, null);
+
+  // An expired lease is announced as no longer live, then hosts are offered it.
+  phone.send({ kind: "rpc", id: "turn-3", method: "turn.claim", params: { chatId: "chat-turn", ttlMs: 1000 } });
+  const short = await phone.next((frame) => frame.kind === "rpcResult" && frame.id === "turn-3");
+  assert.equal(short.ok, true);
+  await phone.next((frame) => frame.kind === "turn" && frame.chatId === "chat-turn");
+  const lapsed = await phone.next((frame) => frame.kind === "turn" && frame.chatId === "chat-turn", 4000);
+  assert.equal(lapsed.lease.live, false, "the owner stopped renewing, and the watchers hear it");
+  assert.equal(lapsed.lease.ownerDevice, "device-phone");
+  const offered = await host.next((frame) => frame.kind === "leaseExpired" && frame.chatId === "chat-turn", 4000);
+  assert.equal(offered.ownerDevice, "device-phone");
+  // The tablet does not subscribe, so it heard none of it.
+  const heard = await tablet.quiet();
+  assert.equal(heard.filter((frame) => frame.kind === "turn").length, 0);
+});

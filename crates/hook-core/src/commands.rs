@@ -838,6 +838,7 @@ pub async fn send_message(
     text: String,
     images: Option<Vec<IncomingImage>>,
     paths: Option<Vec<MessagePath>>,
+    run_on: Option<String>,
 ) -> Result<String, String> {
     let app_state = state.inner().clone();
     let text = text.trim().to_string();
@@ -887,7 +888,16 @@ pub async fn send_message(
         .map(|(attachment, _)| attachment)
         .collect();
     message.paths = paths;
-    crate::session::commit_and_start(state.inner(), &mut chat, message)
+    // Which machine answers: the one named for this send, else this device's
+    // own choice, else this machine. A hand-off to a host that cannot take it
+    // falls back to this machine inside `commit_and_start_on`.
+    // "local" is the UI's own answer ("run here"), written by the picker as a
+    // value rather than `null` so a cleared choice and a chosen one are told
+    // apart; the backend stores `None` for it.
+    let run_on = run_on
+        .or_else(|| state.settings.run_on())
+        .filter(|device| device != "local" && device != &crate::devices::local_id(state.inner()));
+    crate::session::commit_and_start_on(state.inner(), &mut chat, message, run_on)
 }
 
 /// Append `message` to `chat`, save it, and start the turn. The window and the
@@ -952,6 +962,40 @@ pub fn regenerate(state: State<'_, Arc<AppState>>, chat_id: String) -> Result<()
 
     turn::kick(state.inner().clone(), chat_id);
     Ok(())
+}
+
+/// Run (or carry on) a conversation's turn on another of the account's
+/// machines. The chat is pushed to the account first so the host has a copy,
+/// then the host is asked to start it; its live events come back over the
+/// relay, which is why the caller subscribes to the chat.
+#[tauri::command]
+pub async fn start_turn_on(
+    state: State<'_, Arc<AppState>>,
+    device_id: String,
+    chat_id: String,
+) -> Result<(), String> {
+    let _ = state.store.load(&chat_id)?;
+    if device_id.trim().is_empty() || device_id == crate::devices::local_id(state.inner()) {
+        turn::kick(state.inner().clone(), chat_id);
+        return Ok(());
+    }
+    // Give the account the last checkpoint this machine has before the other
+    // host is asked to read the chat.
+    if let Err(error) = state.sync.push_chats_now().await {
+        crate::turn::trace(&format!("could not push before a hand-off: {error}"));
+    }
+    let from = crate::devices::local_id(state.inner());
+    state
+        .relay
+        .rpc(
+            &device_id,
+            "turn.start",
+            serde_json::json!({ "chatId": chat_id, "from": from }),
+            Duration::from_secs(20),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|failure| failure.message)
 }
 
 /// Continue an interrupted reply from the last round it finished: the rounds
@@ -1208,6 +1252,9 @@ pub struct SettingsView {
     /// The model this computer answers with, as `provider/model`, or `None`
     /// for the default.
     pub model: Option<String>,
+    /// The machine this device hands a turn to (another of the account's
+    /// hosts), or `None` to answer here.
+    pub run_on: Option<String>,
 }
 
 
@@ -1234,6 +1281,7 @@ fn settings_view(state: &AppState) -> SettingsView {
         custom_provider: state.settings.custom_provider().map(provider_view),
         providers: state.settings.providers().into_iter().map(provider_view).collect(),
         model: state.settings.model(),
+        run_on: state.settings.run_on(),
     }
 }
 
@@ -1250,6 +1298,17 @@ fn provider_view(provider: crate::settings::CustomProvider) -> CustomProviderVie
 
 #[tauri::command]
 pub fn get_settings(state: State<'_, Arc<AppState>>) -> Result<SettingsView, String> {
+    Ok(settings_view(&state))
+}
+
+/// Which of the account's machines this device asks to run a conversation's
+/// turn. `None` (or an empty string) answers here.
+#[tauri::command]
+pub fn set_run_on(
+    state: State<'_, Arc<AppState>>,
+    device_id: Option<String>,
+) -> Result<SettingsView, String> {
+    state.settings.set_run_on(device_id.as_deref())?;
     Ok(settings_view(&state))
 }
 

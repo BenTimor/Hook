@@ -7,6 +7,7 @@ import {
   ModelPicker,
   modelGroupsFrom,
   modelPrice,
+  RunOnPicker,
   type DraftImage,
 } from "@hook/chat";
 
@@ -68,6 +69,12 @@ export function Composer() {
     providers: providers ?? [],
     price: modelPrice,
   });
+  // Which machine answers: this device, or one of the account's hosts that is
+  // online right now. Only offered while signed in and the relay is connected.
+  const devices = useChatStore((s) => s.devices);
+  const setRunOn = useChatStore((s) => s.setRunOn);
+  const runOn = useChatStore((s) => s.settings?.runOn ?? null);
+  const online = devices?.state === "online";
 
   const stagePictures = async (files: FileList | null) => {
     if (!files?.length) return;
@@ -142,18 +149,30 @@ export function Composer() {
         layout="stacked"
         className="chat-composer"
         modelControl={
-          groups.length > 0 ? (
-            <ModelPicker
-              value={chosen}
-              fallbackLabel={pickerFallback(groups, catalogue)}
-              groups={groups}
-              onPick={(ref) => void chooseModel(ref)}
-              footer={
-                credits && credits.enforced
-                  ? `Credits: $${credits.balance.toFixed(2)}`
-                  : "Paid from credits, or free with your own key."
-              }
-            />
+          groups.length > 0 || (online && devices && devices.devices.length > 1) ? (
+            <>
+              {online && devices ? (
+                <RunOnPicker
+                  value={runOn}
+                  selfId={devices.selfId}
+                  machines={devices.devices}
+                  onPick={(deviceId) => void setRunOn(deviceId)}
+                />
+              ) : null}
+              {groups.length > 0 ? (
+                <ModelPicker
+                  value={chosen}
+                  fallbackLabel={pickerFallback(groups, catalogue)}
+                  groups={groups}
+                  onPick={(ref) => void chooseModel(ref)}
+                  footer={
+                    credits && credits.enforced
+                      ? `Credits: ${credits.balance.toFixed(2)}`
+                      : "Paid from credits, or free with your own key."
+                  }
+                />
+              ) : null}
+            </>
           ) : null
         }
       />
