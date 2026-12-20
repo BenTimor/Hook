@@ -8,7 +8,7 @@ import { ReportDialog } from "./ReportDialog";
 import { Thread } from "./Thread";
 import { MessageImages } from "./images";
 import { ModelPicker, type ModelGroup } from "./ModelPicker";
-import type { ChatMessage, ChatQuestionAnswers, DraftImage } from "./types";
+import type { ChatMessage, ChatQuestionAnswers, ContextUsage, DraftImage } from "./types";
 import "./dock.css";
 
 export interface DockChat {
@@ -35,13 +35,18 @@ export interface DockMessage extends ChatMessage {
 }
 
 export interface DockEvent {
-  kind: "started" | "delta" | "reasoning" | "done" | "error" | "activity" | "note";
+  kind: "started" | "delta" | "reasoning" | "done" | "error" | "activity" | "note" | "context";
   /** A delta's text, a note's standing description, or a start's nothing. */
   text?: string;
   message?: string;
   messages?: DockMessage[];
   /** For `activity`: the next label, or `null` to end the batch. */
   label?: string | null;
+  /** For `context`: the live reading of how full the context window is. */
+  usedTokens?: number;
+  windowTokens?: number;
+  thresholdPercent?: number;
+  auto?: boolean;
 }
 
 /**
@@ -90,6 +95,12 @@ export interface ChatTransport {
    * rather than shown and broken.
    */
   report?(input: DockReport): Promise<void>;
+  /**
+   * The conversation's context meter: tokens the next request would carry and
+   * the window they are measured against. A product that cannot measure it
+   * leaves it out, and the dock draws no meter rather than a made-up figure.
+   */
+  context?(chatId: string): Promise<ContextUsage>;
   /**
    * Answer a question the agent asked in this conversation. The turn is parked
    * on it, so this is what resumes it. A product that cannot reach the host a
@@ -175,6 +186,9 @@ export function ChatDock({
   // the message; this is the part the provider has sent and the store has not
   // written yet.
   const [streamReasoning, setStreamReasoning] = useState("");
+  // How full this conversation's context window is, for the meter above the
+  // composer. Only a transport that can measure it fills this in.
+  const [context, setContext] = useState<ContextUsage | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<DockChat[] | null>(null);
@@ -296,6 +310,19 @@ export function ChatDock({
     return () => document.removeEventListener("visibilitychange", onShown);
   }, [open, readAdvanced]);
 
+  /** Ask the transport how full the open chat's context is. */
+  const readContext = useCallback(async (chatId: string | null) => {
+    if (!chatId || !transport.context) {
+      setContext(null);
+      return;
+    }
+    try {
+      setContext(await transport.context(chatId));
+    } catch {
+      // A meter is an aid: a failed read leaves what was drawn.
+    }
+  }, [transport]);
+
   // Escape closes the conversation list, the way it closes a sheet.
   useEffect(() => {
     if (!historyOpen) return;
@@ -390,6 +417,19 @@ export function ChatDock({
           });
           break;
         }
+        case "context":
+          // The live reading of how full the context window is: the backend
+          // pushes it as the turn writes, so the meter fills while the model
+          // works. Kept only in advanced mode, where the meter is drawn.
+          if (event.windowTokens) {
+            setContext({
+              usedTokens: event.usedTokens ?? 0,
+              windowTokens: event.windowTokens,
+              thresholdPercent: event.thresholdPercent,
+              auto: event.auto,
+            });
+          }
+          break;
         case "delta":
           pending.current += event.text ?? "";
           if (frame.current === null) frame.current = requestAnimationFrame(flush);
@@ -410,6 +450,7 @@ export function ChatDock({
             setActivity(null);
             setNote(null);
           }
+          if (chatId === activeRef.current) void readContext(chatId);
           void refreshChats();
           break;
         }
@@ -429,7 +470,7 @@ export function ChatDock({
       frame.current = null;
       pending.current = "";
     };
-  }, [open, transport, refreshChats]);
+  }, [open, transport, refreshChats, readContext]);
 
   const openChat = async (id: string) => {
     const request = ++openingChat.current;
@@ -447,6 +488,7 @@ export function ChatDock({
       setDraft("");
       setDraftImages([]);
       setStreamReasoning("");
+      void readContext(id);
     } catch (failure) {
       if (request === openingChat.current) setError(String(failure));
     } finally {
@@ -463,6 +505,7 @@ export function ChatDock({
     activeRef.current = null;
     setMessages([]);
     setStreamReasoning("");
+    setContext(null);
     setActivity(null);
     setError(null);
     setHistoryOpen(false);
@@ -651,6 +694,7 @@ export function ChatDock({
           activity={activity ?? undefined}
           note={note ?? undefined}
           showDetails={showDetails}
+          showStats={showDetails}
           renderExtras={transport.readImage ? (message) => <MessageImages
             chatId={activeId ?? "pending"}
             attachments={(message.attachments ?? []).map((attachment) => ({ file: "", bytes: 0, ...attachment }))}
@@ -752,6 +796,7 @@ export function ChatDock({
             /> : undefined}
             placeholder="Ask anything…"
             focusKey={`${activeId ?? "new"}-${focusTick}`}
+            context={showDetails && transport.context ? context : null}
           />
         </div>
       )}

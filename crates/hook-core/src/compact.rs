@@ -180,9 +180,11 @@ impl Rules {
     }
 }
 
-/// Tokens the next request would carry: the last prompt the provider reported,
-/// plus everything written since. Before any reply has reported usage this is
-/// a character estimate.
+/// Tokens the next request would carry: the size of the last request the
+/// provider answered from (`contextTokens` on the last assistant message's
+/// usage; `promptTokens` on messages saved before that field existed), plus
+/// everything written since. Before any reply has reported usage this is a
+/// character estimate.
 pub fn estimate(chat: &Chat) -> u64 {
     estimate_from(chat, context_start(chat))
 }
@@ -193,9 +195,29 @@ fn estimate_from(chat: &Chat, start: usize) -> u64 {
         .iter()
         .rposition(|message| message.role == "assistant" && message.usage.is_some())
     {
-        let usage = messages[index].usage.as_ref().map(|u| u.prompt_tokens as u64).unwrap_or(0);
+        // `promptTokens` is the turn's spend across its rounds, which is larger
+        // than any one request carried; `contextTokens` is the size of the last
+        // request the model answered from, which is what the next one grows
+        // from. A message saved before that field existed answers with the old
+        // number.
+        let usage = messages[index]
+            .usage
+            .as_ref()
+            .map(|u| {
+                if u.context_tokens > 0 {
+                    u.context_tokens as u64
+                } else {
+                    u.prompt_tokens as u64
+                }
+            })
+            .unwrap_or(0);
+        // The answer the last request produced is sent back with the next one,
+        // so the reply itself counts: the provider's reported input is the size
+        // of the request *before* those tokens were generated. A streaming
+        // placeholder is empty here, which is what its absence should count as.
+        let replied = estimate_message(&messages[index]);
         let since: u64 = messages[index + 1..].iter().map(estimate_message).sum();
-        return usage + since;
+        return usage + replied + since;
     }
     messages.iter().map(estimate_message).sum()
 }
@@ -760,6 +782,27 @@ mod tests {
         // The turns before the marker are no longer part of the budget.
         let kept: u64 = chat.messages[1..].iter().map(estimate_message).sum();
         assert_eq!(estimate(&chat), kept);
+    }
+
+    /// The context a saved chat reports is the last reported request size plus
+    /// what has been written since — including the reply that request produced,
+    /// which the next request replays. That is what the meter reads back.
+    #[test]
+    fn the_last_reported_context_grows_by_the_reply_and_everything_after() {
+        let mut chat = chat(&[("user", "hello"), ("assistant", "here is the answer")]);
+        chat.messages[1].usage = Some(crate::store::Usage {
+            prompt_tokens: 900,
+            completion_tokens: 120,
+            context_tokens: 700,
+            stream_ms: 4_000,
+        });
+        // 700 tokens of request + the reply it wrote (not the turn's spend of
+        // 900 across rounds) + a short instruction after it.
+        let before = estimate(&chat);
+        let reply = estimate_message(&chat.messages[1]);
+        assert_eq!(before, 700 + reply);
+        chat.messages.push(message("user", "and one more"));
+        assert_eq!(estimate(&chat), 700 + reply + estimate_message(&chat.messages[2]));
     }
 
     #[test]

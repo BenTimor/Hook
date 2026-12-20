@@ -15,6 +15,7 @@ import type {
   AgentsOverview,
   AppInfo,
   AuthView,
+  ChatContextView,
   ChatMeta,
   CreditBalance,
   DraftImage,
@@ -52,6 +53,12 @@ interface ChatStore {
   chats: ChatMeta[];
   activeId: string | null;
   messages: Message[];
+  /**
+   * How full each conversation's context window is, for the meter under the
+   * thread. Kept per chat so switching back is instant; refreshed when a chat
+   * opens, when a turn ends and after a fold.
+   */
+  contexts: Record<string, ChatContextView>;
   streams: Record<string, StreamState>;
   /**
    * What each running turn is doing, oldest label first. The store only keeps
@@ -191,6 +198,8 @@ interface ChatStore {
   inspectAgent: (id: string | null) => void;
   /** Reload the sidebar after something wrote chats outside a turn. */
   refreshChats: () => Promise<void>;
+  /** Re-read how full the active conversation's context window is. */
+  refreshContext: (chatId: string) => Promise<void>;
   chooseProjectsDir: () => Promise<void>;
   /** Remove a project from this computer and from the account. The folder goes
    * to the trash for seven days, so a mistake can be undone. */
@@ -307,6 +316,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
       chats: [],
       activeId: null,
       messages: [],
+      contexts: {},
       streams: {},
       activity: {},
       notes: {},
@@ -536,6 +546,22 @@ export const useChatStore = create<ChatStore>((set, get) => {
         });
         break;
       }
+      case "context": {
+        // The live context meter of a running turn: the backend pushes the
+        // estimate as the model writes, so the bar fills before the reply ends.
+        set((state) => ({
+          contexts: {
+            ...state.contexts,
+            [chatId]: {
+              usedTokens: event.usedTokens,
+              windowTokens: event.windowTokens,
+              thresholdPercent: event.thresholdPercent,
+              auto: event.auto,
+            },
+          },
+        }));
+        break;
+      }
       case "done": {
         set((state) => {
           const streams = { ...state.streams };
@@ -572,6 +598,9 @@ export const useChatStore = create<ChatStore>((set, get) => {
               : {}),
           };
         });
+        // A finished turn is when the context grew (or was folded): re-read the
+        // meter for a chat that is on screen.
+        if (get().activeId === chatId) void refreshContext(chatId);
         break;
       }
       case "error": {
@@ -602,10 +631,24 @@ export const useChatStore = create<ChatStore>((set, get) => {
               : {}),
           };
         });
+        if (get().activeId === chatId) void refreshContext(chatId);
         // The inline error already covers the chat the user is looking at.
         if (get().activeId !== chatId) toast.error(event.message, { duration: 6000 });
         break;
       }
+    }
+  };
+
+  /** Re-read how full one conversation's context window is. */
+  const refreshContext = async (chatId: string) => {
+    try {
+      const context = await api.chatContext(chatId);
+      set((state) => ({
+        contexts: { ...state.contexts, [chatId]: context },
+      }));
+    } catch {
+      // A meter is an aid, not a promise: a read that fails leaves the last
+      // figure (or no meter at all) rather than an error in the conversation.
     }
   };
 
@@ -618,6 +661,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
     chats: [],
     activeId: null,
     messages: [],
+    contexts: {},
     streams: {},
     activity: {},
     notes: {},
@@ -690,6 +734,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
                 if (chat.messages.some((message) => message.status === "streaming"))
                   return;
                 set({ messages: settle(chat.messages, false) });
+                void refreshContext(activeId);
               })
               .catch(() => {
                 // It was deleted on another computer.
@@ -898,6 +943,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
           ),
           remoteErrors: without(get().remoteErrors, id),
         });
+        void refreshContext(id);
       } catch (error) {
         toast.error(textOf(error));
       }
@@ -1104,6 +1150,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
           streams,
           activity,
           notes: without(state.notes, id),
+          contexts: without(state.contexts, id),
           ...(wasActive ? { activeId: null, messages: [], inspectAgentId: null } : {}),
         };
       });
@@ -1339,6 +1386,8 @@ export const useChatStore = create<ChatStore>((set, get) => {
         toast.error(textOf(error));
       }
     },
+
+    refreshContext,
 
     chooseProjectsDir: async () => {
       try {

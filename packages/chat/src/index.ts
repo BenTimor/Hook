@@ -11,6 +11,20 @@ export { Thread } from "./Thread";
 export { WorkGroup, ReasoningStepView, ToolStepView } from "./WorkSteps";
 export { buildBlocks, toolStepFromTranscript } from "./turns";
 export { Composer, fileToDraftImage } from "./Composer";
+export { TurnStats, ContextMeter } from "./usage-ui";
+export type { ContextMeterProps } from "./usage-ui";
+export {
+  contextLevel,
+  contextPercent,
+  contextTitle,
+  exactCount,
+  formatStreamTime,
+  formatTps,
+  shortTokens,
+  tokensPerSecond,
+  turnStatsTitle,
+} from "./usage";
+export type { ContextLevel } from "./usage";
 export { ModelPicker, modelGroupsFrom, modelPrice } from "./ModelPicker";
 export { ModelProviders } from "./ModelProviders";
 export type { ModelProvider, ModelProviderInput } from "./ModelProviders";
@@ -95,6 +109,8 @@ export type {
   ChatQuestionnaire,
   ChatQuestionOption,
   ChatToolCall,
+  ChatUsage,
+  ContextUsage,
   DraftImage,
   PathKind,
   SlashCommand,

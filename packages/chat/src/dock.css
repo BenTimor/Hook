@@ -378,6 +378,17 @@
   height: 20px;
 }
 
+/* The context meter under the dock's composer: the window's, a touch tighter
+   for the 380px column. The dock hides the composer's hint line, so the meter
+   sits directly under the box. */
+.dock .composer-context {
+  padding: 4px 2px 0;
+}
+
+.dock .context-meter {
+  font-size: 10px;
+}
+
 .dock .mini-btn {
   height: 20px;
   padding: 0 5px;

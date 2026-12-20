@@ -11,7 +11,8 @@ import {
 } from "lucide-react";
 
 import { pathLabel } from "./Paths";
-import type { ChatPath, DraftImage, SlashCommand } from "./types";
+import { ContextMeter } from "./usage-ui";
+import type { ChatPath, ContextUsage, DraftImage, SlashCommand } from "./types";
 import "./chat.css";
 
 /** Downscale before sending: a 6 MP phone photo is not worth 8 MB of base64. */
@@ -115,6 +116,11 @@ export interface ComposerProps {
   modelPlacement?: "inline" | "under";
   /** A full-width writing area above an internal attachment/model/action row. */
   layout?: "inline" | "stacked";
+  /**
+   * How full the conversation's context window is. A product passes this only
+   * while advanced mode is on; absent, no context row is drawn under the box.
+   */
+  context?: ContextUsage | null;
   className?: string;
 }
 
@@ -147,6 +153,7 @@ export function Composer({
   modelControl,
   modelPlacement = "inline",
   layout = "inline",
+  context,
   className,
 }: ComposerProps) {
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -515,6 +522,11 @@ export function Composer({
           )}
         </div>
       </div>
+      {context && context.windowTokens > 0 ? (
+        <div className="composer-context">
+          <ContextMeter context={context} />
+        </div>
+      ) : null}
       {hint !== null ? (
         <div className="composer-hint" data-active={canSend}>
           {hint ?? (

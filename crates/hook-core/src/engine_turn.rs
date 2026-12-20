@@ -306,7 +306,10 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
         cancel.clone(),
         true,
     ));
-    let sink = EngineSink::new(state.clone(), chat_id.clone(), assistant_id.clone());
+    let sink = EngineSink::new(state.clone(), chat_id.clone(), assistant_id.clone(), rules);
+    // The meter starts from the conversation's own estimate; each round's
+    // reported usage then replaces it with the provider's true count.
+    sink.seed_context(crate::compact::estimate(&chat));
 
     let engine = Engine::new(
         model,
@@ -371,9 +374,16 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
                 .rev()
                 .find(|message| message.role == "assistant")
             {
+                // One usage block on the answer carries the whole turn: the
+                // tokens it spent (`promptTokens`, `completionTokens`), the
+                // size of the context it last answered from (`contextTokens`),
+                // and how long its streams were live (`streamMs`). The window
+                // reads speed and context from the one record.
                 last.usage = Some(StoredUsage {
                     prompt_tokens: outcome.usage.input_tokens.min(u32::MAX as u64) as u32,
                     completion_tokens: outcome.usage.output_tokens.min(u32::MAX as u64) as u32,
+                    context_tokens: outcome.context_tokens.min(u32::MAX as u64) as u32,
+                    stream_ms: outcome.stream_ms,
                 });
             }
 
@@ -925,6 +935,7 @@ impl Model for ProviderModel {
                         cached_input_tokens: 0,
                     },
                     stop,
+                    stream_ms: done.stream_ms,
                 })
             }
             Ok(Outcome::Cancelled) => Err(ModelError::Cancelled),
@@ -940,6 +951,21 @@ impl Model for ProviderModel {
 }
 
 
+/// A running count of how full the conversation's context is, for the live
+/// meter under the composer. `base_tokens` is the last authoritative size (the
+/// stored estimate at the start, then each round's reported input), and
+/// `pending_chars` is everything written since that is about to join it.
+struct LiveMeter {
+    base_tokens: u64,
+    pending_chars: u64,
+}
+
+impl LiveMeter {
+    fn used(&self) -> u64 {
+        self.base_tokens + self.pending_chars / 4
+    }
+}
+
 struct EngineSink {
     state: Arc<AppState>,
     chat_id: String,
@@ -949,10 +975,24 @@ struct EngineSink {
     content: Mutex<String>,
     reasoning: Mutex<String>,
     last_save: Mutex<Instant>,
+    /// The live context reading, updated as the turn writes and as each round
+    /// reports its own input size.
+    live: Mutex<LiveMeter>,
+    /// When the meter last reached the window, so a stream of tokens emits a
+    /// handful of reading a second instead of one per delta.
+    last_context: Mutex<Instant>,
+    /// The compaction rules this turn obeys: the window and the fold mark the
+    /// meter shows.
+    rules: crate::compact::Rules,
 }
 
 impl EngineSink {
-    fn new(state: Arc<AppState>, chat_id: String, assistant_id: String) -> Self {
+    fn new(
+        state: Arc<AppState>,
+        chat_id: String,
+        assistant_id: String,
+        rules: crate::compact::Rules,
+    ) -> Self {
         Self {
             state,
             chat_id,
@@ -960,7 +1000,92 @@ impl EngineSink {
             content: Mutex::new(String::new()),
             reasoning: Mutex::new(String::new()),
             last_save: Mutex::new(Instant::now()),
+            live: Mutex::new(LiveMeter {
+                base_tokens: 0,
+                pending_chars: 0,
+            }),
+            last_context: Mutex::new(Instant::now()),
+            rules,
         }
+    }
+
+    /// Seed the meter with the conversation's own estimate, before the first
+    /// round has reported anything.
+    fn seed_context(&self, used_tokens: u64) {
+        {
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            live.base_tokens = used_tokens;
+            live.pending_chars = 0;
+        }
+        self.emit_context(true);
+    }
+
+    /// A finished tool result: add its characters, then move everything
+    /// pending into the base so the next round's input does not count it again.
+    fn fold_pending(&self, chars: u64) {
+        {
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            live.pending_chars = live.pending_chars.saturating_add(chars);
+            live.base_tokens = live.base_tokens.saturating_add(live.pending_chars / 4);
+            live.pending_chars = 0;
+        }
+        self.emit_context(false);
+    }
+
+    /// The characters this text adds to the context that is about to be sent.
+    fn add_pending(&self, chars: u64) {
+        {
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            live.pending_chars = live.pending_chars.saturating_add(chars);
+        }
+        self.emit_context(false);
+    }
+
+    /// A model round finished and reported what it read: replace the estimate
+    /// with the true size plus what this round has already produced, so the
+    /// number never goes backwards when the provider's own count arrives.
+    fn settle_context(&self, input_tokens: u64) {
+        {
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            live.base_tokens = input_tokens.saturating_add(live.pending_chars / 4);
+            live.pending_chars = 0;
+        }
+        self.emit_context(true);
+    }
+
+    /// Push the reading to the window, at most a few times a second unless
+    /// something new (a round's usage, a tool result) just changed it.
+    fn emit_context(&self, force: bool) {
+        let used_tokens = self
+            .live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .used();
+        if !force {
+            let mut last = self
+                .last_context
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if last.elapsed() < Duration::from_millis(250) {
+                return;
+            }
+            *last = Instant::now();
+        } else {
+            *self
+                .last_context
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        }
+        turn::emit(
+            &self.state,
+            &self.chat_id,
+            StreamEvent::Context {
+                used_tokens,
+                window_tokens: self.rules.window,
+                threshold_percent: (self.rules.at * 100.0).round().clamp(0.0, 100.0) as u8,
+                auto: self.rules.enabled,
+            },
+        );
     }
 
     fn content(&self) -> String {
@@ -1004,7 +1129,8 @@ impl EventSink for EngineSink {
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .push_str(&text);
-                turn::emit(&self.state, &self.chat_id, StreamEvent::Delta { text });
+                turn::emit(&self.state, &self.chat_id, StreamEvent::Delta { text: text.clone() });
+                self.add_pending(text.chars().count() as u64);
                 self.persist();
             }
             EngineEvent::ReasoningDelta(text) => {
@@ -1012,7 +1138,10 @@ impl EventSink for EngineSink {
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .push_str(&text);
-                turn::emit(&self.state, &self.chat_id, StreamEvent::Reasoning { text });
+                turn::emit(&self.state, &self.chat_id, StreamEvent::Reasoning { text: text.clone() });
+                // Reasoning is echoed back to the model on the next round, so it
+                // joins the context the meter counts.
+                self.add_pending(text.chars().count() as u64);
                 self.persist();
             }
             EngineEvent::ToolStarted {
@@ -1046,6 +1175,10 @@ impl EventSink for EngineSink {
                 );
             }
             EngineEvent::ToolFinished { id, output, ok, .. } => {
+                // A script's result is the next model round's input too, and it
+                // joins the base now so the next round's reported input does not
+                // count it twice.
+                self.fold_pending(output.chars().count() as u64);
                 self.persist();
                 turn::emit(
                     &self.state,
@@ -1062,7 +1195,11 @@ impl EventSink for EngineSink {
                     StreamEvent::Activity { label: None },
                 );
             }
-            EngineEvent::Usage(_) => {}
+            EngineEvent::Usage(usage) => {
+                // The provider's own count of this round's request is the true
+                // size of the context so far: the estimate is replaced by it.
+                self.settle_context(usage.input_tokens);
+            }
         }
     }
 }

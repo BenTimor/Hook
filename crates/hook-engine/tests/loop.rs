@@ -398,6 +398,36 @@ fn usage_is_summed_across_rounds() {
     );
 }
 
+/// The turn's average speed is only honest if it counts the provider's stream
+/// and nothing else: the engine sums each round's stream time, and remembers the
+/// last round's input tokens as the context the model last answered from.
+#[test]
+fn stream_time_is_summed_and_the_last_round_sets_the_context() {
+    let first = call("call-1", "return 1")
+        .with_usage(Usage {
+            input_tokens: 100,
+            output_tokens: 20,
+            cached_input_tokens: 0,
+        })
+        .with_stream_ms(1_500);
+    let second = Completion::text("Done.")
+        .with_usage(Usage {
+            input_tokens: 250,
+            output_tokens: 30,
+            cached_input_tokens: 0,
+        })
+        .with_stream_ms(2_000);
+    let model = Arc::new(ScriptedModel::new(vec![first, second]));
+    let runtime = Arc::new(MockRuntime::new(vec![Execution::ok(None, String::new(), String::new())]));
+    let engine = engine(model, runtime);
+
+    let outcome = futures::executor::block_on(engine.run(input(), host(), &NoopSink)).unwrap();
+    // Script time between the rounds is outside both numbers.
+    assert_eq!(outcome.stream_ms, 3_500);
+    assert_eq!(outcome.context_tokens, 250, "the last request's input, not the sum");
+    assert_eq!(outcome.usage.output_tokens, 50);
+}
+
 #[test]
 fn the_model_failing_is_an_engine_error() {
     let model = Arc::new(ScriptedModel::new(Vec::new()));

@@ -21,6 +21,10 @@ export type MessageStatus =
 export interface Usage {
   promptTokens: number;
   completionTokens: number;
+  /** Input tokens of the turn's last round: how large the context was. */
+  contextTokens?: number;
+  /** Milliseconds the provider's streams were live during the turn. */
+  streamMs?: number;
 }
 
 export interface ToolCall {
@@ -172,6 +176,18 @@ export interface RemoteTarget {
 export interface Chat {
   meta: ChatMeta;
   messages: Message[];
+}
+
+/**
+ * How full a conversation's context window is, for the meter under the thread:
+ * the tokens the next request would carry and the window they are measured
+ * against, with where automatic folding happens.
+ */
+export interface ChatContextView {
+  usedTokens: number;
+  windowTokens: number;
+  thresholdPercent: number;
+  auto: boolean;
 }
 
 export interface SearchHit {
@@ -615,6 +631,7 @@ export type StreamEvent =
   | { kind: "note"; text: string | null }
   | { kind: "tool"; id: string; name: string; arguments: string; machine: string }
   | { kind: "toolDone"; id: string; output: string; isError: boolean }
+  | { kind: "context"; usedTokens: number; windowTokens: number; thresholdPercent: number; auto: boolean }
   | { kind: "done"; messages: Message[]; meta: ChatMeta }
   | { kind: "error"; message: string; messages: Message[]; meta: ChatMeta };
 

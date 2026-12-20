@@ -60,6 +60,8 @@ class HookPageHandler : public mojom::PageHandler {
   void GetSettings(GetSettingsCallback callback) override;
   void ListChats(ListChatsCallback callback) override;
   void GetChat(const std::string& id, GetChatCallback callback) override;
+  void GetChatContext(const std::string& id,
+                      GetChatContextCallback callback) override;
   void CreateChat(CreateChatCallback callback) override;
   void SendMessage(const std::string& id,
                    const std::string& text,

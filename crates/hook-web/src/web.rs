@@ -456,6 +456,18 @@ pub fn stop() {
     }
 }
 
+/// How many tokens the next request for this conversation would carry, for the
+/// context meter under the thread. A window it is measured against belongs to
+/// the page's model card; zero means the conversation is unknown.
+#[wasm_bindgen(js_name = contextUsed)]
+pub fn context_used(chat_id: String) -> Promise {
+    promise_of(async move {
+        let session = session()?;
+        let used = session.context_used(&chat_id).await?;
+        Ok(serde_json::json!({ "usedTokens": used }))
+    })
+}
+
 /// The chat list, newest first.
 #[wasm_bindgen(js_name = chatList)]
 pub fn chat_list() -> Promise {

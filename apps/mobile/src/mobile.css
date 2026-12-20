@@ -152,6 +152,16 @@ body {
   }
 }
 
+/* The context meter under the phone's composer: the window's, a touch tighter
+   for the screen. The phone hides the composer hint for the same reason. */
+.mobile-composer .composer-context {
+  padding: 4px 2px 0;
+}
+
+.mobile-composer .context-meter {
+  font-size: 10.5px;
+}
+
 .mobile-composer {
   flex: 0 0 auto;
   /* With the keyboard up the home-indicator inset is the keyboard's, not ours:

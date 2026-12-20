@@ -6,6 +6,36 @@ export interface ChatToolCall {
   arguments: string;
 }
 
+/**
+ * What one turn spent, as the backend recorded it on the turn's final answer.
+ * `streamMs` counts only time the provider's streams were live, so
+ * `completionTokens / streamMs` is a generation speed and not a wall clock.
+ */
+export interface ChatUsage {
+  /** Input tokens of the turn's rounds, summed. */
+  promptTokens: number;
+  /** Output tokens the turn generated, summed. */
+  completionTokens: number;
+  /** Input tokens of the turn's last round: how full the context was. */
+  contextTokens?: number;
+  /** Milliseconds the provider's streams were live during the turn. */
+  streamMs?: number;
+}
+
+/**
+ * How much of its context window a conversation is using right now, for the
+ * meter under the thread. `usedTokens` is what the next request would carry;
+ * `windowTokens` is the window it is measured against.
+ */
+export interface ContextUsage {
+  usedTokens: number;
+  windowTokens: number;
+  /** Where Hook folds older turns when automatic compaction is on, in whole %. */
+  thresholdPercent?: number;
+  /** Whether automatic folding will happen at that mark at all. */
+  auto?: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   role:
@@ -40,6 +70,8 @@ export interface ChatMessage {
   paths?: ChatPath[];
   /** Set on `role: "question"`: the card the agent asked, and its answer. */
   question?: ChatQuestionnaire;
+  /** What the turn spent, on its final answer. */
+  usage?: ChatUsage;
 }
 
 /** One written choice a question offers, with what it means. */

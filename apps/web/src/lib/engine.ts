@@ -49,6 +49,13 @@ export interface StoredMessage {
   reasoning?: string | null;
   images?: string[];
   created_at: number;
+  /** What the turn spent, on its final answer: the same block the desktop stores. */
+  usage?: {
+    promptTokens?: number;
+    completionTokens?: number;
+    contextTokens?: number;
+    streamMs?: number;
+  } | null;
 }
 
 export interface ChatHistory {
@@ -156,6 +163,8 @@ interface EngineModule {
   syncNow: () => Promise<string>;
   catalogue: () => Promise<string | null>;
   history: (chatId: string) => Promise<string>;
+  /** How many tokens the next request for this conversation would carry. */
+  contextUsed: (chatId: string) => Promise<string>;
   deleteChat: (chatId: string) => Promise<void>;
   setChatModel: (chatId: string, model?: string | null) => Promise<void>;
   settings: () => Promise<string>;

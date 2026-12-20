@@ -62,6 +62,13 @@ pub trait ChannelBackend: Send + Sync {
     /// One conversation with its messages, or `None` for a chat this channel
     /// does not serve (a coding chat belongs to the engine on its machine).
     fn chat(&self, id: &str) -> Result<Option<Value>, String>;
+    /// How full one conversation's context window is, for the dock's meter:
+    /// `{ usedTokens, windowTokens, thresholdPercent, auto }`. An older host
+    /// that does not know the route answers `None`, and the page draws no
+    /// meter rather than a made-up figure.
+    fn chat_context(&self, _id: &str) -> Result<Option<Value>, String> {
+        Ok(None)
+    }
     /// Start an empty conversation and return its id: the dock sends its first
     /// message into a chat it has not created yet.
     fn create(&self) -> Result<String, String>;
@@ -132,6 +139,14 @@ fn message_json(message: &crate::store::Message) -> Value {
                 .collect::<Vec<Value>>()
         }),
         "toolCallId": message.tool_call_id,
+        "usage": message.usage.as_ref().map(|usage| {
+            json!({
+                "promptTokens": usage.prompt_tokens,
+                "completionTokens": usage.completion_tokens,
+                "contextTokens": usage.context_tokens,
+                "streamMs": usage.stream_ms,
+            })
+        }),
         "paths": message.paths,
         "compaction": message.compaction.as_ref().map(|fold| {
             json!({
@@ -202,6 +217,22 @@ impl ChannelBackend for LiveBackend {
         let id = chat.meta.id.clone();
         self.state.store.create(&mut chat)?;
         Ok(id)
+    }
+
+    fn chat_context(&self, id: &str) -> Result<Option<Value>, String> {
+        let Ok(chat) = self.state.store.load(id) else {
+            return Ok(None);
+        };
+        if chat.meta.kind.as_deref() == Some("coding") {
+            return Ok(None);
+        }
+        let rules = self.state.compact_rules(id);
+        Ok(Some(json!({
+            "usedTokens": crate::compact::estimate(&chat),
+            "windowTokens": rules.window,
+            "thresholdPercent": (rules.at * 100.0).round().clamp(0.0, 100.0) as u64,
+            "auto": rules.enabled,
+        })))
     }
 
     fn send(&self, id: &str, text: &str, context: &str) -> Result<(), String> {
@@ -620,6 +651,13 @@ async fn stream_chat(
     let mut seen_busy = false;
     let mut answer_id: Option<String> = None;
     let mut answer_text = String::new();
+    // The meter's last reading, so only a change is sent: the page fills the
+    // context bar while the turn runs, without a frame per tick that says the
+    // same number. Throttled to a few readings a second while a turn runs and
+    // silent when idle — the page asks for the idle reading once, through
+    // `GET /chats/<id>/context`.
+    let mut context_sent: Option<Value> = None;
+    let mut context_at: Option<std::time::Instant> = None;
 
     loop {
         if opened.elapsed() > STREAM_MAX {
@@ -635,6 +673,25 @@ async fn stream_chat(
         let (busy, messages, chat) = view_parts(&view);
         if busy {
             seen_busy = true;
+        }
+
+        // A running turn carries the conversation's live context as it grows.
+        // A host with no estimate answers `None`, and the page draws no meter.
+        if busy
+            && context_at.map_or(true, |at| at.elapsed() >= std::time::Duration::from_millis(240))
+        {
+            if let Ok(Some(context)) = backend.chat_context(id) {
+                if context_sent.as_ref() != Some(&context) {
+                    sse(
+                        stream,
+                        "context",
+                        &json!({ "kind": "context", "context": &context }),
+                    )
+                    .await?;
+                    context_sent = Some(context);
+                }
+            }
+            context_at = Some(std::time::Instant::now());
         }
 
         if let Some(reply) = messages
@@ -832,6 +889,18 @@ async fn handle(
                 &mut stream,
                 404,
                 &json!({ "ok": false, "error": "That conversation is not served here." }),
+            )
+            .await,
+            Err(error) => respond(&mut stream, 500, &json!({ "ok": false, "error": error })).await,
+        },
+        ("GET", ["chats", id, "context"]) => match backend.chat_context(id) {
+            Ok(Some(context)) => {
+                respond(&mut stream, 200, &json!({ "ok": true, "context": context })).await
+            }
+            Ok(None) => respond(
+                &mut stream,
+                404,
+                &json!({ "ok": false, "error": "This conversation has no context to measure." }),
             )
             .await,
             Err(error) => respond(&mut stream, 500, &json!({ "ok": false, "error": error })).await,

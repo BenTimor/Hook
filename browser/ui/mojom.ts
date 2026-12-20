@@ -40,6 +40,22 @@ export interface ChatCompaction {
   tokensAfter: number;
 }
 
+/** What one turn spent, as the store recorded it on the turn's final answer. */
+export interface ChatUsage {
+  promptTokens: number;
+  completionTokens: number;
+  contextTokens: number;
+  streamMs: number;
+}
+
+/** How full a conversation's context window is, for the meter under it. */
+export interface ChatContext {
+  usedTokens: number;
+  windowTokens: number;
+  thresholdPercent: number;
+  autoFold: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   role: string;
@@ -55,6 +71,8 @@ export interface ChatMessage {
   toolCallId: string;
   /** Set on a compaction: what the summary folded away. */
   compaction?: ChatCompaction;
+  /** Set on a turn's final answer: the speed line under it reads this. */
+  usage?: ChatUsage;
 }
 
 export interface ChatView {
@@ -67,6 +85,7 @@ export type ChatEventFrame =
   | { kind: "started"; chat?: ChatSummary; messages?: ChatMessage[] }
   | { kind: "delta"; id?: string; text: string }
   | { kind: "done"; chat?: ChatSummary; messages?: ChatMessage[] }
+  | { kind: "context"; context: ChatContext }
   | { kind: "error"; error: string };
 
 /** The generated bindings, as much of them as this bundle names. */
@@ -114,6 +133,10 @@ export interface HookPageHandler {
   getSettings(): Promise<{ advancedMode: boolean }>;
   listChats(): Promise<{ chats: ChatSummary[]; error: string }>;
   getChat(id: string): Promise<{ chat: ChatView | null; error: string }>;
+  /** How full the conversation's context window is; absent on an older host. */
+  getChatContext?(
+    id: string,
+  ): Promise<{ context: ChatContext | null; error: string }>;
   createChat(): Promise<{ id: string; error: string }>;
   /** The browser builds the page frame itself; the page sends words only. */
   sendMessage(

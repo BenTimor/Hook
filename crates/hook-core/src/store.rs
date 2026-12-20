@@ -36,10 +36,22 @@ pub fn now_ms() -> i64 {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
+    /// Input tokens the turn's rounds reported, summed: what it spent.
     #[serde(default)]
     pub prompt_tokens: u32,
+    /// Output tokens the turn generated, summed.
     #[serde(default)]
     pub completion_tokens: u32,
+    /// Input tokens of the turn's last round: how large the context the model
+    /// last answered from was. Zero on messages saved before this was kept, so
+    /// a reader falls back to `promptTokens`.
+    #[serde(default)]
+    pub context_tokens: u32,
+    /// Milliseconds the provider's streams were live during the turn, summed
+    /// over its rounds. Script time between rounds is not part of it, which is
+    /// what makes `completionTokens / streamMs` a generation speed.
+    #[serde(default)]
+    pub stream_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

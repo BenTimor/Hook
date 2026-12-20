@@ -8,6 +8,7 @@ import type {
   AppInfo,
   AuthView,
   Chat,
+  ChatContextView,
   ChatMeta,
   CreditBalance,
   DeviceView,
@@ -150,6 +151,12 @@ export const mobile = {
 
   getChat: (chatId: string): Promise<Chat> =>
     isTauri() ? invoke<Chat>("get_chat", { chatId }) : demo.getChat(chatId),
+
+  /** How full this conversation's context window is, for the meter under it. */
+  chatContext: (chatId: string): Promise<ChatContextView> =>
+    isTauri()
+      ? invoke<ChatContextView>("chat_context", { chatId })
+      : demo.chatContext(chatId),
 
   /** Read a cached remote chat's transcript from the machine that owns it. */
   fetchRemoteChat: (chatId: string): Promise<Chat> =>

@@ -65,6 +65,7 @@ export function Thread() {
         onAnswer={(message, answers) => void answerQuestion(message.id, answers)}
         onDecline={(message) => void declineQuestion(message.id)}
         renderExtras={(message) => <MessageImages message={message} />}
+        showStats={showDetails}
       />
       {reporting && activeId ? (
         <ReportDialog

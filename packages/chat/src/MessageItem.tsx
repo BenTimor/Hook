@@ -6,6 +6,7 @@ import { copyableMarkdown } from "@hook/markdown";
 import { copyText } from "./clipboard";
 import { Markdown } from "./Markdown";
 import { MessagePaths } from "./Paths";
+import { TurnStats } from "./usage-ui";
 import { WorkGroup, type WorkStep } from "./WorkSteps";
 import type { ChatMessage } from "./types";
 import "./chat.css";
@@ -23,6 +24,8 @@ export interface MessageItemProps<M extends ChatMessage> {
   steps?: WorkStep[];
   /** The turn is still running, so the work block stays open for now. */
   workLive?: boolean;
+  /** The per-turn speed line under an assistant reply (advanced mode). */
+  showStats?: boolean;
   /** Copy/Regenerate/Report belong to the turn's last message, not to every one. */
   showActions?: boolean;
   isLastAssistant?: boolean;
@@ -60,6 +63,7 @@ export function MessageItem<M extends ChatMessage>({
   streamText,
   steps,
   workLive,
+  showStats = false,
   showActions,
   isLastAssistant,
   onRegenerate,
@@ -213,6 +217,12 @@ export function MessageItem<M extends ChatMessage>({
         </div>
       )}
       {message.status === "aborted" && <div className="aborted-note">Stopped</div>}
+
+      {/* The turn's speed sits under its answer: the average tokens per second
+          the model streamed, from the backend's own timing. Only in advanced
+          mode, and a message without recorded usage (an older chat, a coding
+          agent's reply) draws nothing even then. */}
+      {showStats && !streaming && <TurnStats usage={message.usage} />}
 
       {showActions !== false && (
         <div className="msg-actions">

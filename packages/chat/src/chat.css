@@ -425,6 +425,130 @@
   color: var(--ink-4);
   margin-top: 2px;
 }
+/* ── A turn's speed ────────────────────────────────────────────────────────
+   One quiet line under the turn's answer: the average tokens per second the
+   model streamed, plus the output it wrote. It reads at a glance and stays
+   out of the way — tabular figures so the two numbers do not jitter as you
+   scan down a conversation. The hover title carries the full arithmetic. */
+.turn-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: 0.005em;
+  color: var(--ink-4);
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+  user-select: none;
+}
+
+.turn-stats-tps {
+  color: var(--ink-3);
+  font-weight: 560;
+}
+
+.turn-stats-sep {
+  opacity: 0.55;
+}
+
+.turn-stats-tokens {
+  color: var(--ink-4);
+}
+
+.msg[data-role="user"] .turn-stats {
+  align-self: flex-end;
+}
+
+/* ── The context meter ────────────────────────────────────────────────────
+   A small reading under the composer: how much of the model's window this
+   conversation is using. It rides at the bottom edge of the composer's own
+   column instead of a bar above the input — one line, a short track, and the
+   figures — so the conversation keeps its height and the reader sees the
+   context fill while the model works. */
+
+.composer-context {
+  display: flex;
+  justify-content: flex-end;
+  padding: 6px 4px 0;
+}
+
+.context-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  font-size: 10.5px;
+  line-height: 1;
+  color: var(--ink-4);
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+  user-select: none;
+}
+
+.context-meter-track {
+  position: relative;
+  flex: 0 0 auto;
+  width: 64px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(var(--ink-rgb), 0.09);
+  overflow: hidden;
+}
+
+.context-meter-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 999px;
+  background: var(--sage);
+  transition: width 280ms var(--ease), background 200ms var(--ease);
+}
+
+/* Where Hook folds older turns into a summary: a tick, not another colour. */
+.context-meter-mark {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--ink-3);
+  opacity: 0.75;
+}
+
+.context-meter[data-level="near"] .context-meter-fill {
+  background: var(--warning, #b58a3a);
+}
+
+.context-meter[data-level="full"] .context-meter-fill {
+  background: var(--danger);
+}
+
+.context-meter-percent {
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.context-meter[data-level="near"] .context-meter-percent {
+  color: var(--warning, #b58a3a);
+}
+
+.context-meter[data-level="full"] .context-meter-percent {
+  color: var(--danger);
+}
+
+.context-meter-count {
+  color: var(--ink-4);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .context-meter-fill {
+    transition: none;
+  }
+}
+
 
 /* ── Compaction ────────────────────────────────────────────────────────── */
 

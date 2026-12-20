@@ -69,6 +69,11 @@ export interface ThreadProps<M extends ChatMessage> {
   onScrollDown?: () => void;
   /** Extra classes for the scroller, so a dock can restyle it. */
   className?: string;
+  /**
+   * Show the per-turn speed line under a reply. Products pass the account's
+   * advanced-mode switch: with it off the line is not drawn at all.
+   */
+  showStats?: boolean;
 }
 
 /**
@@ -93,6 +98,7 @@ export function Thread<M extends ChatMessage>({
   renderExtras,
   onScrollDown,
   className,
+  showStats = false,
 }: ThreadProps<M>) {
   const ref = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
@@ -350,6 +356,7 @@ export function Thread<M extends ChatMessage>({
                     key={part.key}
                     message={part.message}
                     text={part.text}
+                    showStats={showStats}
                     showActions={last && lastPart && !tailStatus}
                     isLastAssistant={
                       last && lastPart && block.key === lastAnswerKey && !block.live

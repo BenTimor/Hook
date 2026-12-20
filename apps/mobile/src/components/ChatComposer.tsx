@@ -42,6 +42,12 @@ export function ChatComposer({
   const send = useMobileChat((s) => s.send);
   const stop = useMobileChat((s) => s.stop);
   const commands = useMobileChat((s) => s.commands);
+  // The context meter under the box is advanced mode's, the same account switch
+  // that draws thinking and tool calls.
+  const advanced = useMobileChat((s) => Boolean(s.settings?.advancedMode));
+  const chatContext = useMobileChat((s) =>
+    s.activeId ? s.contexts[s.activeId] : undefined,
+  );
   const activeChat = useMobileChat((s) => s.chats.find((chat) => chat.id === s.activeId));
   const coding = activeChat?.kind === "coding";
   // Every coding chat on a phone lives on another machine, and the relay
@@ -153,6 +159,7 @@ export function ChatComposer({
             />
           ) : null
         }
+        context={advanced ? chatContext : null}
         className={className}
         onFocusChange={onFocusChange}
       />

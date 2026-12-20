@@ -132,6 +132,59 @@ so every account may set it; nothing about the display is sold.
   read it on any device; continuing it is the parent's decision, not a second
   direct chat.
 
+## Turn speed and the context meter
+
+Two quiet readings belong to **advanced mode** (Settings → General): with it off
+neither is drawn, so the simple view stays just the answers. They appear in
+every product: the chat window, the Workspace dock, Hook Browser's panel, Hook
+Web and the phone.
+
+- **Under a finished reply: the turn's average speed**, e.g. `42.3 tok/s · 1.2k
+  tokens`. The denominator is only the time the provider's streams were live
+  (`streamMs`), summed over the turn's model rounds; scripts running between
+  rounds are **not** counted, so a turn full of long scripts does not make the
+  model look slow. The numerator is the output tokens the provider reported for
+  the turn (`completionTokens`). Rounded to a tenth below 100 tok/s, whole numbers
+  above. A turn that reported no usage or generated nothing draws no line. The
+  hover title states the arithmetic ("600 output tokens in 12s of streaming ·
+  50.0 tok/s average").
+  - Where the numbers come from: `crates/hook-engine` sums `Completion::stream_ms`
+    and keeps the last round's `input_tokens` as `TurnOutcome::context_tokens`;
+    `hook-core` measures the stream in `provider::stream_chat` (and `hook-web`'s
+    `WebModel` on the page clock) and stores one `usage` block on the turn's final
+    assistant message: `promptTokens` and `completionTokens` for the turn,
+    `contextTokens` for the last request's size, `streamMs` for its stream time.
+    The browser's channel (`channel.rs::message_json`) and Hook Web's history
+    carry the same block to the page.
+- **Under the composer: the context meter**, a small reading (`70% · 70k / 100k`)
+  on its own line below the input box, at the end of the composer's column. A
+  short track filled to the share of the model's window this conversation would
+  carry in its next request (`compact::estimate`), a tick at the share where
+  automatic folding happens (the Settings → Conversations value, 70% by default),
+  and the figures beside it. Hovering names the exact tokens, the window and the
+  fold point. It is calm (`--sage`) below the fold mark, amber at it and red
+  when the window is spent; with automatic folding off there is no tick and only
+  the 90% warning. The window is the model's own card when the endpoint published
+  one, else the build's fallback (see [Configure](configure.md)).
+  - **It moves while the model works.** While a turn runs the backend pushes a
+    `context` stream event (a new `StreamEvent::Context` in `turn.rs`), at most a
+    few times a second: the estimate starts from the conversation's own size,
+    grows with the streamed text, reasoning and tool results, and snaps to the
+    provider's reported input at each round (`EngineSink`'s `LiveMeter`). Over the
+    browser channel the same reading arrives as a `context` frame from
+    `GET /chats/<id>/events`; Hook Web adds streamed characters to its own count
+    and adopts each round's usage. The completed answer's `contextTokens` plus the
+    reply itself is what a reopened chat reads back (`compact::estimate_from`).
+  - Backend: the `chat_context` IPC command (desktop and phone) and the
+    `GET /chats/<id>/context` channel route (Hook Browser) answer
+    `{usedTokens, windowTokens, thresholdPercent, auto}` from the same
+    `compact_rules` the turn obeys; Hook Web computes `usedTokens` in
+    `WebSession::context_used` and reads the window from its catalogue card. A
+    product that cannot measure it (old backend, mock) draws no meter rather than a
+    made-up figure.
+  - The formatting (`formatTps`, `shortTokens`, `contextPercent`, `contextLevel` …)
+    lives once in `packages/chat/src/usage.ts` and is tested by `pnpm test:usage`.
+
 ## Keyboard
 
 | Shortcut | Action |

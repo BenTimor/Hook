@@ -89,11 +89,18 @@ impl Engine {
         let mut history = input.messages;
         let mut appended = Vec::new();
         let mut usage = Usage::default();
+        // Time the provider's streams were live across the turn, and how many
+        // tokens the last request carried. Both are zero when the model did not
+        // say: a turn that never streamed has no speed to report.
+        let mut stream_ms = 0u64;
+        let mut context_tokens = 0u64;
 
         if input.cancel.is_cancelled() {
             return Ok(TurnOutcome {
                 messages: appended,
                 usage,
+                context_tokens,
+                stream_ms,
                 stop: TurnStop::Cancelled,
             });
         }
@@ -105,6 +112,8 @@ impl Engine {
                 return Ok(TurnOutcome {
                     messages: appended,
                     usage,
+                    context_tokens,
+                    stream_ms,
                     stop: TurnStop::Cancelled,
                 });
             }
@@ -113,6 +122,8 @@ impl Engine {
                 return Ok(TurnOutcome {
                     messages: appended,
                     usage,
+                    context_tokens,
+                    stream_ms,
                     stop: TurnStop::StepLimit,
                 });
             }
@@ -130,6 +141,8 @@ impl Engine {
                     return Ok(TurnOutcome {
                         messages: appended,
                         usage,
+                        context_tokens,
+                        stream_ms,
                         stop: TurnStop::Cancelled,
                     })
                 }
@@ -142,6 +155,8 @@ impl Engine {
             };
 
             usage.add(completion.usage);
+            stream_ms = stream_ms.saturating_add(completion.stream_ms);
+            context_tokens = completion.usage.input_tokens;
             events.event(EngineEvent::Usage(completion.usage));
 
             let message = completion.message;
@@ -153,6 +168,8 @@ impl Engine {
                 return Ok(TurnOutcome {
                     messages: appended,
                     usage,
+                    context_tokens,
+                    stream_ms,
                     stop: TurnStop::End,
                 });
             }
@@ -211,6 +228,8 @@ impl Engine {
                     return Ok(TurnOutcome {
                         messages: appended,
                         usage,
+                        context_tokens,
+                        stream_ms,
                         stop: TurnStop::Cancelled,
                     });
                 }
@@ -327,7 +346,14 @@ pub enum TurnStop {
 pub struct TurnOutcome {
     /// Only the messages this turn appended: assistant replies and tool results.
     pub messages: Vec<Message>,
+    /// The sum of every round's usage: what the turn spent.
     pub usage: Usage,
+    /// Input tokens the last completed round carried — the size of the context
+    /// the model last answered from. Zero when no round completed.
+    pub context_tokens: u64,
+    /// Milliseconds the provider's streams were in flight, summed over the
+    /// rounds. Time a script spent running is not part of it.
+    pub stream_ms: u64,
     pub stop: TurnStop,
 }
 

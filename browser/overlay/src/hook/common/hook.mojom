@@ -75,6 +75,27 @@ struct ChatMessage {
   string tool_call_id;
   // Set on a compaction: what the summary folded away.
   Compaction? compaction;
+  // What the turn spent, on its final answer: the output tokens it wrote and
+  // how long the provider's stream was live, for the speed line under a reply.
+  ChatUsage? usage;
+};
+
+// What one turn spent, from the store's usage block. Milliseconds are the
+// provider's streams only, never time a script ran.
+struct ChatUsage {
+  double prompt_tokens;
+  double completion_tokens;
+  double context_tokens;
+  double stream_ms;
+};
+
+// How full a conversation's context window is: the tokens the next request
+// would carry and the window they are measured against.
+struct ChatContext {
+  double used_tokens;
+  double window_tokens;
+  double threshold_percent;
+  bool auto_fold;
 };
 
 struct ChatView {
@@ -161,6 +182,9 @@ interface PageHandler {
   // The dock's history and one conversation, read from that channel.
   ListChats() => (array<ChatSummary> chats, string error);
   GetChat(string id) => (ChatView? chat, string error);
+  // How full the conversation's context window is, for the meter under the
+  // thread. Null for a chat this channel does not serve or an older host.
+  GetChatContext(string id) => (ChatContext? context, string error);
   CreateChat() => (string id, string error);
   // Starts the turn. The trailing context frame and the page view the agent's
   // browser tools read are built here, from the live tabstrip, so the page never

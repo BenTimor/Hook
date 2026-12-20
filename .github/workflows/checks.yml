@@ -117,6 +117,11 @@ jobs:
       - name: Test the greeting catalog
         run: pnpm test:greetings
 
+      # The speed line under a reply and the context meter: the arithmetic and
+      # the words every product prints through the same helpers.
+      - name: Test the usage metrics
+        run: pnpm test:usage
+
       # The browser sandbox is the same contract as QuickJS, so it is held to the
       # same table (`crates/hook-code/tests/conformance.json`). It needs no Rust
       # toolchain: the wrapped source each case runs is in the table, and the

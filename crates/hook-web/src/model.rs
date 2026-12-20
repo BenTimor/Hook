@@ -83,6 +83,11 @@ impl Model for WebModel {
             return Err(ModelError::Cancelled);
         }
 
+        // The stream's wall-clock span on the page's own clock: the same
+        // milliseconds the desktop times with std::time::Instant, so the
+        // average speed means one thing in both products. A page has no
+        // Instant on wasm32; `crate::now_ms` is Date.now() there.
+        let stream_started = crate::now_ms();
         let body = self.body(request);
         let stream = self
             .transport
@@ -153,6 +158,7 @@ impl Model for WebModel {
             message,
             usage: parser.usage(),
             stop,
+            stream_ms: (crate::now_ms() - stream_started).max(0) as u64,
         })
     }
 }

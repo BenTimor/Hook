@@ -22,7 +22,12 @@ export interface Message extends ChatMessage {
    */
   pending?: boolean;
   createdAt?: number;
-  usage?: { promptTokens: number; completionTokens: number };
+  usage?: {
+    promptTokens: number;
+    completionTokens: number;
+    contextTokens?: number;
+    streamMs?: number;
+  };
   attachments?: ChatAttachment[];
 }
 
@@ -86,6 +91,14 @@ export interface RemoteTarget {
 export interface Chat {
   meta: ChatMeta;
   messages: Message[];
+}
+
+/** How full a conversation's context window is, for the meter under it. */
+export interface ChatContextView {
+  usedTokens: number;
+  windowTokens: number;
+  thresholdPercent: number;
+  auto: boolean;
 }
 
 export interface AppInfo {
@@ -232,6 +245,7 @@ export type StreamEvent =
   | { kind: "note"; text: string | null }
   | { kind: "tool"; id: string; name: string; arguments: string; machine: string }
   | { kind: "toolDone"; id: string; output: string; isError: boolean }
+  | { kind: "context"; usedTokens: number; windowTokens: number; thresholdPercent: number; auto: boolean }
   | { kind: "done"; messages: Message[] }
   | { kind: "error"; message: string };
 

@@ -168,6 +168,30 @@ export const chatTransport: ChatTransport = {
     return isTauri() ? invoke<boolean>("save_image_as", { chatId, attachmentId, suggestedName }) : false;
   },
 
+  /**
+   * How full this conversation's context window is, for the meter above the
+   * dock's composer. The same backend command the chat window reads; the demo
+   * answers with an estimate over the messages it has.
+   */
+  async context(chatId: string) {
+    if (!isTauri()) {
+      const messages = demoMessages.get(chatId) ?? [];
+      const chars = messages.reduce((sum, m) => sum + m.content.length + 4, 0);
+      return {
+        usedTokens: Math.max(1, Math.round(chars / 4)),
+        windowTokens: 1_000_000,
+        thresholdPercent: 70,
+        auto: true,
+      };
+    }
+    return invoke<{
+      usedTokens: number;
+      windowTokens: number;
+      thresholdPercent: number;
+      auto: boolean;
+    }>("chat_context", { chatId });
+  },
+
   async stop(chatId: string): Promise<void> {
     if (!isTauri()) return;
     await invoke("stop_stream", { chatId });

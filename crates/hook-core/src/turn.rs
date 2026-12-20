@@ -66,6 +66,17 @@ pub enum StreamEvent {
         output: String,
         is_error: bool,
     },
+    /// How full the conversation's context window is right now, while a turn
+    /// runs: the tokens the next request would carry and the window they are
+    /// measured against. Sent as the estimate moves (streamed text, the
+    /// provider's own usage after a round, tool output), so the meter under the
+    /// composer fills as the model works instead of jumping at the end.
+    Context {
+        used_tokens: u64,
+        window_tokens: u64,
+        threshold_percent: u8,
+        auto: bool,
+    },
     Done {
         messages: Vec<Message>,
         meta: ChatMeta,
@@ -193,6 +204,9 @@ fn mirror(state: &AppState, chat_id: &str, event: &StreamEvent) {
         StreamEvent::Reasoning { text } => {
             publish_mirror(state, chat_id, state.mirror.push(chat_id, false, text, now))
         }
+        // A context meter tick is for the window that owns the turn: a relay
+        // frame per tick would compete with the delta frames it rides on.
+        StreamEvent::Context { .. } => {}
         // Anything else is a step, not a character. Whatever is still buffered
         // belongs before it, or a `Done` would overtake the text it completes.
         other => {

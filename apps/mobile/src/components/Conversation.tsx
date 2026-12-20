@@ -79,6 +79,7 @@ export function Conversation() {
           />
         )}
         className="mobile-thread"
+        showStats={showDetails}
         // Scrolling down with a finger gives the screen back to the
         // conversation and drops the keyboard, the way every phone list does.
         onScrollDown={() => {

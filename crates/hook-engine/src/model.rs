@@ -86,6 +86,11 @@ pub struct Completion {
     pub message: Message,
     pub usage: Usage,
     pub stop: StopReason,
+    /// Milliseconds the provider's stream was in flight for this round. Zero
+    /// when the model did not say; the engine sums it across a turn so the
+    /// window can show the average generation speed without counting the time
+    /// scripts spent running.
+    pub stream_ms: u64,
 }
 
 impl Completion {
@@ -94,6 +99,7 @@ impl Completion {
             message: Message::assistant(content),
             usage: Usage::default(),
             stop: StopReason::End,
+            stream_ms: 0,
         }
     }
 
@@ -109,11 +115,18 @@ impl Completion {
             ),
             usage: Usage::default(),
             stop: StopReason::ToolCall,
+            stream_ms: 0,
         }
     }
 
     pub fn with_usage(mut self, usage: Usage) -> Self {
         self.usage = usage;
+        self
+    }
+
+    /// How long this round's stream was live, in milliseconds.
+    pub fn with_stream_ms(mut self, stream_ms: u64) -> Self {
+        self.stream_ms = stream_ms;
         self
     }
 }

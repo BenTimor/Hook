@@ -124,6 +124,9 @@ pub struct Completion {
     pub reasoning_field: Option<String>,
     pub tool_calls: Vec<ToolCallRecord>,
     pub usage: Option<Usage>,
+    /// Milliseconds the provider's stream was live: from the response arriving
+    /// to the stream ending. Zero for a response that was not streamed.
+    pub stream_ms: u64,
 }
 
 pub enum Outcome {
@@ -336,9 +339,14 @@ where
             reasoning_field,
             tool_calls,
             usage,
+            stream_ms: 0,
         }));
     }
 
+    // The generation clock runs from the moment the endpoint answered to the
+    // moment its stream ended: time spent generating tokens and nothing else.
+    // Scripts running between rounds are outside it, which is the point.
+    let streaming_since = std::time::Instant::now();
     let mut stream = response.bytes_stream();
     let mut buffer: Vec<u8> = Vec::new();
     let mut usage: Option<Usage> = None;
@@ -426,6 +434,7 @@ where
         reasoning_field,
         tool_calls: tool_calls.finish(),
         usage,
+        stream_ms: streaming_since.elapsed().as_millis().min(u64::MAX as u128) as u64,
     }))
 }
 
@@ -491,15 +500,21 @@ fn take_sse_event(buffer: &mut Vec<u8>) -> Option<String> {
 }
 
 fn parse_usage(value: &serde_json::Value) -> Usage {
+    let prompt = value
+        .get("prompt_tokens")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
     Usage {
-        prompt_tokens: value
-            .get("prompt_tokens")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as u32,
+        prompt_tokens: prompt as u32,
         completion_tokens: value
             .get("completion_tokens")
             .and_then(|v| v.as_u64())
             .unwrap_or(0) as u32,
+        // One round's usage frame describes the context that produced it; the
+        // turn runner replaces both numbers on the stored answer when it sums
+        // the turn.
+        context_tokens: prompt as u32,
+        stream_ms: 0,
     }
 }
 

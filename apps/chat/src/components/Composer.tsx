@@ -32,6 +32,12 @@ export function Composer() {
   const stop = useChatStore((s) => s.stop);
   const focusToken = useChatStore((s) => s.focusToken);
   const commands = useChatStore((s) => s.commands);
+  // The context meter under the box is part of advanced mode: it is the same
+  // account switch that shows thinking and tool calls.
+  const advanced = useChatStore((s) => Boolean(s.settings?.advancedMode));
+  const chatContext = useChatStore((s) =>
+    s.activeId ? s.contexts[s.activeId] : undefined,
+  );
   const draftImages = useChatStore((s) => s.draftImages);
   const addDraftImages = useChatStore((s) => s.addDraftImages);
   const removeDraftImage = useChatStore((s) => s.removeDraftImage);
@@ -119,6 +125,7 @@ export function Composer() {
               ? "Steer the agent…"
               : "Ask anything…"
         }
+        context={advanced ? chatContext : null}
         hint={
           catalogue && groups.length === 0 ? (
             <>

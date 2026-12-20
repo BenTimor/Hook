@@ -276,6 +276,26 @@ impl WebSession {
                 for message in done.messages {
                     chat.push(from_engine(message));
                 }
+                // One usage block on the turn's final answer, the shape the
+                // desktop stores: what the turn spent, how full its context was
+                // and how long the provider streamed. The page reads the same
+                // fields for its speed line and its context meter.
+                if let Some(last) = chat
+                    .messages
+                    .iter_mut()
+                    .rev()
+                    .find(|message| message.role == "assistant")
+                {
+                    last.extra.insert(
+                        "usage".into(),
+                        serde_json::json!({
+                            "promptTokens": done.usage.input_tokens,
+                            "completionTokens": done.usage.output_tokens,
+                            "contextTokens": done.context_tokens,
+                            "streamMs": done.stream_ms,
+                        }),
+                    );
+                }
                 if matches!(done.stop, TurnStop::Cancelled) && chat.messages.last().is_some_and(|m| m.role == "user") {
                     // A turn stopped before the model answered leaves the
                     // question, not a spinner: the reply is simply absent.
@@ -473,6 +493,56 @@ impl WebSession {
         Ok(serde_json::Value::Array(rows))
     }
 
+    /// How many tokens the next request for this conversation would carry.
+    ///
+    /// The same rule the desktop's compaction estimate uses: the last reported
+    /// context size (`contextTokens` on an assistant message's usage block),
+    /// plus everything written since at four characters per token. Before any
+    /// reply reported usage, the whole chat is estimated. The window is the
+    /// page's to know (its catalogue's card), so only tokens are answered here.
+    pub async fn context_used(&self, chat_id: &str) -> Result<u64, String> {
+        let chats = self.chats().await?;
+        let Some(chat) = chats.into_iter().find(|chat| chat.id() == chat_id) else {
+            return Ok(0);
+        };
+        let start = chat
+            .messages
+            .iter()
+            .rposition(|message| message.role == "compaction")
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        let messages = &chat.messages[start..];
+        let tail = |from: usize| -> u64 {
+            messages[from..]
+                .iter()
+                .map(|message| {
+                    let mut chars = message.content.chars().count() as u64;
+                    if let Some(reasoning) = &message.reasoning {
+                        chars += reasoning.chars().count() as u64;
+                    }
+                    chars / 4 + 4
+                })
+                .sum()
+        };
+        if let Some(index) = messages.iter().rposition(|message| {
+            message.role == "assistant"
+                && message.extra.get("usage").is_some_and(|usage| !usage.is_null())
+        }) {
+            let usage = &messages[index].extra["usage"];
+            let last = usage
+                .get("contextTokens")
+                .and_then(serde_json::Value::as_u64)
+                .or_else(|| usage.get("promptTokens").and_then(serde_json::Value::as_u64))
+                .unwrap_or(0);
+            if last > 0 {
+                // The answer that request produced is replayed with the next
+                // one, so it counts too (the desktop's estimate does the same).
+                return Ok(last + tail(index));
+            }
+        }
+        Ok(tail(0))
+    }
+
     /// One conversation, as the thread draws it.
     pub async fn history(&self, chat_id: &str) -> Result<serde_json::Value, String> {
         let chats = self.chats().await?;
@@ -493,6 +563,7 @@ impl WebSession {
                     "content": message.content,
                     "reasoning": message.reasoning,
                     "created_at": message.created_at,
+                    "usage": message.extra.get("usage").cloned().unwrap_or(serde_json::Value::Null),
                 }))
                 .collect::<Vec<_>>(),
         }))
@@ -763,6 +834,7 @@ mod tests {
                 cached_input_tokens: 0,
             },
             stop: StopReason::End,
+            stream_ms: 0,
         }
     }
 

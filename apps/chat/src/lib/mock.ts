@@ -27,6 +27,7 @@ import type {
   AgentTranscript,
   Message,
   MessagePath,
+  ChatContextView,
   PlanStep,
   PreviewView,
   Project,
@@ -876,6 +877,38 @@ export const mock = {
     return clone(chat);
   },
 
+  /**
+   * The browser preview's context meter. It answers with an estimate over the
+   * chat's own messages so the design can be looked at; the real numbers come
+   * from the backend's compaction estimate and the model's card.
+   */
+  async chatContext(chatId: string): Promise<ChatContextView> {
+    const chat = chats[chatId];
+    if (!chat) throw "Chat not found";
+    const chars = chat.messages.reduce((sum, message) => {
+      const reasoning = message.reasoning?.length ?? 0;
+      const calls = (message.toolCalls ?? []).reduce(
+        (total, call) => total + call.name.length + call.arguments.length + 12,
+        0,
+      );
+      return sum + message.content.length + reasoning + calls + 4;
+    }, 0);
+    const usedTokens = Math.max(1, Math.round(chars / 4));
+    // The demo catalogue's windows: the ref the chat is on, or the demo's default.
+    const windows: Record<string, number> = {
+      "deepseek/deepseek-flash": 1_000_000,
+      "deepseek/deepseek-v4-pro": 1_000_000,
+      "opencode/glm-5.1": 200_000,
+    };
+    const ref = chat.meta.model ?? MOCK_MODEL ?? "deepseek/deepseek-flash";
+    return {
+      usedTokens,
+      windowTokens: windows[ref] ?? 131_072,
+      thresholdPercent: MOCK_COMPACT_AT,
+      auto: MOCK_COMPACT_AUTO,
+    };
+  },
+
   async renameChat(chatId: string, title: string): Promise<ChatMeta> {
     const chat = chats[chatId];
     if (!chat) throw "Chat not found";
@@ -1084,12 +1117,36 @@ export const mock = {
 
     const shouldFail = /\bfail\b|\berror\b|\boffline\b/i.test(lastUser);
 
+    // The demo's live context meter: the same estimate the mock's chatContext
+    // answers, re-sent as the reply grows — the real backend measures the
+    // conversation the same way while a turn runs.
+    const contextFor = (draftReply: string) => {
+      const chars = [...target.messages.filter((entry) => entry.id !== assistant.id), assistant]
+        .reduce((sum, message) => sum + message.content.length + 4, 0) + draftReply.length;
+      const windows: Record<string, number> = {
+        "deepseek/deepseek-flash": 1_000_000,
+        "deepseek/deepseek-v4-pro": 1_000_000,
+        "opencode/glm-5.1": 200_000,
+      };
+      const ref = target.meta.model ?? MOCK_MODEL ?? "deepseek/deepseek-flash";
+      return {
+        kind: "context" as const,
+        usedTokens: Math.max(1, Math.round(chars / 4)),
+        windowTokens: windows[ref] ?? 131_072,
+        thresholdPercent: MOCK_COMPACT_AT,
+        auto: MOCK_COMPACT_AUTO,
+      };
+    };
+    onEvent(contextFor(""));
+    let tick = 0;
     const tokens = reply.match(/\s+|\S+/g) ?? [];
     let buffer = "";
     for (const token of tokens) {
       if (cancelled.has(target.meta.id)) break;
       buffer += token;
       onEvent({ kind: "delta", text: token });
+      tick += 1;
+      if (tick % 12 === 0) onEvent(contextFor(buffer));
       await sleep(token.trim().length > 6 ? 26 : 14);
 
       // Design-time failure path: send a message containing "fail" to preview
@@ -1113,6 +1170,21 @@ export const mock = {
 
     assistant.content = buffer;
     assistant.status = cancelled.has(target.meta.id) ? "aborted" : "complete";
+    // Demo figures for the speed line under the reply: the demo streams about
+    // 60–70 tokens a second, and the context is the whole chat's characters at
+    // the same four-per-token rule the backend uses.
+    const outputTokens = Math.max(1, Math.round(buffer.length / 4));
+    const streamMs = Math.max(1, Math.round(outputTokens / 62 * 1000));
+    const contextChars = target.messages.reduce(
+      (sum, message) => sum + message.content.length + 4,
+      0,
+    );
+    assistant.usage = {
+      promptTokens: outputTokens,
+      completionTokens: outputTokens,
+      contextTokens: Math.max(1, Math.round(contextChars / 4)),
+      streamMs,
+    };
     target.meta.updatedAt = Date.now();
     rehash(target);
     onEvent({ kind: "done", messages: clone(target.messages), meta: clone(target.meta) });

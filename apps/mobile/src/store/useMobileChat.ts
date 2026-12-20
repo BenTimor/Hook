@@ -5,6 +5,7 @@ import type { ChatQuestionAnswers, DraftImage, ModelProviderInput } from "@hook/
 import { mobile } from "../lib/api";
 import type {
   AuthView,
+  ChatContextView,
   ChatMeta,
   DevicesView,
   Message,
@@ -42,6 +43,8 @@ interface MobileState {
   /** The open conversation, or null on the home screen. */
   activeId: string | null;
   messages: Message[];
+  /** How full each conversation's context window is, for the meter under it. */
+  contexts: Record<string, ChatContextView>;
   streams: Record<string, Stream>;
   activity: Record<string, string[]>;
   /**
@@ -132,6 +135,8 @@ interface MobileState {
   handleAuth: (view: AuthView) => void;
   handleSync: (event: SyncEvent) => void;
   handleEvent: (chatId: string, event: StreamEvent) => void;
+  /** Re-read how full a conversation's context window is, for the meter. */
+  refreshContext: (chatId: string) => Promise<void>;
   handlePreview: (event: PreviewView | { active: false }) => void;
 }
 
@@ -162,6 +167,7 @@ export const useMobileChat = create<MobileState>((set, get) => ({
   chats: [],
   activeId: null,
   messages: [],
+  contexts: {},
   streams: {},
   activity: {},
   notes: {},
@@ -177,6 +183,16 @@ export const useMobileChat = create<MobileState>((set, get) => ({
   devices: null,
   preview: null,
   previewOpen: false,
+
+  /** Re-read the context meter for one conversation. */
+  async refreshContext(chatId: string) {
+    try {
+      const context = await mobile.chatContext(chatId);
+      set((state) => ({ contexts: { ...state.contexts, [chatId]: context } }));
+    } catch {
+      // A failed read leaves the last figure (or no meter): never an error.
+    }
+  },
 
   async init() {
     try {
@@ -277,6 +293,7 @@ export const useMobileChat = create<MobileState>((set, get) => ({
       // when nothing is streaming into this chat.
       if (get().activeId !== chatId) return;
       if (!get().streams[chatId]) set({ messages: chat.messages });
+      void get().refreshContext(chatId);
       if (chat.meta.remote) {
         // The cache is instant; the owner's copy is the truth. Offline leaves
         // the cache on screen rather than an empty conversation.
@@ -807,6 +824,20 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         }
         return;
       }
+      case "context": {
+        set({
+          contexts: {
+            ...state.contexts,
+            [chatId]: {
+              usedTokens: event.usedTokens,
+              windowTokens: event.windowTokens,
+              thresholdPercent: event.thresholdPercent,
+              auto: event.auto,
+            },
+          },
+        });
+        return;
+      }
       case "done": {
         const streams = { ...state.streams };
         delete streams[chatId];
@@ -831,6 +862,7 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         });
         // A finished turn is when the title is generated, so the list's order
         // and the row's preview are stale until it is read again.
+        if (state.activeId === chatId) void get().refreshContext(chatId);
         void mobile
           .listChats()
           .then((chats) => set({ chats }))
@@ -843,6 +875,7 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         const activity = { ...state.activity };
         delete activity[chatId];
         set({ streams, activity, notes: without(state.notes, chatId), error: event.message });
+        if (state.activeId === chatId) void get().refreshContext(chatId);
         return;
       }
     }

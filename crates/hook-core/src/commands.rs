@@ -675,6 +675,38 @@ pub fn get_chat(state: State<'_, Arc<AppState>>, chat_id: String) -> Result<Chat
     state.store.load(&chat_id)
 }
 
+/// How much of its context window a conversation is using right now, for the
+/// meter under the thread: the tokens the next request would carry
+/// (`compact::estimate`, the same number compaction uses) and the window
+/// they are measured against (the model card's, or the build's fallback).
+///
+/// `thresholdPercent` is where Hook folds older turns when automatic compaction
+/// is on — the mark on the meter — and `auto` says whether that fold will
+/// happen at all.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatContextView {
+    pub used_tokens: u64,
+    pub window_tokens: u64,
+    pub threshold_percent: u8,
+    pub auto: bool,
+}
+
+#[tauri::command]
+pub fn chat_context(
+    state: State<'_, Arc<AppState>>,
+    chat_id: String,
+) -> Result<ChatContextView, String> {
+    let chat = state.store.load(&chat_id)?;
+    let rules = state.compact_rules(&chat_id);
+    Ok(ChatContextView {
+        used_tokens: crate::compact::estimate(&chat),
+        window_tokens: rules.window,
+        threshold_percent: (rules.at * 100.0).round().clamp(0.0, 100.0) as u8,
+        auto: rules.enabled,
+    })
+}
+
 /// A sub-agent conversation whose engine lives on another machine is read-only
 /// here: its turn, its folder and its files belong to the host. The window can
 /// open its synced copy and read it, but a local edit would start a second
@@ -2114,4 +2146,3 @@ pub async fn install_update(
 ) -> Result<(), String> {
     crate::update::install(&app, &state.cfg, state.product, state.auth.token()).await
 }
-

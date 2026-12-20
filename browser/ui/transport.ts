@@ -46,6 +46,14 @@ function toMessage(message: ChatMessage): DockMessage {
     toolCalls: message.toolCalls?.length ? message.toolCalls : undefined,
     toolCallId: message.toolCallId || undefined,
     compaction: message.compaction ?? undefined,
+    usage: message.usage
+      ? {
+          promptTokens: message.usage.promptTokens,
+          completionTokens: message.usage.completionTokens,
+          contextTokens: message.usage.contextTokens,
+          streamMs: message.usage.streamMs,
+        }
+      : undefined,
   };
 }
 
@@ -177,6 +185,18 @@ export function channelTransport(handler: HookPageHandler): ChatTransport {
           emit(chatId, { kind: "delta", text: frame.text });
           return;
         }
+        if (frame.kind === "context") {
+          // The live context reading: the meter under the composer fills while
+          // the model writes. Nothing else in the page needs it.
+          emit(chatId, {
+            kind: "context",
+            usedTokens: frame.context.usedTokens,
+            windowTokens: frame.context.windowTokens,
+            thresholdPercent: frame.context.thresholdPercent,
+            auto: frame.context.autoFold,
+          });
+          return;
+        }
         emit(chatId, { kind: "error", message: frame.error });
         stop();
       },
@@ -241,6 +261,23 @@ export function channelTransport(handler: HookPageHandler): ChatTransport {
       }
       watch(id, drawnId, drawn);
       return id;
+    },
+
+    async context(chatId: string) {
+      if (!handler.getChatContext) return undefined;
+      try {
+        const { context } = await handler.getChatContext(chatId);
+        if (!context) return undefined;
+        return {
+          usedTokens: context.usedTokens,
+          windowTokens: context.windowTokens,
+          thresholdPercent: context.thresholdPercent,
+          auto: context.autoFold,
+        };
+      } catch {
+        // An older host has no such route: no meter, not an error.
+        return undefined;
+      }
     },
 
     async stop(chatId: string): Promise<void> {

@@ -24,7 +24,7 @@ import {
   modelPrice,
   type ShellSuggestion,
 } from "@hook/chat";
-import type { ChatMessage, ShellChat, ShellHit, StreamStep } from "@hook/chat";
+import type { ChatMessage, ContextUsage, ShellChat, ShellHit, StreamStep } from "@hook/chat";
 import { HookMark } from "@hook/ui";
 import {
   Code2,
@@ -79,6 +79,8 @@ interface State {
   note: string | null;
   busy: boolean;
   error: string | null;
+  /** How many tokens this conversation's next request would carry. */
+  contextUsed: number | null;
 }
 
 const EMPTY: State = {
@@ -91,6 +93,7 @@ const EMPTY: State = {
   note: null,
   busy: false,
   error: null,
+  contextUsed: null,
 };
 
 // The shortcut marks in the sidebar are the person's own keyboard: the desktop
@@ -214,9 +217,21 @@ export function App() {
     setState((current) => {
       switch (event.kind) {
         case "text":
-          return { ...current, streamText: current.streamText + event.text };
+          return {
+            ...current,
+            streamText: current.streamText + event.text,
+            // The meter fills while the model writes: streamed text joins the
+            // context the next request will carry, at the backend's own
+            // four-characters-a-token rule. A round's reported usage replaces
+            // the estimate when it arrives.
+            contextUsed: (current.contextUsed ?? 0) + Math.ceil(event.text.length / 4),
+          };
         case "reasoning":
-          return { ...current, streamReasoning: current.streamReasoning + event.text };
+          return {
+            ...current,
+            streamReasoning: current.streamReasoning + event.text,
+            contextUsed: (current.contextUsed ?? 0) + Math.ceil(event.text.length / 4),
+          };
         case "tool_started": {
           // The round's thinking ends here, and the script is the next finished
           // step. Freezing them in this order is what keeps a second round's
@@ -257,6 +272,9 @@ export function App() {
           return {
             ...current,
             activity: [],
+            // The script's output joins the context the next round will carry.
+            contextUsed:
+              (current.contextUsed ?? 0) + Math.ceil((event.output ?? "").length / 4),
             streamSteps: current.streamSteps.map((step) =>
               step.kind === "tool" && step.id === event.id
                 ? { ...step, output: event.output, isError: !event.ok, running: false }
@@ -264,7 +282,9 @@ export function App() {
             ),
           };
         case "usage":
-          return current;
+          // The round's own count is the truest size of the context so far;
+          // the tokens it just generated join it for the next request.
+          return { ...current, contextUsed: event.input + event.output };
       }
     });
   }, []);
@@ -292,10 +312,17 @@ export function App() {
     setDraft(rest);
     setChatModel(history.model ?? null);
     rememberOpen(chatId);
+    let used: number | null = null;
+    try {
+      used = parse<{ usedTokens: number }>(await current.contextUsed(chatId)).usedTokens;
+    } catch {
+      // No meter without a measurement.
+    }
     setState({
       ...EMPTY,
       chatId,
       messages: history.messages.map(toChatMessage),
+      contextUsed: used,
     });
   }, []);
 
@@ -333,11 +360,18 @@ export function App() {
       const summary = parse<TurnSummary>(await current.send(state.chatId, text));
       const history = parse<ChatHistory>(await current.history(summary.chat_id));
       setChatModel(history.model ?? null);
+      let used: number | null = null;
+      try {
+        used = parse<{ usedTokens: number }>(await current.contextUsed(summary.chat_id)).usedTokens;
+      } catch {
+        // No meter without a measurement.
+      }
       setState({
         ...EMPTY,
         chatId: summary.chat_id,
         messages: history.messages.map(toChatMessage),
         error: summary.error,
+        contextUsed: used,
       });
       setChats(parse<ChatRow[]>(await current.chatList()));
       kick();
@@ -554,6 +588,31 @@ export function App() {
   // What will actually answer: the conversation's own ref, or — for a chat that
   // has none — this device's default, which is what the engine falls back to.
   const chosenModel = chatModel ?? settings?.model ?? null;
+  // The context meter under the thread: the tokens the next request would carry
+  // against the window of the model answering it — the catalogue card's for a
+  // ref the account serves, or the endpoint's own when it publishes one (a
+  // personal endpoint has no catalogue card here, so its window is unknown and
+  // the meter waits until a number exists).
+  const contextWindow = (() => {
+    const ref = chosenModel;
+    if (!ref) return 0;
+    for (const provider of catalogue?.providers ?? []) {
+      const model = provider.models.find((entry) => entry.ref === ref);
+      if (model?.context) return model.context;
+    }
+    return 0;
+  })();
+  const context: ContextUsage | null =
+    state.contextUsed !== null && contextWindow > 0
+      ? {
+          usedTokens: state.contextUsed,
+          windowTokens: contextWindow,
+          // A tab keeps the whole conversation in the page and never folds it
+          // automatically, so the meter carries no fold mark here.
+          auto: false,
+        }
+      : null;
+
   const modelControl =
     modelGroups.length > 0 ? (
       <ModelPicker
@@ -734,6 +793,7 @@ export function App() {
                 note={state.busy ? (state.note ?? undefined) : undefined}
                 showDetails={settings?.advanced ?? false}
                 finalOnly
+                showStats={settings?.advanced ?? false}
               />
               <div className="composer-dock">
                 {state.error ? <p className="hook-web-error">{state.error}</p> : null}
@@ -749,6 +809,7 @@ export function App() {
                   ready={engine !== null}
                   placeholder="Ask anything. The model runs in this tab."
                   hint={null}
+                  context={settings?.advanced ? context : null}
                   modelControl={modelControl}
                 />
               </div>
@@ -842,6 +903,12 @@ function toChatMessage(message: {
   reasoning?: string | null;
   images?: string[];
   created_at: number;
+  usage?: {
+    promptTokens?: number;
+    completionTokens?: number;
+    contextTokens?: number;
+    streamMs?: number;
+  } | null;
 }): ChatMessage {
   return {
     id: message.id,
@@ -849,5 +916,14 @@ function toChatMessage(message: {
     content: message.content,
     reasoning: message.reasoning ?? undefined,
     status: "complete",
+    // The turn's speed line reads the same usage block the desktop stores.
+    usage: message.usage
+      ? {
+          promptTokens: message.usage.promptTokens ?? 0,
+          completionTokens: message.usage.completionTokens ?? 0,
+          contextTokens: message.usage.contextTokens,
+          streamMs: message.usage.streamMs,
+        }
+      : undefined,
   };
 }

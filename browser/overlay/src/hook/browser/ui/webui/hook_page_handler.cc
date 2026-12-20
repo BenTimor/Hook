@@ -169,6 +169,22 @@ mojom::ChatMessagePtr ToMessage(const base::DictValue& row) {
     compaction->tokens_after = count("tokensAfter");
     message->compaction = std::move(compaction);
   }
+  if (const base::DictValue* usage = row.FindDict("usage")) {
+    mojom::ChatUsagePtr block = mojom::ChatUsage::New();
+    // A count can be an int or a double in JSON; mojom keeps doubles, so read
+    // either without coercing one into zero.
+    const auto number = [&usage](const char* key) -> double {
+      if (std::optional<int> whole = usage->FindInt(key)) {
+        return *whole;
+      }
+      return usage->FindDouble(key).value_or(0);
+    };
+    block->prompt_tokens = number("promptTokens");
+    block->completion_tokens = number("completionTokens");
+    block->context_tokens = number("contextTokens");
+    block->stream_ms = number("streamMs");
+    message->usage = std::move(block);
+  }
   return message;
 }
 
@@ -326,6 +342,44 @@ void HookPageHandler::GetChat(const std::string& id, GetChatCallback callback) {
                 }
               }
             }
+            std::move(done).Run(std::move(result), std::string());
+          },
+          std::move(callback)));
+}
+
+void HookPageHandler::GetChatContext(const std::string& id,
+                                     GetChatContextCallback callback) {
+  HookChannel* channel = Channel();
+  if (!channel) {
+    std::move(callback).Run(nullptr, "This page has no browser context.");
+    return;
+  }
+  channel->Get(
+      base::StringPrintf("/chats/%s/context", id.c_str()),
+      base::BindOnce(
+          [](GetChatContextCallback done, std::optional<base::DictValue> body,
+             const std::string& error) {
+            if (!body) {
+              // An older host has no such route: no meter, not an error.
+              std::move(done).Run(nullptr, std::string());
+              return;
+            }
+            const base::DictValue* context = body->FindDict("context");
+            if (!context) {
+              std::move(done).Run(nullptr, error);
+              return;
+            }
+            mojom::ChatContextPtr result = mojom::ChatContext::New();
+            const auto number = [&context](const char* key) -> double {
+              if (std::optional<int> whole = context->FindInt(key)) {
+                return *whole;
+              }
+              return context->FindDouble(key).value_or(0);
+            };
+            result->used_tokens = number("usedTokens");
+            result->window_tokens = number("windowTokens");
+            result->threshold_percent = number("thresholdPercent");
+            result->auto_fold = context->FindBool("auto").value_or(false);
             std::move(done).Run(std::move(result), std::string());
           },
           std::move(callback)));

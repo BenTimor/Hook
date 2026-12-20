@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 
 import { mock } from "./mock";
 import type {
+  ChatContextView,
   ChatMeta,
   CreditBalance,
   ModelCatalogue,
@@ -283,6 +284,12 @@ export const api = {
 
   getChat: (chatId: string): Promise<Chat> =>
     isTauri() ? invoke<Chat>("get_chat", { chatId }) : mock.getChat(chatId),
+
+  /** How full this conversation's context window is, for the meter under it. */
+  chatContext: (chatId: string): Promise<ChatContextView> =>
+    isTauri()
+      ? invoke<ChatContextView>("chat_context", { chatId })
+      : mock.chatContext(chatId),
 
   renameChat: (chatId: string, title: string): Promise<ChatMeta> =>
     isTauri()

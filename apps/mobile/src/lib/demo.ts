@@ -4,6 +4,7 @@ import type {
   AppInfo,
   AuthView,
   Chat,
+  ChatContextView,
   ChatMeta,
   CreditBalance,
   CustomProvider,
@@ -412,6 +413,21 @@ export const demo = {
     return chat ? structuredClone(chat) : { meta: listMeta()[0], messages: [] };
   },
 
+  /** The browser demo's context meter, estimated over the chat's text. */
+  async chatContext(chatId: string): Promise<ChatContextView> {
+    const chat = chats.find((item) => item.meta.id === chatId);
+    const chars = (chat?.messages ?? []).reduce(
+      (sum, message) => sum + message.content.length + 4,
+      0,
+    );
+    return {
+      usedTokens: Math.max(1, Math.round(chars / 4)),
+      windowTokens: 1_000_000,
+      thresholdPercent: compactAtPercent,
+      auto: compactAuto,
+    };
+  },
+
   async fetchRemoteChat(chatId: string): Promise<Chat> {
     const chat = chats.find((item) => item.meta.id === chatId);
     if (!chat) throw new Error("Chat not found");
@@ -559,13 +575,50 @@ export const demo = {
       "| Write the release notes | To do |\n\n",
       "I put the board in the preview so you can see the columns.",
     ];
+    // The demo's live context meter, the same estimate chatContext answers,
+    // re-sent as the reply grows like the real backend's context events are.
+    const contextFor = (draft: string) => {
+      const chars = chat!.messages
+        .filter((message) => message.id !== reply.id)
+        .reduce((sum, message) => sum + message.content.length + 4, 0) + draft.length;
+      return {
+        kind: "context" as const,
+        usedTokens: Math.max(1, Math.round(chars / 4)),
+        windowTokens: 1_000_000,
+        thresholdPercent: compactAtPercent,
+        auto: compactAuto,
+      };
+    };
+    emit(id, contextFor(""));
+    let tick = 0;
+    let drafted = "";
     for (const [index, word] of answer.join("").split(/(\s+)/).entries()) {
       await sleep(index === 0 ? 30 : 24);
+      drafted += word;
       emit(id, { kind: "delta", text: word });
+      tick += 1;
+      if (tick % 12 === 0) emit(id, contextFor(drafted));
     }
     await sleep(400);
 
-    const done: Message = { ...reply, content: answer.join(""), status: "complete" };
+    const done: Message = {
+      ...reply,
+      content: answer.join(""),
+      status: "complete",
+      // Demo figures for the speed line: the demo streamed about 40 tokens a
+      // second over the time the answer took to arrive.
+      usage: {
+        promptTokens: Math.max(1, Math.round(answer.join("").length / 4)),
+        completionTokens: Math.max(1, Math.round(answer.join("").length / 4)),
+        contextTokens: Math.max(
+          1,
+          Math.round(
+            chat.messages.reduce((sum, message) => sum + message.content.length + 4, 0) / 4,
+          ),
+        ),
+        streamMs: Math.max(1, Math.round(answer.join("").length / 4 / 40 * 1000)),
+      },
+    };
     chat.messages[chat.messages.length - 1] = done;
     chat.meta.preview = "Here is the Q1 board as it stands.";
     emit(id, { kind: "activity", label: null });

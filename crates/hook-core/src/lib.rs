@@ -286,6 +286,7 @@ pub fn builder(
             commands::haptic_feedback,
             commands::list_chats,
             commands::get_chat,
+            commands::chat_context,
             commands::rename_chat,
             commands::set_pinned,
             commands::delete_chat,
