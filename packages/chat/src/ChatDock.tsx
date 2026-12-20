@@ -830,12 +830,6 @@ export function ChatDock({
             ready={!choosingModel && !choosingThinking && !chatLoading}
             layout={models && transport.chooseModel ? "stacked" : "inline"}
             modelControl={models && transport.chooseModel ? <>
-              {showDetails && transport.chooseThinking ? <ThinkingPicker
-                value={activeChat?.thinking ?? models.thinking ?? null}
-                levels={thinkingLevels}
-                disabled={choosingThinking || chatLoading}
-                onPick={(level) => void chooseThinking(level)}
-              /> : null}
               <ModelPicker
                 value={chosenModel}
                 fallbackLabel={
@@ -851,6 +845,12 @@ export function ChatDock({
                   ? `Credits: $${models.credits.balance.toFixed(2)}`
                   : "Paid from credits, or free with your own key."}
               />
+              {showDetails && transport.chooseThinking ? <ThinkingPicker
+                value={activeChat?.thinking ?? models.thinking ?? null}
+                levels={thinkingLevels}
+                disabled={choosingThinking || chatLoading}
+                onPick={(level) => void chooseThinking(level)}
+              /> : null}
             </> : undefined}
             placeholder="Ask anything…"
             focusKey={`${activeId ?? "new"}-${focusTick}`}

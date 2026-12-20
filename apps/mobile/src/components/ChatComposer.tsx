@@ -159,13 +159,6 @@ export function ChatComposer({
         modelControl={
           groups.length > 0 ? (
             <>
-              {advanced ? (
-                <ThinkingPicker
-                  value={thinking}
-                  levels={thinkingLevels}
-                  onPick={(level) => void chooseThinking(level)}
-                />
-              ) : null}
               <ModelPicker
                 value={chosen}
                 fallbackLabel="Model"
@@ -177,6 +170,13 @@ export function ChatComposer({
                     : "Paid from credits, or your own key."
                 }
               />
+              {advanced ? (
+                <ThinkingPicker
+                  value={thinking}
+                  levels={thinkingLevels}
+                  onPick={(level) => void chooseThinking(level)}
+                />
+              ) : null}
             </>
           ) : null
         }

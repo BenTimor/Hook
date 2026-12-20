@@ -159,13 +159,6 @@ export function Composer() {
         modelControl={
           groups.length > 0 ? (
             <>
-              {advanced ? (
-                <ThinkingPicker
-                  value={thinking}
-                  levels={thinkingLevels}
-                  onPick={(level) => void chooseThinking(level)}
-                />
-              ) : null}
               <ModelPicker
                 value={chosen}
                 fallbackLabel={pickerFallback(groups, catalogue)}
@@ -177,6 +170,13 @@ export function Composer() {
                     : "Paid from credits, or free with your own key."
                 }
               />
+              {advanced ? (
+                <ThinkingPicker
+                  value={thinking}
+                  levels={thinkingLevels}
+                  onPick={(level) => void chooseThinking(level)}
+                />
+              ) : null}
             </>
           ) : null
         }

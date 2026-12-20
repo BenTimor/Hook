@@ -2625,8 +2625,8 @@
 }
 
 /* The thinking control is a short list, not a catalogue: no search box, and it
-   is always one word wide. Its panel opens above the composer, where there is
-   room in every product's layout. */
+   is always one word wide. It sits at the end of the composer row, so its panel
+   grows leftwards — a left-aligned panel here would leave the window. */
 .thinking-picker {
   max-width: 150px;
 }
@@ -2635,7 +2635,8 @@
   position: absolute;
   z-index: 40;
   bottom: calc(100% + 8px);
-  inset-inline-start: 0;
+  inset-inline-start: auto;
+  inset-inline-end: 0;
   width: max-content;
   min-width: 184px;
   max-width: min(280px, calc(100vw - 32px));
