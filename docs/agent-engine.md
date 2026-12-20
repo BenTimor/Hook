@@ -392,7 +392,10 @@ The way out is one new thing in the host contract: `Host::take_rewrite`, read by
 the engine after every execution. When the agent calls `context.compact`, the
 host writes the same hidden `role: "compaction"` marker a turn-boundary fold
 writes — with the summary the agent wrote, marked `by: agent` — and raises that
-flag. The loop then
+flag. Compaction is allowed at any point: the cut is the newest `keep_turns` user
+turns, a conversation with fewer than that keeps what it has to spare, and a
+single long turn folds its own older rounds, so the call is never refused for
+coming early. The loop then
 
 1. asks its caller for the conversation again (`TurnInput::reload`),
 2. drops the rounds it had accumulated for this turn, which are now inside the
@@ -415,7 +418,7 @@ refuses `context.compact`.
 ### The countdown
 
 During a run the request ends with one frame saying how full the conversation
-is, once per 15% band (the band is remembered per chat, in memory). It is a
+is, once per 20% band (the band is remembered per chat, in memory). It is a
 trailing frame, never the prefix, so it is cache-safe and switching the feature
 off changes no cached byte. It exists because the automatic fold only runs
 between turns: without it, the agent has no way of knowing a run is near the end

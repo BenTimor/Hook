@@ -100,7 +100,9 @@ context_role = "system"  # "user" for an endpoint that rejects a trailing
 [compact]
 enabled = true   # false: this build never compacts on its own
 at = 0.70        # the share of the window, when the person has not chosen one
-keep_turns = 3   # recent user turns kept verbatim after the summary
+keep_turns = 3   # recent user turns kept verbatim after the summary; a shorter
+                 # conversation keeps what it has and a single long turn keeps
+                 # its newest rounds
 window = 0       # 0 = the model's card, then [coding] context_window
 
 [image]

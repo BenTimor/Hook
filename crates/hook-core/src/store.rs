@@ -136,10 +136,11 @@ pub struct Compaction {
     pub messages: usize,
     pub tokens_before: u64,
     pub tokens_after: u64,
-    /// Who wrote the summary: `agent` when the conversation's own agent folded
-    /// itself with `context.compact`, absent when Hook summarized the turns for
-    /// it. The thread says which, because a reader looking at a fold wants to
-    /// know whether the agent chose it.
+    /// Who asked for the summary: `agent` when the conversation's own agent
+    /// folded itself with `context.compact`, `user` when /compact did, absent
+    /// when Hook folded the turns on its own. The thread says which, because a
+    /// reader looking at a fold wants to know whether the agent chose it — and a
+    /// fold the person asked for is brought into view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
 }

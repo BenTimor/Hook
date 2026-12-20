@@ -137,8 +137,8 @@ export interface ChatCompaction {
   messages: number;
   tokensBefore: number;
   tokensAfter: number;
-  /** `agent` when the conversation folded itself, at its own request. */
-  by?: "agent";
+  /** `agent` when the conversation folded itself; `user` when /compact asked. */
+  by?: "agent" | "user";
 }
 
 /** One command the composer may offer, as the backend describes it. */

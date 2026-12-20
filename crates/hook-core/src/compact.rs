@@ -45,15 +45,10 @@ const MAX_MESSAGE_CHARS: usize = 6_000;
 /// advertises less than a small chat cannot have any use for compaction.
 const MIN_WINDOW: u64 = 8_192;
 
-/// The step the agent is reminded at. Fifteen points of the window is often
+/// The step the agent is reminded at. Twenty points of the window is often
 /// enough to notice a conversation filling up and rarely enough to stay out of
 /// the way: a long turn gets a handful of lines, not one per round.
-pub const BAND_PERCENT: u64 = 15;
-
-/// Longest summary the agent may hand itself. A summary that does not fit in a
-/// few hundred words is a transcript, and folding a transcript into a summary is
-/// what compaction is for.
-const MAX_AGENT_SUMMARY_CHARS: usize = 6_000;
+pub const BAND_PERCENT: u64 = 20;
 
 /// What the Settings slider offers. A narrower range is not a preference, and a
 /// wider one would let a chat compact itself into uselessness (or never).
@@ -304,8 +299,9 @@ fn text_chars(content: Option<&Value>) -> u64 {
     }
 }
 
-/// What a compaction would fold: everything before the `keep_turns`-th newest
-/// user turn, so the cut never separates a tool call from its result.
+/// What a compaction would fold: everything before the cut, which always lands
+/// where a request can start — on a user turn, or on an assistant round — so
+/// the cut never separates a tool call from its result.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Plan {
     /// Index in `chat.messages` of the first message kept.
@@ -315,16 +311,38 @@ pub struct Plan {
     pub tokens_before: u64,
 }
 
+/// Whether a message is somewhere a request can begin: a user turn or an
+/// assistant round. A tool result only means something beside the call it
+/// answers, so it is never a boundary.
+fn starts_round(message: &Message) -> bool {
+    message.role == "user" || message.role == "assistant"
+}
+
+/// The cut for one conversation. The rule is the newest `keep_turns` user turns
+/// kept verbatim; compaction is allowed at any point, so a conversation with
+/// fewer turns than that keeps what it has to spare — always at least the newest
+/// one — and a conversation that is one long turn folds its own older rounds.
+/// `None` only when there is nothing before the cut to fold.
 pub fn plan(chat: &Chat, keep_turns: usize) -> Option<Plan> {
     let start = context_start(chat);
+    let keep = keep_turns.max(1);
     let users: Vec<usize> = (start..chat.messages.len())
         .filter(|&index| chat.messages[index].role == "user")
         .collect();
-    let keep = keep_turns.max(1);
-    if users.len() <= keep {
-        return None;
-    }
-    let cut = users[users.len() - keep];
+    let cut = if users.len() > 1 {
+        let kept = keep.min(users.len() - 1);
+        users[users.len() - kept]
+    } else {
+        // One turn, or none: the cut falls on the `keep`-th newest round of the
+        // conversation, so a long run keeps its recent rounds and folds the rest.
+        let rounds: Vec<usize> = (start..chat.messages.len())
+            .filter(|&index| starts_round(&chat.messages[index]))
+            .collect();
+        if rounds.len() <= keep {
+            return None;
+        }
+        rounds[rounds.len() - keep]
+    };
     if cut <= start {
         return None;
     }
@@ -485,6 +503,11 @@ pub fn looks_like_overflow(error: &str) -> bool {
 ///
 /// `Ok(false)` is a stop, not a failure: the chat is unchanged and the caller
 /// should not report anything.
+///
+/// `requested` is a fold the person asked for with `/compact` rather than one a
+/// long turn triggered: it is marked `by: user` so the thread can show the
+/// reader where the context was cut, and its activity line says what it is
+/// doing — the person who typed the command already knows the mechanism.
 pub async fn run(
     state: &Arc<AppState>,
     chat_id: &str,
@@ -494,6 +517,7 @@ pub async fn run(
     byok: bool,
     message_id: Option<String>,
     instructions: Option<&str>,
+    requested: bool,
     cancel: CancelToken,
 ) -> Result<bool, String> {
     let chat = state
@@ -501,7 +525,7 @@ pub async fn run(
         .load(chat_id)
         .map_err(|_| "This chat could not be read.".to_string())?;
     let plan = plan(&chat, rules.keep_turns)
-        .ok_or("There is not enough conversation to compact yet.")?;
+        .ok_or("There is nothing to fold yet: this conversation is one exchange.")?;
 
     let mut marker = Message::compaction("");
     marker.status = "streaming".into();
@@ -509,7 +533,7 @@ pub async fn run(
         messages: plan.messages,
         tokens_before: plan.tokens_before,
         tokens_after: 0,
-        by: None,
+        by: requested.then(|| "user".to_string()),
     });
     let marker_id = marker.id.clone();
     // The marker goes in where the plan said to cut, on the chat as it is now:
@@ -529,12 +553,17 @@ pub async fn run(
         },
     );
     // The simple view draws the activity line while there is no reply to show;
-    // it must not say "compacting" or the user would see the mechanism.
+    // an automatic fold must not say "compacting" or the user would see the
+    // mechanism. A fold they asked for says what it is.
     turn::emit(
         state,
         chat_id,
         StreamEvent::Activity {
-            label: Some("Thinking…".into()),
+            label: Some(if requested {
+                "Compacting the conversation…".into()
+            } else {
+                "Thinking…".into()
+            }),
         },
     );
 
@@ -622,9 +651,9 @@ pub async fn run(
 /// same line, sync merges it the same way, and [`context_start`] finds it from
 /// then on. `by: agent` is the only difference the reader sees.
 ///
-/// A refusal leaves the chat untouched: a summary that is empty, enormous, or
-/// that would fold nothing is a mistake in the call, not a reason to lose the
-/// conversation the call was trying to keep.
+/// A refusal leaves the chat untouched: a summary that is empty, or that would
+/// fold nothing, is a mistake in the call, not a reason to lose the conversation
+/// the call was trying to keep.
 pub fn apply(
     state: &Arc<AppState>,
     chat_id: &str,
@@ -635,18 +664,12 @@ pub fn apply(
     if summary.is_empty() {
         return Err("The summary is empty: say what the conversation must keep.".into());
     }
-    if summary.chars().count() > MAX_AGENT_SUMMARY_CHARS {
-        return Err(format!(
-            "The summary is too long: keep it under {MAX_AGENT_SUMMARY_CHARS} characters."
-        ));
-    }
     let chat = state
         .store
         .load(chat_id)
         .map_err(|_| "This chat could not be read.".to_string())?;
-    let plan = plan(&chat, rules.keep_turns).ok_or(
-        "There is not enough conversation to fold yet: keep working, or compact later.",
-    )?;
+    let plan = plan(&chat, rules.keep_turns)
+        .ok_or("There is nothing to fold yet: this conversation is one exchange.")?;
 
     let mut marker = Message::compaction(summary);
     marker.status = "complete".into();
@@ -775,6 +798,68 @@ mod tests {
         let chat = chat(&[("user", "one"), ("assistant", "answer")]);
         assert!(plan(&chat, 3).is_none());
         assert!(wanted(&chat, &rules()).is_none());
+    }
+
+    /// Compaction is allowed at any point: a conversation with fewer turns than
+    /// the rule keeps still folds what it has, and never refuses for being early.
+    #[test]
+    fn an_early_chat_folds_what_it_has() {
+        // Two turns: the newest stays, the first folds.
+        let two = chat(&[
+            ("user", "one"),
+            ("assistant", "answer one"),
+            ("user", "two"),
+            ("assistant", "answer two"),
+        ]);
+        let first = plan(&two, 3).expect("two turns leave one to fold");
+        assert_eq!(first.cut, 2);
+        assert_eq!(first.messages, 2);
+        assert_eq!(two.messages[first.cut].role, "user");
+
+        // Three turns against a rule that keeps three: the newest two stay.
+        let three = chat(&[
+            ("user", "one"),
+            ("assistant", "answer one"),
+            ("user", "two"),
+            ("assistant", "answer two"),
+            ("user", "three"),
+            ("assistant", "answer three"),
+        ]);
+        let second = plan(&three, 3).expect("three turns leave two to fold");
+        assert_eq!(second.cut, 2);
+    }
+
+    /// One long turn — the run the agent's own fold exists for — folds its
+    /// older rounds instead of being refused, and the cut is never a tool result.
+    #[test]
+    fn a_single_long_turn_folds_its_older_rounds() {
+        let mut long = chat(&[
+            ("user", "the task"),
+            ("assistant", "round one"),
+            ("tool", "a tool result"),
+            ("assistant", "round two"),
+            ("tool", "another tool result"),
+            ("assistant", "round three"),
+        ]);
+        long.messages[1].tool_calls = Some(vec![crate::store::ToolCallRecord {
+            id: "call_1".into(),
+            name: "execute_code".into(),
+            arguments: "{}".into(),
+        }]);
+        long.messages[3].tool_calls = Some(vec![crate::store::ToolCallRecord {
+            id: "call_2".into(),
+            name: "execute_code".into(),
+            arguments: "{}".into(),
+        }]);
+        let folded = plan(&long, 2).expect("three rounds leave one to fold");
+        // Rounds start at the user message and at each assistant message.
+        assert_eq!(folded.cut, 3);
+        assert_eq!(long.messages[folded.cut].role, "assistant");
+        assert_eq!(folded.messages, 3);
+
+        // A conversation with nothing before the cut has nothing to fold.
+        let tiny = chat(&[("user", "one"), ("assistant", "answer")]);
+        assert!(plan(&tiny, 2).is_none());
     }
 
     #[test]
@@ -984,11 +1069,11 @@ mod tests {
         assert_eq!(band, 0);
 
         chat.messages[1].content = "x".repeat(26_000);
-        // ~6 500 tokens is 65%: the fourth band, so it fires and is remembered.
+        // ~6 500 tokens is 65%: the third band, so it fires and is remembered.
         assert_eq!(percent(&chat, &rules), 65);
         let (remind, band) = reminder(&chat, &rules, 0);
         assert!(remind);
-        assert_eq!(band, 4);
+        assert_eq!(band, 3);
         assert!(!reminder(&chat, &rules, band).0, "the same band is quiet");
 
         // Folded and filled up again: the band came down and the next one fires.

@@ -103,13 +103,18 @@ so every account may set it; nothing about the display is sold.
   in the conversation it covers. A fold the agent did itself reads *37 messages
   folded by the agent*, because a reader looking at a cut wants to know whether
   the conversation was stopped to make it. A sub-agent chat gets the same line,
-  with the transcript itself untouched.
+  with the transcript itself untouched. Compaction is allowed at any point: a
+  conversation shorter than the rule keeps folds what it has rather than
+  refusing, and a single long turn folds its own older rounds. A fold the person
+  asked for with `/compact` says so while it runs and the thread brings the cut
+  into view when it lands, because in a long conversation the cut can be far
+  above where they are reading.
 - **Settings → Conversations** holds the three account-wide values: fold long
   conversations automatically, the share of the window that triggers it (a
   40–95% slider, 70% by default), and whether the agent may fold its own context
   during a run. They are account state like Advanced mode, so the phone folds a
   conversation the way the computer did. With the agent's switch on, the model is
-  told once per 15% how full the request is, and may answer with
+  told once per 20% how full the request is, and may answer with
   `context.compact`; see
   [the agent engine](agent-engine.md#compacting-from-inside-a-turn).
 - **Commands.** With Advanced on, typing `/` in the composer opens a menu of

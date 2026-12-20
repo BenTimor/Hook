@@ -582,6 +582,7 @@ async fn compact_turn(
         target.byok,
         message_id,
         instructions.as_deref(),
+        true,
         cancel,
     )
     .await

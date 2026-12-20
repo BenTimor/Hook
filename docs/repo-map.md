@@ -134,10 +134,12 @@ Contents:
   (the account's switches against this model's window — the one its `/models` card
   published, else `[compact] window`, else `[coding] context_window`, 1M by
   default), the share-of-window test,
-  the cut (always on a user turn, so no call is separated from its result), the
-  15% bands the agent is reminded at, the summary request, and the hidden
-  `role: "compaction"` message both folds write — Hook's own in `run`, the
-  agent's in `apply`, which marks it `by: agent`. `looks_like_overflow` names the
+  the cut (a user turn, or an assistant round when the conversation is one long
+  turn, so no call is separated from its result and nothing is ever refused for
+  being early), the 20% bands the agent is reminded at, the summary request, and
+  the hidden `role: "compaction"` message both folds write — Hook's own in
+  `run`, the agent's in `apply`, which marks it `by: agent` (a /compact the
+  person asked for is `by: user`). `looks_like_overflow` names the
   refusals a window smaller than the estimate produces, and `engine_turn` folds
   the chat once a turn has failed that way so the next attempt fits. The
   message sits where the cut happened and is the one place the request prefix is

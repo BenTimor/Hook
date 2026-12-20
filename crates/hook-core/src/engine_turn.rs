@@ -186,8 +186,8 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     let rules = crate::compact::Rules::resolve(&cfg, state.compact_preferences(), card_window);
 
     // A long conversation is folded before the engine sees it. The summary is
-    // the first system message of the history and the cut is on a user turn, so
-    // no call is separated from its result.
+    // the first system message of the history and the cut is where a request can
+    // start, so no call is separated from its result.
     if crate::compact::wanted(&chat, &rules).is_some() {
         turn::trace("compacting the conversation");
         match crate::compact::run(
@@ -199,6 +199,7 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
             byok,
             turn_message_id.clone(),
             None,
+            false,
             cancel.clone(),
         )
         .await
@@ -992,7 +993,7 @@ fn user_message(
 /// Hook's provider client behind the engine's `Model` trait.
 struct ProviderModel {
     /// The band each conversation was last reminded at. Shared with the process
-    /// so a long chat is reminded once per 15% rather than once per turn.
+    /// so a long chat is reminded once per 20% rather than once per turn.
     reminded: Arc<Mutex<HashMap<String, u8>>>,
     chat_id: String,
     /// The compaction rules this turn obeys, resolved once: the automatic share,
@@ -1022,7 +1023,7 @@ impl Model for ProviderModel {
         }
 
         let mut history = provider_history(&request.system, &request.messages, &self.echo, self.require_reasoning);
-        // How much room is left, once per 15% band, as the last message of the
+        // How much room is left, once per 20% band, as the last message of the
         // request. It is a trailing frame like the live context — the cached
         // prefix is everything before it — and it is the only thing that tells a
         // long turn it may fold itself: `wanted` runs between turns, so a run

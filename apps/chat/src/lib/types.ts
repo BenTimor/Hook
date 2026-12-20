@@ -92,8 +92,9 @@ export interface Compaction {
   messages: number;
   tokensBefore: number;
   tokensAfter: number;
-  /** `agent` when the conversation folded itself with `context.compact`. */
-  by?: "agent";
+  /** `agent` when the conversation folded itself with `context.compact`;
+   * `user` when the person asked for the fold with /compact. */
+  by?: "agent" | "user";
 }
 
 /** One command the composer may offer (advanced mode only). */

@@ -179,6 +179,26 @@ export function Thread<M extends ChatMessage>({
     last?.type === "compaction" && last.message.status === "streaming";
   const showActivity = activity !== undefined && !textArriving && !compacting;
 
+  // A fold the reader asked for with /compact: the cut lands where the context
+  // now starts, which in a long conversation can be far above where they are
+  // reading. Bringing the fold into view is the answer to the command — the
+  // line saying what was folded, and the summary behind it.
+  const foldedTo = useRef<string | null>(null);
+  useEffect(() => {
+    const inner = innerRef.current;
+    if (!inner) return;
+    const fold = [...blocks]
+      .reverse()
+      .find(
+        (block) =>
+          block.type === "compaction" && block.message.compaction?.by === "user",
+      );
+    if (!fold || fold.type !== "compaction" || foldedTo.current === fold.key) return;
+    foldedTo.current = fold.key;
+    const node = inner.querySelector(`[data-compaction="${fold.key}"]`);
+    if (node instanceof HTMLElement) node.scrollIntoView({ block: "center" });
+  }, [blocks]);
+
   const lastAnswerKey = useMemo(() => {
     for (let i = blocks.length - 1; i >= 0; i -= 1) {
       const block = blocks[i];

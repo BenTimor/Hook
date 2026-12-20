@@ -82,7 +82,7 @@ pub struct AppState {
     /// it rides on the next request only, and is never stored in a chat.
     pub context: Arc<Mutex<Option<String>>>,
     /// The band of the window each conversation was last reminded at, so the
-    /// "you may fold this yourself" line appears once per 15% instead of on
+    /// "you may fold this yourself" line appears once per 20% instead of on
     /// every request. Memory only: it is a reminder, and a restart that forgets
     /// it costs one extra line.
     pub compact_reminded: Arc<Mutex<HashMap<String, u8>>>,

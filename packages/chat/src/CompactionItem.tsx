@@ -34,7 +34,8 @@ export interface CompactionItemProps<M extends ChatMessage> {
  * The compaction as advanced mode draws it: where the context was cut, how much
  * went, and the summary every later request starts from. The simple view never
  * reaches this component — a reader who did not ask for the machinery only sees
- * the thinking line while it happens.
+ * the thinking line while it happens, or "Compacting the conversation…" when
+ * they asked for the fold themselves with /compact.
  */
 export function CompactionItem<M extends ChatMessage>({ message }: CompactionItemProps<M>) {
   const [open, setOpen] = useState(false);
@@ -45,7 +46,11 @@ export function CompactionItem<M extends ChatMessage>({ message }: CompactionIte
   const after = tokens(info?.tokensAfter ?? 0);
 
   return (
-    <div className="compaction" data-live={streaming || undefined}>
+    <div
+      className="compaction"
+      data-live={streaming || undefined}
+      data-compaction={message.id}
+    >
       <button
         type="button"
         className="compaction-head"
