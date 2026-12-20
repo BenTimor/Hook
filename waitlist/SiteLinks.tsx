@@ -1,14 +1,31 @@
-import { useEffect, useRef, useState } from "react";
-import { ChevronDown } from "lucide-react";
-import { guidePaths, pages, workspacePath } from "./publicContent";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ChevronDown, Ellipsis } from "lucide-react";
+import { chatWeb, guidePaths, mobilePath, pages, workspacePath, workspaceWeb } from "./publicContent";
 
-export function ProductLinks({ workspaceCurrent = false }: { workspaceCurrent?: boolean }) {
-  return (
-    <nav className="product-links" aria-label="Products">
-      <a className="workspace-link" href={workspacePath} aria-current={workspaceCurrent ? "page" : undefined}>
-        Workspace
-      </a>
+export function ProductLinks({ current, canOpenApps = false }: {
+  current?: "workspace" | "mobile";
+  canOpenApps?: boolean;
+}) {
+  const publicLinks = (
+    <>
+      <a className="product-link" href={workspacePath} aria-current={current === "workspace" ? "page" : undefined}>Workspace</a>
       <span className="browser-coming-soon">Browser <span>Soon</span></span>
+      <a className="product-link" href={mobilePath} aria-current={current === "mobile" ? "page" : undefined}>Mobile</a>
+    </>
+  );
+
+  return (
+    <nav className="product-links" aria-label="Hook products">
+      {canOpenApps ? (
+        <>
+          <a className="product-link" href={chatWeb}>Chat</a>
+          <a className="product-link" href={workspaceWeb}>Workspace</a>
+          <SiteDropdown label="Products" kind="product-menu">
+            <a href="/" aria-current={!current ? "page" : undefined}>Chat</a>
+            {publicLinks}
+          </SiteDropdown>
+        </>
+      ) : publicLinks}
     </nav>
   );
 }
@@ -26,8 +43,21 @@ export function SiteLinks() {
 }
 
 export function SiteLinksDropdown() {
+  return (
+    <SiteDropdown label="Info" kind="info-menu">
+      {guidePaths.map((path) => <a key={path} href={path}>{path === "/faq" ? "FAQ" : pages[path].title}</a>)}
+      <SiteLinks />
+    </SiteDropdown>
+  );
+}
+
+function SiteDropdown({ label, kind, children }: {
+  label: string;
+  kind: "product-menu" | "info-menu";
+  children: ReactNode;
+}) {
   const [mode, setMode] = useState<"closed" | "hover" | "pinned">("closed");
-  const nav = useRef<HTMLElement>(null);
+  const nav = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLElement>(null);
   const open = mode !== "closed";
 
@@ -50,7 +80,7 @@ export function SiteLinksDropdown() {
   }, [open]);
 
   return (
-    <nav ref={nav} className="site-links" aria-label="Legal and contact"
+    <div ref={nav} className={`site-links ${kind}`}
       onPointerEnter={(event) => {
         if (event.pointerType === "mouse" && !open) setMode("hover");
       }}
@@ -62,17 +92,15 @@ export function SiteLinksDropdown() {
       }}
     >
       <details open={open}>
-        <summary ref={button} onClick={(event) => {
+        <summary aria-label={label} ref={button} onClick={(event) => {
           event.preventDefault();
           setMode(mode === "pinned" ? "closed" : "pinned");
         }}>
-          Info <ChevronDown size={15} aria-hidden="true" />
+          <span>{label}</span><ChevronDown className="site-links-chevron" size={15} aria-hidden="true" />
+          {kind === "info-menu" && <Ellipsis className="info-more" size={17} aria-hidden="true" />}
         </summary>
-        <div id="site-links-panel">
-          {guidePaths.map((path) => <a key={path} href={path}>{path === "/faq" ? "FAQ" : pages[path].title}</a>)}
-          <SiteLinks />
-        </div>
+        <div className="site-links-panel">{children}</div>
       </details>
-    </nav>
+    </div>
   );
 }

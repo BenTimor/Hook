@@ -9,9 +9,10 @@
 
 import { useEffect, useState } from "react";
 import { SignInCard, WorkspaceMark, applyTheme } from "@hook/ui";
+import { reloadOnAccountChange, takeSignupError } from "@hook/account";
 
 import { Workspace } from "../../workspace/src/App";
-import { api, onAuthEvent, openExternal, type AuthView } from "../../workspace/src/lib/bridge";
+import { api, openExternal, type AuthView } from "../../workspace/src/lib/bridge";
 import { stopPolling } from "../../workspace/src/store/useWorkspaceStore";
 
 /** Where the chat product is, for the rail's Chat row. */
@@ -19,20 +20,26 @@ const CHAT_HREF = "https://chat.hookcode.io/";
 
 export function WorkspaceRoot() {
   const [auth, setAuth] = useState<AuthView | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [callbackError, setCallbackError] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
+    const error = takeSignupError();
+    if (error) setCallbackError(error);
     void api.authStatus().then((view) => {
-      if (alive) setAuth(view);
+      if (!alive) return;
+      setAuth(view);
+      // The palette this account chose, applied before Settings is opened.
+      void api.getSettings().then((settings) => applyTheme(settings.theme));
     });
-    // The palette this account chose, applied before Settings is ever opened.
-    void api.getSettings().then((settings) => applyTheme(settings.theme));
-    const off = onAuthEvent((view) => {
-      if (alive) setAuth(view);
-    });
+    const stop = reloadOnAccountChange();
+    function restore(event: PageTransitionEvent) { if (event.persisted) setBusy(false); }
+    window.addEventListener("pageshow", restore);
     return () => {
       alive = false;
-      off();
+      stop();
+      window.removeEventListener("pageshow", restore);
     };
   }, []);
 
@@ -42,6 +49,14 @@ export function WorkspaceRoot() {
     // token is a 401 every five seconds that nobody asked for.
     if (!signedIn) stopPolling();
   }, [signedIn]);
+
+  async function signIn() {
+    setCallbackError(null);
+    setBusy(true);
+    const result = await api.authLogin();
+    setAuth(result);
+    if (result.message) setBusy(false);
+  }
 
   if (!auth) {
     return <div className="shell" data-maximized="true" aria-busy="true" />;
@@ -58,18 +73,11 @@ export function WorkspaceRoot() {
             title="Hook Workspace"
             mark={<WorkspaceMark />}
             copy="Projects, boards, tasks and documents — shared with the same account as Hook, and synced between your computers. New here? Signing in creates your account."
-            signInLabel="Sign in with your Hook account"
-            state={auth.state === "pending" && auth.userCode ? "pending" : "idle"}
-            code={auth.userCode ?? undefined}
-            error={auth.message ?? undefined}
-            hint="Approve it on hookcode.io, on this computer or any other — the account is the same one Hook uses."
-            onSignIn={() => void api.authLogin().then(setAuth)}
-            onOpenPage={
-              auth.verificationUrl
-                ? () => void openExternal(auth.verificationUrl as string)
-                : undefined
-            }
-            onCancel={() => void api.authCancelLogin().then(setAuth)}
+            signInLabel="Sign in with Google"
+            state="idle"
+            busy={busy}
+            error={callbackError ?? auth.message ?? undefined}
+            onSignIn={() => void signIn()}
           />
         </main>
       </div>

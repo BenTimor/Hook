@@ -31,7 +31,7 @@ function normalizeUserCode(value) {
   return cleaned.length === CODE_LENGTH ? cleaned : null;
 }
 
-function publicUser(row) {
+export function publicUser(row) {
   return {
     subject: row.google_subject,
     email: row.email,

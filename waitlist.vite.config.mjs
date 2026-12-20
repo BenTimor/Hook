@@ -15,7 +15,7 @@ function publicSite(developmentPreview) {
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
         const path = new URL(req.url, "http://localhost").pathname.replace(/\/$/, "") || "/";
-        const templatePage = ["/", "/authorize", "/workspace"].includes(path);
+        const templatePage = ["/", "/authorize", "/workspace", "/mobile"].includes(path);
         if (!templatePage && !guides.has(path) && path !== "/llms.txt" && path !== "/sitemap.xml")
           return next();
         if (req.method !== "GET" && req.method !== "HEAD") return next();
@@ -31,6 +31,7 @@ function publicSite(developmentPreview) {
             const template = await server.transformIndexHtml(req.url, await readFile(templateFile, "utf8"));
             if (path === "/") html = site.renderHome(template, !developmentPreview);
             else if (path === "/workspace") html = site.renderWorkspace(template);
+            else if (path === "/mobile") html = site.renderMobile(template);
             else html = site.renderAuthorize(template);
           } else {
             html = site.renderGuide(path);
@@ -47,7 +48,7 @@ function publicSite(developmentPreview) {
       server.middlewares.use((req, _res, next) => {
         const url = new URL(req.url, "http://localhost");
         const path = url.pathname.replace(/\/$/, "");
-        if (guides.has(path) || ["/authorize", "/workspace", "/privacy", "/terms"].includes(path))
+        if (guides.has(path) || ["/authorize", "/workspace", "/mobile", "/privacy", "/terms"].includes(path))
           req.url = `${path}.html${url.search}`;
         next();
       });
@@ -63,6 +64,10 @@ export default defineConfig(({ command }) => {
   const developmentPreview =
     command === "serve" && env.WAITLIST_DEV_MODE === "true";
   const publicEnv = loadEnv("waitlist", repo, "VITE_");
+  const siteOrigin = new URL(env.WAITLIST_ORIGIN || "http://localhost:5173");
+  const localWebOrigin = command === "serve" && !developmentPreview && siteOrigin.protocol === "http:"
+    ? siteOrigin.origin
+    : "";
   return {
     root,
     appType: "mpa",
@@ -99,12 +104,13 @@ export default defineConfig(({ command }) => {
       },
     ],
     server: {
-      host: "localhost",
+      host: siteOrigin.protocol === "http:" ? siteOrigin.hostname : "localhost",
       port: 5173,
       strictPort: true,
       fs: { allow: [root, ui, `${repo}node_modules`] },
     },
     define: {
+      "import.meta.env.VITE_WAITLIST_WEB_ORIGIN": JSON.stringify(localWebOrigin),
       "import.meta.env.VITE_WAITLIST_DEV_MODE":
         JSON.stringify(developmentPreview),
       "import.meta.env.VITE_WAITLIST_ONBOARDING": JSON.stringify(

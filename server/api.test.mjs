@@ -9,6 +9,7 @@ import test, { mock } from "node:test";
 import express from "express";
 import { OAuth2Client } from "google-auth-library";
 import { createWaitlistApi } from "./api.mjs";
+import { apiUser } from "./tokens.mjs";
 
 const secret = "hook-test-session-secret-with-at-least-32-characters";
 const clientId = "hook-test.apps.googleusercontent.com";
@@ -106,6 +107,65 @@ test("waitlist onboarding preserves existing signups and authenticates preferenc
   }
 
   try {
+    await t.test("browser products share the Google session, sign out together, and redeem a prompt once", async () => {
+      const chat = "http://127.0.0.1:1432";
+      const workspace = "http://127.0.0.1:1431";
+      const untrusted = "https://ticket.preview.hookcode.io";
+      const session = (page, cookie) => request("/web/session", { origin: page, cookie, body: {} });
+      assert.deepEqual(await (await session(chat)).json(), { session: null });
+      assert.equal((await session("http://127.0.0.1:1430")).status, 403);
+      assert.equal((await request("/web/prompt", { body: { text: "Test message" } })).status, 401);
+
+      for (const product of [chat, workspace]) {
+        const preflight = await fetch(`${origin}/api/waitlist/web/google`, {
+          method: "OPTIONS", headers: { Origin: product, "Access-Control-Request-Method": "POST" },
+        });
+        assert.equal(preflight.status, 204);
+        assert.equal(preflight.headers.get("access-control-allow-origin"), product);
+        assert.equal(preflight.headers.get("access-control-allow-credentials"), "true");
+
+        const oauth = await request("/web/google", { origin: product, body: { next: "https://untrusted.test" } });
+        const authorization = new URL((await oauth.json()).url);
+        const challenge = authorization.searchParams.get("code_challenge");
+        const state = authorization.searchParams.get("state");
+        const nonce = authorization.searchParams.get("nonce");
+        const flow = oauth.headers.getSetCookie()[0].split(";")[0];
+        const code = Buffer.from(JSON.stringify({ challenge, account: {
+          sub: "web-account", email: "web@example.test", email_verified: true, nonce,
+        } })).toString("base64url");
+        const returned = await request(`/google/callback?state=${state}&code=${code}`, { cookie: flow });
+        assert.equal(returned.status, 303);
+        assert.equal(returned.headers.get("location"), `${product}/`);
+        const receipt = returned.headers.getSetCookie().find((cookie) => cookie.startsWith("hook_joined="));
+        assert.match(receipt, /HttpOnly/i);
+        assert.doesNotMatch(receipt, /Domain=/i);
+        const cookie = receipt.split(";")[0];
+        assert.equal((await (await request("/status", { cookie })).json()).profile.id, "web-account");
+        const fromChat = (await (await session(chat, cookie)).json()).session;
+        assert.equal(fromChat.user.subject, "web-account");
+        assert.deepEqual((await (await session(workspace, cookie)).json()).session, fromChat);
+        const bearer = { headers: { authorization: `Bearer ${fromChat.token}` } };
+        assert.equal(apiUser(db, bearer).row.google_subject, "web-account");
+        const forbidden = await session(untrusted, cookie);
+        assert.equal(forbidden.status, 403);
+        assert.equal(forbidden.headers.get("access-control-allow-credentials"), null);
+
+        const another = (await signup("other-web-account", { mode: "onboarding", next: "/mobile" })).receipt;
+        const create = await request("/web/prompt", { body: { text: "  Plan a launch.  " }, cookie });
+        const { id } = await create.json();
+        const claim = (page, receipt) => request("/web/prompt/claim", { origin: page, cookie: receipt, body: { id } });
+        assert.equal((await claim(workspace, cookie)).status, 403);
+        assert.equal((await claim(chat, another)).status, 404);
+        assert.deepEqual(await (await claim(chat, cookie)).json(), { text: "Plan a launch." });
+        assert.equal((await claim(chat, cookie)).status, 404);
+
+        const out = await request("/web/logout", { origin: product, cookie, body: {} });
+        assert.equal(out.status, 200);
+        assert.equal(apiUser(db, bearer).status, 401);
+        assert.equal((await (await request("/status", { cookie })).json()).profile, null);
+        assert.equal((await (await session(chat, cookie)).json()).session, null);
+      }
+    });
     await t.test(
       "Google-first signup saves partial interests, price, and completion independently",
       async () => {

@@ -33,7 +33,7 @@ function sharedFavicon(): Plugin {
 export default defineConfig({
   plugins: [sharedFavicon(), react(), tailwindcss()],
   server: {
-    port: 1430,
+    port: 1432,
     strictPort: true,
     host: "127.0.0.1",
   },

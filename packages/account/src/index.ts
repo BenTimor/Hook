@@ -7,11 +7,8 @@
  * live here so signing into one is signing into the account, not into a product,
  * and so a route the server grows is reachable from both without a second client.
  *
- * A tab is signed in by a token in this browser's storage. That is on purpose: a
- * signed-out tab must send nothing anywhere (docs call it local-only), so being
- * signed in has to be something the person did deliberately, not a cookie a page
- * acquires by being loaded. No cookie is read or written here, and every request
- * carries `credentials: "omit"` — the session is the header or it is nothing.
+ * The sign-in cookie stays on the landing host. The browser account endpoints
+ * exchange it for a bearer held in memory; product API requests omit cookies.
  */
 
 // Where the account service is. A built tab is served by the host that answers
@@ -22,36 +19,19 @@
 const CONFIGURED = (import.meta.env.VITE_HOOK_API as string | undefined)?.trim();
 const SERVICE = CONFIGURED || (import.meta.env.DEV ? "https://hookcode.io" : "");
 
-/**
- * One key for every product on this origin. Two products on two hosts are two
- * storages, so this is not a shared session across subdomains — it is the same
- * *rule* on each: a token the person put there, under one name.
- */
-const TOKEN_KEY = "hook.web.token";
+const ACCOUNT = (CONFIGURED || "https://hookcode.io").replace(/\/+$/, "");
+let currentToken: string | null = null;
 
 export function serviceRoot(): string {
   return SERVICE.replace(/\/+$/, "");
 }
 
 export function token(): string | null {
-  try {
-    const stored = localStorage.getItem(TOKEN_KEY);
-    return stored && stored.trim() ? stored.trim() : null;
-  } catch {
-    return null;
-  }
+  return currentToken;
 }
 
 export function setToken(value: string | null): void {
-  try {
-    if (!value || !value.trim()) {
-      localStorage.removeItem(TOKEN_KEY);
-    } else {
-      localStorage.setItem(TOKEN_KEY, value.trim());
-    }
-  } catch {
-    // A browser with storage disabled is a browser this tab cannot sign in on.
-  }
+  currentToken = value;
 }
 
 /** `Authorization` and JSON, or nothing when signed out. */
@@ -173,79 +153,80 @@ export interface AccountUser {
   revoked?: boolean;
 }
 
-/** What the service says when a flow starts. */
-export interface DeviceFlow {
-  deviceCode: string;
-  userCode: string;
-  verificationUrl: string;
-  /** Seconds between polls, as the service asks. */
-  interval: number;
-  expiresAt: string;
+export interface WebSession {
+  token: string;
+  user: AccountUser;
 }
 
-export interface DeviceOutcome {
-  /** pending | approved | expired | claimed */
-  status: string;
-  token?: string;
-  user?: AccountUser;
-  error?: string;
+async function webRequest(path: string, body: object = {}): Promise<Response> {
+  return fetch(`${ACCOUNT}/api/waitlist/web${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(8000),
+  });
 }
 
-/** Starts a flow. Nothing is stored: the caller holds the code. */
-export async function startDeviceFlow(): Promise<DeviceFlow> {
-  const answered = (await http("POST", "/api/auth/device/start", "{}")) as Partial<DeviceFlow>;
-  if (!answered?.deviceCode || !answered.userCode) {
-    throw new Error("The service did not return a sign-in code.");
-  }
-  return {
-    deviceCode: answered.deviceCode,
-    userCode: answered.userCode,
-    verificationUrl: answered.verificationUrl ?? "",
-    interval: Math.max(2, Number(answered.interval) || 5),
-    expiresAt: answered.expiresAt ?? "",
+let checking: Promise<WebSession | null> | null = null;
+
+export function getWebSession(): Promise<WebSession | null> {
+  checking ??= webRequest("/session").then(async (response) => {
+    if (response.status === 403) return null;
+    if (!response.ok) throw new Error("We couldn’t check your Hook account.");
+    return (await response.json()).session as WebSession | null;
+  }).finally(() => { checking = null; });
+  return checking;
+}
+
+export function watchWebSession(check: () => void): () => void {
+  function visible() { if (!document.hidden) check(); }
+  function restore(event: PageTransitionEvent) { if (event.persisted) check(); }
+  document.addEventListener("visibilitychange", visible);
+  window.addEventListener("pageshow", restore);
+  const timer = window.setInterval(visible, 60_000);
+  return () => {
+    document.removeEventListener("visibilitychange", visible);
+    window.removeEventListener("pageshow", restore);
+    window.clearInterval(timer);
   };
 }
 
-/** One poll. `approved` carries the token; everything else is a state. */
-export async function pollDeviceFlow(deviceCode: string): Promise<DeviceOutcome> {
-  const answered = (await http(
-    "POST",
-    "/api/auth/device/poll",
-    JSON.stringify({ deviceCode }),
-  )) as DeviceOutcome | null;
-  return answered ?? { status: "pending" };
+export function reloadOnAccountChange(): () => void {
+  return watchWebSession(() => {
+    void getWebSession().then((session) => {
+      if ((session?.token ?? null) !== token()) location.reload();
+    }).catch(() => { /* A network failure is not a sign-out. */ });
+  });
 }
 
-/**
- * Polls until the flow ends, the tab is closed or the person cancels.
- *
- * `onPending` is called on every unanswered poll so a card can keep showing the
- * same code; `signal` is how a card's Cancel button stops it. The token is
- * stored here and nowhere else — the caller only learns the account.
- */
-export async function finishDeviceFlow(
-  flow: DeviceFlow,
-  options: { onPending?: (outcome: DeviceOutcome) => void; signal?: AbortSignal } = {},
-): Promise<{ token: string; user: AccountUser } | null> {
-  const expiry = flow.expiresAt ? Date.parse(flow.expiresAt) : NaN;
-  for (;;) {
-    if (options.signal?.aborted) return null;
-    if (Number.isFinite(expiry) && Date.now() > expiry) return null;
-    await new Promise((resolve) => setTimeout(resolve, flow.interval * 1000));
-    if (options.signal?.aborted) return null;
-    let outcome: DeviceOutcome;
-    try {
-      outcome = await pollDeviceFlow(flow.deviceCode);
-    } catch {
-      // A dropped poll is not a failed sign-in: the code is still good.
-      options.onPending?.({ status: "pending" });
-      continue;
-    }
-    if (outcome.status === "approved" && outcome.token) {
-      setToken(outcome.token);
-      return { token: outcome.token, user: outcome.user ?? {} };
-    }
-    if (outcome.status === "expired" || outcome.status === "claimed") return null;
-    options.onPending?.(outcome);
-  }
+export async function startWebSignIn(): Promise<void> {
+  const response = await webRequest("/google");
+  if (!response.ok) throw new Error("We couldn’t open Google sign-in. Please try again.");
+  const result = await response.json();
+  if (result.authenticated) location.reload();
+  else if (typeof result.url === "string") location.assign(result.url);
+  else throw new Error("We couldn’t open Google sign-in. Please try again.");
+}
+
+export async function endWebSession(): Promise<void> {
+  const response = await webRequest("/logout");
+  if (!response.ok) throw new Error("We couldn’t sign you out. Please try again.");
+  setToken(null);
+}
+
+export function takeSignupError(): string | null {
+  const url = new URL(location.href);
+  const code = url.searchParams.get("signup");
+  if (!code) return null;
+  url.searchParams.delete("signup");
+  history.replaceState(history.state, "", url);
+  if (code === "cancelled") return "Google sign-in was canceled.";
+  return "We couldn’t complete Google sign-in. Please try again.";
+}
+
+export async function claimLandingPrompt(id: string): Promise<string> {
+  const response = await webRequest("/prompt/claim", { id });
+  if (!response.ok) throw new Error("That message could not be loaded. Try sending it again from the Hook homepage.");
+  return (await response.json()).text as string;
 }

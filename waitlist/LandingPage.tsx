@@ -1,7 +1,7 @@
 import { ArrowUpRight } from "lucide-react";
 import githubMark from "./github-mark.svg?no-inline";
 import { ModelRail } from "./ModelRail";
-import { SyncScene } from "./SyncScene";
+import { LandingChat } from "./LandingChat";
 import { microsoftStore, product, repository } from "./publicContent";
 
 export function LandingPage({ visible, error }: {
@@ -10,16 +10,13 @@ export function LandingPage({ visible, error }: {
 }) {
   return (
     <>
-      <section className="landing-hero" aria-labelledby="landing-title">
+      <section className="landing-hero home-hero" aria-labelledby="landing-title">
         <div className="landing-intro">
           <h1 id="landing-title">
-            Start it here.
-            <em>Finish it anywhere.</em>
+            A home for{" "}
+            <em>the open models you love.</em>
           </h1>
-          <p className="landing-description">
-            <strong>{product.byokLead}</strong>{" "}
-            {product.intro}
-          </p>
+          <p className="landing-description">{product.intro}</p>
           <div className="landing-actions">
             <a
               className="account-start"
@@ -54,7 +51,7 @@ export function LandingPage({ visible, error }: {
             </p>
           )}
         </div>
-        <SyncScene />
+        <LandingChat />
       </section>
       <ModelRail visible={visible} />
     </>

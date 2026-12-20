@@ -12,6 +12,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { claimLandingPrompt, endWebSession, type AccountUser } from "@hook/account";
 
 import {
   ChatList,
@@ -49,12 +50,13 @@ import {
   type SyncReport,
   type TurnSummary,
 } from "./lib/engine";
-import { boot, readOpen, rememberOpen, signIn } from "./lib/session";
+import { boot, readOpen, rememberOpen } from "./lib/session";
 import { token } from "./lib/api";
 import { erase } from "./lib/storage";
 import { applyTheme } from "@hook/ui";
 
 import { SettingsPage, type SettingsHandlers } from "./components/SettingsPage";
+import { SignInCard } from "./components/SignInCard";
 import { SyncLoop, syncNote, type SyncStatus } from "./lib/sync";
 
 type Engine = Awaited<ReturnType<typeof boot>>["engine"];
@@ -107,11 +109,31 @@ const SUGGESTIONS: ShellSuggestion[] = [
   { icon: Sparkles, label: "Compare two approaches" },
 ];
 
-export function App() {
+const landingStartKey = "hook.web.landing-start";
+
+function landingStart(): string | null {
+  const id = new URLSearchParams(location.hash.slice(1)).get("start");
+  if (id && /^[\w-]{32}$/.test(id)) return id;
+  try { return sessionStorage.getItem(landingStartKey); } catch { return null; }
+}
+
+function clearLandingStart() {
+  try { sessionStorage.removeItem(landingStartKey); } catch { /* The id can only be claimed once. */ }
+  const url = new URL(location.href);
+  if (url.hash.startsWith("#start=")) {
+    url.hash = "";
+    history.replaceState(history.state, "", url);
+  }
+}
+
+export function App({ account, authError }: { account: AccountUser | null; authError: string | null }) {
   const [engine, setEngine] = useState<Engine | null>(null);
   const [chats, setChats] = useState<ChatRow[]>([]);
   const [state, setState] = useState<State>(EMPTY);
   const [draft, setDraft] = useState("");
+  const [startId] = useState(landingStart);
+  const [openingChat, setOpeningChat] = useState(Boolean(startId && account));
+  const claimed = useRef(false);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [panel, setPanel] = useState<"none" | "settings">("none");
   const [fatal, setFatal] = useState<string | null>(null);
@@ -192,9 +214,11 @@ export function App() {
         // A reload lands where the person was: the conversation they had open,
         // or the new-chat screen they were on. Nothing is opened by default —
         // refreshing from home must not drop you into the newest chat.
-        const remembered = readOpen();
+        const remembered = startId ? null : readOpen();
         if (remembered && session.chats.some((chat) => chat.id === remembered)) {
           void open(remembered);
+        } else if (!startId) {
+          void engine.draft("").then((json) => { if (!cancelled) setDraft(parse<string>(json)); });
         }
       })
       .catch((error: unknown) => {
@@ -308,7 +332,7 @@ export function App() {
     const current = engineRef.current;
     if (!current) return;
     const history = parse<ChatHistory>(await current.history(chatId));
-    const rest = await current.draft(chatId);
+    const rest = parse<string>(await current.draft(chatId));
     setDraft(rest);
     setChatModel(history.model ?? null);
     rememberOpen(chatId);
@@ -326,10 +350,10 @@ export function App() {
     });
   }, []);
 
-  const send = useCallback(async () => {
+  const send = useCallback(async (text = draft.trim(), startNew = false) => {
     const current = engineRef.current;
-    const text = draft.trim();
     if (!current || !text || state.busy) return;
+    const chatId = startNew ? null : state.chatId;
 
     // A placeholder assistant message, `streaming`, is what makes this a live
     // turn: `turns.ts` draws the work fold — the reasoning now, and each code
@@ -339,7 +363,7 @@ export function App() {
     // live text or the live steps to, and everything appears only at the end.
     const live = `live-${Date.now()}`;
     setState((now) => ({
-      ...now,
+      ...(startNew ? EMPTY : now),
       busy: true,
       error: null,
       activity: [],
@@ -347,17 +371,21 @@ export function App() {
       streamReasoning: "",
       streamSteps: [],
       messages: [
-        ...now.messages,
+        ...(startNew ? [] : now.messages),
         // The question is drawn immediately; the reply fills in below it.
         { id: `${live}-user`, role: "user", content: text },
         { id: `${live}-reply`, role: "assistant", content: "", status: "streaming" },
       ],
     }));
     setDraft("");
-    void current.setDraft(state.chatId ?? "", "");
+    if (chatId) void current.setDraft(chatId, "");
 
+    let sent = false;
     try {
-      const summary = parse<TurnSummary>(await current.send(state.chatId, text));
+      const summary = parse<TurnSummary>(await current.send(chatId, text));
+      sent = true;
+      rememberOpen(summary.chat_id);
+      if (!chatId) void current.setDraft("", "");
       const history = parse<ChatHistory>(await current.history(summary.chat_id));
       setChatModel(history.model ?? null);
       let used: number | null = null;
@@ -377,6 +405,10 @@ export function App() {
       kick();
       void refreshFootprint(current);
     } catch (error: unknown) {
+      if (!sent) {
+        setDraft(text);
+        void current.setDraft(chatId ?? "", text);
+      }
       setState((now) => ({
         ...now,
         busy: false,
@@ -460,8 +492,7 @@ export function App() {
   const changeDraft = useCallback(
     (value: string) => {
       setDraft(value);
-      const chatId = state.chatId;
-      if (chatId) void engineRef.current?.setDraft(chatId, value);
+      void engineRef.current?.setDraft(state.chatId ?? "", value);
     },
     [state.chatId],
   );
@@ -509,6 +540,7 @@ export function App() {
         setPanel("none");
         setState(EMPTY);
         setDraft("");
+        void engineRef.current?.setDraft("", "");
         setChatModel(null);
         rememberOpen(null);
       } else if (key === "k") {
@@ -584,7 +616,55 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!signedIn || !engine) return;
+    if (!startId || !engine || claimed.current) return;
+    claimed.current = true;
+    if (!signedIn) {
+      try { sessionStorage.setItem(landingStartKey, startId); } catch { /* The URL still carries the id. */ }
+      setState((now) => ({ ...now, error: "Sign in with Google to open your message." }));
+      return;
+    }
+
+    async function openLandingChat(current: Engine, id: string) {
+      try {
+        let text: string;
+        try {
+          text = await claimLandingPrompt(id);
+          setDraft(text);
+          rememberOpen(null);
+          await current.setDraft("", text);
+        } finally {
+          clearLandingStart();
+        }
+        let stored = parse<Settings>(await current.settings());
+        // Look for a synced provider before choosing a model for a fresh browser.
+        if (!stored.endpoint && !stored.model) {
+          await cycle().catch(() => {});
+          stored = parse<Settings>(await current.settings());
+        }
+        if (!stored.endpoint && !stored.model) {
+          const available = await current.catalogue();
+          const catalogue = available ? parse<Catalogue | null>(available) : null;
+          if (!catalogue?.default) {
+            setState((now) => ({ ...now, error: "Your message is ready. Connect a model provider or add Hook credits to send it." }));
+            return;
+          }
+          const next = { ...stored, model: catalogue.default };
+          await current.saveSettings(JSON.stringify(next));
+          setSettings(next);
+        }
+        setChatModel(null);
+        await send(text, true);
+      } catch (error) {
+        setState((now) => ({ ...now, error: error instanceof Error ? error.message : String(error) }));
+      } finally {
+        setOpeningChat(false);
+      }
+    }
+    void openLandingChat(engine, startId);
+  }, [cycle, engine, send, signedIn, startId]);
+
+  useEffect(() => {
+    if (!signedIn || !engine || openingChat) return;
     const loop = new SyncLoop(cycle, () => {});
     loopRef.current = loop;
     const wake = () => {
@@ -599,7 +679,7 @@ export function App() {
       loop.stop();
       loopRef.current = null;
     };
-  }, [signedIn, engine, cycle]);
+  }, [signedIn, engine, cycle, openingChat]);
 
   if (fatal) {
     return (
@@ -696,6 +776,7 @@ export function App() {
                 setPanel("none");
                 setState(EMPTY);
                 setDraft("");
+                void engineRef.current?.setDraft("", "");
                 setChatModel(null);
                 rememberOpen(null);
                 setFocusKey((key) => key + 1);
@@ -783,7 +864,7 @@ export function App() {
           {panel === "settings" ? (
             <SettingsPage
               settings={settings}
-              account={{ signedIn, name: null }}
+              account={{ signedIn, name: account?.name ?? null }}
               catalogue={catalogue}
               catalogueLoading={catalogueLoading}
               onRefreshCatalogue={() => {
@@ -801,9 +882,10 @@ export function App() {
                 await engineRef.current?.setEndpoint(endpoint ? JSON.stringify(endpoint) : "null");
                 setSettings(parse<Settings>(await engineRef.current!.settings()));
               }}
-              onSignIn={(value) => signIn(value)}
-              onSignOut={() => {
-                signIn(null);
+              authError={authError}
+              onSignOut={async () => {
+                await endWebSession();
+                location.reload();
               }}
               footprint={footprint}
               onWipe={() => {
@@ -842,7 +924,7 @@ export function App() {
                   busy={state.busy}
                   steer={false}
                   ready={engine !== null}
-                  placeholder="Ask anything. The model runs in this tab."
+                  placeholder="Ask anything."
                   hint={null}
                   context={settings?.advanced ? context : null}
                   modelControl={modelControl}
@@ -851,22 +933,26 @@ export function App() {
             </>
           ) : (
             <Hero
-              blurb="Ask anything. The model runs in this tab, and every conversation stays in this browser."
+              blurb={signedIn ? "Start a conversation with Hook." : "Sign in for your Hook account, or use your own model provider."}
               composer={
-                <Composer
-                  layout="stacked"
-                  focusKey={focusKey}
-                  value={draft}
-                  onChange={changeDraft}
-                  onSend={() => void send()}
-                  onStop={stop}
-                  busy={state.busy}
-                  steer={false}
-                  ready={engine !== null}
-                  placeholder="Ask anything. The model runs in this tab."
-                  hint={null}
-                  modelControl={modelControl}
-                />
+                <>
+                  {state.error && <p className="hook-web-error" role="status">{state.error}</p>}
+                  <Composer
+                    layout="stacked"
+                    focusKey={focusKey}
+                    value={draft}
+                    onChange={changeDraft}
+                    onSend={() => void send()}
+                    onStop={stop}
+                    busy={state.busy}
+                    steer={false}
+                    ready={engine !== null && !openingChat}
+                    placeholder={openingChat ? "Opening your new chat…" : "Ask anything."}
+                    hint={null}
+                    modelControl={modelControl}
+                  />
+                  {!signedIn && <SignInCard error={authError} />}
+                </>
               }
               suggestions={SUGGESTIONS}
               onSuggestion={(label) => {

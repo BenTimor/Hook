@@ -28,8 +28,7 @@ function sharedFavicon(): Plugin {
  * Hook Workspace in a tab.
  *
  * The UI is `apps/workspace/src`'s own tree, mounted here rather than copied:
- * one Workspace, two hosts. 1431, because 1430 is the desktop app and the chat
- * tab, and all three can be open at once.
+ * one Workspace, two hosts. The desktop app uses 1430 and the chat tab 1432.
  */
 export default defineConfig({
   plugins: [sharedFavicon(), react(), tailwindcss()],

@@ -74,7 +74,7 @@ export function apiUser(db, req, scope = "app") {
   }
   const row = db
     .prepare(
-      `SELECT s.*, t.token_hash, t.revoked_at AS token_revoked_at,
+      `SELECT s.*, t.token_hash, t.revoked_at AS token_revoked_at, t.expires_at AS token_expires_at,
               t.device_id AS token_device_id
        FROM api_tokens t
        JOIN waitlist_signups s ON s.google_subject = t.google_subject
@@ -88,7 +88,7 @@ export function apiUser(db, req, scope = "app") {
       message: "This Hook session is no longer valid. Sign in again.",
     };
   }
-  if (row.token_revoked_at) {
+  if (row.token_revoked_at || (row.token_expires_at !== null && row.token_expires_at <= Date.now())) {
     return {
       status: 401,
       code: "revoked_token",

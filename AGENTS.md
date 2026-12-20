@@ -38,7 +38,7 @@ hookcode.io. `docs/credits.md` is the whole rule.
 | **Hook Workspace** (browser) | `apps/workspace-web/` | `pnpm workspace-web:dev` | `pnpm workspace-web:build` | the same tag: `scripts/deploy-waitlist.sh` uploads it to **workspace.hookcode.io** |
 | **Hook** (phone: chat + Workspace, no project folder) | `apps/mobile/` | `pnpm mobile:android` / `pnpm mobile:ios` | `pnpm mobile:build` | App Store Connect / Play Console |
 | Landing page | `waitlist/` | `pnpm waitlist:dev` → :5173 | `pnpm waitlist:build` → `dist-waitlist/` | `.github/workflows/deploy-waitlist.yml`, on a `deploy-*` tag |
-| **Hook Web** (chat in a tab, no install) | `apps/web/` | `pnpm web:dev` → :1430 | `pnpm web:build` → `apps/web/dist` | the same tag: `scripts/deploy-waitlist.sh` uploads it to **chat.hookcode.io** |
+| **Hook Web** (chat in a tab, no install) | `apps/web/` | `pnpm web:dev` → :1432 | `pnpm web:build` → `apps/web/dist` | the same tag: `scripts/deploy-waitlist.sh` uploads it to **chat.hookcode.io** |
 | Account service | `server/` | `pnpm waitlist:start` | Docker image | `scripts/deploy-waitlist.sh` |
 
 Windows is the published desktop channel today. **Hook's chat app also runs and
@@ -62,7 +62,7 @@ Shared, and the reason the products look and behave alike:
 crates/hook-core/    the backend every product links: account, chats + sync,
                      the agent engine, preview, the assistant turn, the IPC surface
 packages/ui/         tokens.css, window chrome, buttons/inputs, dialogs, the mark
-packages/account/    a browser tab's half of the account: the token, one HTTP call, the device flow
+packages/account/    the shared Google browser session, its in-memory token and the HTTP client
 packages/chat/       the chat surface: Markdown, CodeBlock, Thread, MessageItem,
                      Composer, and the ChatDock panel every product embeds
 packages/chat/src/preview/
@@ -159,7 +159,7 @@ pnpm mock
 # Hook Web: the engine in a browser tab (`apps/web`). `web:wasm` needs the
 # wasm32 target and `wasm-bindgen-cli` at the version pinned in Cargo.lock.
 pnpm web:wasm                     # cargo build + wasm-bindgen -> apps/web/public/wasm
-pnpm web:dev                       # the tab on :1430, against `pnpm mock` or your own endpoint
+pnpm web:dev                       # the tab on :1432, against `pnpm mock` or your own endpoint
 pnpm web:build                     # static output in apps/web/dist
 ```
 

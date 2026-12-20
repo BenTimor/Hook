@@ -607,10 +607,9 @@ web host leaves out keeps the desktop's demo answer, which is why
 `pnpm workspace:web` (the mock people design against) still behaves exactly as it
 did.
 
-Signing in is the **device flow** — `@hook/account`'s, the same code the chat tab
-uses: a code, approval in an account you are already in, and a token in this
-origin's `localStorage`. Nothing is opened by itself and no cookie is read. The
-two tabs are two origins, so each signs in once.
+The Workspace tab shares Google sign-in with the landing site and Chat. On
+startup `@hook/account` exchanges the host-only session on `hookcode.io` for
+an in-memory API token. Sign out ends that browser session on all three sites.
 
 Three differences are deliberate rather than missing:
 
@@ -626,10 +625,10 @@ Three differences are deliberate rather than missing:
   Hook on a computer always works, and reaches this account through the
   encrypted endpoint copy.
 
-The page is static and same-origin with `/api` (`infra/workspace.caddy`), so no
-request the UI makes is cross-origin and no preflight is needed. Its policy is
-the strict one in `index.html`'s meta tag — a document's Markdown is parsed,
-never run.
+The page is static and uses its own origin for Workspace API calls
+(`infra/workspace.caddy`). Browser sign-in uses the dedicated account routes
+on `hookcode.io`. The policy in `index.html` parses document Markdown without
+running it.
 
 ---
 

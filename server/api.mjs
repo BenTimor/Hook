@@ -6,6 +6,7 @@ import { json, Router } from "express";
 import { OAuth2Client } from "google-auth-library";
 import content from "../waitlist/content.json" with { type: "json" };
 import { storeListing } from "./releases.mjs";
+import { createWebAccount, webProduct } from "./web-account.mjs";
 
 const FLOW_SECONDS = 600;
 const RECEIPT_SECONDS = 7 * 24 * 60 * 60;
@@ -242,6 +243,17 @@ export function createWaitlistApi(env, { verifyGoogle } = {}) {
     return payload.expires > Date.now() ? payload : null;
   }
 
+  function receiptFor(req) {
+    const receipt = readCookie(req, receiptCookie);
+    if (typeof receipt?.subject !== "string") return null;
+    // Older receipts have no session id. Their signed subject and expiry
+    // already identify the browser session until it expires.
+    const token = `hk_${sign(JSON.stringify(["web-session", receipt.subject, receipt.expires, receipt.session ?? null]))}`;
+    return { ...receipt, token };
+  }
+
+  const web = createWebAccount({ db, site, receiptFor, profileFor, startGoogle, logout });
+  router.use("/web", web.router);
   router.use((_req, res, next) => {
     res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
     next();
@@ -255,8 +267,8 @@ export function createWaitlistApi(env, { verifyGoogle } = {}) {
   router.use(json({ limit: "32kb" }));
 
   function profileFor(req) {
-    const subject = readCookie(req, receiptCookie)?.subject;
-    return typeof subject === "string" ? findProfile?.get(subject) : null;
+    const receipt = receiptFor(req);
+    return receipt && !web.revoked(receipt) ? findProfile?.get(receipt.subject) : null;
   }
 
   function finishPreferences(res, subject, preferences) {
@@ -275,7 +287,6 @@ export function createWaitlistApi(env, { verifyGoogle } = {}) {
       db.exec("ROLLBACK");
       throw error;
     }
-    writeCookie(res, receiptCookie, { joined: true, subject }, RECEIPT_SECONDS);
     return res.json({ joined: true });
   }
 
@@ -283,7 +294,7 @@ export function createWaitlistApi(env, { verifyGoogle } = {}) {
     const receipt = readCookie(req, receiptCookie);
     const row = profileFor(req);
     res.json({
-      joined: Boolean(row) || receipt?.joined === true,
+      joined: Boolean(row) || (receipt?.joined === true && !receipt.subject),
       profile: row ? publicProfile(row) : null,
       // A signed-in account installs Hook from the Microsoft Store: the button
       // opens the whitelisted listing, and the Store (not this server) decides
@@ -294,10 +305,14 @@ export function createWaitlistApi(env, { verifyGoogle } = {}) {
     });
   });
 
-  router.post("/logout", (req, res) => {
+  function logout(req, res) {
+    const receipt = receiptFor(req);
+    if (receipt && findProfile?.get(receipt.subject)) web.revoke(receipt);
     res.clearCookie(receiptCookie, cookies);
+    res.clearCookie(flowCookie, cookies);
     res.json({ joined: false });
-  });
+  }
+  router.post("/logout", logout);
 
   router.post("/progress", (req, res) => {
     const profile = profileFor(req);
@@ -385,21 +400,20 @@ export function createWaitlistApi(env, { verifyGoogle } = {}) {
     return finishPreferences(res, profile.google_subject, preferences);
   });
 
-  router.post("/google", async (req, res) => {
+  async function startGoogle(req, res, product = null) {
     if (!google) return res.status(503).json({ error: "unavailable" });
     let preferences;
     try {
-      preferences =
-        req.body?.mode === "onboarding" ? null : preferencesFrom(req.body);
+      preferences = product || req.body?.mode === "onboarding" ? null : preferencesFrom(req.body);
     } catch {
       return res.status(400).json({ error: "invalid_preferences" });
     }
-    const next = safeNext(req.body?.next, site);
+    const next = product ? null : safeNext(req.body?.next, site);
 
     const profile = profileFor(req);
     if (profile && preferences)
       return finishPreferences(res, profile.google_subject, preferences);
-    if (profile)
+    if (profile && (!product || profile.waitlist_status === "approved"))
       return res.json({ authenticated: true, profile: publicProfile(profile) });
 
     const state = randomBytes(32).toString("base64url");
@@ -424,12 +438,14 @@ export function createWaitlistApi(env, { verifyGoogle } = {}) {
         codeVerifier,
         preferences,
         next,
+        product,
         onboarding: req.body?.mode === "onboarding",
       },
       FLOW_SECONDS,
     );
     res.json({ url });
-  });
+  }
+  router.post("/google", (req, res) => startGoogle(req, res));
 
   router.get("/google/callback", async (req, res) => {
     const flow = readCookie(req, flowCookie);
@@ -440,10 +456,11 @@ export function createWaitlistApi(env, { verifyGoogle } = {}) {
     // Errors go back to the page that started sign-in (e.g. /authorize) so it
     // can explain what happened instead of dropping the code on the floor.
     const returnTo = safeNext(flow.next, site);
+    const product = webProduct(site, flow.product);
     const failure = (reason) => {
-      const destination = new URL(returnTo ?? "/", site);
+      const destination = new URL(product ?? returnTo ?? "/", site);
       destination.searchParams.set("signup", reason);
-      return `${destination.pathname}${destination.search}`;
+      return product ? destination.href : `${destination.pathname}${destination.search}`;
     };
 
     res.clearCookie(flowCookie, cookies);
@@ -504,7 +521,7 @@ export function createWaitlistApi(env, { verifyGoogle } = {}) {
       writeCookie(
         res,
         receiptCookie,
-        { joined: true, subject: account.sub },
+        { joined: true, subject: account.sub, session: randomBytes(24).toString("base64url") },
         RECEIPT_SECONDS,
       );
       // Mark a new signup with lead=1 so the landing page sends the Meta Lead
@@ -512,11 +529,11 @@ export function createWaitlistApi(env, { verifyGoogle } = {}) {
       // A `next` destination (the desktop device-approval page) wins over the
       // default landing/onboarding destination.
       const destination = new URL(
-        returnTo ?? (flow.onboarding ? "/?signup=authenticated" : "/"),
+        product ?? returnTo ?? (flow.onboarding ? "/?signup=authenticated" : "/"),
         site,
       );
-      if (newSignup) destination.searchParams.set("lead", "1");
-      res.redirect(303, `${destination.pathname}${destination.search}`);
+      if (newSignup && !product) destination.searchParams.set("lead", "1");
+      res.redirect(303, product ? destination.href : `${destination.pathname}${destination.search}`);
     } catch {
       // OAuth errors can contain tokens or account details, so keep logs free of the response.
       console.error(
@@ -787,6 +804,9 @@ function openWaitlist(dbPath = "waitlist-data/signups.sqlite") {
       );
     if (!tokenColumns.has("device_id"))
       db.exec("ALTER TABLE api_tokens ADD COLUMN device_id TEXT");
+    if (!tokenColumns.has("expires_at"))
+      db.exec("ALTER TABLE api_tokens ADD COLUMN expires_at INTEGER");
+    db.exec("CREATE INDEX IF NOT EXISTS api_token_expiry ON api_tokens (expires_at) WHERE expires_at IS NOT NULL");
 
     // Reports of other people's words share the AI queue; an existing database
     // predates the two columns that say which kind a row is.

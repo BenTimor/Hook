@@ -1023,7 +1023,7 @@ test("only the web product's origins may read this service cross-origin", async 
       // The site itself, and the tab's dev server when the site is local.
       const origins = webOrigins(env);
       assert.ok(origins.has(origin), "the site");
-      assert.ok(origins.has("http://127.0.0.1:1430"), "the dev server");
+      assert.ok(origins.has("http://127.0.0.1:1432"), "the Chat dev server");
 
       // A preflight from an allowed origin is answered, with the headers the
       // engine's own requests need.

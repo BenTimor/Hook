@@ -15,8 +15,10 @@ import "./styles.css";
 
 import { setPictureLoader } from "@hook/markdown";
 import { applyTheme, cachedTheme } from "@hook/ui";
+import { getWebSession, reloadOnAccountChange, setToken, takeSignupError } from "@hook/account";
 
 import { App } from "./App";
+import { selectStorage } from "./lib/storage";
 
 // A tab has no account to fetch a picture from, so a `hook:picture` reference is
 // drawn as its caption until pictures are stored here. Declaring the loader is
@@ -24,8 +26,20 @@ import { App } from "./App";
 setPictureLoader(async () => undefined);
 applyTheme(cachedTheme());
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>,
-);
+const root = ReactDOM.createRoot(document.getElementById("root")!);
+root.render(<main className="hook-web" aria-busy="true" />);
+
+async function start() {
+  const authError = takeSignupError();
+  const account = await getWebSession().catch(() => null);
+  setToken(account?.token ?? null);
+  await selectStorage(account?.user.subject ?? null);
+  reloadOnAccountChange();
+  root.render(
+    <React.StrictMode>
+      <App account={account?.user ?? null} authError={authError} />
+    </React.StrictMode>,
+  );
+}
+
+void start();

@@ -9,10 +9,8 @@
  *
  * Three things are shaped by being a page:
  *
- * - **Sign-in is the device flow**, the same one the chat tab uses: the service
- *   hands out a code, the person approves it in an account they are already in,
- *   and `@hook/account` stores the token. No redirect, no cookie, and nothing is
- *   opened by itself.
+ * - **The browser account is shared with the landing site and Chat.** The
+ *   landing site exchanges its Google session for an in-memory API token.
  * - **`ws_request` is one authenticated call** to `{origin}/api/ws…`. `/api` is
  *   proxied by the host that serves this page, so it is same-origin.
  * - **A PDF is the print dialog's**, because a page has no `PrintToPdf`: the
@@ -21,15 +19,15 @@
  */
 
 import {
-  finishDeviceFlow,
+  endWebSession,
+  getWebSession,
   me,
   request,
   serviceRoot,
   setToken,
-  startDeviceFlow,
+  startWebSignIn,
   token,
   type AccountUser,
-  type DeviceFlow,
 } from "@hook/account";
 import { applyTheme, cachedTheme } from "@hook/ui";
 import { version as productVersion } from "../../workspace/package.json";
@@ -55,19 +53,6 @@ interface ProviderEntry {
   updatedAt?: number;
 }
 
-/** Every listener a mounted product has for "the account changed". */
-const authListeners = new Set<(view: AuthView) => void>();
-
-function emitAuth(view: AuthView): void {
-  for (const listener of authListeners) {
-    try {
-      listener(view);
-    } catch {
-      // One listener's failure is not the account's problem.
-    }
-  }
-}
-
 function signedOut(message?: string | null): AuthView {
   return { signedIn: false, state: "signed_out", message: message ?? null };
 }
@@ -85,64 +70,30 @@ function signedIn(user: AccountUser): AuthView {
 
 /** The account, or null when this page has no session (or has an expired one). */
 async function account(): Promise<AccountUser | null> {
-  if (!token()) return null;
-  const user = await me();
-  if (!user) {
-    // An expired token is not a session; keeping it would make every request
-    // fail with a 401 whose cause the person cannot see.
-    setToken(null);
-    return null;
-  }
-  return user;
+  return me();
 }
 
-// The one flow in progress, so Cancel can stop it and a second click cannot
-// hand out a second code.
-let flowAbort: AbortController | null = null;
-let flowPending: AuthView | null = null;
-
 async function authStatus(): Promise<AuthView> {
-  const user = await account();
-  return user ? signedIn(user) : signedOut();
+  try {
+    const session = await getWebSession();
+    setToken(session?.token ?? null);
+    return session ? signedIn(session.user) : signedOut();
+  } catch {
+    return signedOut("We couldn’t check your Hook account. Try again.");
+  }
 }
 
 async function authLogin(): Promise<AuthView> {
-  const existing = await account();
-  if (existing) return signedIn(existing);
-  flowAbort?.abort();
-  const started: DeviceFlow = await startDeviceFlow();
-  const controller = new AbortController();
-  flowAbort = controller;
-  flowPending = {
-    signedIn: false,
-    state: "pending",
-    userCode: started.userCode,
-    verificationUrl: started.verificationUrl,
-    message: null,
-  };
-  void finishDeviceFlow(started, { signal: controller.signal }).then((done) => {
-    if (controller.signal.aborted) return;
-    flowAbort = null;
-    flowPending = null;
-    if (!done) {
-      emitAuth(signedOut("That sign-in code expired. Try again."));
-      return;
-    }
-    emitAuth(signedIn(done.user));
-  });
-  return flowPending;
+  try {
+    await startWebSignIn();
+    return signedOut();
+  } catch {
+    return signedOut("We couldn’t open Google sign-in. Please try again.");
+  }
 }
 
-function authCancelLogin(): AuthView {
-  flowAbort?.abort();
-  flowAbort = null;
-  flowPending = null;
-  return signedOut();
-}
-
-function authLogout(): AuthView {
-  authCancelLogin();
-  setToken(null);
+async function authLogout(): Promise<AuthView> {
+  await endWebSession();
   return signedOut();
 }
 
@@ -353,12 +304,7 @@ export function installWebWorkspace(): void {
       );
       return { status: answer.status, body: answer.body };
     },
-    authEvents: (callback) => {
-      authListeners.add(callback);
-      return () => {
-        authListeners.delete(callback);
-      };
-    },
+    authEvents: () => () => {},
     pictureDataUrl,
     pictureUpload,
   });
@@ -368,8 +314,8 @@ export function installWebWorkspace(): void {
 
     authStatus,
     authLogin,
-    authCancelLogin: () => Promise.resolve(authCancelLogin()),
-    authLogout: () => Promise.resolve(authLogout()),
+    authCancelLogin: async () => signedOut(),
+    authLogout,
     authRefresh: authStatus,
 
     creditsBalance: credits,

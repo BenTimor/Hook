@@ -25,6 +25,7 @@ try {
   await Promise.all([
     writeFile(index, site.renderHome(template)),
     writeFile(join(output, "workspace.html"), site.renderWorkspace(template)),
+    writeFile(join(output, "mobile.html"), site.renderMobile(template)),
     writeFile(join(output, "authorize.html"), site.renderAuthorize(template)),
     writeFile(join(output, "llms.txt"), site.renderLlms()),
     writeFile(join(output, "sitemap.xml"), site.renderSitemap()),

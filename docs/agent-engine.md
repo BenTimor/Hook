@@ -574,7 +574,7 @@ contains the *real* `hook-engine` rather than a second one:
 | The abilities | `Capabilities::web()` — `mobile()` exactly |
 | IndexedDB, the session, the Worker's URL | the page (`apps/web/src/lib`) |
 
-Run it with `pnpm web:dev` (:1430) against `pnpm mock` on :8787 — the mock
+Run it with `pnpm web:dev` (:1432) against `pnpm mock` on :8787 — the mock
 answers a message containing "run code" with an `execute_code` call, so the
 sandbox path is exercised without a token or a bill.
 
@@ -691,13 +691,10 @@ build a Worker *or* `eval` inside one, and the channel reads a top-level
 `{"ok":false}` as "this request was refused", so a script's envelope has to travel
 inside the route's.
 
-Signing a tab in is the device flow (`apps/web/src/lib/signin.ts`): the code, the
-link, a poll, and the token once it is approved — the same flow the desktop uses,
-because it is the one flow a page can finish with no redirect URI and no client
-secret. `server/cors.mjs` is what lets the tab reach the service at all: the site's
-origin and whatever `HOOK_WEB_ORIGINS` names, no `*` (any page on the web would
-otherwise be able to start a flow whose code someone could be talked into
-approving), and no cookies, so nothing is reachable by ambient authority.
+`@hook/account` shares the landing site's Google browser session between Chat
+and Workspace. A tab exchanges the host-only cookie on `hookcode.io` for a token
+held in memory before engine boot. The browser account endpoints have a fixed
+origin allowlist. `server/cors.mjs` covers the separate bearer API.
 
 **A signed-in tab is a device, so it syncs.** `hook-web::sync` is the account
 half, and it follows the same rules `crates/hook-core/src/sync.rs` does: push what

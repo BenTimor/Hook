@@ -129,10 +129,11 @@ IndexedDB, and only these keys:
 
 | Key | What it is |
 | --- | --- |
-| `hook.web.token` | the session, put there by a completed device flow and removed by Sign out — one key per origin, so `chat.hookcode.io` and `workspace.hookcode.io` sign in once each |
+| `__Host-hook_joined` | the HttpOnly session cookie on `hookcode.io`; Chat and Workspace exchange it for an in-memory API token |
+| `hook.web.legacy-owner` | verified owner of the old Chat database, when migrating from a legacy browser sign-in |
 | `hook.theme` | the last palette, written by `applyTheme` so the first frame is painted before the settings read answers |
 | `hook.web.open` | the chat tab's last open conversation, so a refresh lands where the person was (never the newest chat) |
-| IndexedDB `hook-web` | the chat tab's chats, memories and sync cursor: a signed-out tab keeps them here and sends nothing, a signed-in one syncs them with the account. The Workspace tab has no local store — `/api/ws` is its data |
+| IndexedDB `hook-web` and account-specific databases | the chat tab keeps chats, drafts, memories and sync cursors separate by account. A signed-out tab keeps its data local. The Workspace tab reads its data from `/api/ws` |
 | `hook.workspace.*` | Workspace's device-local view state: per-project shortcuts and history, the Settings page last open, board column widths, a brainstorm's layout. The shared things — saved views, filters, the default view — are account rows (`ws_board_prefs`), not these |
 
 Nothing else is written, no cookie is read or written, and a signed-out page

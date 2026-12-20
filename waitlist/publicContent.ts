@@ -4,6 +4,22 @@ export const origin = "https://hookcode.io";
 export const repository = "https://github.com/BenTimor/Hook";
 export const microsoftStore = `https://apps.microsoft.com/detail/${encodeURIComponent(releaseConfig.store.productId)}`;
 export const workspacePath = "/workspace";
+export const mobilePath = "/mobile";
+export const mobile = {
+  title: "Hook for mobile",
+  description: "Pick up your Hook chats and Workspace projects on your phone. Hook for iOS and Android is coming soon.",
+};
+
+function webApp(publicUrl: string, port: number) {
+  const local = import.meta.env.VITE_WAITLIST_WEB_ORIGIN as string | undefined;
+  if (!local) return publicUrl;
+  const url = new URL(local);
+  url.port = String(port);
+  return url.href;
+}
+
+export const chatWeb = webApp("https://chat.hookcode.io/", 1432);
+export const workspaceWeb = webApp("https://workspace.hookcode.io/", 1431);
 const workspaceStoreId = encodeURIComponent(releaseConfig.products.workspace.store.productId);
 
 export const workspace = {
@@ -17,8 +33,7 @@ export const product = {
   name: "Hook",
   title: "Hook · Open-source AI chat and coding agents",
   description: "Hook is an open-source app for AI chat and coding agents. Bring your own API key or connect a compatible local model server.",
-  byokLead: "Bring your own API key (BYOK).",
-  intro: "Open-source AI chat and coding agents with your provider or a local model.",
+  intro: "Chat, code, and build with your favorite open models. Bring your own API key or connect a local model.",
   license: "AGPL-3.0-only",
   desktopAccess: "Free to run on desktop without a Hook account.",
   providerBilling: "With bring your own key (BYOK), model requests go directly to the provider you configure. Any usage charges come from that provider.",
@@ -27,6 +42,7 @@ export const product = {
 };
 
 export const pages = {
+  [mobilePath]: mobile,
   [workspacePath]: {
     title: workspace.name,
     description: workspace.description,

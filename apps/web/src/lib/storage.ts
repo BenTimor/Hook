@@ -10,16 +10,53 @@
  * blocks the frame the answer is being drawn on.
  */
 
-const DATABASE = "hook-web";
+import { serviceRoot } from "@hook/account";
+
+const LEGACY = "hook-web";
+let databaseName = LEGACY;
 const STORE = "documents";
 const VERSION = 1;
 
 let opening: Promise<IDBDatabase> | null = null;
 
+/** Keep one account's local chat data and sync cursor out of another's session. */
+export async function selectStorage(subject: string | null): Promise<void> {
+  let owner: string | null = null;
+  let legacyToken: string | null = null;
+  try {
+    owner = localStorage.getItem("hook.web.legacy-owner");
+    legacyToken = localStorage.getItem("hook.web.token");
+    if (!owner && legacyToken) {
+      const response = await fetch(`${serviceRoot()}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${legacyToken}` },
+        credentials: "omit",
+        signal: AbortSignal.timeout(5000),
+      });
+      if (response.ok) {
+        owner = (await response.json()).user.subject;
+        if (owner) {
+          localStorage.setItem("hook.web.legacy-owner", owner);
+          localStorage.removeItem("hook.web.token");
+        }
+      }
+    }
+  } catch {
+    // When the old account can't be verified, keep its database isolated.
+    legacyToken ||= "unknown";
+  }
+  databaseName = subject
+    ? subject === owner ? LEGACY : `${LEGACY}:account:${subject}`
+    : owner || legacyToken ? `${LEGACY}:local` : LEGACY;
+}
+
+export function openChatKey(): string {
+  return databaseName === LEGACY ? "hook.web.open" : `${databaseName}:open`;
+}
+
 function open(): Promise<IDBDatabase> {
   if (opening) return opening;
   opening = new Promise((resolve, reject) => {
-    const request = indexedDB.open(DATABASE, VERSION);
+    const request = indexedDB.open(databaseName, VERSION);
     request.onupgradeneeded = () => {
       const database = request.result;
       if (!database.objectStoreNames.contains(STORE)) {
@@ -64,7 +101,7 @@ export async function erase(): Promise<void> {
   database.close();
   opening = null;
   await new Promise<void>((resolve, reject) => {
-    const request = indexedDB.deleteDatabase(DATABASE);
+    const request = indexedDB.deleteDatabase(databaseName);
     request.onsuccess = () => resolve();
     request.onerror = () => reject(request.error ?? new Error("the delete failed"));
     request.onblocked = () => resolve();

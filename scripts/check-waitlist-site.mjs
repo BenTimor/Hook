@@ -6,8 +6,9 @@ const origin = "https://hookcode.io";
 const releaseConfig = JSON.parse(await readFile(new URL("../release.config.json", import.meta.url), "utf8"));
 const workspaceId = releaseConfig.products.workspace.store.productId;
 const pages = new Map([
-  ["/", "Bring your own API key (BYOK)."],
+  ["/", "Chat, code, and build with your favorite open models. Bring your own API key or connect a local model."],
   ["/workspace", "Track tasks on boards, write shared docs, map milestones"],
+  ["/mobile", "Hook for iOS and Android is coming soon."],
   ["/getting-started", "Add provider"],
   ["/pricing", "Any usage charges come from that provider."],
   ["/faq", "How is Hook different from an AI browser extension?"],
@@ -48,6 +49,21 @@ const home = schema(received.get("/"));
 for (const type of ["Organization", "WebSite", "SoftwareApplication"]) assert.ok(home[type], type);
 const workspace = received.get("/workspace");
 assert.ok(received.get("/").includes('href="/workspace"'));
+assert.ok(received.get("/").includes('href="/mobile"'));
+for (const path of ["/", "/workspace", "/mobile"]) {
+  const html = received.get(path);
+  const navigation = html.match(/<nav\b[^>]*class="product-links"[^>]*>([^]*?)<\/nav>/)?.[1] ?? "";
+  assert.match(navigation, /href="\/workspace"[^>]*>Workspace<\/a>/);
+  assert.match(navigation, /class="browser-coming-soon">Browser <span>Soon<\/span>/);
+  assert.match(navigation, /href="\/mobile"[^>]*>Mobile<\/a>/);
+  assert.doesNotMatch(navigation, /aria-label="Products"|>Chat<\/a>/);
+  assert.doesNotMatch(html, /Try Hook/);
+}
+assert.match(received.get("/").replaceAll("<!-- -->", ""), /A home for\s+<em>the open models you love\.<\/em>/);
+assert.match(received.get("/mobile").replaceAll("<!-- -->", ""), /Start it here\.\s+<em>Finish it anywhere\.<\/em>/);
+assert.match(received.get("/"), /aria-label="Start a new Hook chat"/);
+assert.doesNotMatch(received.get("/"), /class="sync-scene"/);
+assert.match(received.get("/mobile"), /class="sync-scene"/);
 assert.ok(workspace.includes(`href="ms-windows-store://pdp/?productid=${workspaceId}"`));
 assert.equal(schema(workspace).SoftwareApplication.downloadUrl, `https://apps.microsoft.com/detail/${workspaceId}`);
 const guide = schema(received.get("/getting-started"));
@@ -88,7 +104,7 @@ assert.doesNotMatch(llms + sitemap, /\/authorize|\/api\//);
 assert.match(await get("/authorize", "text/html"), /name="robots" content="noindex"/);
 assert.equal((await fetch(new URL("/page-that-does-not-exist", base))).status, 404);
 
-const assets = new Set([received.get("/"), workspace].flatMap((html) =>
+const assets = new Set([received.get("/"), workspace, received.get("/mobile")].flatMap((html) =>
   [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map(([, url]) => url),
 ));
 assert.ok(assets.size > 0);
@@ -97,7 +113,7 @@ await Promise.all([...assets].map(async (url) => {
   assert.equal(response.status, 200, url);
 }));
 await Promise.all(readers.map(async (reader) => {
-  for (const path of ["/", "/workspace", "/pricing", "/faq"])
+  for (const path of ["/", "/workspace", "/mobile", "/pricing", "/faq"])
     assert.equal(await get(path, "text/html", reader), received.get(path), `${path} for ${reader}`);
 }));
 console.log(`Verified ${pages.size} public pages, six crawler identities, structured data, discovery files, and routing at ${base}.`);

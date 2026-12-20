@@ -30,6 +30,10 @@ const ORDER = {
 };
 export function Waitlist() {
   if (onboardingEnabled) return <OnboardingWaitlist />;
+  return <PublicLanding />;
+}
+
+export function PublicLanding() {
   return <PublicSitePage>{({ visible, error }) => <LandingPage visible={visible} error={error} />}</PublicSitePage>;
 }
 
@@ -219,7 +223,7 @@ function OnboardingWaitlist() {
               <HookMark size={29} />
               <span>Hook</span>
             </button>
-            {publicLanding ? <ProductLinks /> : null}
+            {publicLanding ? <ProductLinks canOpenApps={profile?.approved === true} /> : null}
           </div>
           {approved ? (
             <span className="availability" data-approved="true">

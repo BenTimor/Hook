@@ -11,14 +11,20 @@
 import { http, serviceRoot, token } from "./api";
 import { parse, type ChatRow, loadEngine } from "./engine";
 import { sandboxWorker } from "./sandbox";
-import { load, save } from "./storage";
+import { load, openChatKey, save } from "./storage";
 
 export interface Session {
   /** The chat list, as a first paint needs it. */
   chats: ChatRow[];
 }
 
-export async function boot(): Promise<{ session: Session; engine: Awaited<ReturnType<typeof loadEngine>> }> {
+let booting: ReturnType<typeof bootEngine> | undefined;
+
+export function boot() {
+  return booting ??= bootEngine();
+}
+
+async function bootEngine(): Promise<{ session: Session; engine: Awaited<ReturnType<typeof loadEngine>> }> {
   const engine = await loadEngine();
   const chats = await engine.boot({
     machine: "tab",
@@ -39,24 +45,6 @@ export async function boot(): Promise<{ session: Session; engine: Awaited<Return
 }
 
 /**
- * A sign-in finished, or the person signed out: the engine reads the token once
- * at boot, so either one means a reload. That is the same rule the account file
- * follows on a desktop — a session is decided once, not per request.
- *
- * Called by `Account` (`App.tsx`) when `pollDeviceFlow` comes back approved, so
- * the code path is the same as the desktop's: the token arrives from the service,
- * never from a person typing it.
- */
-export function signIn(value: string | null): void {
-  if (value && value.trim()) {
-    localStorage.setItem("hook.web.token", value.trim());
-  } else {
-    localStorage.removeItem("hook.web.token");
-  }
-  location.reload();
-}
-
-/**
  * The conversation that was open, so a refresh lands where the person was.
  *
  * `null` means the new-chat screen, and it is stored too: refreshing from home
@@ -64,11 +52,9 @@ export function signIn(value: string | null): void {
  * remembered "the last chat" did. This is device-local UI state — like the theme
  * cache — and never syncs: what is open on someone's screen is not account data.
  */
-const OPEN_KEY = "hook.web.open";
-
 export function readOpen(): string | null {
   try {
-    const value = localStorage.getItem(OPEN_KEY);
+    const value = localStorage.getItem(openChatKey());
     return value && value.trim() ? value.trim() : null;
   } catch {
     return null;
@@ -77,8 +63,8 @@ export function readOpen(): string | null {
 
 export function rememberOpen(chatId: string | null): void {
   try {
-    if (chatId) localStorage.setItem(OPEN_KEY, chatId);
-    else localStorage.removeItem(OPEN_KEY);
+    if (chatId) localStorage.setItem(openChatKey(), chatId);
+    else localStorage.removeItem(openChatKey());
   } catch {
     // A browser that refuses storage simply starts on the new-chat screen.
   }

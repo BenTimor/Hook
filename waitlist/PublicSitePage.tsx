@@ -1,20 +1,23 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LogOut } from "lucide-react";
 import { HookMark } from "@hook/ui";
 import { GoogleSignInButton, googleCallbackError, startGoogleOnboarding } from "./GoogleSignIn";
 import { ProductLinks, SiteLinksDropdown } from "./SiteLinks";
-import { developmentPreview, onboardingEnabled } from "./devMode";
-import { workspacePath } from "./publicContent";
+import { developmentPreview } from "./devMode";
+import type { Profile } from "./onboarding";
+import { mobilePath, workspacePath } from "./publicContent";
 
-export function PublicSitePage({ workspaceCurrent = false, children }: {
-  workspaceCurrent?: boolean;
+export function PublicSitePage({ current, children }: {
+  current?: "workspace" | "mobile";
   children: (state: { visible: boolean; error: string }) => ReactNode;
 }) {
-  const [signedIn, setSignedIn] = useState(false);
+  const [profile, setProfile] = useState<Pick<Profile, "approved"> | null>(null);
   const [checking, setChecking] = useState(true);
   const [busy, setBusy] = useState(false);
   const [visible, setVisible] = useState(true);
   const [error, setError] = useState("");
+  const signing = useRef(false);
+  const requestId = useRef(0);
 
   useEffect(() => {
     let active = true;
@@ -27,68 +30,77 @@ export function PublicSitePage({ workspaceCurrent = false, children }: {
     }
 
     async function checkStatus() {
+      if (signing.current) return;
+      const id = ++requestId.current;
       try {
         if (developmentPreview) return;
         const response = await fetch("/api/waitlist/status", { signal: AbortSignal.timeout(8000) });
         if (response.ok) {
           const status = await response.json();
-          if (active) setSignedIn(Boolean(status.profile));
+          if (active && id === requestId.current) setProfile(status.profile ?? null);
         }
       } catch {
         // The public page can still be used while the account service is offline.
       } finally {
-        if (active) {
-          setChecking(false);
-          setBusy(false);
-        }
+        if (active && id === requestId.current) setChecking(false);
       }
     }
 
     function restore(event: PageTransitionEvent) {
-      if (event.persisted) void checkStatus();
+      if (!event.persisted) return;
+      signing.current = false;
+      setBusy(false);
+      void checkStatus();
     }
-    function visibility() { setVisible(!document.hidden); }
+    function visibility() {
+      setVisible(!document.hidden);
+      if (!document.hidden && !developmentPreview) void checkStatus();
+    }
     void checkStatus();
-    visibility();
+    setVisible(!document.hidden);
+    const timer = window.setInterval(() => {
+      if (!document.hidden && !developmentPreview) void checkStatus();
+    }, 60_000);
     window.addEventListener("pageshow", restore);
     document.addEventListener("visibilitychange", visibility);
     return () => {
       active = false;
+      window.clearInterval(timer);
       window.removeEventListener("pageshow", restore);
       document.removeEventListener("visibilitychange", visibility);
     };
   }, []);
 
   async function signIn() {
-    if (busy || checking) return;
+    if (signing.current || checking) return;
     setError("");
     if (developmentPreview) {
-      if (onboardingEnabled) location.assign("/?signup=preview");
-      else setSignedIn(true);
+      setProfile({ approved: true });
       return;
     }
 
+    signing.current = true;
+    requestId.current++;
     setBusy(true);
-    const next = workspaceCurrent ? workspacePath : "/";
-    const result = await startGoogleOnboarding(onboardingEnabled ? undefined : next);
+    const next = current === "workspace" ? workspacePath : current === "mobile" ? mobilePath : "/";
+    const result = await startGoogleOnboarding(next);
     if ("url" in result) {
       location.assign(result.url);
       return;
     }
     if ("profile" in result) {
-      if (onboardingEnabled) {
-        location.assign("/");
-        return;
-      }
-      setSignedIn(true);
+      setProfile(result.profile);
     } else {
       setError(result.error);
     }
+    signing.current = false;
     setBusy(false);
   }
 
   async function signOut() {
-    if (busy) return;
+    if (signing.current) return;
+    signing.current = true;
+    requestId.current++;
     setBusy(true);
     setError("");
     try {
@@ -99,10 +111,11 @@ export function PublicSitePage({ workspaceCurrent = false, children }: {
         });
         if (!response.ok) throw new Error("Sign-out unavailable");
       }
-      setSignedIn(false);
+      setProfile(null);
     } catch {
       setError("We couldn’t sign you out. Please try again.");
     } finally {
+      signing.current = false;
       setBusy(false);
     }
   }
@@ -112,11 +125,11 @@ export function PublicSitePage({ workspaceCurrent = false, children }: {
       <header className="site-header">
         <div className="site-header-left">
           <a className="wordmark" href="/" aria-label="Hook home"><HookMark size={29} /><span>Hook</span></a>
-          <ProductLinks workspaceCurrent={workspaceCurrent} />
+          <ProductLinks current={current} canOpenApps={profile?.approved === true} />
         </div>
         <div className="landing-header-actions">
           <SiteLinksDropdown />
-          {signedIn && !onboardingEnabled ? (
+          {profile ? (
             <button type="button" className="google-signin" onClick={() => void signOut()}
               disabled={busy} aria-label={busy ? "Signing out…" : "Sign out"} aria-busy={busy}>
               <LogOut size={18} aria-hidden="true" />

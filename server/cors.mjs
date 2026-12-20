@@ -8,24 +8,12 @@
  * cross-origin, and the browser will not hand it the answer without the headers
  * below.
  *
- * **Why an allowlist rather than `*`.** The sign-in flow here is the device flow:
- * a tab asks for a code, shows it, and receives a token once the person approves
- * it in the account they are already signed into. `*` would let any page on the
- * web start that flow, and the code it displays is one somebody could be talked
- * into approving — the same phishing shape the flow already has, made free of
- * "install our client first". So the origins are named: the site itself and
- * whatever `HOOK_WEB_ORIGINS` adds.
- *
- * **No cookies, so no `Access-Control-Allow-Credentials`.** The token is a
- * bearer header the page keeps in its own storage. A request a page did not
- * deliberately make carries no credential of the person, which is what keeps this
- * from being a CSRF surface: nothing here can be reached by ambient authority.
+ * Only trusted origins can read these responses. This middleware covers the
+ * bearer API. The shared browser sign-in has a separate credentialed allowlist
+ * in `web-account.mjs`; `HOOK_WEB_ORIGINS` does not extend it.
  */
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
-
-/** The dev server `apps/web` runs on, when the site is a local one. */
-const DEV_PORT = "1430";
 
 function normalize(value) {
   if (typeof value !== "string" || !value.trim()) return null;
@@ -50,8 +38,10 @@ export function webOrigins(env) {
     origins.add(site);
     const url = new URL(site);
     if (url.protocol === "http:" && LOCAL_HOSTS.has(url.hostname)) {
-      origins.add(`http://127.0.0.1:${DEV_PORT}`);
-      origins.add(`http://localhost:${DEV_PORT}`);
+      for (const port of [1431, 1432]) {
+        origins.add(`http://127.0.0.1:${port}`);
+        origins.add(`http://localhost:${port}`);
+      }
     } else if (url.protocol === "https:") {
       // The tab is a subdomain of the site (`chat.hookcode.io`), and a deployment
       // that puts it there should not have to repeat its own domain in an
@@ -89,7 +79,7 @@ export function corsForWeb(env) {
       });
       if (req.method === "OPTIONS") {
         res.set({
-          "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
+          "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
           "Access-Control-Allow-Headers": "authorization, content-type",
           // Ten minutes: a preflight per request would be three round trips for
           // every token a reply streams.

@@ -16,10 +16,14 @@ To enable signup locally:
    Generate `WAITLIST_SESSION_SECRET` with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`.
 4. Restart `pnpm waitlist:dev`.
 
-“Sign in / Sign up” in the header on Home and Workspace opens Google sign-in,
-saves the verified email, and returns the visitor to the page they started on.
-The same flow handles new and returning accounts, including accounts that
-previously stopped partway through the optional onboarding screens.
+Home, Workspace and Mobile share the same Google sign-in with the Chat and
+Workspace web apps. Sign-in saves the verified email and returns the visitor
+to the page where they started. For local cross-product testing, run the three
+dev servers with the same loopback hostname and set `VITE_HOOK_API` for the two
+web apps to the landing server's `WAITLIST_ORIGIN`. The local composer sends to
+Chat on port 1432. Visitors see **Workspace**, **Browser Soon**, and **Mobile**
+in the header. The homepage introduces Chat. After sign-in, **Chat** and
+**Workspace** open their web apps, and **Products** links to the public pages.
 
 Signing in **creates an approved account** — there is no
 waitlist to join and no approval step. A first Google sign-in from the website,
@@ -68,8 +72,9 @@ it. The models shown are examples for users connecting their own provider.
 ## Public pages and crawler checks
 
 - `pnpm waitlist:build` generates static HTML for the homepage, `/workspace`,
-  and the three public guides. React attaches the homepage signup and animation
-  behavior and the Workspace carousel after load. The carousel rotates through
+  `/mobile`, and the three public guides. React handles browser sign-in, sends
+  the homepage prompt to a new Chat conversation, and animates the monitor and
+  phone on `/mobile`. The Workspace carousel rotates through
   Boards, Docs, Roadmaps, Brainstorm, and an Ask Hook sequence captured from the
   Workspace browser preview with an example reply. The active tab's progress
   bar drives rotation and holds on hover or keyboard focus. With reduced

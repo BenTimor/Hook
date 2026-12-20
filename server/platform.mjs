@@ -48,7 +48,12 @@ export function createPlatform(env, { verifyGoogle } = {}) {
   // Before any route, so a preflight is answered rather than 404ed. Only the web
   // product's origins get headers, and it is the browser that enforces them
   // (`cors.mjs` has the reasoning, including why there are no cookies here).
-  router.use(corsForWeb(env));
+  const bearerCors = corsForWeb(env);
+  router.use((req, res, next) => {
+    // Only the dedicated browser account endpoints accept cookies across origins.
+    if (/^\/waitlist\/web(?:\/|$)/i.test(req.path)) return next();
+    bearerCors(req, res, next);
+  });
 
   router.use("/waitlist", waitlist.router);
   // Mints a ticket for a preview on `*.preview.hookcode.io`. The page requests

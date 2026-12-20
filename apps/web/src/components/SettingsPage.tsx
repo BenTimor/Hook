@@ -6,8 +6,7 @@
  * `.provider-field`, `.btn`) — settings is the surface where a product looks
  * most obviously "not ours" when it invents its own, so this one invents nothing.
  * What differs is only what a tab *has*: one endpoint instead of a list of
- * providers, a device code instead of a browser redirect, and an account to be
- * signed into at all.
+ * providers and the shared browser account.
  *
  * Rust decides: the settings document, the model, the endpoint, whether this tab
  * is signed in. This file draws them and passes the person's answer back.
@@ -44,8 +43,8 @@ export interface SettingsHandlers {
   onRefreshCatalogue: () => void;
   onSave: (settings: Settings) => Promise<void>;
   onEndpoint: (endpoint: Endpoint | null) => Promise<void>;
-  onSignIn: (token: string) => void;
-  onSignOut: () => void;
+  onSignOut: () => Promise<void>;
+  authError?: string | null;
   footprint: { chats: number; messages: number; memories: number } | null;
   onWipe: () => void;
   /** The sync line, so "it is not syncing" is visible here too. */
@@ -150,7 +149,7 @@ function ModelsPage({
   catalogue,
   catalogueLoading,
   onRefreshCatalogue,
-  onSignIn,
+  authError,
 }: SettingsHandlers) {
   const chosen = settings?.model ?? null;
   const endpoint = settings?.endpoint ?? null;
@@ -221,7 +220,7 @@ function ModelsPage({
             Without an account, Hook serves no model: this tab asks only an endpoint
             you name here.
           </p>
-          <SignInCard onSignedIn={onSignIn} />
+          <SignInCard error={authError} />
         </section>
       )}
 
@@ -369,7 +368,20 @@ function EndpointForm({
 
 // ---- Account -------------------------------------------------------------
 
-function AccountPage({ account, onSignIn, onSignOut }: SettingsHandlers) {
+function AccountPage({ account, authError, onSignOut }: SettingsHandlers) {
+  const [signingOut, setSigningOut] = useState(false);
+  const [error, setError] = useState("");
+
+  async function signOut() {
+    setSigningOut(true);
+    setError("");
+    try {
+      await onSignOut();
+    } catch {
+      setError("We couldn’t sign you out. Please try again.");
+      setSigningOut(false);
+    }
+  }
   return (
     <section className="settings-block">
       <div className="provider-label">
@@ -382,13 +394,14 @@ function AccountPage({ account, onSignIn, onSignOut }: SettingsHandlers) {
           : "Signed out, this tab keeps everything in this browser and sends nothing to hookcode.io. Signing in adds Hook's models, your other machines and the conversations already on your account."}
       </p>
       {account.signedIn ? (
-        <button type="button" className="btn btn-ghost" onClick={onSignOut}>
+          <button type="button" className="btn btn-ghost" onClick={() => void signOut()} disabled={signingOut}>
           <LogOut strokeWidth={1.9} />
-          Sign out
+            {signingOut ? "Signing out…" : "Sign out"}
         </button>
       ) : (
-        <SignInCard onSignedIn={onSignIn} />
+          <SignInCard error={authError} />
       )}
+        {error && <p className="provider-help bad" role="alert">{error}</p>}
     </section>
   );
 }
