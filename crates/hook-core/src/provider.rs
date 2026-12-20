@@ -567,9 +567,9 @@ pub struct Capabilities {
 
 /// One card from an endpoint's `/models`: what an answer belongs to.
 ///
-/// Two facts are kept, and both are optional because a card may say nothing about
-/// either: whether the model reads pictures, and how many tokens its window holds.
-/// A card without an id is not a card.
+/// Three facts are kept, and all are optional because a card may say nothing about
+/// any of them: whether the model reads pictures, how many tokens its window holds,
+/// and which thinking levels it accepts. A card without an id is not a card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Card {
     pub id: String,
@@ -579,6 +579,10 @@ pub struct Card {
     /// The window, in tokens. Compaction measures against it — a build's config
     /// knows what was compiled, not what the chat's model was switched to.
     pub context: Option<u64>,
+    /// The thinking levels the endpoint says this model takes. `None` when the
+    /// card is silent, which is not "no levels": the picker then offers the
+    /// names every thinking model here understands.
+    pub thinking: Option<Vec<String>>,
 }
 
 impl Card {
@@ -587,8 +591,44 @@ impl Card {
             id: value.get("id")?.as_str()?.to_string(),
             vision: stated_vision(value),
             context: stated_context(value),
+            thinking: stated_thinking(value),
         })
     }
+}
+
+/// The thinking levels a card publishes, under any of the names a gateway uses.
+///
+/// Only an array of short words counts. A gateway that answers `"thinking": true`
+/// is saying that the model thinks, not what to call its levels, and an invented
+/// list would be a level the endpoint refuses.
+pub fn stated_thinking(card: &serde_json::Value) -> Option<Vec<String>> {
+    let raw = [
+        "thinking_levels",
+        "supported_reasoning_efforts",
+        "reasoning_efforts",
+        "thinking",
+    ]
+    .iter()
+    .find_map(|name| card.get(*name))?
+    .as_array()?;
+    let mut levels: Vec<String> = Vec::new();
+    for value in raw {
+        let Some(text) = value.as_str() else { continue };
+        let level = text.trim().to_ascii_lowercase();
+        if level.is_empty() || level.len() > 24 {
+            continue;
+        }
+        if !level
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+        {
+            continue;
+        }
+        if !levels.iter().any(|kept| kept == &level) {
+            levels.push(level);
+        }
+    }
+    (!levels.is_empty()).then_some(levels)
 }
 
 /// The context window a card publishes, under any of the names providers use for
@@ -842,6 +882,29 @@ pub async fn fetch_capabilities(cfg: &HarnessConfig, token: &str, byok: bool) ->
         },
         None => Capabilities::default(),
     }
+}
+
+/// The thinking levels this model's card publishes, when it publishes any.
+///
+/// `None` is an answer, not a failure: the picker then offers the names every
+/// thinking model here understands, and a level the endpoint rejects is no worse
+/// than a level no endpoint ever named. The lookup mirrors [`fetch_capabilities`]
+/// — one model asked for by name first, then the list matched — so the control
+/// offers the same card the turn's request is built against.
+pub async fn thinking_levels(
+    cfg: &HarnessConfig,
+    token: &str,
+    byok: bool,
+) -> Option<Vec<String>> {
+    if !byok {
+        if let Some(cards) = fetch_cards_at(cfg, token, byok, Some(&cfg.model.name)).await {
+            if cards.len() == 1 {
+                return cards.into_iter().next().and_then(|card| card.thinking);
+            }
+        }
+    }
+    let cards = fetch_cards(cfg, token, byok).await?;
+    find_card(&cards, &cfg.model.name).and_then(|card| card.thinking.clone())
 }
 
 /// The card list for one named model, when the endpoint can answer that.
@@ -1138,10 +1201,15 @@ pub fn custom_models_endpoint(base_url: &str) -> String {
 
 /// A copy of the build config pointing at the user's endpoint.
 ///
-/// Reasoning is off: the build's thinking level belongs to the model it was
+/// The build's thinking level is dropped: it belongs to the model it was
 /// written for, and a request carrying `reasoning_effort` to an endpoint that
 /// has never heard of it is usually a 400. Tools stay on — they are the OpenAI
 /// function-calling shape every compatible endpoint speaks.
+///
+/// Reasoning **echo** stays `auto` whatever the build says. The field is only
+/// added to a message that already carries reasoning, which means the endpoint
+/// that streamed it wrote it; leaving it off made a long tool-calling turn
+/// re-derive its plan from the transcript on every round.
 fn custom_config(
     base: &HarnessConfig,
     custom: &crate::settings::CustomProvider,
@@ -1155,7 +1223,7 @@ fn custom_config(
     cfg.provider.extra.clear();
     cfg.provider.stream_usage = false;
     cfg.provider.reasoning_param = None;
-    cfg.provider.reasoning_echo = Some("off".into());
+    cfg.provider.reasoning_echo = Some("auto".into());
     cfg.model = crate::config::ModelConfig {
         name: model.trim().to_string(),
         thinking: None,
@@ -1338,6 +1406,7 @@ mod tests {
             id: id.to_string(),
             vision,
             context,
+            thinking: None,
         }
     }
 
@@ -1407,6 +1476,53 @@ mod tests {
         assert_eq!(
             stated_context(&serde_json::json!({ "id": "x", "top_provider": {} })),
             None
+        );
+    }
+
+    /// Thinking levels are only what the card actually names, in the order it
+    /// names them. A boolean `thinking: true` says the model thinks, not what to
+    /// call its levels, and junk is dropped rather than offered to a person.
+    #[test]
+    fn thinking_levels_are_read_from_the_card_and_normalised() {
+        assert_eq!(
+            stated_thinking(&serde_json::json!({
+                "id": "x",
+                "thinking_levels": ["none", "Low", "high", "high"]
+            })),
+            Some(vec!["none".into(), "low".into(), "high".into()])
+        );
+        assert_eq!(
+            stated_thinking(&serde_json::json!({
+                "id": "x",
+                "supported_reasoning_efforts": ["minimal", "max"]
+            })),
+            Some(vec!["minimal".into(), "max".into()])
+        );
+        // Silence is not an empty list: the app offers its own names then.
+        assert_eq!(stated_thinking(&serde_json::json!({ "id": "x" })), None);
+        assert_eq!(
+            stated_thinking(&serde_json::json!({ "id": "x", "thinking": true })),
+            None
+        );
+        assert_eq!(
+            stated_thinking(&serde_json::json!({ "id": "x", "thinking_levels": [] })),
+            None
+        );
+        // A level is one word; a sentence or a symbol is not a level.
+        assert_eq!(
+            stated_thinking(&serde_json::json!({
+                "id": "x",
+                "thinking_levels": ["very high", "low!", "  "]
+            })),
+            None
+        );
+        assert_eq!(
+            Card::from_json(&serde_json::json!({
+                "id": "x",
+                "thinking_levels": ["low", "max"]
+            }))
+            .and_then(|card| card.thinking),
+            Some(vec!["low".into(), "max".into()])
         );
     }
 
@@ -1699,6 +1815,12 @@ mod tests {
         assert_eq!(target.cfg.model.name, "gpt-4o-mini");
         // The build's thinking level and headers belong to its own model.
         assert_eq!(target.cfg.model.thinking_level(), None);
+        // How reasoning is replayed does not: a thinking model still reads its
+        // own `reasoning_content` back on the next tool-calling round.
+        assert_eq!(
+            target.cfg.provider.reasoning_echo(),
+            crate::config::ReasoningEcho::Auto
+        );
         assert!(target.cfg.provider.headers.is_empty());
         assert!(!target.cfg.provider.stream_usage);
         assert_eq!(target.cfg.model.name, "gpt-4o-mini", "the agent uses the user's model");
@@ -1710,6 +1832,29 @@ mod tests {
         assert_eq!(
             custom_models_endpoint("https://api.example.test/v1/models"),
             "https://api.example.test/v1/models"
+        );
+    }
+
+    #[test]
+    fn a_personal_endpoint_replays_reasoning_even_when_the_build_says_off() {
+        let mut base = mock_config();
+        base.provider.reasoning_echo = Some("off".into());
+        let custom = crate::settings::CustomProvider {
+            id: "mine".into(),
+            name: "Mine".into(),
+            models: vec!["deepseek-v4.1-flash".into()],
+            updated_at: 0,
+            synced_at: 0,
+            base_url: "https://api.example.test/v1".into(),
+            api_key: "sk-user-token".into(),
+            model: "deepseek-v4.1-flash".into(),
+        };
+        let target = ProviderTarget::resolve(&base, Some(&custom), None).unwrap();
+        assert!(target.byok);
+        assert_eq!(
+            target.cfg.provider.reasoning_echo(),
+            crate::config::ReasoningEcho::Auto,
+            "the build's escape hatch does not reach a personal endpoint"
         );
     }
 

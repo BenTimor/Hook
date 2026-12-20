@@ -838,7 +838,6 @@ pub async fn send_message(
     text: String,
     images: Option<Vec<IncomingImage>>,
     paths: Option<Vec<MessagePath>>,
-    run_on: Option<String>,
 ) -> Result<String, String> {
     let app_state = state.inner().clone();
     let text = text.trim().to_string();
@@ -888,16 +887,11 @@ pub async fn send_message(
         .map(|(attachment, _)| attachment)
         .collect();
     message.paths = paths;
-    // Which machine answers: the one named for this send, else this device's
-    // own choice, else this machine. A hand-off to a host that cannot take it
-    // falls back to this machine inside `commit_and_start_on`.
-    // "local" is the UI's own answer ("run here"), written by the picker as a
-    // value rather than `null` so a cleared choice and a chosen one are told
-    // apart; the backend stores `None` for it.
-    let run_on = run_on
-        .or_else(|| state.settings.run_on())
-        .filter(|device| device != "local" && device != &crate::devices::local_id(state.inner()));
-    crate::session::commit_and_start_on(state.inner(), &mut chat, message, run_on)
+    // A message a person writes always starts its turn here. A conversation is
+    // still taken over automatically when the machine holding it goes away mid-
+    // turn (the relay's `leaseExpired`, see `start_turn_on`); what is gone is the
+    // choice to send this message somewhere else by hand.
+    crate::session::commit_and_start(state.inner(), &mut chat, message)
 }
 
 /// Append `message` to `chat`, save it, and start the turn. The window and the
@@ -1252,9 +1246,9 @@ pub struct SettingsView {
     /// The model this computer answers with, as `provider/model`, or `None`
     /// for the default.
     pub model: Option<String>,
-    /// The machine this device hands a turn to (another of the account's
-    /// hosts), or `None` to answer here.
-    pub run_on: Option<String>,
+    /// The thinking level new conversations start with, when advanced mode's
+    /// control has been used. `None` is the model's own default.
+    pub thinking: Option<String>,
 }
 
 
@@ -1281,7 +1275,7 @@ fn settings_view(state: &AppState) -> SettingsView {
         custom_provider: state.settings.custom_provider().map(provider_view),
         providers: state.settings.providers().into_iter().map(provider_view).collect(),
         model: state.settings.model(),
-        run_on: state.settings.run_on(),
+        thinking: state.settings.thinking(),
     }
 }
 
@@ -1298,17 +1292,6 @@ fn provider_view(provider: crate::settings::CustomProvider) -> CustomProviderVie
 
 #[tauri::command]
 pub fn get_settings(state: State<'_, Arc<AppState>>) -> Result<SettingsView, String> {
-    Ok(settings_view(&state))
-}
-
-/// Which of the account's machines this device asks to run a conversation's
-/// turn. `None` (or an empty string) answers here.
-#[tauri::command]
-pub fn set_run_on(
-    state: State<'_, Arc<AppState>>,
-    device_id: Option<String>,
-) -> Result<SettingsView, String> {
-    state.settings.set_run_on(device_id.as_deref())?;
     Ok(settings_view(&state))
 }
 
@@ -1575,6 +1558,84 @@ pub fn set_chat_model(
     state.settings.set_model(chosen.as_deref())?;
     crate::analytics::track(state.inner(), "model_chosen");
     Ok(chat.meta)
+}
+
+/// The thinking level this conversation asks for, or `None` for the model's own
+/// default.
+///
+/// `chat_id` is `None` while a new chat is still being written: the choice then
+/// becomes this computer's default, which is what the new chat starts from. The
+/// same pick therefore means "this conversation" and "the next one" — the model
+/// control's one habit, on a level rather than a name. `None` clears the choice.
+#[tauri::command]
+pub fn set_chat_thinking(
+    state: State<'_, Arc<AppState>>,
+    chat_id: Option<String>,
+    thinking: Option<String>,
+) -> Result<Option<crate::store::ChatMeta>, String> {
+    let chosen = thinking
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty());
+    if let Some(ref value) = chosen {
+        if value.len() > 32
+            || !value
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+        {
+            return Err("A thinking level is one word, such as `high`.".into());
+        }
+    }
+    let updated = match chat_id.as_deref() {
+        Some(chat_id) => {
+            let loaded = state.store.load(chat_id)?;
+            if let Some(name) = owned_elsewhere(state.inner(), &loaded) {
+                return Err(format!(
+                    "This sub-agent runs on {name}. Change its thinking on that machine."
+                ));
+            }
+            Some(
+                state
+                    .store
+                    .update(chat_id, |chat| {
+                        chat.meta.thinking = chosen.clone();
+                    })?
+                    .meta,
+            )
+        }
+        None => None,
+    };
+    state.settings.set_thinking(chosen.as_deref())?;
+    crate::analytics::track(state.inner(), "thinking_chosen");
+    Ok(updated)
+}
+
+/// The thinking levels the chat's model publishes, or `None` when its card says
+/// nothing about them.
+///
+/// Never fails on purpose: a signed-out window or an endpoint without `/models`
+/// leaves the picker with the standard names, and a level the provider refuses is
+/// no worse than a list the app invented. The model asked about is the one the
+/// next request would name — the conversation's own, else this computer's.
+#[tauri::command]
+pub async fn thinking_levels(
+    state: State<'_, Arc<AppState>>,
+    chat_id: Option<String>,
+) -> Result<Option<Vec<String>>, String> {
+    let chosen = match chat_id.as_deref() {
+        Some(id) => state.model_for(id),
+        None => state.settings.model(),
+    };
+    let providers = state.settings.providers();
+    let target = match crate::provider::ProviderTarget::resolve_for(
+        &state.cfg,
+        &providers,
+        state.auth.token(),
+        chosen.as_deref(),
+    ) {
+        Ok(target) => target,
+        Err(_) => return Ok(None),
+    };
+    Ok(crate::provider::thinking_levels(&target.cfg, &target.token, target.byok).await)
 }
 
 /// The model every new chat and every sub-agent starts with.

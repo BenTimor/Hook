@@ -11,6 +11,14 @@ name. They can send `code.run` to a host and stop a child there with
 `agent.stop`. A sub-agent started inside a script sent to a host runs on that
 host and syncs its own conversation.
 
+- **A turn is never handed over by hand.** The composer used to offer another
+  of the account's machines for the next message; it does not any more. A
+  message a person writes starts its turn here, with no hidden `settings.json`
+  value left to route it. The automatic take-over is untouched and is a
+  different mechanism: when the machine holding a turn's lease stops renewing
+  it (a locked phone, a quit, a crash), the relay offers the chat as
+  `leaseExpired` and a host with this machine's copy continues it — see
+  [the relay protocol](relay-protocol.md).
 - **The list.** **Settings → Your machines** shows every machine Hook has seen:
   its editable name, platform, app version, whether it is online, and whether it
   accepts remote work. A machine appears while Hook is running on it; turning

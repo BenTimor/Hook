@@ -77,7 +77,10 @@ It is the same code, not a second implementation:
   needs no new endpoint. **Show my tasks** opens it.
 - **Advanced mode is the same account setting as on the desktop.** It shows the
   thinking and the `execute_code` code box; with it off the simple view draws
-  only answers. There is no Code-on chip and no coding-agent row: a sub-agent is
+  only answers. The composer's thinking control beside the model is advanced
+  mode's too: the phone offers the same levels the computer does, stores one on
+  the conversation, and sends none when advanced mode is off. There is no
+  Code-on chip and no coding-agent row: a sub-agent is
   started inside an agent's `execute_code`, syncs to the phone like any other
   conversation, and its turn stays on the computer that owns it. A parent
   conversation on the phone can name that computer for the next script; the

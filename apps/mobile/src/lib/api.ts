@@ -230,10 +230,9 @@ export const mobile = {
     chatId: string | null,
     text: string,
     images: { dataUrl: string; width: number; height: number }[] = [],
-    runOn: string | null = null,
   ): Promise<string> =>
     isTauri()
-      ? invoke<string>("send_message", { chatId, text, images, runOn })
+      ? invoke<string>("send_message", { chatId, text, images })
       : demo.sendMessage(chatId, text),
 
   stopStream: (chatId: string): Promise<void> =>
@@ -309,6 +308,18 @@ export const mobile = {
 
   setModel: (model: string | null) =>
     isTauri() ? invoke<SettingsView>("set_model", { model }) : demo.setModel(model),
+
+  /** Remember the thinking level this chat asks for (and new chats start with). */
+  setChatThinking: (chatId: string | null, thinking: string | null) =>
+    isTauri()
+      ? invoke<ChatMeta | null>("set_chat_thinking", { chatId, thinking })
+      : demo.setChatThinking(chatId, thinking),
+
+  /** The levels the chat's model publishes, or null when its card is silent. */
+  thinkingLevels: (chatId: string | null): Promise<string[] | null> =>
+    isTauri()
+      ? invoke<string[] | null>("thinking_levels", { chatId })
+      : demo.thinkingLevels(),
 
   modelCatalogue: () =>
     isTauri() ? invoke<ModelCatalogue>("model_catalogue") : demo.modelCatalogue(),
@@ -429,12 +440,6 @@ export const mobile = {
   /** The relay's presence changed, or this phone's connection did. */
   onDevices: (listener: (view: DevicesView) => void): (() => void) =>
     subscribe("hook://devices", listener),
-
-  /** Which machine answers the next message, or null for this phone. */
-  setRunOn: (deviceId: string | null): Promise<SettingsView> =>
-    isTauri()
-      ? invoke<SettingsView>("set_run_on", { deviceId })
-      : demo.getSettings(),
 
   /** Who is running an open chat's turn, when that changes (a hand-over, a release, an expiry). */
   onTurn: (listener: (turn: TurnView) => void): (() => void) =>

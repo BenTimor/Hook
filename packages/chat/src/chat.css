@@ -2624,6 +2624,30 @@
   color: var(--ink-3);
 }
 
+/* The thinking control is a short list, not a catalogue: no search box, and it
+   is always one word wide. Its panel opens above the composer, where there is
+   room in every product's layout. */
+.thinking-picker {
+  max-width: 150px;
+}
+
+.thinking-picker-panel {
+  position: absolute;
+  z-index: 40;
+  bottom: calc(100% + 8px);
+  inset-inline-start: 0;
+  width: max-content;
+  min-width: 184px;
+  max-width: min(280px, calc(100vw - 32px));
+  max-height: min(48vh, 320px);
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--line, rgba(0, 0, 0, 0.12));
+  border-radius: 14px;
+  background: var(--ivory);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.18);
+}
+
 @media screen {
   [data-theme="dark"] .composer { background: var(--panel-strong); border-color: var(--line-strong); box-shadow: var(--shadow-sm); backdrop-filter: none; }
   [data-theme="dark"] .composer:focus-within { border-color: var(--accent); box-shadow: var(--shadow-sm); }
@@ -2651,7 +2675,7 @@
   [data-theme="dark"] .send-btn:disabled { background: var(--surface-selected); color: var(--ink-4); }
   [data-theme="dark"] .send-btn[data-stop="true"] { background: var(--surface-selected); color: var(--ink); }
   [data-theme="dark"] .send-btn[data-stop="true"]:hover { background: var(--line-strong); }
-  [data-theme="dark"] :is(.model-picker-panel, .command-menu) { background: var(--surface-overlay); border-color: var(--line-strong); box-shadow: var(--shadow-md); }
+  [data-theme="dark"] :is(.model-picker-panel, .thinking-picker-panel, .command-menu) { background: var(--surface-overlay); border-color: var(--line-strong); box-shadow: var(--shadow-md); }
   [data-theme="dark"] :is(.model-row:hover, .model-row.is-active) { background: var(--panel-hover); }
   [data-theme="dark"] .model-row.is-active .model-row-name { color: var(--accent); }
 }
@@ -2819,91 +2843,4 @@
 }
 .turn-status[data-live="true"] svg {
   color: var(--accent);
-}
-/* ── the run-on picker ──────────────────────────────────────────────
-   A small pill in the composer row, before the model: where the next
-   message is answered. Offline hosts are not offered, so the list is short. */
-.run-on {
-  position: relative;
-  flex: 0 1 auto;
-  min-width: 0;
-}
-.run-on-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  max-width: 200px;
-  padding: 5px 8px;
-  border: 1px solid var(--line, rgba(0, 0, 0, 0.1));
-  border-radius: 999px;
-  background: transparent;
-  color: var(--ink-3);
-  font: inherit;
-  font-size: 12px;
-  line-height: 1.2;
-  cursor: pointer;
-}
-.run-on-btn:hover:not(:disabled),
-.run-on-btn.is-open {
-  color: var(--ink-1);
-  border-color: rgba(var(--accent-rgb), 0.35);
-}
-.run-on-btn:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-.run-on-btn > svg {
-  flex: 0 0 auto;
-  color: var(--ink-4);
-}
-.run-on-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.run-on-panel {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 0;
-  z-index: 40;
-  min-width: 200px;
-  max-width: 280px;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--panel-strong, var(--panel));
-  box-shadow: var(--shadow-md);
-}
-.run-on-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  width: 100%;
-  padding: 7px 9px;
-  border: 0;
-  border-radius: 8px;
-  background: none;
-  color: var(--ink-1);
-  font: inherit;
-  font-size: 12.5px;
-  text-align: left;
-  cursor: pointer;
-}
-.run-on-row:hover {
-  background: var(--hover, rgba(0, 0, 0, 0.05));
-}
-.run-on-row.is-active {
-  font-weight: 560;
-}
-.run-on-row svg {
-  color: var(--accent);
-  flex: 0 0 15px;
-}
-.run-on-empty {
-  margin: 4px 9px 6px;
-  font-size: 11.5px;
-  line-height: 1.4;
-  color: var(--ink-4);
 }

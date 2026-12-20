@@ -216,6 +216,13 @@ export function modelCard(env, ref, owner, card, live) {
         ? ["text", "image"]
         : ["text"]
       : ["text", "image"],
+    /**
+     * The levels the thinking control offers for this model, when the catalogue
+     * row names them. A row that says nothing leaves it out rather than
+     * inventing a list: the app then offers the names every thinking model here
+     * understands. `none` is sent as nothing at all, which is off.
+     */
+    ...(card?.thinking ? { thinking_levels: card.thinking } : {}),
   };
 }
 

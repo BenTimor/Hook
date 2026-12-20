@@ -129,6 +129,12 @@ interface ChatStore {
   loadModels: () => Promise<void>;
   /** Answer this chat with `ref`, and remember it for the next one. */
   chooseModel: (ref: string | null) => Promise<void>;
+  /** The levels the chat's model publishes; empty when its card is silent. */
+  thinkingLevels: string[];
+  /** Reload them for the chat (or this computer's model) now in force. */
+  loadThinkingLevels: () => Promise<void>;
+  /** Answer this chat at `level`, and start the next one there. */
+  chooseThinking: (level: string | null) => Promise<void>;
   /** Add one of the user's own model endpoints, or change one that is here. */
   saveProvider: (input: {
     id?: string | null;
@@ -199,8 +205,6 @@ interface ChatStore {
   /** Re-read the machines list (the relay pushes it too). */
   refreshDevices: () => Promise<void>;
   renameDevice: (id: string, name: string) => Promise<void>;
-  /** Which machine answers the next message, or null for this device. */
-  setRunOn: (deviceId: string | null) => Promise<void>;
   setDeviceRemote: (id: string, allowed: boolean) => Promise<void>;
   removeDevice: (id: string) => Promise<void>;
   /** Save this product's own model endpoint and key. Throws with a readable reason. */
@@ -343,6 +347,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
       catalogue: null,
       credits: null,
       commands: [],
+      thinkingLevels: [],
       sync: null,
       turns: {},
       settingsOpen: false,
@@ -692,6 +697,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
     catalogue: null,
     credits: null,
     commands: [],
+    thinkingLevels: [],
     sync: null,
     devices: null,
     turns: {},
@@ -1038,10 +1044,9 @@ export const useChatStore = create<ChatStore>((set, get) => {
       if (activeId && get().streams[activeId] && !coding) return;
       set({ draft: "", draftImages: [], draftPaths: [], pendingNewChat: !activeId });
       try {
-        // The machine this device hands turns to, when one is chosen and it is
-        // still online. A host that went offline falls back to this machine
-        // inside the backend, so the message is never lost.
-        const runOn = get().settings?.runOn ?? null;
+        // A turn always starts here. Handing one to another machine by hand is
+        // gone: the relay still takes over a conversation whose owner went
+        // away, which is the hand-over that matters and the only one left.
         // A new conversation answered on another machine streams back over the
         // relay: its events reach only subscribers, and nothing subscribed to
         // this id yet. Subscribe first under a provisional key would be wrong
@@ -1053,7 +1058,6 @@ export const useChatStore = create<ChatStore>((set, get) => {
           trimmed,
           images.map(({ dataUrl, width, height }) => ({ dataUrl, width, height })),
           paths,
-          runOn,
         );
         if (!activeId) {
           void api.subscribeChat(id);
@@ -1098,15 +1102,6 @@ export const useChatStore = create<ChatStore>((set, get) => {
       if (!activeId) return;
       try {
         await api.stopStream(activeId);
-      } catch (error) {
-        toast.error(textOf(error));
-      }
-    },
-
-    setRunOn: async (deviceId) => {
-      try {
-        const view = await api.setRunOn(deviceId);
-        set({ settings: view });
       } catch (error) {
         toast.error(textOf(error));
       }
@@ -1301,6 +1296,34 @@ export const useChatStore = create<ChatStore>((set, get) => {
           chat.id === chatId ? { ...chat, model: ref ?? undefined } : chat,
         ),
       }));
+    },
+
+    loadThinkingLevels: async () => {
+      const levels = await api.thinkingLevels(get().activeId).catch(() => null);
+      set({ thinkingLevels: levels ?? [] });
+    },
+
+    chooseThinking: async (level) => {
+      // A new chat has no file yet: the backend keeps the choice as this
+      // computer's default, which is what the chat it creates will start from.
+      const chatId = get().activeId;
+      try {
+        const meta = await api.setChatThinking(chatId, level);
+        set((state) => ({
+          // `null` clears the computer's default too, or the pill would fall
+          // back to the value just cleared.
+          settings: state.settings ? { ...state.settings, thinking: level } : state.settings,
+          chats: chatId
+            ? state.chats.map((chat) =>
+                chat.id === chatId
+                  ? { ...chat, thinking: meta?.thinking ?? undefined }
+                  : chat,
+              )
+            : state.chats,
+        }));
+      } catch (error) {
+        toast.error(textOf(error));
+      }
     },
 
     setAdvancedMode: async (enabled) => {

@@ -26,6 +26,7 @@
       "name": "DeepSeek V4.1 Flash",
       "context": 1000000,
       "maxOutput": 384000,
+      "thinking": ["none", "low", "high", "max"],
       "vision": true,
       "pricing": {
         "peak": { "input": 0.3, "cachedInput": 0.006, "output": 1.2 },
@@ -37,6 +38,7 @@
       "name": "DeepSeek V4 Pro",
       "context": 1000000,
       "maxOutput": 384000,
+      "thinking": ["none", "low", "high", "max"],
       "vision": true,
       "pricing": {
         "peak": { "input": 1.32, "cachedInput": 0.044, "output": 3.96 },

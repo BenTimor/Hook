@@ -41,7 +41,21 @@ Thinking-mode APIs (DeepSeek among them) reject the follow-up request unless
 the assistant's `reasoning_content` is replayed on tool-calling turns — an
 empty string counts.
 Hook records the field each answer was streamed in and sends it back
-automatically (`reasoning_echo = "auto"`).
+automatically (`reasoning_echo = "auto"`). That is true on a personal endpoint
+too: the build's `thinking` level belongs to the build's model and is dropped for
+BYOK, but the model's own reasoning is still replayed — without it a long
+tool-calling turn re-plans from the transcript on every round.
+
+The level in `[model] thinking` is the default a conversation starts from. With
+advanced mode on, the composer carries a thinking control beside the model; it
+offers the levels that model's `/models` card publishes (`thinking_levels`,
+`supported_reasoning_efforts`, …) and falls back to `none`, `low`, `medium`,
+`high` and `max` when the card is silent. A choice belongs to the conversation
+and becomes this computer's default for the next one; **Provider default**
+clears it. With advanced mode off the control is not drawn and no level is sent,
+so the build's `thinking` — or nothing on a personal endpoint — is what the
+request carries. `none` is sent as no level at all, which is how a thinking
+model is switched off.
 
 The provider key lives on the server. The binary is built without it and sends
 the signed-in user's opaque token instead, so extracting strings from the

@@ -129,8 +129,12 @@ interface MobileState {
   handleDevices: (view: DevicesView) => void;
   /** Who is running a chat's turn, from the relay's lease broadcasts. */
   handleTurn: (turn: TurnView) => void;
-  /** Which machine answers the next message, or null for this phone. */
-  setRunOn: (deviceId: string | null) => Promise<void>;
+  /** The levels the chat's model publishes; empty when its card is silent. */
+  thinkingLevels: string[];
+  /** Reload them for the chat (or this phone's model) now in force. */
+  loadThinkingLevels: () => Promise<void>;
+  /** Answer this chat at `level`, and start the next one there. */
+  chooseThinking: (level: string | null) => Promise<void>;
   /** Re-read the account view (plan, cloud switch, free window). */
   refreshAuth: () => Promise<void>;
   signIn: () => Promise<void>;
@@ -188,6 +192,7 @@ export const useMobileChat = create<MobileState>((set, get) => ({
   catalogue: null,
   credits: null,
   commands: [],
+  thinkingLevels: [],
   sync: null,
   devices: null,
   turns: {},
@@ -447,7 +452,6 @@ export const useMobileChat = create<MobileState>((set, get) => ({
           width: image.width,
           height: image.height,
         })),
-        get().settings?.runOn ?? null,
       );
       // A new conversation answered on another machine streams over the relay:
       // subscribe to the id the send just made.
@@ -535,6 +539,34 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         chat.id === chatId ? { ...chat, model: ref ?? undefined } : chat,
       ),
     }));
+  },
+
+  async loadThinkingLevels() {
+    const levels = await mobile.thinkingLevels(get().activeId).catch(() => null);
+    set({ thinkingLevels: levels ?? [] });
+  },
+
+  async chooseThinking(level) {
+    // A new chat has no file yet: the backend keeps the choice as this phone's
+    // default, which is what the chat it creates will start from.
+    const chatId = get().activeId;
+    try {
+      const meta = await mobile.setChatThinking(chatId, level);
+      set((state) => ({
+        // `null` clears the phone's default too, or the pill would fall back to
+        // the value just cleared.
+        settings: state.settings ? { ...state.settings, thinking: level } : state.settings,
+        chats: chatId
+          ? state.chats.map((chat) =>
+              chat.id === chatId
+                ? { ...chat, thinking: meta?.thinking ?? undefined }
+                : chat,
+            )
+          : state.chats,
+      }));
+    } catch (error) {
+      set({ error: message(error) });
+    }
   },
 
   async setTheme(theme) {
@@ -633,14 +665,6 @@ export const useMobileChat = create<MobileState>((set, get) => ({
       else turns[turn.chatId] = turn;
       return { turns };
     });
-  },
-
-  async setRunOn(deviceId) {
-    try {
-      set({ settings: await mobile.setRunOn(deviceId) });
-    } catch (error) {
-      set({ error: message(error) });
-    }
   },
 
   async refreshAuth() {

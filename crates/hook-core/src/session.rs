@@ -77,21 +77,6 @@ pub(crate) fn commit_and_start(
     chat: &mut Chat,
     message: Message,
 ) -> Result<String, String> {
-    commit_and_start_on(state, chat, message, None)
-}
-
-/// The same, with the turn asked of another of the account's machines: the
-/// message is saved here (so the window and sync see it at once), the chat is
-/// pushed to the account so the host has it, and the host runs the turn. Only
-/// when that hand-off cannot be made does this machine answer it itself — a
-/// message the person sent is never dropped because a computer went offline
-/// between the picker and Send.
-pub(crate) fn commit_and_start_on(
-    state: &Arc<AppState>,
-    chat: &mut Chat,
-    message: Message,
-    run_on: Option<String>,
-) -> Result<String, String> {
     let id = chat.meta.id.clone();
     if state.store.load(&id).is_ok() {
         state.store.update(&id, |stored| {
@@ -109,31 +94,11 @@ pub(crate) fn commit_and_start_on(
     state.sync.wake();
     crate::turn::trace("sync woken");
 
-    let remote = run_on
-        .as_deref()
-        .map(str::trim)
-        .filter(|device| !device.is_empty() && *device != crate::devices::local_id(state))
-        .map(str::to_string);
-    if let Some(device) = remote {
-        // The host is asked off this call, so Send returns before the round
-        // trip: the window sees the message saved and, when the host starts,
-        // its live stream. A host that cannot take it (went offline, remote
-        // control off) leaves this machine to answer rather than losing the
-        // message.
-        let state = state.clone();
-        let chat_id = chat.meta.id.clone();
-        crate::rt::spawn(async move {
-            match hand_off(&state, &device, &chat_id).await {
-                Ok(()) => crate::turn::trace("turn handed to another machine"),
-                Err(error) => {
-                    crate::turn::trace(&format!("hand-off failed ({error}); running here"));
-                    crate::turn::kick(state, chat_id);
-                }
-            }
-        });
-    } else {
-        crate::turn::kick(state.clone(), chat.meta.id.clone());
-    }
+    // A message a person writes always starts its turn here. A conversation is
+    // still taken over automatically when the machine holding it goes away mid-
+    // turn — the relay's `leaseExpired`, not this function — but sending a
+    // message to another machine by hand is gone.
+    crate::turn::kick(state.clone(), chat.meta.id.clone());
     // Analytics only: the request has already left, and a personal endpoint is
     // the one thing Hook's own metering never sees.
     if state.settings.custom_provider().is_some() && state.auth.required() {
@@ -141,29 +106,6 @@ pub(crate) fn commit_and_start_on(
     }
     crate::turn::trace("turn kicked");
     Ok(chat.meta.id.clone())
-}
-
-/// Ask another of the account's machines to run this chat's turn: push the
-/// chat so it has the message, then `turn.start` to it. The answer says whether
-/// the host took it on.
-pub(crate) async fn hand_off(
-    state: &Arc<AppState>,
-    device_id: &str,
-    chat_id: &str,
-) -> Result<(), String> {
-    let _ = state.sync.push_chats_now().await;
-    let from = crate::devices::local_id(state);
-    state
-        .relay
-        .rpc(
-            device_id,
-            "turn.start",
-            serde_json::json!({ "chatId": chat_id, "from": from }),
-            Duration::from_secs(20),
-        )
-        .await
-        .map(|_| ())
-        .map_err(|failure| format!("{}: {}", failure.code, failure.message))
 }
 
 /// A message typed in Hook Browser's dock: text only, an ordinary chat, and the

@@ -217,6 +217,13 @@ pub struct Settings {
     /// which is what every chat had before there was a picker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The thinking level new conversations start with, written by advanced
+    /// mode's control beside the model. Absent means the model's own default.
+    /// The simple view never reads it: switching advanced mode off returns the
+    /// request to what the build and the provider choose, without losing the
+    /// choice for the next time it is switched on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
     /// Every model endpoint this product knows, newest first. The account keeps
     /// an encrypted copy of the first one (`custom_provider` below is its
     /// mirror), which is what lets a phone chat without a key being typed
@@ -242,12 +249,6 @@ pub struct Settings {
     /// product's settings rather than in the account.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_folders: Vec<String>,
-    /// The machine this device asks to run a conversation's turns: another of
-    /// the account's hosts, by device id, or `None` to answer here. A choice
-    /// about this device, not the account: a phone that hands its work to the
-    /// laptop and the laptop that answers it itself keep different answers.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run_on: Option<String>,
 }
 
 /// How many starred folders one machine keeps. A longer list is a folder tree,
@@ -566,36 +567,6 @@ impl SettingsStore {
         self.save_locked(&data)
     }
 
-    /// The machine this device hands its turns to, or `None` to run them
-    /// here. An empty string or `None` clears it.
-    pub fn run_on(&self) -> Option<String> {
-        lock(&self.data)
-            .run_on
-            .clone()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-    }
-
-    pub fn set_run_on(&self, device: Option<&str>) -> Result<Option<String>, String> {
-        let value = device
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-        if let Some(ref value) = value {
-            if value.len() > 64
-                || !value
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-            {
-                return Err("That is not a machine id.".into());
-            }
-        }
-        let mut data = lock(&self.data);
-        data.run_on = value.clone();
-        self.save_locked(&data)?;
-        Ok(value)
-    }
-
     /// This product's palette. A file written before the setting existed is
     /// light, which is what every window looked like until now.
     pub fn theme(&self) -> String {
@@ -800,6 +771,35 @@ impl SettingsStore {
         }
         let mut data = lock(&self.data);
         data.model = value.clone();
+        self.save_locked(&data)?;
+        Ok(value)
+    }
+
+    /// The thinking level new conversations start with. `None` is the model's
+    /// own default.
+    pub fn thinking(&self) -> Option<String> {
+        lock(&self.data)
+            .thinking
+            .clone()
+            .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| !value.is_empty())
+    }
+
+    pub fn set_thinking(&self, thinking: Option<&str>) -> Result<Option<String>, String> {
+        let value = thinking
+            .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| !value.is_empty());
+        if let Some(ref value) = value {
+            if value.len() > 32
+                || !value
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+            {
+                return Err("A thinking level is one word, such as `high`.".into());
+            }
+        }
+        let mut data = lock(&self.data);
+        data.thinking = value.clone();
         self.save_locked(&data)?;
         Ok(value)
     }

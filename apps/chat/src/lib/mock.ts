@@ -525,8 +525,8 @@ let MOCK_PROVIDER: CustomProvider | null =
     : null;
 /** The model the browser preview answers with, and its pretend balance. */
 let MOCK_MODEL: string | null = mockParams.get("model") ?? null;
-/** The machine the preview hands a new message to, or null for this device. */
-let MOCK_RUN_ON: string | null = null;
+/** The thinking level advanced mode's control wrote, or the model's default. */
+let MOCK_THINKING: string | null = null;
 let MOCK_CREDITS = Number(mockParams.get("credits") ?? "12.40");
 
 const mockAuth: AuthView = {
@@ -1227,15 +1227,10 @@ export const mock = {
       customProvider: MOCK_PROVIDER,
       providers: MOCK_PROVIDER ? [MOCK_PROVIDER] : [],
       model: MOCK_MODEL,
-      runOn: MOCK_RUN_ON,
+      thinking: MOCK_THINKING,
       projects: MOCK_PROJECTS,
       trashed: MOCK_TRASH,
     };
-  },
-
-  async setRunOn(deviceId: string | null): Promise<SettingsView> {
-    MOCK_RUN_ON = deviceId;
-    return mock.getSettings();
   },
 
   async setProjectsDir(path: string): Promise<SettingsView> {
@@ -1341,6 +1336,22 @@ export const mock = {
     const chat = chats[chatId];
     if (chat) chat.meta.model = model ?? undefined;
     return chat?.meta ?? { ...Object.values(chats)[0].meta };
+  },
+
+  async setChatThinking(
+    chatId: string | null,
+    thinking: string | null,
+  ): Promise<ChatMeta | null> {
+    MOCK_THINKING = thinking;
+    const chat = chatId ? chats[chatId] : null;
+    if (chat) chat.meta.thinking = thinking ?? undefined;
+    return chat?.meta ?? null;
+  },
+
+  /** The preview's endpoint publishes no levels, so the control offers the
+   *  standard names — the same answer a silent real card gives. */
+  async thinkingLevels(): Promise<string[] | null> {
+    return null;
   },
 
   async setModel(model: string | null): Promise<SettingsView> {

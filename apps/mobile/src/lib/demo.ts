@@ -294,8 +294,8 @@ let demoProviders: CustomProvider[] =
       }]
     : [];
 let demoModel: string | null = demoParams.get("model") ?? null;
-/** The machine the preview hands a new message to, or null for this phone. */
-let demoRunOn: string | null = null;
+/** The thinking level advanced mode's control wrote, or the model's default. */
+let demoThinking: string | null = null;
 
 const demoAccount = (): Pick<AuthView, "plan" | "cloudSync"> => ({
   plan: "free",
@@ -668,13 +668,8 @@ export const demo = {
       customProvider: demoProviders[0] ?? null,
       providers: demoProviders,
       model: demoModel,
-      runOn: demoRunOn,
+      thinking: demoThinking,
     };
-  },
-
-  async setRunOn(deviceId: string | null): Promise<SettingsView> {
-    demoRunOn = deviceId;
-    return demo.getSettings();
   },
 
   async setChatModel(chatId: string, model: string | null): Promise<ChatMeta> {
@@ -687,6 +682,21 @@ export const demo = {
   async setModel(model: string | null): Promise<SettingsView> {
     demoModel = model;
     return this.getSettings();
+  },
+
+  async setChatThinking(
+    chatId: string | null,
+    thinking: string | null,
+  ): Promise<ChatMeta | null> {
+    demoThinking = thinking;
+    const chat = chatId ? chats.find((item) => item.meta.id === chatId) : null;
+    if (chat) chat.meta.thinking = thinking ?? undefined;
+    return chat?.meta ?? null;
+  },
+
+  /** The demo endpoint publishes no levels, so the control offers the standard ones. */
+  async thinkingLevels(): Promise<string[] | null> {
+    return null;
   },
 
   async modelCatalogue(): Promise<ModelCatalogue> {

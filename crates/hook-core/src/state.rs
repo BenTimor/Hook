@@ -132,6 +132,24 @@ impl AppState {
         chosen.or_else(|| self.settings.model())
     }
 
+    /// The thinking level a conversation asks for.
+    ///
+    /// `None` in the simple view on purpose: the control that writes this lives
+    /// behind advanced mode, and a person who never opened it gets the model's
+    /// own default. A chat that keeps a level from an earlier advanced session
+    /// simply stops asking for it when the switch goes off.
+    pub fn thinking_for(&self, chat_id: &str) -> Option<String> {
+        if !self.advanced_mode() {
+            return None;
+        }
+        let chosen = self
+            .store
+            .load(chat_id)
+            .ok()
+            .and_then(|chat| chat.meta.thinking);
+        chosen.or_else(|| self.settings.thinking())
+    }
+
     pub fn advanced_mode(&self) -> bool {
         self.auth
             .advanced_mode()

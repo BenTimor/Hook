@@ -13,12 +13,13 @@ use crate::state::AppState;
 
 /// The kinds `server/events.mjs` accepts. Kept here as well so a typo in a call
 /// site is caught by `hook-core`'s own tests rather than silently stored.
-pub const KINDS: [&str; 7] = [
+pub const KINDS: [&str; 8] = [
     "byok_saved",
     "byok_removed",
     "byok_turn",
     "byok_models_loaded",
     "model_chosen",
+    "thinking_chosen",
     "sync_enabled",
     "sync_disabled",
 ];

@@ -180,6 +180,12 @@ What a choice means:
 behaviour BYOK had before), else whatever the build serves. That is why every
 chat written before the picker keeps working untouched.
 
+An own endpoint gets the conversation the same way Hook's proxy does. The
+build's `thinking` level is dropped — it is a number written for the build's
+model — but a level chosen in advanced mode is sent as `reasoning_effort`, and
+reasoning that endpoint streamed is replayed on the next round
+(`reasoning_echo = "auto"`), which is what a thinking model with tools expects.
+
 ## The model catalogue
 
 `server/providers/*.json`, one file per provider. Adding a gateway is adding a

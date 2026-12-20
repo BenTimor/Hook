@@ -84,6 +84,16 @@ so every account may set it; nothing about the display is sold.
   opens, Workspace answers from `get_settings`, and the chat window and the phone
   do the same. A sub-agent uses the same view as any other conversation, because
   it is the same engine.
+- **The composer's thinking control belongs to Advanced.** Beside the model
+  pill it offers the levels that model's `/models` card publishes, and the
+  standard names (`none`, `low`, `medium`, `high`, `max`) when the card is
+  silent. The choice is stored on the conversation and becomes this computer's
+  default for the next one; **Provider default** clears both. With Advanced off
+  the control is not drawn and no level is sent at all. `none` is sent as no
+  level, which is how a thinking model is switched off. The values come from the
+  `thinking_levels` command, which asks about the model the next request would
+  name; `[model] thinking` in `harness.config.toml` remains the default for a
+  conversation that never chose.
 - **Compaction is drawn as what it is.** A long conversation is summarized rather
   than replayed forever (see [Configure](configure.md), `[compact]`, and Settings
   → Conversations for the switches); the summary is a hidden message, so the

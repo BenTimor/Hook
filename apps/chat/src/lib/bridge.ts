@@ -359,10 +359,9 @@ export const api = {
     text: string,
     images: { dataUrl: string; width: number; height: number }[] = [],
     paths: MessagePath[] = [],
-    runOn: string | null = null,
   ): Promise<string> =>
     isTauri()
-      ? invoke<string>("send_message", { chatId, text, images, paths, runOn })
+      ? invoke<string>("send_message", { chatId, text, images, paths })
       : streamMock("send_message", { chatId, text, images, paths }),
 
   /**
@@ -457,12 +456,6 @@ export const api = {
       ? invoke<SettingsView>("set_projects_dir", { path })
       : mock.setProjectsDir(path),
 
-  /** Which machine this device hands a turn to, or null for this one. */
-  setRunOn: (deviceId: string | null): Promise<SettingsView> =>
-    isTauri()
-      ? invoke<SettingsView>("set_run_on", { deviceId })
-      : mock.setRunOn(deviceId),
-
   /**
    * Remove a project from this computer and from the account. The folder moves
    * into this product's trash for seven days, so a mistake can be undone;
@@ -541,6 +534,24 @@ export const api = {
     isTauri()
       ? invoke<ChatMeta>("set_chat_model", { chatId, model })
       : mock.setChatModel(chatId, model),
+
+  /**
+   * Remember the thinking level this chat asks for, and the one new chats start
+   * with. `chatId` is null while a new chat is still being written.
+   */
+  setChatThinking: (
+    chatId: string | null,
+    thinking: string | null,
+  ): Promise<ChatMeta | null> =>
+    isTauri()
+      ? invoke<ChatMeta | null>("set_chat_thinking", { chatId, thinking })
+      : mock.setChatThinking(chatId, thinking),
+
+  /** The levels the chat's model publishes, or null when its card is silent. */
+  thinkingLevels: (chatId: string | null): Promise<string[] | null> =>
+    isTauri()
+      ? invoke<string[] | null>("thinking_levels", { chatId })
+      : mock.thinkingLevels(),
 
   /** The model new chats and coding agents start with. */
   setModel: (model: string | null): Promise<SettingsView> =>

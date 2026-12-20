@@ -26,6 +26,8 @@ const KINDS = new Set([
   "byok_models_loaded",
   // The user chose a chat model. The model name itself is never sent.
   "model_chosen",
+  // The user chose a thinking level. Neither the level nor the model is sent.
+  "thinking_chosen",
   // The account-level cloud-sync switch.
   "sync_enabled",
   "sync_disabled",

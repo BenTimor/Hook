@@ -6,7 +6,7 @@ import {
   ModelPicker,
   modelGroupsFrom,
   modelPrice,
-  RunOnPicker,
+  ThinkingPicker,
   type DraftImage,
 } from "@hook/chat";
 
@@ -64,11 +64,17 @@ export function ChatComposer({
   const computerModel = useMobileChat((s) => s.settings?.model ?? null);
   const chosen = activeChat?.model ?? computerModel;
   const chooseModel = useMobileChat((s) => s.chooseModel);
-  // Which machine answers: this phone, or one of the account's hosts that is
-  // online right now. The picker is only drawn when the relay knows the list.
-  const devices = useMobileChat((s) => s.devices);
-  const setRunOn = useMobileChat((s) => s.setRunOn);
-  const runOn = useMobileChat((s) => s.settings?.runOn ?? null);
+  // The thinking control, beside the model: what this conversation asks for,
+  // else what new conversations start with. Only advanced mode shows and sends it.
+  const settings = useMobileChat((s) => s.settings);
+  const thinkingLevels = useMobileChat((s) => s.thinkingLevels);
+  const chooseThinking = useMobileChat((s) => s.chooseThinking);
+  const loadThinkingLevels = useMobileChat((s) => s.loadThinkingLevels);
+  const thinking = activeChat?.thinking ?? settings?.thinking ?? null;
+
+  useEffect(() => {
+    if (advanced) void loadThinkingLevels();
+  }, [advanced, activeId, chosen, loadThinkingLevels]);
   // `?? []` outside the selector: a fresh array inside one is a new snapshot on
   // every render, which is an endless update loop.
   const groups = modelGroupsFrom({
@@ -151,29 +157,26 @@ export function ChatComposer({
         focusKey={focusKey}
         commands={commands}
         modelControl={
-          groups.length > 0 || devices?.state === "online" ? (
+          groups.length > 0 ? (
             <>
-              {devices?.state === "online" ? (
-                <RunOnPicker
-                  value={runOn}
-                  selfId={devices.selfId}
-                  machines={devices.devices}
-                  onPick={(deviceId) => void setRunOn(deviceId)}
+              {advanced ? (
+                <ThinkingPicker
+                  value={thinking}
+                  levels={thinkingLevels}
+                  onPick={(level) => void chooseThinking(level)}
                 />
               ) : null}
-              {groups.length > 0 ? (
-                <ModelPicker
-                  value={chosen}
-                  fallbackLabel="Model"
-                  groups={groups}
-                  onPick={(ref) => void chooseModel(ref)}
-                  footer={
-                    credits && credits.enforced
-                      ? `Credits: ${credits.balance.toFixed(2)}`
-                      : "Paid from credits, or your own key."
-                  }
-                />
-              ) : null}
+              <ModelPicker
+                value={chosen}
+                fallbackLabel="Model"
+                groups={groups}
+                onPick={(ref) => void chooseModel(ref)}
+                footer={
+                  credits && credits.enforced
+                    ? `Credits: ${credits.balance.toFixed(2)}`
+                    : "Paid from credits, or your own key."
+                }
+              />
             </>
           ) : null
         }

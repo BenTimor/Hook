@@ -8,6 +8,7 @@ import { ReportDialog } from "./ReportDialog";
 import { Thread } from "./Thread";
 import { MessageImages } from "./images";
 import { ModelPicker, type ModelGroup } from "./ModelPicker";
+import { ThinkingPicker } from "./ThinkingPicker";
 import type { ChatMessage, ChatQuestionAnswers, ContextUsage, DraftImage } from "./types";
 import "./dock.css";
 
@@ -16,6 +17,8 @@ export interface DockChat {
   title: string;
   updatedAt: number;
   model?: string | null;
+  /** The thinking level it asks for, or absent for the model's own default. */
+  thinking?: string | null;
   /**
    * The account's cloud sync is off, so this conversation is only on this
    * computer. A product that can answer sets it; the dock only draws it.
@@ -72,6 +75,10 @@ export interface ChatTransport {
   models?(): Promise<DockModels>;
   /** Persists the conversation's choice and the default for the next chat. */
   chooseModel?(chatId: string | null, model: string | null): Promise<void>;
+  /** Persists the conversation's thinking level, and the next chat's default. */
+  chooseThinking?(chatId: string | null, thinking: string | null): Promise<void>;
+  /** The levels that chat's model publishes, or null when its card is silent. */
+  thinkingLevels?(chatId: string | null): Promise<string[] | null>;
   send(chatId: string | null, text: string, images?: DraftImage[]): Promise<string>;
   /** Supplying the reader enables pictures in the shared composer and thread. */
   readImage?(chatId: string, attachmentId: string): Promise<string>;
@@ -119,6 +126,8 @@ export interface DockModels {
   groups: ModelGroup[];
   model: string | null;
   defaultModel: string | null;
+  /** The thinking level new chats start with, or null for the model's default. */
+  thinking: string | null;
   credits?: { balance: number; enforced: boolean } | null;
 }
 
@@ -197,7 +206,10 @@ export function ChatDock({
   const [focusTick, setFocusTick] = useState(0);
   const [models, setModels] = useState<DockModels | null>(null);
   const [choosingModel, setChoosingModel] = useState(false);
+  const [choosingThinking, setChoosingThinking] = useState(false);
+  const [thinkingLevels, setThinkingLevels] = useState<string[]>([]);
   const modelWrite = useRef(false);
+  const thinkingWrite = useRef(false);
   const modelRevision = useRef(0);
   const openingChat = useRef(0);
   const [chatLoading, setChatLoading] = useState(false);
@@ -283,6 +295,26 @@ export function ChatDock({
     } finally {
       modelWrite.current = false;
       setChoosingModel(false);
+    }
+  };
+
+  const chooseThinking = async (thinking: string | null) => {
+    if (!transport.chooseThinking || thinkingWrite.current || chatLoading) return;
+    const chatId = activeRef.current;
+    thinkingWrite.current = true;
+    setChoosingThinking(true);
+    setError(null);
+    try {
+      await transport.chooseThinking(chatId, thinking);
+      setChats((current) =>
+        current.map((chat) => (chat.id === chatId ? { ...chat, thinking } : chat)),
+      );
+      setModels((current) => (current ? { ...current, thinking } : current));
+    } catch (failure) {
+      setError(String(failure));
+    } finally {
+      thinkingWrite.current = false;
+      setChoosingThinking(false);
     }
   };
 
@@ -558,6 +590,24 @@ export function ChatDock({
   const chosenModel = activeChat?.model ?? models?.model ?? null;
   const defaultChoice = models?.groups.flatMap((group) => group.models)
     .find((model) => model.ref === models.defaultModel);
+
+  // The control's words belong to the model the next request would name, so a
+  // new conversation, a chat switch or a model pick all re-read the card.
+  useEffect(() => {
+    if (!open || !showDetails || !transport.thinkingLevels) return;
+    let cancelled = false;
+    void transport
+      .thinkingLevels(activeId)
+      .then((levels) => {
+        if (!cancelled) setThinkingLevels(levels ?? []);
+      })
+      .catch(() => {
+        // An unreadable card leaves the standard names in place.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, showDetails, activeId, chosenModel, transport]);
   const listed = hits ?? chats;
   // Whether this conversation has anything a reader would see. The whole message
   // list is handed to the thread, tool traffic and hidden frames included, so the
@@ -777,23 +827,31 @@ export function ChatDock({
               if (activeId) void transport.stop(activeId);
             }}
             busy={busy}
-            ready={!choosingModel && !chatLoading}
+            ready={!choosingModel && !choosingThinking && !chatLoading}
             layout={models && transport.chooseModel ? "stacked" : "inline"}
-            modelControl={models && transport.chooseModel ? <ModelPicker
-              value={chosenModel}
-              fallbackLabel={
-                models.groups.length === 0
-                  ? "Add a provider"
-                  : chosenModel ?? defaultChoice?.name ?? "Choose a model"
-              }
-              groups={models.groups}
-              disabled={choosingModel || chatLoading}
-              onPick={(model) => void chooseModel(model)}
-              emptyNote="No models available. Add a provider in Settings or sign in to use Hook's models."
-              footer={models.credits?.enforced
-                ? `Credits: $${models.credits.balance.toFixed(2)}`
-                : "Paid from credits, or free with your own key."}
-            /> : undefined}
+            modelControl={models && transport.chooseModel ? <>
+              {showDetails && transport.chooseThinking ? <ThinkingPicker
+                value={activeChat?.thinking ?? models.thinking ?? null}
+                levels={thinkingLevels}
+                disabled={choosingThinking || chatLoading}
+                onPick={(level) => void chooseThinking(level)}
+              /> : null}
+              <ModelPicker
+                value={chosenModel}
+                fallbackLabel={
+                  models.groups.length === 0
+                    ? "Add a provider"
+                    : chosenModel ?? defaultChoice?.name ?? "Choose a model"
+                }
+                groups={models.groups}
+                disabled={choosingModel || chatLoading}
+                onPick={(model) => void chooseModel(model)}
+                emptyNote="No models available. Add a provider in Settings or sign in to use Hook's models."
+                footer={models.credits?.enforced
+                  ? `Credits: $${models.credits.balance.toFixed(2)}`
+                  : "Paid from credits, or free with your own key."}
+              />
+            </> : undefined}
             placeholder="Ask anything…"
             focusKey={`${activeId ?? "new"}-${focusTick}`}
             context={showDetails && transport.context ? context : null}

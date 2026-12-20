@@ -140,6 +140,8 @@ export interface ChatMeta {
   stubState?: "idle" | "running" | "needs_input" | "error" | string;
   /** The model this conversation answers with, as `provider/model`. */
   model?: string;
+  /** The thinking level it asks for, or absent for the model's own default. */
+  thinking?: string;
 }
 
 /** What a host offers as a place to start a direct coding chat. */
@@ -471,8 +473,8 @@ export interface SettingsView {
   providers: CustomProvider[];
   /** The model new chats and coding agents start with, as `provider/model`. */
   model: string | null;
-  /** The machine this device hands a turn to, or null for this one. */
-  runOn: string | null;
+  /** The thinking level new chats start with, or null for the model's default. */
+  thinking: string | null;
 }
 
 export type MemoryKind = "user" | "feedback" | "project" | "reference";

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import {
@@ -7,7 +7,7 @@ import {
   ModelPicker,
   modelGroupsFrom,
   modelPrice,
-  RunOnPicker,
+  ThinkingPicker,
   type DraftImage,
 } from "@hook/chat";
 
@@ -69,12 +69,20 @@ export function Composer() {
     providers: providers ?? [],
     price: modelPrice,
   });
-  // Which machine answers: this device, or one of the account's hosts that is
-  // online right now. Only offered while signed in and the relay is connected.
-  const devices = useChatStore((s) => s.devices);
-  const setRunOn = useChatStore((s) => s.setRunOn);
-  const runOn = useChatStore((s) => s.settings?.runOn ?? null);
-  const online = devices?.state === "online";
+  // The thinking control, beside the model: what this conversation asks for,
+  // else what new conversations start with. Only advanced mode shows it — and
+  // only advanced mode sends it.
+  const settings = useChatStore((s) => s.settings);
+  const thinkingLevels = useChatStore((s) => s.thinkingLevels);
+  const chooseThinking = useChatStore((s) => s.chooseThinking);
+  const loadThinkingLevels = useChatStore((s) => s.loadThinkingLevels);
+  const thinking = activeChat?.thinking ?? settings?.thinking ?? null;
+
+  // A conversation or a model can change the levels a card publishes, and the
+  // picker must never keep offering the previous model's words.
+  useEffect(() => {
+    if (advanced) void loadThinkingLevels();
+  }, [advanced, activeId, chosen, loadThinkingLevels]);
 
   const stagePictures = async (files: FileList | null) => {
     if (!files?.length) return;
@@ -149,29 +157,26 @@ export function Composer() {
         layout="stacked"
         className="chat-composer"
         modelControl={
-          groups.length > 0 || (online && devices && devices.devices.length > 1) ? (
+          groups.length > 0 ? (
             <>
-              {online && devices ? (
-                <RunOnPicker
-                  value={runOn}
-                  selfId={devices.selfId}
-                  machines={devices.devices}
-                  onPick={(deviceId) => void setRunOn(deviceId)}
+              {advanced ? (
+                <ThinkingPicker
+                  value={thinking}
+                  levels={thinkingLevels}
+                  onPick={(level) => void chooseThinking(level)}
                 />
               ) : null}
-              {groups.length > 0 ? (
-                <ModelPicker
-                  value={chosen}
-                  fallbackLabel={pickerFallback(groups, catalogue)}
-                  groups={groups}
-                  onPick={(ref) => void chooseModel(ref)}
-                  footer={
-                    credits && credits.enforced
-                      ? `Credits: ${credits.balance.toFixed(2)}`
-                      : "Paid from credits, or free with your own key."
-                  }
-                />
-              ) : null}
+              <ModelPicker
+                value={chosen}
+                fallbackLabel={pickerFallback(groups, catalogue)}
+                groups={groups}
+                onPick={(ref) => void chooseModel(ref)}
+                footer={
+                  credits && credits.enforced
+                    ? `Credits: ${credits.balance.toFixed(2)}`
+                    : "Paid from credits, or free with your own key."
+                }
+              />
             </>
           ) : null
         }

@@ -13,8 +13,6 @@ export { buildBlocks, toolStepFromTranscript } from "./turns";
 export { Composer, fileToDraftImage } from "./Composer";
 export { TurnStats, ContextMeter } from "./usage-ui";
 export { TurnStatus } from "./TurnStatus";
-export { RunOnPicker } from "./RunOnPicker";
-export type { RunOnMachine, RunOnPickerProps } from "./RunOnPicker";
 export type { TurnStatusProps } from "./TurnStatus";
 export type { ContextMeterProps } from "./usage-ui";
 export {
@@ -30,6 +28,11 @@ export {
 } from "./usage";
 export type { ContextLevel } from "./usage";
 export { ModelPicker, modelGroupsFrom, modelPrice } from "./ModelPicker";
+export {
+  DEFAULT_THINKING_LEVELS,
+  ThinkingPicker,
+} from "./ThinkingPicker";
+export type { ThinkingPickerProps } from "./ThinkingPicker";
 export { ModelProviders } from "./ModelProviders";
 export type { ModelProvider, ModelProviderInput } from "./ModelProviders";
 export type { ModelChoice, ModelGroup, ModelPickerProps } from "./ModelPicker";

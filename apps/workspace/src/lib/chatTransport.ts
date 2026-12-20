@@ -21,6 +21,7 @@ interface ChatMeta {
   /** "coding" for a conversation the user has with a coding agent directly. */
   kind?: string;
   model?: string | null;
+  thinking?: string | null;
 }
 
 interface Chat {
@@ -56,6 +57,7 @@ export const chatTransport: ChatTransport = {
       return {
         model: demoModel,
         defaultModel: "deepseek/deepseek-flash",
+        thinking: demoThinking,
         groups: modelGroupsFrom({ providers: [
           ...(settings.customProvider ? [{ id: "custom", name: "Your provider", model: settings.customProvider.model, models: [settings.customProvider.model] }] : []),
           { id: "deepseek", name: "DeepSeek", model: "deepseek-flash", models: ["deepseek-flash", "deepseek-pro"] },
@@ -63,7 +65,7 @@ export const chatTransport: ChatTransport = {
       };
     }
     const [settings, catalogue, credits] = await Promise.all([
-      invoke<{ model: string | null; providers: { id: string; name: string; model: string; models: string[] }[] }>("get_settings"),
+      invoke<{ model: string | null; thinking: string | null; providers: { id: string; name: string; model: string; models: string[] }[] }>("get_settings"),
       invoke<NonNullable<Parameters<typeof modelGroupsFrom>[0]["catalogue"]> & { default: string | null }>("model_catalogue").catch(() => null),
       api.creditsBalance().catch(() => null),
     ]);
@@ -71,6 +73,7 @@ export const chatTransport: ChatTransport = {
       groups: modelGroupsFrom({ catalogue, providers: settings.providers, price: modelPrice }),
       model: settings.model,
       defaultModel: catalogue?.default ?? null,
+      thinking: settings.thinking,
       credits,
     };
   },
@@ -84,6 +87,21 @@ export const chatTransport: ChatTransport = {
     }
     if (chatId) await invoke("set_chat_model", { chatId, model });
     else await invoke("set_model", { model });
+  },
+
+  async chooseThinking(chatId: string | null, thinking: string | null): Promise<void> {
+    if (!isTauri()) {
+      demoThinking = thinking;
+      const chat = demoList.find((item) => item.id === chatId);
+      if (chat) chat.thinking = thinking;
+      return;
+    }
+    await invoke("set_chat_thinking", { chatId, thinking });
+  },
+
+  async thinkingLevels(chatId: string | null): Promise<string[] | null> {
+    if (!isTauri()) return null;
+    return invoke<string[] | null>("thinking_levels", { chatId });
   },
 
   async listChats(): Promise<DockChat[]> {
@@ -102,6 +120,7 @@ export const chatTransport: ChatTransport = {
         title: chat.title,
         updatedAt: chat.updatedAt,
         model: chat.model,
+        thinking: chat.thinking,
         unsynced,
       }));
   },
@@ -271,6 +290,7 @@ const demoMessages = new Map<string, DockMessage[]>();
 const demoImages = new Map<string, string>();
 let demoSeq = 0;
 let demoModel: string | null = null;
+let demoThinking: string | null = null;
 
 // Two conversations so the browser preview has a history worth opening.
 const demoList: DockChat[] = [

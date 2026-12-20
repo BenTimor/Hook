@@ -942,6 +942,7 @@ fn build_chat(conversation: &Parsed) -> Chat {
         stub_state: None,
         agent: None,
         model: None,
+        thinking: None,
         lease_device: None,
         lease_epoch: None,
     };

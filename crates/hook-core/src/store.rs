@@ -428,6 +428,13 @@ pub struct ChatMeta {
     /// says, so a chat is never rewritten just to move with a setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The thinking level this conversation asks for, when advanced mode is on
+    /// (`off`, `low`, `medium`, `high`, `max`, or whatever the model's card
+    /// calls them). Absent means the model's own default: the simple view never
+    /// writes one, and the request then carries the build's level or nothing at
+    /// all, exactly as it did before the control existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
     /// The machine holding this conversation's turn lease, written on every
     /// save while the turn runs and on the turn's own last save. Absent on a
     /// chat no machine has leased.
@@ -503,6 +510,7 @@ impl Chat {
                 stub_state: None,
                 agent: None,
                 model: None,
+                thinking: None,
                 lease_device: None,
                 lease_epoch: None,
             },
@@ -1850,6 +1858,7 @@ mod tests {
             stub_state: Some("running".into()),
             agent: None,
             model: None,
+            thinking: None,
             lease_device: None,
             lease_epoch: None,
         };

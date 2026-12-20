@@ -58,7 +58,7 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     };
     let providers = state.settings.providers();
     let chosen = state.model_for(&chat_id);
-    let target = match ProviderTarget::resolve_for(
+    let mut target = match ProviderTarget::resolve_for(
         &base_cfg,
         &providers,
         state.auth.token(),
@@ -69,6 +69,13 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
             return error_turn(&state, &chat_id, error);
         }
     };
+    // Advanced mode's thinking control. Absent is the model's own default, which
+    // is why the simple view does not send a level at all. A personal endpoint
+    // gets the level the same way Hook's proxy does — the picker only offers
+    // what that model's card published, and `off` sends nothing.
+    if let Some(level) = state.thinking_for(&chat_id) {
+        target.cfg.model.thinking = Some(level);
+    }
     let cfg = target.cfg.clone();
     let provider_token = target.token.clone();
     let byok = target.byok;

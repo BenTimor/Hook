@@ -52,6 +52,8 @@ export interface ChatMeta {
   stubState?: "idle" | "running" | "needs_input" | "error" | string;
   /** The model this conversation answers with, as `provider/model`. */
   model?: string;
+  /** The thinking level it asks for, or absent for the model's own default. */
+  thinking?: string;
 }
 
 /** What a host offers as a place to start a direct coding chat. */
@@ -185,8 +187,8 @@ export interface SettingsView {
   customProvider: CustomProvider | null;
   providers: CustomProvider[];
   model: string | null;
-  /** The machine this phone hands a turn to, or null for this device. */
-  runOn: string | null;
+  /** The thinking level new chats start with, or null for the model's default. */
+  thinking: string | null;
 }
 
 /** Who is running a conversation's turn now, as the account's lease says. */
