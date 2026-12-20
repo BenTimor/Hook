@@ -53,6 +53,10 @@ theirs in the application-data root, which nothing virtualizes.
                            working files in (`files\`). Device-local and never
                            synced, like the working directory; removed with the
                            conversation (see agent-tool-reliability.md)
+  extensions\<id>\        installed extension folders (`hook-extension.json`
+                           plus the bundled entry); code is never synced
+  extensions.json          which extensions are enabled, their settings,
+                           scoped storage and last status text
   settings.json            projects folder, memory switch, the light/dark
                            palette, the advanced-mode fallback, and a personal
                            model endpoint and key if

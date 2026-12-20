@@ -51,10 +51,10 @@ const COMMANDS: &[Command] = &[Command {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandView {
-    pub name: &'static str,
-    pub summary: &'static str,
-    pub usage: &'static str,
-    pub scope: &'static str,
+    pub name: String,
+    pub summary: String,
+    pub usage: String,
+    pub scope: String,
 }
 
 /// What the composer offers: nothing at all unless advanced mode is on.
@@ -65,12 +65,12 @@ pub fn list(advanced: bool) -> Vec<CommandView> {
     COMMANDS
         .iter()
         .map(|command| CommandView {
-            name: command.name,
-            summary: command.summary,
-            usage: command.usage,
+            name: command.name.to_string(),
+            summary: command.summary.to_string(),
+            usage: command.usage.to_string(),
             scope: match command.scope {
-                Scope::Any => "any",
-                Scope::Coding => "coding",
+                Scope::Any => "any".to_string(),
+                Scope::Coding => "coding".to_string(),
             },
         })
         .collect()
@@ -98,6 +98,37 @@ pub fn parse(text: &str) -> Option<Invocation> {
         name,
         args: args.to_string(),
     })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExtensionInvocation {
+    pub extension: String,
+    pub name: String,
+    pub args: String,
+}
+
+/// A slash command registered by an enabled extension. The name is the command
+/// word without the slash.
+pub fn parse_extension(
+    text: &str,
+    commands: &[(String, crate::extensions::CommandRegistration)],
+) -> Option<ExtensionInvocation> {
+    let rest = text.trim().strip_prefix('/')?;
+    let (name, args) = match rest.split_once(char::is_whitespace) {
+        Some((name, args)) => (name, args.trim()),
+        None => (rest, ""),
+    };
+    if name.is_empty() {
+        return None;
+    }
+    commands
+        .iter()
+        .find(|(_, command)| command.name.eq_ignore_ascii_case(name) && !command.name.contains(char::is_whitespace))
+        .map(|(extension, command)| ExtensionInvocation {
+            extension: extension.clone(),
+            name: command.name.clone(),
+            args: args.to_string(),
+        })
 }
 
 /// Run one command for this chat. The caller returns the chat id, so a command

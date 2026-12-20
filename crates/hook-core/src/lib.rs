@@ -42,6 +42,7 @@ mod commands;
 mod compact;
 mod config;
 mod engine_turn;
+mod extensions;
 mod devices;
 pub mod events;
 mod git;
@@ -307,6 +308,11 @@ pub fn builder(
             commands::delete_project,
             commands::restore_project,
             commands::set_advanced_mode,
+            commands::install_extension,
+            commands::set_extension_enabled,
+            commands::remove_extension,
+            commands::set_extension_setting,
+            commands::pick_extension_source,
             commands::set_compaction,
             commands::set_theme,
             commands::set_custom_provider,

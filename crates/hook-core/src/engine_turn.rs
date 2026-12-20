@@ -93,6 +93,9 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
         return TurnResult::failed("The conversation could not be read.");
     };
 
+    state
+        .extensions
+        .emit("turn.start", json!({ "chatId": chat_id }), &chat_id);
     let turn_message_id = chat
         .messages
         .iter()
@@ -681,6 +684,9 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
         }
     };
 
+    state
+        .extensions
+        .emit("turn.end", json!({ "chatId": chat_id }), &chat_id);
     turn::finish(&state, &chat_id);
     // The conversation did not fit, so fold it between turns, at the cut the
     // rules choose. `finish` has released the chat, so this is the first moment a
@@ -1657,6 +1663,170 @@ impl Host for EngineHost {
             }));
         }
 
+        // Extension tools and API documentation are model-level functions.
+        if path == "api.search" {
+            return crate::extensions::api_search(&self.state, args)
+                .map_err(|error| HostError::failed(error).at(path));
+        }
+        if path == "api.read" {
+            return crate::extensions::api_read(&self.state, args)
+                .map_err(|error| HostError::failed(error).at(path));
+        }
+        if path == "extensions.list" {
+            return Ok(json!({ "extensions": self.state.extensions.list() }));
+        }
+        if path == "extensions.install" {
+            if !self.user_initiated {
+                return Err(HostError::denied(
+                    "Extensions can only be installed in response to something the user asked. Report this update, or wait for their next message.",
+                )
+                .at(path));
+            }
+            let raw = args.get("path").and_then(Value::as_str).unwrap_or_default().trim();
+            if raw.is_empty() {
+                return Err(HostError::invalid(
+                    "extensions.install needs a path to an extension folder or .zip.",
+                )
+                .at(path));
+            }
+            let source = std::path::Path::new(raw);
+            let source = if source.is_absolute() {
+                source.to_path_buf()
+            } else {
+                self.state.settings.default_cwd(&self.chat_id).join(source)
+            };
+            let mut view = self
+                .state
+                .extensions
+                .install(&source.to_string_lossy())
+                .map_err(|error| HostError::failed(error).at(path))?;
+            let enable = args.get("enable").and_then(Value::as_bool).unwrap_or(false);
+            let mut load_error = None;
+            if enable {
+                if let Err(error) = self.state.extensions.set_enabled(&view.id, true) {
+                    load_error = Some(error);
+                }
+                if let Some(updated) = self
+                    .state
+                    .extensions
+                    .list()
+                    .into_iter()
+                    .find(|extension| extension.id == view.id)
+                {
+                    view = updated;
+                }
+            }
+            let enabled = view.enabled;
+            let note = if load_error.is_some() {
+                "Installed, but it did not load cleanly. Read error, fix the extension, then call extensions.set_enabled({ id, enabled: true }) to reload."
+            } else if enabled {
+                "Installed and enabled. Its tools are searchable with api.search and callable through extensions.call."
+            } else {
+                "Installed but disabled. Review permissions and warnings, then call extensions.set_enabled({ id, enabled: true }) to load it."
+            };
+            return Ok(json!({
+                "extension": view,
+                "enabled": enabled,
+                "error": load_error,
+                "note": note,
+            }));
+        }
+        if path == "extensions.set_enabled" {
+            if !self.user_initiated {
+                return Err(HostError::denied(
+                    "Extensions can only be enabled, disabled or reloaded in response to something the user asked. Report this update, or wait for their next message.",
+                )
+                .at(path));
+            }
+            let id = args.get("id").and_then(Value::as_str).unwrap_or_default().trim();
+            if id.is_empty() {
+                return Err(HostError::invalid("extensions.set_enabled needs an id.").at(path));
+            }
+            let Some(enabled) = args.get("enabled").and_then(Value::as_bool) else {
+                return Err(HostError::invalid(
+                    "extensions.set_enabled needs enabled: true or false.",
+                )
+                .at(path));
+            };
+            self.state
+                .extensions
+                .set_enabled(id, enabled)
+                .map_err(|error| HostError::failed(error).at(path))?;
+            let view = self
+                .state
+                .extensions
+                .list()
+                .into_iter()
+                .find(|extension| extension.id == id)
+                .ok_or_else(|| HostError::failed("The extension disappeared after the update.").at(path))?;
+            return Ok(json!({
+                "extension": view,
+                "note": if enabled {
+                    "Enabled and loaded. Its tools are searchable with api.search and callable through extensions.call."
+                } else {
+                    "Disabled. Its tools, commands and hooks are stopped; its files and settings are kept."
+                }
+            }));
+        }
+        if path == "extensions.remove" {
+            if !self.user_initiated {
+                return Err(HostError::denied(
+                    "Extensions can only be removed in response to something the user asked. Report this update, or wait for their next message.",
+                )
+                .at(path));
+            }
+            let id = args.get("id").and_then(Value::as_str).unwrap_or_default().trim();
+            if id.is_empty() {
+                return Err(HostError::invalid("extensions.remove needs an id.").at(path));
+            }
+            self.state
+                .extensions
+                .remove(id)
+                .map_err(|error| HostError::failed(error).at(path))?;
+            return Ok(json!({
+                "removed": id,
+                "note": "The extension, its installed files, saved settings and storage are gone."
+            }));
+        }
+        if path == "extensions.call" {
+            let extension = args.get("extension").and_then(Value::as_str).unwrap_or_default();
+            let tool = args.get("tool").and_then(Value::as_str).unwrap_or_default();
+            let input = args.get("input").cloned().unwrap_or_else(|| json!({}));
+            if extension.is_empty() || tool.is_empty() {
+                return Err(HostError::invalid(
+                    "extensions.call needs { \"extension\": \"...\", \"tool\": \"...\", \"input\": {...} }.",
+                )
+                .at(path));
+            }
+            return self
+                .state
+                .extensions
+                .call_tool(extension, tool, &input, &self.chat_id, self.user_initiated)
+                .map_err(|error| HostError::failed(error).at(path));
+        }
+
+        // tool.before sees the named function and its arguments before any
+        // filesystem, shell or Hook tool runs. A hook may block or replace the
+        // arguments; hooks belong to installed extensions and run in their own
+        // sandbox with their own permissions.
+        let hooked_args = if matches!(path, "progress.note" | "context.compact" | "ask" | "no_update") {
+            args.clone()
+        } else {
+            match self
+                .state
+                .extensions
+                .run_tool_before(path, args, &self.chat_id, self.user_initiated)
+            {
+                Ok(next) => next,
+                Err(reason) => {
+                    return Err(HostError::denied(reason)
+                        .with_code("blocked_by_extension")
+                        .at(path))
+                }
+            }
+        };
+        let args = &hooked_args;
+
         // The filesystem, the shell and the working directory are this
         // machine's. They are checked before the tool dispatcher because they
         // have no entry in it: the code runtime is what replaced it.
@@ -1680,7 +1850,7 @@ impl Host for EngineHost {
                 .deadline
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            return crate::local_tools::execute(
+            let result = crate::local_tools::execute(
                 &self.state,
                 &self.chat_id,
                 path,
@@ -1689,6 +1859,17 @@ impl Host for EngineHost {
                 deadline,
             )
             .map_err(|error| HostError::failed(error).at(path));
+            let after = self.state.extensions.run_tool_after(
+                path,
+                args,
+                result.as_ref().map(|value| value.clone()).map_err(|error| error.message.clone()),
+                &self.chat_id,
+                self.user_initiated,
+            );
+            return match result {
+                Ok(_) => after.map_err(|error| HostError::failed(error).at(path)),
+                Err(error) => Err(error),
+            };
         }
 
         // Sub-agents are conversations, not tools of the old dispatcher. The
@@ -1822,10 +2003,15 @@ impl Host for EngineHost {
 
         let value = serde_json::from_str::<Value>(&outcome.text)
             .unwrap_or_else(|_| Value::String(outcome.text));
-        if let Some(error) = value.get("error").and_then(Value::as_str) {
-            return Err(HostError::failed(error.to_string()).at(path));
-        }
-        Ok(value)
+        let result = if let Some(error) = value.get("error").and_then(Value::as_str) {
+            Err(error.to_string())
+        } else {
+            Ok(value)
+        };
+        self.state
+            .extensions
+            .run_tool_after(path, args, result, &self.chat_id, self.user_initiated)
+            .map_err(|error| HostError::failed(error).at(path))
     }
 
     fn context(&self) -> HostContext {

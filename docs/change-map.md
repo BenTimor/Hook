@@ -604,6 +604,11 @@ Contents:
   turn, sub-agent or not, compacts through the same engine. A synced child whose
   turn lives on another machine is refused by `send_message` before a command
   runs, so the owner's engine is never bypassed.
+- **Extensions:** `crates/hook-core/src/extensions.rs` owns manifests, the
+  QuickJS runtime, permission checks, tools, commands and hooks; Settings reads
+  `ExtensionView` through `SettingsView.extensions`, and `docs/extensions.md` is
+  the contract. Adding a host function still uses the normal API path; an
+  extension can call it only with a matching permission.
 - **New chat-agent function (code mode):** one schema (in
   `crates/hook-api/src/schemas/` — `local.rs`, `tools.rs`, `workspace.rs`,
   `memory.rs`, `subagents.rs` or `pictures.rs`), one path in

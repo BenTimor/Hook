@@ -117,6 +117,15 @@ pub fn route(path: &str) -> Option<Answer> {
         "set_title" => Answer::Local,
         "no_update" => Answer::Local,
         "memory.remember" | "memory.forget" | "memory.search" => Answer::Local,
+        // The registry is the same universal API a desktop searches; no I/O.
+        "api.search" | "api.read" => Answer::Local,
+        "extensions.call"
+        | "extensions.list"
+        | "extensions.install"
+        | "extensions.set_enabled"
+        | "extensions.remove" => Answer::Refused(
+            "Extensions and their tools run on a computer. Open Hook there, or use a core function this tab can serve.",
+        ),
         // A tab holds the conversations it can see, and answers the same three
         // questions a desktop does. `chats.find` searches for the words
         // themselves rather than a regular expression: a page has no regex
@@ -326,6 +335,31 @@ impl WebHost {
             // The turn loop answers `no_update` on a desktop; here it is the same
             // answer, so a script that calls it gets a shape it can read.
             "no_update" => Ok(json!({ "sent": false })),
+
+            "api.search" => {
+                let pattern = args.get("pattern").and_then(Value::as_str).unwrap_or_default();
+                let limit = args.get("limit").and_then(Value::as_u64);
+                let matches = hook_api::docs::search_with(pattern, limit, &[])
+                    .map_err(|message| HostError::invalid(message).at(name))?;
+                Ok(json!({
+                    "pattern": pattern,
+                    "matches": matches,
+                    "note": if matches.is_empty() {
+                        "No function matched. Try a broader regular expression, or api.read on a namespace such as fs."
+                    } else {
+                        "Call api.read with one match's path for its signature and full documentation before using it."
+                    }
+                }))
+            }
+
+            "api.read" => {
+                let path = args.get("path").and_then(Value::as_str).unwrap_or_default().trim();
+                if path.is_empty() {
+                    return Err(HostError::invalid("api.read needs a path, for example fs.edit.").at(name));
+                }
+                hook_api::docs::read_with(path, &[])
+                    .ok_or_else(|| HostError::invalid(format!("No function or namespace named {path} exists. Call api.search with a regular expression to find the right path.")).at(name))
+            }
 
             "memory.remember" => {
                 let mut memory = self.memory().await.map_err(|m| HostError::failed(m).at(name))?;

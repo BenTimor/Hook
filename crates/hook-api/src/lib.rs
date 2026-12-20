@@ -24,6 +24,7 @@
 // every product must produce identically. This module only renames them into
 // namespaced paths (`list_machines` -> `machines.list`) and prints them.
 
+pub mod docs;
 pub mod schemas;
 
 mod prompt;
@@ -45,14 +46,42 @@ pub struct Function {
     #[allow(dead_code)]
     pub tool: String,
     pub summary: String,
+    /// The complete description from the schema; `api.read` serves it.
+    pub description: String,
     /// The JSON Schema the tool already declares.
     pub parameters: Value,
 }
+
+/// The few functions every turn can call without a lookup. Everything else is
+/// found through `api.search` and read with `api.read`: the request prefix
+/// stays small and stable while extensions and the long tail come and go.
+pub const HOT: &[&str] = &[
+    "api.search",
+    "api.read",
+    "extensions.call",
+    "fs.read",
+    "fs.write",
+    "fs.edit",
+    "fs.list",
+    "shell.run",
+    "machines.list",
+    "ask",
+    "set_title",
+    "progress.note",
+    "context.compact",
+];
 
 /// The tools whose names do not map mechanically. Everything else is a
 /// `workspace.*` or `memory.*` namespace.
 const FIXED: &[(&str, &str)] = &[
     ("set_title", "set_title"),
+    ("api_search", "api.search"),
+    ("api_read", "api.read"),
+    ("extensions_call", "extensions.call"),
+    ("extensions_list", "extensions.list"),
+    ("extensions_install", "extensions.install"),
+    ("extensions_set_enabled", "extensions.set_enabled"),
+    ("extensions_remove", "extensions.remove"),
     ("progress_note", "progress.note"),
     ("ask_user_question", "ask"),
     ("no_update", "no_update"),
@@ -138,6 +167,9 @@ pub fn functions() -> Vec<Function> {
     let mut out: Vec<Function> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
 
+    for value in schemas::docs::definitions() {
+        add(&mut out, &mut seen, &value);
+    }
     for value in schemas::local::definitions() {
         add(&mut out, &mut seen, &value);
     }
@@ -205,16 +237,22 @@ fn add(out: &mut Vec<Function>, seen: &mut BTreeSet<String>, value: &Value) {
             object.remove("required");
         }
     }
+    let description = collapsed(function["description"].as_str().unwrap_or_default());
     out.push(Function {
         path,
+        summary: summary(&description),
+        description,
         tool: tool.to_string(),
-        summary: summary(function["description"].as_str().unwrap_or_default()),
         parameters,
     });
 }
 
+fn collapsed(description: &str) -> String {
+    description.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn summary(description: &str) -> String {
-    let collapsed = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    let collapsed = collapsed(description);
     let mut text: String = collapsed.chars().take(140).collect();
     if collapsed.chars().count() > 140 {
         text.push('…');
@@ -222,20 +260,61 @@ fn summary(description: &str) -> String {
     text.replace("*/", "* /")
 }
 
-/// The system message's API section.
+/// The small API section in the system message: the hot functions plus the
+/// discovery functions. The rest of the declaration is served by `api.read`.
+pub fn bootstrap_declaration() -> String {
+    declaration_for(HOT)
+}
+
+/// One function's declaration, rendered as if it were alone in the API.
+pub fn function_declaration(path: &str) -> Option<String> {
+    function_declaration_for(path, functions())
+}
+
+/// The system message's full API section. Kept for documentation and tests.
 pub fn declaration() -> String {
     let functions = functions();
+    declaration_from(&functions, functions.iter().map(|function| function.path.as_str()))
+}
+
+/// The declaration for a selected set of paths.
+pub fn declaration_for(paths: &[&str]) -> String {
+    let functions = functions();
+    declaration_from(&functions, paths.iter().copied())
+}
+
+fn declaration_from<'a>(functions: &[Function], paths: impl Iterator<Item = &'a str>) -> String {
+    let all = functions;
+    let selected: Vec<Function> = paths
+        .filter_map(|path| all.iter().find(|function| function.path == path).cloned())
+        .collect();
+    if selected.is_empty() {
+        return String::new();
+    }
+
     let mut root = Node::default();
-    for (index, function) in functions.iter().enumerate() {
+    for (index, function) in selected.iter().enumerate() {
         root.insert(&function.path, index);
     }
 
     let mut out = String::from(
         "// Every function below is available inside execute_code as a global.\n\
-         // They return promises; await them. Arguments are one object.\n\n",
+         // They return promises; await them. Arguments are one object.\n\
+         // This is the hot set. Search the full API with api.search and read a\n\
+         // function with api.read before calling anything not listed here.\n\n",
     );
-    root.render(&mut out, &functions, 0, true);
+    root.render(&mut out, &selected, 0, true);
     out
+}
+
+fn function_declaration_for(path: &str, functions: Vec<Function>) -> Option<String> {
+    let function = functions.into_iter().find(|function| function.path == path)?;
+    let selected = vec![function];
+    let mut root = Node::default();
+    root.insert(&selected[0].path, 0);
+    let mut out = String::new();
+    root.render(&mut out, &selected, 0, true);
+    Some(out)
 }
 
 #[derive(Default)]
@@ -471,7 +550,8 @@ mod tests {
     use super::*;
 
     fn all_definitions() -> Vec<Value> {
-        let mut out = schemas::local::definitions();
+        let mut out = schemas::docs::definitions();
+        out.extend(schemas::local::definitions());
         out.extend(schemas::history::definitions());
         out.extend(schemas::subagents::definitions());
         if let Some(list) = schemas::tools::definitions().as_array() {
@@ -624,7 +704,7 @@ mod stability {
         }
         assert_eq!(
             (text.len(), format!("{hash:016x}")),
-            (20261, String::from("d24ec5468e65130f")),
+            (22132, String::from("ec4413a0a245af3c")),
             "the declaration changed; if that is intended, update this digest"
         );
     }

@@ -72,6 +72,7 @@ behind it are [the repository map](repo-map.md) and [the change map](change-map.
 | [Relay protocol](relay-protocol.md) | The WebSocket contract between a controller and a host |
 | [The agent engine](agent-engine.md) | One agent, one `execute_code` tool; phases 0–6 are built, including the browser runtime; phase 7 (extraction) is optional and not built |
 | [Agent tool reliability and scratch](agent-tool-reliability.md) | **Built:** predictable `shell.run`, trustworthy empty output, `fs.search`, and per-conversation scratch values and working folder |
+| [Extensions](extensions.md) | Developing and installing local extensions, the model-callable management API, sandbox, tools, commands, hooks, permissions and settings |
 
 ## Hook Browser
 

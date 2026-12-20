@@ -99,7 +99,17 @@ Contents:
   script runs on the machine named on `execute_code`, and `EngineHost` puts that
   name back only for the old dispatcher. `stability::the_declaration_does_not_
   change_by_accident` is a digest of the declaration: a deliberate change updates
-  it, an accidental one fails.
+  it, an accidental one fails. `src/docs.rs` and `src/schemas/docs.rs` add
+  `api.search` (case-insensitive regex over names, descriptions and parameter
+  names), `api.read` (signature, schema, return notes, usage) and
+  `extensions.call`. The prefix carries only `api::HOT`; extension tools join the
+  same searchable registry.
+- `crates/hook-core/src/extensions.rs` — installed extensions: manifests,
+  discovery/install/enable/remove, QuickJS runtimes on their own threads, the
+  permission-checked host bridge, contributed tools/commands/settings/status,
+  `tool.before` / `tool.after` / `turn.start` / `turn.end` hooks, and scoped
+  storage. Install code in `data_dir/extensions/<id>/`; state in
+  `extensions.json`. See `docs/extensions.md`.
 - `crates/hook-core/src/engine_turn.rs` — the desktop half: `engine_history`
   (store → engine messages, including compaction, memory frames, tool pairs and
   the newest pictures), `ProviderModel` (engine `Model` over

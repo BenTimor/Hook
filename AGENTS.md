@@ -444,6 +444,8 @@ reference lives in `docs/`. Read the document instead of guessing.
 - Invariants and architecture → `docs/architecture.md`
 - The one agent: loop, `execute_code`, the API, sub-agents, Hook Web →
   `docs/agent-engine.md`
+- Developing and installing extensions, their sandbox, tools, commands, hooks
+  and permissions → `docs/extensions.md`
 - The account, sign-in and what every product shares → `docs/account.md`
 - The chat window, Settings and the design system → `docs/hook.md`,
   `docs/design.md`

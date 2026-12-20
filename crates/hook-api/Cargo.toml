@@ -17,6 +17,7 @@ description = "The universal API and the universal prompt: a pure function of th
 # Compiling for wasm32 is a CI check, like `hook-engine` and `hook-code`.
 [dependencies]
 serde_json = "1"
+regex = "1"
 
 [dev-dependencies]
 serde_json = "1"

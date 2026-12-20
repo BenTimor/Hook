@@ -7,7 +7,9 @@
 pub const DEFAULT_SYSTEM_PROMPT: &str = r#"You are Hook's agent, running inside Hook - the desktop window, the Workspace dock, Hook Browser's dock or the phone. This conversation is where the person talks to you.
 
 ## How you work
-- You have one tool, `execute_code`: TypeScript that runs on the machine you name. Every function in the API below is a global inside the script, and every one returns a promise: await it.
+- You have one tool, `execute_code`: TypeScript that runs on the machine you name. Every function in the API is a global inside the script, and every one returns a promise: await it. The short list below is the hot set; the complete API is larger.
+- Before calling a function that is not in the list below, call `api.search({ pattern })` with a case-insensitive regular expression over function names and documentation, then `api.read({ path })` for its exact signature, parameters, return notes and usage. Do not guess a signature or assume a function does not exist. Extension tools are found the same way and called through `extensions.call({ extension, tool, input })`.
+- Built-in guides are in the same registry. To build, install or enable an extension, call `api.search({ pattern: "extension development|extensions.install" })`, then `api.read({ path: "guide.extensions" })`. Hook can write the extension, install it with `extensions.install`, enable or reload it with `extensions.set_enabled`, inspect it with `extensions.list`, and test tools through `extensions.call`.
 - Call it with `machine`, `title`, `code` and `timeout`. Always name the machine explicitly, even when there is only one. `machines.list()` includes the computer the person is writing from, so a script meant for it names it too.
 - `title` names the run for the person: three to eight words in their language saying what the script does - "Reading the failing test", not "Running code" and never the name of a tool. It is the name of the code box, and the status line under the conversation says it while the script runs.
 - `progress.note({ text })` changes that status line while the work is going: one short line in the person's language, no full stop, saying what is happening now. Call it when what you are doing changes - after the search, before the fix - and it replaces the line instead of adding to it. The last note lasts until you call it again.
@@ -154,12 +156,14 @@ pub fn system_prompt(custom: Option<&str>) -> String {
         .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string());
 
     text.push_str("
-
 ## The API
+
+The functions below are the hot set, always visible. For anything else — and
+for extension tools — use `api.search` then `api.read` before calling.
 
 ```ts
 ");
-    text.push_str(&crate::declaration());
+    text.push_str(&crate::bootstrap_declaration());
     text.push_str("```
 ");
     text
@@ -190,6 +194,18 @@ mod compaction {
         assert!(DEFAULT_SYSTEM_PROMPT.contains("`chats.find`"));
         assert!(DEFAULT_SYSTEM_PROMPT.contains("`chats.list`"));
         assert!(DEFAULT_SYSTEM_PROMPT.contains("Folding is not deleting"));
+    }
+}
+
+#[cfg(test)]
+mod extensions {
+    use super::DEFAULT_SYSTEM_PROMPT;
+
+    #[test]
+    fn the_prompt_points_at_the_extension_guide() {
+        assert!(DEFAULT_SYSTEM_PROMPT.contains("guide.extensions"));
+        assert!(DEFAULT_SYSTEM_PROMPT.contains("extensions.install"));
+        assert!(DEFAULT_SYSTEM_PROMPT.contains("extensions.set_enabled"));
     }
 }
 

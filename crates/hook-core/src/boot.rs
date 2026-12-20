@@ -65,6 +65,7 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
     // folder, and is removed with it.
     let scratch = Arc::new(crate::scratch::ScratchStore::new(data_dir.clone()));
     let settings = Arc::new(crate::settings::SettingsStore::new(&data_dir));
+    let extensions = Arc::new(crate::extensions::ExtensionManager::new(&data_dir));
     let projects = Arc::new(crate::projects::ProjectsStore::new(&data_dir));
     let cfg = Arc::new(crate::config::get().map_err(std::io::Error::other)?.clone());
     // The account, the memory and the browser channel are one folder shared by
@@ -227,6 +228,7 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
         store,
         scratch,
         settings,
+        extensions,
         projects,
         memory,
         subagents: Arc::new(crate::subagents::SubAgentManager::default()),
@@ -251,6 +253,8 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
         product,
         capabilities,
     });
+    state.extensions.attach(state.clone());
+    state.extensions.reload_enabled();
     let _ = state_cell.set(state.clone());
 
     // Hook Browser reads this: a loopback channel in the shared folder, with the

@@ -36,6 +36,7 @@ import type {
   RemoteProject,
   RemoteTarget,
   SearchHit,
+  InstalledExtension,
   SettingsView,
   TrashedProject,
   SlashCommand,
@@ -527,6 +528,8 @@ let MOCK_PROVIDER: CustomProvider | null =
 let MOCK_MODEL: string | null = mockParams.get("model") ?? null;
 /** The thinking level advanced mode's control wrote, or the model's default. */
 let MOCK_THINKING: string | null = null;
+/** Extensions are a desktop concern; the browser demo lists none by default. */
+let MOCK_EXTENSIONS: InstalledExtension[] = [];
 let MOCK_CREDITS = Number(mockParams.get("credits") ?? "12.40");
 
 const mockAuth: AuthView = {
@@ -1242,6 +1245,7 @@ export const mock = {
       thinking: MOCK_THINKING,
       projects: MOCK_PROJECTS,
       trashed: MOCK_TRASH,
+      extensions: MOCK_EXTENSIONS,
     };
   },
 
@@ -1292,6 +1296,39 @@ export const mock = {
 
   async setAdvancedMode(enabled: boolean): Promise<SettingsView> {
     MOCK_ADVANCED = enabled;
+    return mock.getSettings();
+  },
+
+  async pickExtensionSource(_kind: "folder" | "archive"): Promise<string | null> {
+    return null;
+  },
+
+  async installExtension(_path: string): Promise<SettingsView> {
+    return mock.getSettings();
+  },
+
+  async setExtensionEnabled(id: string, enabled: boolean): Promise<SettingsView> {
+    MOCK_EXTENSIONS = MOCK_EXTENSIONS.map((extension) =>
+      extension.id === id ? { ...extension, enabled } : extension,
+    );
+    return mock.getSettings();
+  },
+
+  async removeExtension(id: string): Promise<SettingsView> {
+    MOCK_EXTENSIONS = MOCK_EXTENSIONS.filter((extension) => extension.id !== id);
+    return mock.getSettings();
+  },
+
+  async setExtensionSetting(
+    id: string,
+    key: string,
+    value: unknown,
+  ): Promise<SettingsView> {
+    MOCK_EXTENSIONS = MOCK_EXTENSIONS.map((extension) =>
+      extension.id === id
+        ? { ...extension, settings: { ...extension.settings, [key]: value } }
+        : extension,
+    );
     return mock.getSettings();
   },
 

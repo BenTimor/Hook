@@ -32,6 +32,8 @@ pub struct AppState {
     /// its working files (`scratch.rs`). Device-local and unsynced, like `cwd`.
     pub scratch: Arc<crate::scratch::ScratchStore>,
     pub settings: Arc<SettingsStore>,
+    /// Installed extensions and their sandboxed runtimes.
+    pub extensions: Arc<crate::extensions::ExtensionManager>,
     pub projects: Arc<ProjectsStore>,
     /// What the chat agent remembers between conversations. Shared by both
     /// products: it lives beside the account file, not beside the chats.

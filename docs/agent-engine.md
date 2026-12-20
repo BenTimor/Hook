@@ -26,7 +26,7 @@ Phases 0–6 are in the tree.
 | A conversation's own scratch and working folder | `crates/hook-core/src/scratch.rs` |
 | Machine targeting over the relay (`code.run`, 50 s) | `engine_turn.rs`, `remote.rs` |
 | Sub-agents: `agents.spawn/list/send/wait/stop`, child chats, completion notes and wakes | `crates/hook-core/src/subagents.rs` |
-| One universal system message | `turn.rs::system_prompt` + `api::declaration` |
+| One universal system message | `prompt.rs::system_prompt` + `api::bootstrap_declaration` + `api::docs` |
 | The code box | `packages/chat/src/WorkSteps.tsx`, `chat.css` |
 | The agent tree and inspector, now fed by sub-agent conversations | `apps/chat/src/components/{AgentTree,AgentInspector}.tsx` |
 | The browser sandbox: the Worker, the wire protocol, and the one table both runtimes are held to | `crates/hook-code/src/{wire,worker,wrapper}.rs`, `packages/sandbox` |
@@ -88,7 +88,7 @@ functions.
 | Language | **TypeScript**, type-stripped with `oxc` before it runs. |
 | Runtime | A `CodeRuntime` trait. Native and mobile: QuickJS (`rquickjs`, interpreter — iOS forbids JIT). Web: a Worker. Tests and CI: a scripted mock. The two real ones are one sandbox in two places, and `tests/conformance.json` is what keeps them one. |
 | Host boundary | The sandbox has no ambient filesystem, network or process. Every host access is an injected function behind one `call(name, args)`. Credentials stay in the host, never in the sandbox. The machine named on `execute_code` is the one that runs the script and answers its calls. |
-| Prompt | **One universal system message**: behaviour and the full API, identical on every host and in every product. Nothing about the device is in it. See **Prompt layering**. |
+| Prompt | **One universal system message**: behaviour and the hot API plus `api.search`/`api.read`, identical on every host and in every product. The rest of the API is discovered on demand; nothing about the device is in it. See **Prompt layering**. |
 | Machine | `execute_code` names the machine the whole script runs on, always explicitly, by a name from `machines.list()`. There is no "here": a word that means a different computer depending on who reads it is the ambiguity this design removes. |
 | `set_title` | Always available. It is a function in the API, callable whenever the model decides a rename is warranted. |
 | Working directory | Per conversation and per machine: the directory a script runs in there, kept in that machine's `settings.json`. `cwd.set` moves it for the machine the code is running on. |
@@ -142,7 +142,7 @@ merge rules, compaction, memory frames, the relay, the account, and
 ## The loop
 
 ```
-request = one system message   (instructions + the full API; identical everywhere)
+request = one system message   (instructions + hot API + discovery; identical everywhere)
         + history
 
 loop:
@@ -291,8 +291,24 @@ whether the file it saw is the one on this laptop.
 ## The API
 
 The API is **universal**: every function exists in every build, and the generated
-`.d.ts` is part of the system message. It is identical on a phone, a laptop, the
-browser and a host, so the same conversation has one prefix wherever it is read.
+schemas are one build-wide registry. The system message carries only the hot
+set (`api.search`, `api.read`, `extensions.call`, a few file/shell/turn
+functions) plus the discovery functions. It is identical on a phone, a laptop,
+the browser and a host, so the same conversation has one prefix wherever it is
+read.
+
+Everything else is found through `api.search({ pattern })` — a
+case-insensitive regular expression over function names, descriptions and
+parameter names — and read with `api.read({ path })`, which returns the typed
+declaration, parameters, full description, return notes and usage. Those
+results are ordinary host results in history, so the prefix stays stable while
+extension tools and the long tail come and go. Extension tool docs join the
+same registry and are called through `extensions.call`. Built-in guides share
+that registry too (`guide.extensions`); `api.search` matches their text and
+`api.read` returns the Markdown. Extension management (`extensions.list`,
+`extensions.install`, `extensions.set_enabled`, `extensions.remove`) is also in
+the universal API, so the agent can build, install, reload and test an extension
+when the user asks.
 
 It is a crate of its own (`crates/hook-api`) for that reason. The prefix rule
 forbids a product from advertising a different API, and a browser tab runs the
@@ -324,20 +340,18 @@ platform and what it can host, so the agent can pick a capable one. This is what
 replaces `Capabilities` trimming the prompt and the tool list: a capability is
 data, not a different request.
 
-If the API ever grows past a few thousand tokens, the escape hatch is the one
-Anthropic uses: a one-line index in the system message and an `api.read(path)`
-function that returns the full signature. Those reads are ordinary tool results
-in the history, so they are append-only too. Do not build that until the
-measurement says it is needed. See
-[Agent tool reliability and scratch](agent-tool-reliability.md) for the related
-decisions.
+That discovery layer is now built: a compact hot set in the prefix, regex
+search over names and documentation, and on-demand reads. The full declaration
+still exists for documentation and tests, but no longer occupies the prefix.
+See [Agent tool reliability and scratch](agent-tool-reliability.md) and
+[Extensions](extensions.md) for the decisions.
 
 ## Prompt layering
 
 There is one system message:
 
 ```
-[0] system   instructions + API   a pure function of the build; identical on every host and product
+[0] system   instructions + hot API + discovery   a pure function of the build; identical on every host and product
 [1..]        history              user, assistant, tool results, memory frames, notes
 ```
 

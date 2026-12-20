@@ -11,6 +11,7 @@ import {
   Layers,
   LogIn,
   LogOut,
+  Puzzle,
   RefreshCw,
   SlidersHorizontal,
   Trash2,
@@ -21,6 +22,7 @@ import { api, openExternal } from "../lib/bridge";
 import type { Project, TrashedProject } from "../lib/types";
 import { useChatStore } from "../store/useChatStore";
 import { useUpdateStore } from "../store/useUpdateStore";
+import { ExtensionsSection } from "./ExtensionsSection";
 import { ImportSection } from "./ImportSection";
 import { MemorySection } from "./MemorySection";
 import { AboutSection } from "./AboutSection";
@@ -794,6 +796,14 @@ export function SettingsSheet() {
           </section>
         </>
       ),
+    },
+    {
+      id: "extensions",
+      label: "Extensions",
+      description: "Install tools, commands and hooks from extensions you trust.",
+      group: "Hook",
+      icon: <Puzzle strokeWidth={1.8} />,
+      content: <ExtensionsSection />,
     },
     {
       id: "about",

@@ -477,6 +477,36 @@ export const api = {
       ? invoke<SettingsView>("set_advanced_mode", { enabled })
       : mock.setAdvancedMode(enabled),
 
+  /** Open the native picker: "archive" for a .zip, otherwise a folder. */
+  pickExtensionSource: (kind: "folder" | "archive"): Promise<string | null> =>
+    isTauri()
+      ? invoke<string | null>("pick_extension_source", { kind })
+      : mock.pickExtensionSource(kind),
+
+  installExtension: (path: string): Promise<SettingsView> =>
+    isTauri()
+      ? invoke<SettingsView>("install_extension", { path })
+      : mock.installExtension(path),
+
+  setExtensionEnabled: (id: string, enabled: boolean): Promise<SettingsView> =>
+    isTauri()
+      ? invoke<SettingsView>("set_extension_enabled", { id, enabled })
+      : mock.setExtensionEnabled(id, enabled),
+
+  removeExtension: (id: string): Promise<SettingsView> =>
+    isTauri()
+      ? invoke<SettingsView>("remove_extension", { id })
+      : mock.removeExtension(id),
+
+  setExtensionSetting: (
+    id: string,
+    key: string,
+    value: unknown,
+  ): Promise<SettingsView> =>
+    isTauri()
+      ? invoke<SettingsView>("set_extension_setting", { id, key, value })
+      : mock.setExtensionSetting(id, key, value),
+
   setTheme: (theme: "light" | "dark"): Promise<SettingsView> =>
     isTauri()
       ? invoke<SettingsView>("set_theme", { theme })

@@ -449,6 +449,40 @@ export interface CreditBalance {
   enforced: boolean;
 }
 
+/** One tool an extension contributes. */
+export interface ExtensionTool {
+  name: string;
+  label: string;
+  description: string;
+}
+
+/** One slash command an extension contributes. */
+export interface ExtensionCommand {
+  name: string;
+  description: string;
+  usage: string;
+}
+
+/** An installed extension as Settings lists it. */
+export interface InstalledExtension {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  enabled: boolean;
+  permissions: string[];
+  tools: ExtensionTool[];
+  commands: ExtensionCommand[];
+  hooks: string[];
+  settingsSchema: Record<string, unknown> | null;
+  settings: Record<string, unknown>;
+  status: string | null;
+  error: string | null;
+  warnings: string[];
+  /** Where Hook keeps the installed copy on this computer. */
+  directory: string;
+}
+
 export interface SettingsView {
   projectsDir: string;
   projects: Project[];
@@ -476,6 +510,8 @@ export interface SettingsView {
   model: string | null;
   /** The thinking level new chats start with, or null for the model's default. */
   thinking: string | null;
+  /** Installed extensions and their permissions. */
+  extensions: InstalledExtension[];
 }
 
 export type MemoryKind = "user" | "feedback" | "project" | "reference";

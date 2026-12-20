@@ -873,6 +873,47 @@ pub async fn send_message(
         return Ok(chat.meta.id);
     }
 
+    // Extension commands use the same composer slash surface, but live in the
+    // sandboxed extension runtime and are only offered in advanced mode.
+    if state.advanced_mode() {
+        if let Some(call) = crate::slash::parse_extension(&text, &state.extensions.commands()) {
+            if !images.is_empty() {
+                return Err("A command cannot carry a picture. Send the picture with a message.".into());
+            }
+            if !paths.is_empty() {
+                return Err("A command cannot carry a file or folder. Send it with a message.".into());
+            }
+            let result = state
+                .extensions
+                .run_command(&call.extension, &call.name, &call.args, &chat.meta.id)?;
+            let reply = match result {
+                serde_json::Value::String(text) => text,
+                serde_json::Value::Null => String::new(),
+                other => other
+                    .get("message")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| other.to_string()),
+            };
+            if !reply.trim().is_empty() {
+                let mut message = Message::new("assistant", &reply, "complete");
+                message.origin = Some(crate::devices::origin(state.inner()));
+                chat.messages.push(message);
+                chat.meta.updated_at = now_ms();
+                state.store.save(&mut chat)?;
+                crate::turn::emit(
+                    &state,
+                    &chat.meta.id,
+                    crate::turn::StreamEvent::Done {
+                        messages: chat.messages.clone(),
+                        meta: chat.meta.clone(),
+                    },
+                );
+            }
+            return Ok(chat.meta.id);
+        }
+    }
+
     if state.turns.is_busy(&chat.meta.id) {
         return Err("A reply is already streaming in this chat.".into());
     }
@@ -1249,6 +1290,8 @@ pub struct SettingsView {
     /// The thinking level new conversations start with, when advanced mode's
     /// control has been used. `None` is the model's own default.
     pub thinking: Option<String>,
+    /// Installed extensions, their permissions, tools and settings.
+    pub extensions: Vec<crate::extensions::ExtensionView>,
 }
 
 
@@ -1276,6 +1319,7 @@ fn settings_view(state: &AppState) -> SettingsView {
         providers: state.settings.providers().into_iter().map(provider_view).collect(),
         model: state.settings.model(),
         thinking: state.settings.thinking(),
+        extensions: state.extensions.list(),
     }
 }
 
@@ -1300,7 +1344,87 @@ pub fn get_settings(state: State<'_, Arc<AppState>>) -> Result<SettingsView, Str
 /// them independently.
 #[tauri::command]
 pub fn slash_commands(state: State<'_, Arc<AppState>>) -> Vec<crate::slash::CommandView> {
-    crate::slash::list(state.advanced_mode())
+    let mut commands = crate::slash::list(state.advanced_mode());
+    if state.advanced_mode() {
+        commands.extend(state.extensions.commands().into_iter().map(|(_, command)| crate::slash::CommandView {
+            name: command.name,
+            summary: command.description,
+            usage: command.usage,
+            scope: "any".to_string(),
+        }));
+    }
+    commands
+}
+
+#[tauri::command]
+pub fn install_extension(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+) -> Result<SettingsView, String> {
+    state.extensions.install(&path)?;
+    Ok(settings_view(&state))
+}
+
+#[tauri::command]
+pub fn set_extension_enabled(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    enabled: bool,
+) -> Result<SettingsView, String> {
+    state.extensions.set_enabled(&id, enabled)?;
+    Ok(settings_view(&state))
+}
+
+#[tauri::command]
+pub fn remove_extension(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<SettingsView, String> {
+    state.extensions.remove(&id)?;
+    Ok(settings_view(&state))
+}
+
+#[tauri::command]
+pub fn set_extension_setting(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    key: String,
+    value: serde_json::Value,
+) -> Result<SettingsView, String> {
+    state.extensions.set_setting(&id, &key, value)?;
+    Ok(settings_view(&state))
+}
+
+#[tauri::command]
+pub async fn pick_extension_source(
+    app: AppHandle,
+    kind: Option<String>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let archive = matches!(kind.as_deref(), Some("archive"));
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let dialog = app.dialog().file().set_title(if archive {
+        "Choose a Hook extension .zip"
+    } else {
+        "Choose a Hook extension folder"
+    });
+    if archive {
+        dialog.add_filter("Hook extension", &["zip"]).pick_files(move |chosen| {
+            let _ = tx.send(chosen);
+        });
+    } else {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            let _ = dialog;
+            return Err("A phone cannot pick an extension folder.".to_string());
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        dialog.pick_folders(move |chosen| {
+            let _ = tx.send(chosen);
+        });
+    }
+    let chosen = rx.await.map_err(|e| e.to_string())?.unwrap_or_default();
+    Ok(chosen.into_iter().next().map(|path| path.to_string()))
 }
 
 #[tauri::command]

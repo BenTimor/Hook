@@ -10,6 +10,7 @@
 //! it. `api::tests` fails if an entry has no path or a path does not map back to
 //! the tool the host dispatches to.
 
+pub mod docs;
 pub mod history;
 pub mod local;
 pub mod memory;
