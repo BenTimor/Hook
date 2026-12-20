@@ -4,6 +4,7 @@ import { isTauri } from "@hook/ui";
 import { modelGroupsFrom, modelPrice } from "@hook/chat";
 import { api } from "./bridge";
 import type {
+  ChatPath,
   ChatQuestionAnswers,
   ChatTransport,
   DockChat,
@@ -12,6 +13,7 @@ import type {
   DockModels,
   DockReport,
   DraftImage,
+  PathKind,
 } from "@hook/chat";
 
 interface ChatMeta {
@@ -160,10 +162,28 @@ export const chatTransport: ChatTransport = {
       }));
   },
 
-  async send(chatId: string | null, text: string, images: DraftImage[] = []): Promise<string> {
-    if (!isTauri()) return demoReply(chatId, text, images);
-    return invoke<string>("send_message", { chatId, text,
+  async send(chatId: string | null, text: string, images: DraftImage[] = [], paths: ChatPath[] = []): Promise<string> {
+    if (!isTauri()) return demoReply(chatId, text, images, paths);
+    return invoke<string>("send_message", { chatId, text, paths,
       images: images.map(({ dataUrl, width, height }) => ({ dataUrl, width, height })) });
+  },
+
+  async pickPaths(kind: PathKind): Promise<ChatPath[]> {
+    if (!isTauri()) return [{ kind, path: kind === "file" ? "AGENTS.md" : "apps/workspace" }];
+    return invoke<ChatPath[]>("pick_paths", { kind });
+  },
+
+  async regenerate(chatId: string): Promise<void> {
+    if (isTauri()) {
+      await invoke("regenerate", { chatId });
+      return;
+    }
+    const history = demoMessages.get(chatId) ?? [];
+    const last = history.at(-1);
+    if (last?.role !== "assistant" || last.status === "streaming") {
+      throw new Error("There is no finished reply to retry.");
+    }
+    demoTurn(chatId, history.slice(0, -1));
   },
 
   async readImage(chatId: string, attachmentId: string): Promise<string> {
@@ -311,27 +331,20 @@ function demoEmit(chatId: string, event: DockEvent): void {
   for (const listener of demoListeners) listener(chatId, event);
 }
 
-function demoReply(chatId: string | null, text: string, images: DraftImage[] = []): string {
+function demoReply(chatId: string | null, text: string, images: DraftImage[], paths: ChatPath[]): string {
   const id = chatId ?? `chat-demo-${(demoSeq += 1)}`;
   const history = demoMessages.get(id) ?? [];
   const user: DockMessage = {
     id: `m${(demoSeq += 1)}`,
     role: "user",
     content: text,
+    paths,
     attachments: images.map((image) => {
       const id = `demo-picture-${crypto.randomUUID()}`;
       demoImages.set(id, image.dataUrl);
       return { id, mime: image.dataUrl.split(";")[0].slice(5), width: image.width, height: image.height };
     }),
   };
-  const reply: DockMessage = {
-    id: `m${(demoSeq += 1)}`,
-    role: "assistant",
-    content: "",
-    status: "streaming",
-  };
-  const next = [...history, user, reply];
-  demoMessages.set(id, next);
   if (!demoList.some((chat) => chat.id === id)) {
     demoList.unshift({
       id,
@@ -340,6 +353,19 @@ function demoReply(chatId: string | null, text: string, images: DraftImage[] = [
       model: demoModel,
     });
   }
+  demoTurn(id, [...history, user]);
+  return id;
+}
+
+function demoTurn(id: string, history: DockMessage[]): void {
+  const reply: DockMessage = {
+    id: `m${(demoSeq += 1)}`,
+    role: "assistant",
+    content: "",
+    status: "streaming",
+  };
+  const next = [...history, reply];
+  demoMessages.set(id, next);
   demoEmit(id, { kind: "started", messages: next.map((message) => ({ ...message })) });
 
   const words = "This is the browser preview — the real answer comes from Hook.".split(" ");
@@ -357,7 +383,6 @@ function demoReply(chatId: string | null, text: string, images: DraftImage[] = [
     demoEmit(id, { kind: "done", messages: settled });
     demoEmit(id, { kind: "activity", label: null });
   }, 160 + words.length * 40);
-  return id;
 }
 
 /**

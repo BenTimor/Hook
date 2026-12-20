@@ -9,7 +9,7 @@ import { Thread } from "./Thread";
 import { MessageImages } from "./images";
 import { ModelPicker, type ModelGroup } from "./ModelPicker";
 import { ThinkingPicker } from "./ThinkingPicker";
-import type { ChatMessage, ChatQuestionAnswers, ContextUsage, DraftImage } from "./types";
+import type { ChatMessage, ChatPath, ChatQuestionAnswers, ContextUsage, DraftImage, PathKind } from "./types";
 import "./dock.css";
 
 export interface DockChat {
@@ -79,7 +79,9 @@ export interface ChatTransport {
   chooseThinking?(chatId: string | null, thinking: string | null): Promise<void>;
   /** The levels that chat's model publishes, or null when its card is silent. */
   thinkingLevels?(chatId: string | null): Promise<string[] | null>;
-  send(chatId: string | null, text: string, images?: DraftImage[]): Promise<string>;
+  send(chatId: string | null, text: string, images?: DraftImage[], paths?: ChatPath[]): Promise<string>;
+  pickPaths?(kind: PathKind): Promise<ChatPath[]>;
+  regenerate?(chatId: string): Promise<void>;
   /** Supplying the reader enables pictures in the shared composer and thread. */
   readImage?(chatId: string, attachmentId: string): Promise<string>;
   openImage?(chatId: string, attachmentId: string): Promise<void>;
@@ -180,6 +182,7 @@ export function ChatDock({
   const [messages, setMessages] = useState<DockMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [draftImages, setDraftImages] = useState<DraftImage[]>([]);
+  const [draftPaths, setDraftPaths] = useState<ChatPath[]>([]);
   const [activity, setActivity] = useState<string[] | null>(null);
   // The agent's standing description of the running turn, drawn instead of
   // "Thinking…". It lives exactly as long as the turn.
@@ -398,9 +401,8 @@ export function ChatDock({
     };
   }, [query, historyOpen, chats, transport]);
 
-  // Streaming: the backend sends coalesced text; append it on the next frame.
+  // Keep following the active reply while the dock is collapsed.
   useEffect(() => {
-    if (!open) return;
     const flush = () => {
       frame.current = null;
       const text = pending.current;
@@ -415,7 +417,8 @@ export function ChatDock({
       });
     };
     const unsubscribe = transport.subscribe((chatId, event) => {
-      if (chatId !== activeRef.current && activeRef.current !== null) {
+      const startingNew = activeRef.current === null && sending.current && event.kind === "started";
+      if (chatId !== activeRef.current && !startingNew) {
         // Another conversation finished in the background: keep the list fresh.
         void refreshChats();
         return;
@@ -502,7 +505,7 @@ export function ChatDock({
       frame.current = null;
       pending.current = "";
     };
-  }, [open, transport, refreshChats, readContext]);
+  }, [transport, refreshChats, readContext]);
 
   const openChat = async (id: string) => {
     const request = ++openingChat.current;
@@ -519,7 +522,10 @@ export function ChatDock({
       setMessages(chat.messages);
       setDraft("");
       setDraftImages([]);
+      setDraftPaths([]);
       setStreamReasoning("");
+      setActivity(chat.messages.at(-1)?.status === "streaming" ? [] : null);
+      setNote(null);
       void readContext(id);
     } catch (failure) {
       if (request === openingChat.current) setError(String(failure));
@@ -533,6 +539,7 @@ export function ChatDock({
     setChatLoading(false);
     setDraft("");
     setDraftImages([]);
+    setDraftPaths([]);
     setActiveId(null);
     activeRef.current = null;
     setMessages([]);
@@ -545,38 +552,81 @@ export function ChatDock({
     setFocusTick((value) => value + 1);
   };
 
+  const pickPaths = async (kind: PathKind) => {
+    const request = openingChat.current;
+    try {
+      const picked = await transport.pickPaths?.(kind);
+      if (!picked?.length || request !== openingChat.current) return;
+      setDraftPaths((current) =>
+        [...new Map([...current, ...picked].map((item) => [item.path, item])).values()],
+      );
+    } catch (failure) {
+      if (request === openingChat.current) setError(String(failure));
+    }
+  };
+
   const send = async () => {
     const text = draft.trim();
     const images = transport.readImage ? draftImages : [];
-    if ((!text && !images.length) || busy || sending.current || modelWrite.current || chatLoading) return;
+    const paths = draftPaths;
+    if ((!text && !images.length && !paths.length) || busy || sending.current || modelWrite.current || chatLoading) return;
     sending.current = true;
+    const request = openingChat.current;
     const targetChatId = activeRef.current;
     const optimisticId = `local-${crypto.randomUUID()}`;
     localPictures.current = new Map(images.map((image) => [image.id, image.dataUrl]));
     setDraft("");
     setDraftImages([]);
+    setDraftPaths([]);
     setError(null);
     setActivity([]);
     // Optimistic echo: the backend's "started" event replaces this list with
     // the authoritative one a moment later.
     setMessages((current) => [
       ...current,
-      { id: optimisticId, role: "user", content: text,
+      { id: optimisticId, role: "user", content: text, paths,
         attachments: images.map((image) => ({ id: image.id, mime: image.dataUrl.split(";")[0].slice(5), width: image.width, height: image.height })) },
     ]);
     try {
-      const chatId = await transport.send(targetChatId, text, images);
-      if (chatId !== activeRef.current && activeRef.current === targetChatId) {
+      const chatId = await transport.send(targetChatId, text, images, paths);
+      if (request === openingChat.current && activeRef.current === targetChatId && chatId !== targetChatId) {
         activeRef.current = chatId;
         setActiveId(chatId);
       }
       void refreshChats();
     } catch (failure) {
+      if (request !== openingChat.current) return;
       setActivity(null);
       setError(String(failure));
       setMessages((current) => current.filter((message) => message.id !== optimisticId));
       setDraft((current) => current ? `${text}${text ? "\n" : ""}${current}` : text);
       setDraftImages((current) => [...images, ...current.filter((image) => !images.some((sent) => sent.id === image.id))].slice(0, 6));
+      setDraftPaths((current) => [...paths, ...current.filter((item) => !paths.some((sent) => sent.path === item.path))]);
+    } finally {
+      sending.current = false;
+    }
+  };
+
+  const lastExchangeMessage = [...messages].reverse().find((message) =>
+    message.role === "assistant" || message.role === "user",
+  );
+  const canRetry = Boolean(
+    transport.regenerate && activeId && !busy && !chatLoading &&
+    lastExchangeMessage?.role === "assistant" && messages.some((message) => message.role === "user"),
+  );
+  const retry = async () => {
+    const chatId = activeRef.current;
+    if (!canRetry || !chatId || !transport.regenerate || sending.current || modelWrite.current || thinkingWrite.current) return;
+    sending.current = true;
+    const request = openingChat.current;
+    setError(null);
+    setActivity([]);
+    try {
+      await transport.regenerate(chatId);
+    } catch (failure) {
+      if (request !== openingChat.current) return;
+      setActivity(null);
+      setError(String(failure));
     } finally {
       sending.current = false;
     }
@@ -745,6 +795,8 @@ export function ChatDock({
           note={note ?? undefined}
           showDetails={showDetails}
           showStats={showDetails}
+          onRegenerate={canRetry && !choosingModel && !choosingThinking ? retry : undefined}
+          regenerateLabel="Retry"
           renderExtras={transport.readImage ? (message) => <MessageImages
             chatId={activeId ?? "pending"}
             attachments={(message.attachments ?? []).map((attachment) => ({ file: "", bytes: 0, ...attachment }))}
@@ -822,6 +874,9 @@ export function ChatDock({
             images={draftImages}
             onAddImages={transport.readImage ? (images) => setDraftImages((current) => [...current, ...images].slice(0, 6)) : undefined}
             onRemoveImage={(id) => setDraftImages((current) => current.filter((image) => image.id !== id))}
+            paths={draftPaths}
+            onRemovePath={(path) => setDraftPaths((current) => current.filter((item) => item.path !== path))}
+            onPickPath={open && transport.pickPaths ? pickPaths : undefined}
             onSend={() => void send()}
             onStop={() => {
               if (activeId) void transport.stop(activeId);

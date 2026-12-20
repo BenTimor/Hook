@@ -10,9 +10,10 @@ import {
   X,
 } from "lucide-react";
 
+import { AttachmentMenu } from "./AttachmentMenu";
 import { pathLabel } from "./Paths";
 import { ContextMeter } from "./usage-ui";
-import type { ChatPath, ContextUsage, DraftImage, SlashCommand } from "./types";
+import type { ChatPath, ContextUsage, DraftImage, PathKind, SlashCommand } from "./types";
 import "./chat.css";
 
 /** Downscale before sending: a 6 MP phone photo is not worth 8 MB of base64. */
@@ -68,6 +69,8 @@ export interface ComposerProps {
    */
   paths?: ChatPath[];
   onRemovePath?: (path: string) => void;
+  /** Enables the built-in menu for pictures, files and folders. */
+  onPickPath?: (kind: PathKind) => void;
   /** A host-owned attachment menu; replaces the built-in image picker button. */
   onAttach?: (anchor: HTMLButtonElement) => void;
   attachMenuOpen?: boolean;
@@ -141,6 +144,7 @@ export function Composer({
   onRemoveImage,
   paths = [],
   onRemovePath,
+  onPickPath,
   onAttach,
   attachMenuOpen,
   placeholder = "Ask anything…",
@@ -158,6 +162,15 @@ export function Composer({
 }: ComposerProps) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const [attachAnchor, setAttachAnchor] = useState<HTMLButtonElement | null>(null);
+  const canPickPaths = Boolean(onPickPath);
+  const hasAttachMenu = Boolean(onAttach || canPickPaths);
+  const attachLabel = hasAttachMenu ? "Add to chat" : "Attach a picture";
+
+  useEffect(() => {
+    setAttachAnchor(null);
+  }, [focusKey, ready, canPickPaths]);
+
   const [composing, setComposing] = useState(false);
   const [focused, setFocused] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -401,20 +414,25 @@ export function Composer({
           {modelControl && !modelUnder ? (
             <div className="composer-model">{modelControl}</div>
           ) : null}
-          {(onAddImages || onAttach) && (
+          {(onAddImages || hasAttachMenu) && (
             <>
               <button
                 className="attach-btn"
-                title={onAttach ? "Add to chat" : "Attach a picture"}
-                aria-label={onAttach ? "Add to chat" : "Attach a picture"}
-                aria-haspopup={onAttach ? "menu" : undefined}
-                aria-expanded={attachMenuOpen}
+                title={attachLabel}
+                aria-label={attachLabel}
+                aria-haspopup={hasAttachMenu ? "menu" : undefined}
+                aria-expanded={onAttach ? attachMenuOpen : canPickPaths ? attachAnchor !== null : undefined}
                 disabled={!ready}
-                onClick={(event) => (onAttach ? onAttach(event.currentTarget) : fileInput.current?.click())}
+                onClick={(event) => {
+                  const anchor = event.currentTarget;
+                  if (onAttach) onAttach(anchor);
+                  else if (canPickPaths) setAttachAnchor((current) => current === anchor ? null : anchor);
+                  else fileInput.current?.click();
+                }}
               >
-                {onAttach ? <Plus strokeWidth={2} /> : <ImagePlus strokeWidth={1.9} />}
+                {hasAttachMenu ? <Plus strokeWidth={2} /> : <ImagePlus strokeWidth={1.9} />}
               </button>
-              {onAttach ? null : (
+              {!onAttach && onAddImages && (
                 <input
                   ref={fileInput}
                   type="file"
@@ -424,6 +442,19 @@ export function Composer({
                   onChange={(event) => {
                     void stage(event.target.files);
                     event.target.value = "";
+                  }}
+                />
+              )}
+              {!onAttach && onPickPath && attachAnchor && (
+                <AttachmentMenu
+                  anchor={attachAnchor}
+                  pictures={Boolean(onAddImages)}
+                  onClose={() => setAttachAnchor(null)}
+                  onChoose={(choice) => {
+                    setAttachAnchor(null);
+                    attachAnchor.focus({ preventScroll: true });
+                    if (choice === "pictures") fileInput.current?.click();
+                    else onPickPath(choice);
                   }}
                 />
               )}

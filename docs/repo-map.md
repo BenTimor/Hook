@@ -521,9 +521,10 @@ The packages every product builds its surface from.
   preserving at least 360px for the work. The preferred width is device-local.
   Ask Hook in the rail footer opens it. `ChatTransport.readImage` enables the
   shared composer's picker, paste/drop and six-image draft plus the thread's
-  shared `MessageImages`/lightbox. `send` passes the images to `send_message`;
-  Workspace uses the same image read/open/save commands as Hook Chat. A failed
-  send restores the draft and attachments instead of losing them.
+  shared `MessageImages`/lightbox. Workspace uses the same image read/open/save
+  commands and `pick_paths` file/folder picker as Hook Chat. `send` passes the
+  images and paths to `send_message`, and restores the draft and attachments
+  if sending fails. Retry on the latest reply calls `regenerate` in place.
   `ChatTransport.models` / `chooseModel` enable the shared `ModelPicker` in
   Workspace's dock: personal providers and Hook's priced catalogue, with the
   same `set_chat_model` / `set_model` commands as the chat app. The conversation

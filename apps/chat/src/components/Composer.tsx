@@ -1,21 +1,19 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect } from "react";
 import { toast } from "sonner";
 
 import {
   Composer as SharedComposer,
-  fileToDraftImage,
   ModelPicker,
   modelGroupsFrom,
   modelPrice,
   ThinkingPicker,
-  type DraftImage,
+  type PathKind,
 } from "@hook/chat";
 
 import { useChatStore } from "../store/useChatStore";
 import { api } from "../lib/bridge";
 import { useSteering } from "../lib/agents";
 import { isCodingChat } from "../lib/utils";
-import { AttachmentMenu, type AttachChoice } from "./AttachmentMenu";
 
 /**
  * The chat app's input: store wiring only. Everything you can see or do to the
@@ -45,8 +43,6 @@ export function Composer() {
   const draftPaths = useChatStore((s) => s.draftPaths);
   const addDraftPaths = useChatStore((s) => s.addDraftPaths);
   const removeDraftPath = useChatStore((s) => s.removeDraftPath);
-  const [attachAnchor, setAttachAnchor] = useState<HTMLButtonElement | null>(null);
-  const pictureInput = useRef<HTMLInputElement>(null);
   // While an agent works, the composer is mostly a steering wheel: the chat
   // agent hands what you type to the coding agent instead of starting new work.
   const steering = useSteering();
@@ -84,26 +80,9 @@ export function Composer() {
     if (advanced) void loadThinkingLevels();
   }, [advanced, activeId, chosen, loadThinkingLevels]);
 
-  const stagePictures = async (files: FileList | null) => {
-    if (!files?.length) return;
-    const pictures = await Promise.all(Array.from(files).map(fileToDraftImage));
-    const usable = pictures.filter((image): image is DraftImage => image !== null);
-    if (usable.length) addDraftImages(usable);
-  };
-
-  /**
-   * The attach button's menu. A picture is staged in this window; a file or a
-   * folder is a path the native dialog picks, and only the path travels with
-   * the message.
-   */
-  const choose = async (choice: AttachChoice) => {
-    setAttachAnchor(null);
-    if (choice === "pictures") {
-      pictureInput.current?.click();
-      return;
-    }
+  const pickPaths = async (kind: PathKind) => {
     try {
-      const picked = await api.pickPaths(choice);
+      const picked = await api.pickPaths(kind);
       if (picked.length) addDraftPaths(picked);
     } catch (error) {
       toast.error(String(error));
@@ -111,96 +90,72 @@ export function Composer() {
   };
 
   return (
-    <>
-      <SharedComposer
-        value={draft}
-        onChange={setDraft}
-        onSend={() => void send(draft.trim())}
-        onStop={() => void stop()}
-        busy={streaming}
-        // A coding-agent chat is a conversation even while it works: what you
-        // type steers the run, and Stop stays beside Send.
-        steer={coding}
-        ready={ready}
-        images={pictures ? draftImages : []}
-        onAddImages={pictures ? addDraftImages : undefined}
-        onRemoveImage={pictures ? removeDraftImage : undefined}
-        paths={draftPaths}
-        onRemovePath={removeDraftPath}
-        onAttach={(anchor) =>
-          setAttachAnchor((current) => (current === anchor ? null : anchor))
-        }
-        attachMenuOpen={attachAnchor !== null}
-        placeholder={
-          coding
-            ? streaming
-              ? "Steer the agent…"
-              : "Tell the agent what to do…"
-            : steering
-              ? "Steer the agent…"
-              : "Ask anything…"
-        }
-        context={advanced ? chatContext : null}
-        hint={
-          catalogue && groups.length === 0 ? (
-            <>
-              Add your own provider in Settings → Models to use Hook. Hook's own
-              models are paid for from credits, and this balance is empty.
-            </>
-          ) : steering ? (
-            <>Enter to send · your message steers the working agent</>
-          ) : undefined
-        }
-        focusKey={`${activeId ?? "new"}:${focusToken}`}
-        autoFocus
-        commands={commands}
-        layout="stacked"
-        className="chat-composer"
-        modelControl={
-          groups.length > 0 ? (
-            <>
-              <ModelPicker
-                value={chosen}
-                fallbackLabel={pickerFallback(groups, catalogue)}
-                groups={groups}
-                onPick={(ref) => void chooseModel(ref)}
-                footer={
-                  credits && credits.enforced
-                    ? `Credits: ${credits.balance.toFixed(2)}`
-                    : "Paid from credits, or free with your own key."
-                }
+    <SharedComposer
+      value={draft}
+      onChange={setDraft}
+      onSend={() => void send(draft.trim())}
+      onStop={() => void stop()}
+      busy={streaming}
+      // A coding-agent chat is a conversation even while it works: what you
+      // type steers the run, and Stop stays beside Send.
+      steer={coding}
+      ready={ready}
+      images={pictures ? draftImages : []}
+      onAddImages={pictures ? addDraftImages : undefined}
+      onRemoveImage={pictures ? removeDraftImage : undefined}
+      paths={draftPaths}
+      onRemovePath={removeDraftPath}
+      onPickPath={pickPaths}
+      placeholder={
+        coding
+          ? streaming
+            ? "Steer the agent…"
+            : "Tell the agent what to do…"
+          : steering
+            ? "Steer the agent…"
+            : "Ask anything…"
+      }
+      context={advanced ? chatContext : null}
+      hint={
+        catalogue && groups.length === 0 ? (
+          <>
+            Add your own provider in Settings → Models to use Hook. Hook's own
+            models are paid for from credits, and this balance is empty.
+          </>
+        ) : steering ? (
+          <>Enter to send · your message steers the working agent</>
+        ) : undefined
+      }
+      focusKey={`${activeId ?? "new"}:${focusToken}`}
+      autoFocus
+      commands={commands}
+      layout="stacked"
+      className="chat-composer"
+      modelControl={
+        groups.length > 0 ? (
+          <>
+            <ModelPicker
+              value={chosen}
+              fallbackLabel={pickerFallback(groups, catalogue)}
+              groups={groups}
+              onPick={(ref) => void chooseModel(ref)}
+              footer={
+                credits && credits.enforced
+                  ? `Credits: ${credits.balance.toFixed(2)}`
+                  : "Paid from credits, or free with your own key."
+              }
+            />
+            {advanced ? (
+              <ThinkingPicker
+                value={thinking}
+                levels={thinkingLevels}
+                onPick={(level) => void chooseThinking(level)}
               />
-              {advanced ? (
-                <ThinkingPicker
-                  value={thinking}
-                  levels={thinkingLevels}
-                  onPick={(level) => void chooseThinking(level)}
-                />
-              ) : null}
-            </>
-          ) : null
-        }
-      />
-      <input
-        ref={pictureInput}
-        type="file"
-        accept="image/png,image/jpeg,image/webp,image/gif"
-        multiple
-        hidden
-        onChange={(event) => {
-          void stagePictures(event.target.files);
-          event.target.value = "";
-        }}
-      />
-      {attachAnchor && (
-        <AttachmentMenu
-          anchor={attachAnchor}
-          pictures={pictures}
-          onClose={() => setAttachAnchor(null)}
-          onChoose={(choice) => void choose(choice)}
-        />
-      )}
-    </>
+            ) : null}
+          </>
+        ) : null
+      }
+    />
   );
 }
 

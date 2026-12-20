@@ -50,6 +50,7 @@ export interface ThreadProps<M extends ChatMessage> {
    */
   finalOnly?: boolean;
   onRegenerate?: () => void;
+  regenerateLabel?: string;
   /** Continue a reply that was cut off: only an interrupted last answer offers it. */
   onContinue?: () => void;
   onEdit?: (id: string, text: string) => void;
@@ -93,6 +94,7 @@ export function Thread<M extends ChatMessage>({
   showDetails,
   finalOnly = true,
   onRegenerate,
+  regenerateLabel,
   onContinue,
   onEdit,
   onReport,
@@ -386,7 +388,8 @@ export function Thread<M extends ChatMessage>({
                     isLastAssistant={
                       last && lastPart && block.key === lastAnswerKey && !block.live
                     }
-                    onRegenerate={last ? onRegenerate : undefined}
+                    onRegenerate={last && lastPart && !tailStatus ? onRegenerate : undefined}
+                    regenerateLabel={regenerateLabel}
                     onContinue={
                       last && lastPart && block.key === lastAnswerKey && !block.live
                         ? onContinue
@@ -404,6 +407,8 @@ export function Thread<M extends ChatMessage>({
                   text=""
                   showActions={false}
                   isLastAssistant={block.key === lastAnswerKey && !block.live}
+                  onRegenerate={onRegenerate}
+                  regenerateLabel={regenerateLabel}
                   onContinue={
                     block.key === lastAnswerKey && !block.live
                       ? onContinue

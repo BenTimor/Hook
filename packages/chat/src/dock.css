@@ -378,6 +378,10 @@
   height: 20px;
 }
 
+.dock .msg-actions:has(.msg-regenerate) {
+  opacity: 1;
+}
+
 /* The context meter under the dock's composer: the window's, a touch tighter
    for the 380px column. The dock hides the composer's hint line, so the meter
    sits directly under the box. */

@@ -30,6 +30,7 @@ export interface MessageItemProps<M extends ChatMessage> {
   showActions?: boolean;
   isLastAssistant?: boolean;
   onRegenerate?: () => void;
+  regenerateLabel?: string;
   /**
    * Resume a reply that was cut off before it finished. Only a turn's last
    * message in the `interrupted` status has anything to continue.
@@ -72,6 +73,7 @@ export function MessageItem<M extends ChatMessage>({
   showActions,
   isLastAssistant,
   onRegenerate,
+  regenerateLabel = "Regenerate",
   onContinue,
   onEdit,
   onReport,
@@ -204,11 +206,12 @@ export function MessageItem<M extends ChatMessage>({
     );
   }
 
+  const canRegenerate = isLastAssistant && !streaming && Boolean(onRegenerate);
   return (
     <div
       className="msg"
       data-role="assistant"
-      data-actions={showActions === false ? "false" : undefined}
+      data-actions={showActions === false && !canRegenerate ? "false" : undefined}
     >
       {steps && steps.length > 0 && <WorkGroup steps={steps} live={workLive} />}
 
@@ -247,19 +250,21 @@ export function MessageItem<M extends ChatMessage>({
           agent's reply) draws nothing even then. */}
       {showStats && !streaming && <TurnStats usage={message.usage} />}
 
-      {showActions !== false && (
+      {(showActions !== false || canRegenerate) && (
         <div className="msg-actions">
-          <button className="mini-btn" onClick={() => void copy()}>
-            {copied ? <Check strokeWidth={2.2} /> : <Copy strokeWidth={1.9} />}
-            {copied ? "Copied" : "Copy"}
-          </button>
-          {isLastAssistant && !streaming && onRegenerate && (
-            <button className="mini-btn" onClick={onRegenerate}>
-              <RefreshCw strokeWidth={1.8} />
-              Regenerate
+          {showActions !== false && (
+            <button className="mini-btn" onClick={() => void copy()}>
+              {copied ? <Check strokeWidth={2.2} /> : <Copy strokeWidth={1.9} />}
+              {copied ? "Copied" : "Copy"}
             </button>
           )}
-          {!streaming && body.trim() && onReport && (
+          {canRegenerate && (
+            <button type="button" className="mini-btn msg-regenerate" onClick={onRegenerate}>
+              <RefreshCw strokeWidth={1.8} />
+              {regenerateLabel}
+            </button>
+          )}
+          {showActions !== false && !streaming && body.trim() && onReport && (
             <button className="mini-btn" onClick={() => onReport(message)}>
               <Flag strokeWidth={1.8} />
               Report
