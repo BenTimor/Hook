@@ -34,6 +34,7 @@ export const RELEASE_INDEX = "releases.json";
 export const PRODUCT_INDEX = {
   chat: RELEASE_INDEX,
   workspace: "releases.workspace.json",
+  browser: "releases.browser.json",
 };
 
 export function productIndexName(product = "chat") {

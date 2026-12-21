@@ -57,6 +57,24 @@ export const PRODUCTS = {
     kind: "desktop",
   },
   /**
+   * Hook Browser. Not a Tauri app: `chrome.exe` is Chromium built from
+   * `browser/` (`args.release.gn`), packaged with the Rust `hook-host` beside
+   * it and wrapped in an NSIS installer. `binary` names the installer file
+   * (`Hook-Browser-<version>-setup.exe`), not an executable under
+   * `target/release` — the executable is `chrome.exe` inside the package.
+   *
+   * No `storeName` or `msix` yet: `msix/browser/` is its own task (the Store
+   * listing), so the direct installer is the only channel for now.
+   */
+  browser: {
+    id: "browser",
+    dir: "browser",
+    name: "Hook Browser",
+    binary: "Hook Browser",
+    identifier: "app.hook.browser",
+    kind: "desktop",
+  },
+  /**
    * Hook on a phone. It is a Hook product in the business sense — same
    * account, same conversations, same Workspace — but not a desktop installer:
    * App Store Connect and the Play Console distribute it, and
@@ -93,7 +111,7 @@ export function productFromArgs(argv = process.argv.slice(2)) {
  * product: a change there changes every app that links it.
  */
 export function appInputs(product) {
-  return [
+  const shared = [
     "package.json",
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
@@ -106,6 +124,32 @@ export function appInputs(product) {
     "crates/hook-code",
     "packages/ui",
     "packages/chat",
+    "scripts/app-source-hash.mjs",
+    "scripts/fetch-git.mjs",
+    "scripts/products.mjs",
+  ];
+  // Hook Browser is built from Chromium outside the repository and wrapped by
+  // its own installer: what decides its bytes is the pinned tag, the patch
+  // stack, the overlay (incl. the dock UI and the resources it packs), the
+  // release GN args, the host crate and the packaging/installer scripts.
+  if (product.id === "browser") {
+    return [
+      ...shared,
+      "browser/package.json",
+      "browser/VERSION",
+      "browser/args.release.gn",
+      "browser/overlay",
+      "browser/patches",
+      "browser/ui",
+      "browser/assets",
+      "browser/installer",
+      "browser/tools/package.mjs",
+      "crates/hook-host",
+      "scripts/build-browser-installer.mjs",
+    ];
+  }
+  return [
+    ...shared,
     `${product.dir}/index.html`,
     `${product.dir}/vite.config.ts`,
     `${product.dir}/tsconfig.json`,
@@ -132,9 +176,6 @@ export function appInputs(product) {
     // The Mac chat window renders the Workspace product's own tree, so its
     // source is part of the chat installer's bytes too (`WorkspaceView.tsx`).
     ...(product.id === "chat" ? ["apps/workspace/src"] : []),
-    "scripts/app-source-hash.mjs",
-    "scripts/fetch-git.mjs",
-    "scripts/products.mjs",
   ];
 }
 
@@ -148,6 +189,7 @@ export function appExcludes() {
     "crates/hook-core/tests",
     "crates/hook-engine/tests",
     "crates/hook-code/tests",
+    "crates/hook-host/tests",
   ];
 }
 

@@ -137,6 +137,21 @@ pnpm release -- --store                 # also package the chat MSIX and print t
                                         # workspace:app:msix)
 ```
 
+**Hook Browser** is a product too, and its installer is not a Tauri bundle:
+`scripts/build-browser-installer.mjs` (`pnpm browser:installer`) packages the
+release-shaped build in `out/NoComp` with `hook-host.exe` and compiles
+`browser/installer/HookBrowser.nsi` into
+`release/Hook-Browser-<version>-setup.exe`. It needs the Chromium checkout on the
+machine, so the default `pnpm release` list leaves it out; run
+`pnpm release -- --product browser` (with `--dry-run` it builds and writes
+`release/latest-browser.json` and `release/releases.browser.json` without
+uploading). Its version is `browser/package.json`
+(`pnpm version:bump ... --product browser` moves `crates/hook-host`'s Cargo
+version with it), the index
+is served at `/api/releases/browser`, and the first internal builds update by
+hand — there is no in-app updater yet. `--store` does not package it:
+`msix/browser/` is its own task.
+
 `scripts/release.sh` refuses to run from anything but a clean, already-pushed
 `main`, runs the checks (`pnpm typecheck`, `pnpm test:release`,
 `cargo test -p hook-core`), and then, per product, builds the installer, writes

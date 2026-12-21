@@ -11,9 +11,13 @@
 > just by compiling: `node browser/tools/smoke.mjs --host` launches the host from
 > the browser, reads the child's own `browser-channel.browser.json`, gets
 > `product: "browser"` back from `/health`, and watches the host die with the
-> browser. Step 5's packaged folder exists too (`browser/tools/package.mjs`,
-> `pnpm browser:package`); the installer, the version and the MSIX are the tasks
-> after it.
+> browser. Step 5 is in for the direct channel: the packaged folder
+> (`browser/tools/package.mjs`), the NSIS installer
+> (`scripts/build-browser-installer.mjs`), the version (`browser/package.json`, with
+> `hook-host` versioned with it) and the release entry
+> (`pnpm release -- --product browser`). What is left is the Microsoft Store
+> package (`msix/browser/`), default-browser registration, and an in-app updater
+> — the first build updates by hand.
 
 ## The question
 
@@ -363,22 +367,42 @@ process, so they are worth knowing before touching either half.
   Hook app already running that check is *skipped*, because a channel that
   answers means the browser launches nothing.
 
-What step 5 still has not got, and it is not code that can be guessed: the
-installer, the release channel and the update policy are decided by whoever
-ships the browser, not by the host.
+**The installer, the version and the release entry are in too.**
 
-- **A release build to package.** Reproducible from `browser/args.release.gn`
-  with `node browser/tools/build.mjs --release` into `out/NoComp`, codec-off
-  through the OS decoder stages of `docs/browser-os-decoders.md`.
-- **A product entry.** `scripts/products.mjs` lists what `pnpm release` builds and
-  publishes; the browser deliberately is not in it (no Chromium build runs on a
-  push, and `hooks-host` is not an installer). An entry needs a version, a source
-  hash, an installer format and an update channel, and the last two are open
-  decisions (`docs/browser-poc-plan.md`, "What shipping needs").
-- **MSIX and the default browser.** Default-browser registration under MSIX is
-  what makes an installer more than a zip; `msix/browser/` does not exist.
-- **`hook-host`'s version** is its own (`0.1.0`) and `pnpm version:bump` does not
-  move it, because it is not yet a released artifact.
+- **Version.** `browser/package.json` is the one place (`0.1.0`), and
+  `pnpm version:bump <patch|minor|major|x.y.z> --product browser` moves it
+  together with `crates/hook-host/Cargo.toml` and `Cargo.lock`: the host is
+  versioned with the browser because one installer ships both and `/health`
+  reports the same number. The release gate refuses a drift between the three.
+- **Installer.** `browser/installer/HookBrowser.nsi`, compiled by
+  `scripts/build-browser-installer.mjs` (`pnpm browser:installer`) from
+  `release/browser` into `release/Hook-Browser-<version>-setup.exe` (~140 MB).
+  It is an NSIS per-user installer: no administrator prompt, installs to
+  `%LOCALAPPDATA%\Hook Browser`, Start Menu and Desktop shortcuts, an Add/Remove
+  Programs entry and `uninstall.exe`; a reinstall replaces the folder whole,
+  and uninstall keeps `%APPDATA%\app.hook.browser` and `%USERPROFILE%\.hook`.
+  It is **unsigned** — an internal build; a public download needs code signing
+  (SmartScreen warns on an unknown publisher), which is its own step.
+- **Release entry.** `browser` is a product in `scripts/products.mjs` with a
+  source hash over the pinned tag, the patch stack, the overlay, the UI, the
+  release args, the host crate, the packaging and installer scripts. So
+  `pnpm release -- --product browser` runs the same gate (skip when the source
+  is identical to the published build, refuse changed source without a version
+  bump, never downgrade), writes `release/latest-browser.json`, merges
+  `release/releases.browser.json` (served at `/api/releases/browser`) and uploads
+  the installer under its versioned name. The build needs the Chromium checkout
+  on the machine; the installer runs anywhere.
+- **Updating: by hand, for now.** The first internal build has no in-app
+  updater — Chromium's own updater is Chrome's and is not wired to Hook's
+  channel. A new version is installed by running its installer over the old
+  one, which replaces `%LOCALAPPDATA%\Hook Browser` and leaves the data; the
+  index entry carries the SHA-256 so a download can be checked. Wiring the app
+  to `/api/releases/browser` — a banner and an "Update now" like the chat app's —
+  is still to do, so the index is the record for now, not a live channel.
+- **Store and default browser.** `msix/browser/` does not exist and
+  `--product browser --store` says so; default-browser registration
+  (`0020-not-default-yet`) is its own task.
+
 
 ## Open decisions
 
@@ -394,10 +418,10 @@ ships the browser, not by the host.
   answer: it uses whichever channel answers and launches nothing, so an app in
   the tray serves the browser until it quits. The browser's own host and the
   per-product descriptor (step 4) replace that coincidence.
-- **Version coupling.** The host speaks the channel, so the browser and the host
-  can version separately as long as the routes are append-only; a missing route
-  must read as "this host is too old", not as a broken turn. Today `hook-host` is
-  `0.1.0` and reports that over `/health`; `pnpm version:bump` does not know about
-  it yet, which is part of step 5.
+- ~~**Version coupling.**~~ Decided: the host is versioned with the browser
+  (`pnpm version:bump --product browser` moves both; the gate refuses a drift),
+  because one installer ships them together and `/health` reports the browser's
+  version. The channel stays append-only, so a missing route still has to read
+  as "this host is too old", not as a broken turn.
 - **Windows first, again.** macOS would need the same binary in the app bundle;
   Linux is not a target.

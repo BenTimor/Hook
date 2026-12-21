@@ -420,9 +420,12 @@ someone installs, split by what only a decision can unblock.
   failures are the alarm, and an OS-codec release build is what the train publishes.
 - **Distribution.** Decided: MSIX through the Microsoft Store, **not now**. Worth
   the work (default-browser registration, the Store's update rules, the identity), but
-  it waits until the browser is worth publishing — so `msix/browser/` and the
-  `scripts/products.mjs` entry stay unwritten, and step 5's packaging is gated on
-  this, not on code.
+  it waits until the browser is worth publishing — so `msix/browser/` stays
+  unwritten. The direct channel is in place meanwhile: `browser` is a product in
+  `scripts/products.mjs` with an NSIS installer
+  (`release/Hook-Browser-<version>-setup.exe`) and `pnpm release -- --product
+  browser`; the first internal builds update by hand (`docs/browser-host.md`,
+  step 5).
 
 **Work, once the decisions exist:**
 
@@ -434,11 +437,11 @@ someone installs, split by what only a decision can unblock.
   *designed*; it was never an argument for keeping Google's service.
 - **Ad and tracker blocking**, if it ships: `adblock-rust` at the network seam,
   EasyList/EasyPrivacy bundled (CC BY-SA attribution), not a home-grown engine.
-- **Release plumbing:** a `scripts/products.mjs` entry, `msix/<product>/`, and
-  `pnpm release` building the browser — today all three deliberately ignore it.
-  The one piece that exists is `pnpm browser:host`, which builds the release
-  `hook-host` the archive has to ship beside `chrome.exe`
-  (`docs/browser-host.md`, "Step 5 — what packaging means").
+- **Release plumbing:** done for the direct channel — the `scripts/products.mjs`
+  entry, the version in `browser/package.json` (with `hook-host`), the NSIS
+  installer and `pnpm release -- --product browser`. What remains is
+  `msix/browser/` for the Store and an in-app updater (`docs/browser-host.md`,
+  "Step 5 — what packaging means").
 - **Default-browser registration**, which is fiddly and fiddlier under MSIX.
   Until it exists, the browser does not ask: `CanSetAsDefaultBrowser()` answers
   false on purpose (`0020-not-default-yet`), which switches off the startup prompt,

@@ -29,6 +29,32 @@ export function readRepoVersion(product = productFromArgs([])) {
   const pkg = JSON.parse(
     readFileSync(join(root, product.dir, "package.json"), "utf8"),
   ).version;
+  if (product.id === "browser") {
+    // One installer ships the browser and its host, so the host's Cargo version
+    // moves with the browser's (`pnpm version:bump --product browser`). There is
+    // no tauri.conf.json to check: the package is not a Tauri app.
+    const cargo = /\[package\][\s\S]*?\r?\nversion\s*=\s*"([^"]+)"/.exec(
+      readFileSync(join(root, "crates/hook-host/Cargo.toml"), "utf8"),
+    )?.[1];
+    const lock = /\[\[package\]\]\r?\nname = "hook-host"\r?\nversion\s*=\s*"([^"]+)"/.exec(
+      readFileSync(join(root, "Cargo.lock"), "utf8"),
+    )?.[1];
+    const versions = {
+      "browser/package.json": pkg,
+      "crates/hook-host/Cargo.toml": cargo,
+      "Cargo.lock": lock,
+    };
+    const unique = new Set(Object.values(versions));
+    if (unique.size !== 1) {
+      throw new Error(
+        `version mismatch: ${Object.entries(versions)
+          .map(([file, value]) => `${file}=${value}`)
+          .join(", ")} — run \`pnpm version:bump --product browser\` instead of editing one file`,
+      );
+    }
+    if (!parseVersion(pkg)) throw new Error(`not a semver version: ${pkg}`);
+    return pkg;
+  }
   const tauri = JSON.parse(
     readFileSync(join(root, product.dir, "src-tauri/tauri.conf.json"), "utf8"),
   ).version;

@@ -3,7 +3,7 @@
 # Build and publish a desktop release from this machine.
 #
 #   pnpm release                    # every product whose source changed
-#   pnpm release -- --product chat  # just one
+#   pnpm release -- --product chat  # just one (chat, workspace, or browser)
 #   pnpm release -- --dry-run       # build, merge the index, upload nothing
 #   pnpm release -- --store         # also package the MSIX and print the submit
 #   pnpm release -- --force         # build even if the source is unchanged
@@ -181,6 +181,19 @@ for id in "${PRODUCTS[@]}"; do
       gate_args=(--product workspace)
       product_args=(--product workspace)
       ;;
+    browser)
+      # The Chromium tree lives outside the repo; the installer builder packages
+      # out/NoComp + the release hook-host and writes release/Hook-Browser-<v>-setup.exe
+      # itself (`pnpm browser:installer`). Needs that tree on this machine.
+      build_cmd=(pnpm browser:installer)
+      stem=Hook-Browser
+      manifest=release/latest-browser.json
+      index=release/releases.browser.json
+      glob='Hook-Browser-*.exe'
+      upload_latest=0
+      gate_args=(--product browser)
+      product_args=(--product browser)
+      ;;
     *) fail "unknown product: $id" ;;
   esac
 
@@ -205,11 +218,18 @@ for id in "${PRODUCTS[@]}"; do
   "${build_cmd[@]}"
 
   mkdir -p release
-  built=$(ls -t target/release/bundle/nsis/*.exe 2>/dev/null | head -1 || true)
-  [ -n "$built" ] || fail "Tauri produced no NSIS installer for $id"
   exe_name="$stem-$version-setup.exe"
-  cp -f "$built" "release/$exe_name"
-  echo "  $(basename "$built") -> release/$exe_name ($(du -h "release/$exe_name" | cut -f1))"
+  if [ "$id" = "browser" ]; then
+    # The browser installer builder writes straight into release/ (there is no
+    # Tauri bundle directory for a Chromium build).
+    [ -f "release/$exe_name" ] || fail "the browser installer builder produced no release/$exe_name"
+    echo "  built release/$exe_name ($(du -h "release/$exe_name" | cut -f1))"
+  else
+    built=$(ls -t target/release/bundle/nsis/*.exe 2>/dev/null | head -1 || true)
+    [ -n "$built" ] || fail "Tauri produced no NSIS installer for $id"
+    cp -f "$built" "release/$exe_name"
+    echo "  $(basename "$built") -> release/$exe_name ($(du -h "release/$exe_name" | cut -f1))"
+  fi
 
   HOOK_COMMIT="$(git rev-parse HEAD)" \
   HOOK_RELEASE_NOTES="${NOTES:-$(git log -1 --format=%s)}" \
@@ -227,7 +247,9 @@ for id in "${PRODUCTS[@]}"; do
     released="$released $id@$version"
   fi
 
-  if [ "$STORE" = 1 ]; then
+  if [ "$STORE" = 1 ] && [ "$id" = "browser" ]; then
+    echo "  no Microsoft Store package for Hook Browser yet — msix/browser is its own task"
+  elif [ "$STORE" = 1 ]; then
     step "$id $version: Microsoft Store package"
     node scripts/build-msix.mjs --product "$id"
     # The package is named for the Store listing, which is `storeName` in
