@@ -164,6 +164,29 @@ supports semantic roles and progressively lighter dark layers;
 [WCAG contrast guidance](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html)
 sets the 4.5:1 normal-text target.
 
+In a browser tab the account lives in the pane's header, and the installed
+product is offered from the rail. A guest's Sign in with Google is the
+top-right pill of the chat tab's header (`SignInButton`), not a card in the
+middle of the hero: it stays above a conversation the guest is already having
+with their own endpoint, and it stands down while Settings is open, where the
+Account and Models pages draw the shared `SignInCard` themselves. A failed
+attempt or a refused callback is said on the composer's error line, the one
+place the tab puts every other failure. The chat rail, Workspace's rail and
+Workspace's sign-in card end with `InstallCta`: one accent-tinted row — a pill
+under Workspace's sign-in button, where every other action is a pill and the
+two share the card's content width so neither reads as the afterthought — that
+opens the product's own page (`hookcode.io` for Hook, `hookcode.io/workspace`
+for Workspace) in a new tab, with the download and new-tab icons and the
+sentence in its tooltip and accessible name. It is a row, not a second primary
+action: the accent tints its surface and its type, and Dark Mode keeps the
+neutral `--accent-soft` surface with sage ink. Only a browser draws it —
+`isTauri()` keeps the desktop window and the macOS Workspace view from linking
+to the product already running — and Workspace's 232px rail cannot hold "for
+desktop" beside the two icons, so its label is "Get Hook Workspace" there; at
+860px the rail is an icon strip and the row keeps its download icon alone.
+Checked at 1440 × 900 and 860 × 900 in both themes, on the chat tab's hero,
+Settings and Account pages and on Workspace's sign-in card and rail.
+
 Validated in browser previews: desktop chat/history, enabled and disabled
 composer, syntax highlighting, model menu, settings, report selection,
 Workspace project, table, board, task details, document, filters and phone

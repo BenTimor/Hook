@@ -20,3 +20,11 @@ body,
 #root {
   height: 100%;
 }
+
+/* The two ways in from a tab — sign in, or get the app on the computer — are
+ * one stack of equal pills spanning the card: two different widths read as a
+ * main choice and its afterthought, which neither of these is. */
+.ws-signin-web .signin-card > .signin-primary,
+.ws-signin-web .signin-card > .install-cta[data-shape="pill"] {
+  width: 100%;
+}

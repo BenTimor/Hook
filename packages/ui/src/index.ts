@@ -12,5 +12,6 @@ export { Switch } from "./Switch";
 export { ThemeChoice } from "./ThemeChoice";
 export type { Theme } from "./theme";
 export { applyTheme, cachedTheme } from "./theme";
+export { InstallCta } from "./InstallCta";
 export { SignInCard } from "./SignInCard";
 export type { SignInCardProps, SignInState } from "./SignInCard";

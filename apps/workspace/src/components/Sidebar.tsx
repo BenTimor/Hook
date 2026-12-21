@@ -18,7 +18,7 @@ import {
   Users,
 } from "lucide-react";
 
-import { Dialog, TextFieldDialog, WorkspaceMark } from "@hook/ui";
+import { Dialog, InstallCta, TextFieldDialog, WorkspaceMark, isTauri } from "@hook/ui";
 
 import type { Board, Brainstorm, DocumentMeta, Folder, Project, Roadmap, Role } from "../lib/types";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
@@ -27,6 +27,8 @@ import { PopupMenu, type MenuEntry } from "./PopupMenu";
 import { canMoveInto, projectTreeItems, type TreeItem } from "../lib/workspaceTree";
 
 const CAN_WRITE: Role[] = ["owner", "manager", "editor"];
+/** Where Workspace is described and installed: its page on hookcode.io. */
+const WORKSPACE_PAGE = "https://hookcode.io/workspace";
 const TREE_ICONS = { folder: FolderIcon, board: KanbanSquare, document: FileText, roadmap: Route, brainstorm: Lightbulb };
 
 type Target =
@@ -966,6 +968,13 @@ export function Sidebar({
             <Settings2 />
             <span className="ws-nav-label">Settings</span>
           </button>
+          {/* A tab is the whole product except being on the computer. The
+              installed app is not in this window: the rail offers its page in
+              the new tab a link opens, and says nothing at all in the window
+              that is the app. */}
+          {isTauri() ? null : (
+            <InstallCta href={WORKSPACE_PAGE} label="Get Hook Workspace" hint="for desktop" />
+          )}
         </div>
       </aside>
 

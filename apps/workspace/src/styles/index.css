@@ -85,6 +85,15 @@
   border-top: 1px solid var(--line-soft);
 }
 
+/* The installed product, at the bottom of a rail a browser tab draws: the one
+   row in the footer that leaves the page, so it carries the accent tint and
+   the arrow that says so. */
+.ws-rail-foot .install-cta {
+  display: flex;
+  width: 100%;
+  margin-top: 4px;
+}
+
 /* The working half and the chat are one split. The container is what decides
    whether both fit: at a narrow width the chat becomes a drawer over the page
    instead of squeezing a roadmap milestone into a strip. */
@@ -708,6 +717,18 @@
   .ws-nav-row span,
   .ws-nav-row {
     font-size: 0;
+  }
+
+  /* The rail is an icon strip here: the install row's two words go and its
+     download icon stands alone, with the whole sentence in its tooltip. */
+  .ws-rail-foot .install-cta {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .ws-rail-foot .install-cta-label,
+  .ws-rail-foot .install-cta-arrow {
+    display: none;
   }
 }
 

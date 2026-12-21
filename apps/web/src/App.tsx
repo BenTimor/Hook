@@ -26,7 +26,7 @@ import {
   type ShellSuggestion,
 } from "@hook/chat";
 import type { ChatMessage, ContextUsage, ShellChat, ShellHit, StreamStep } from "@hook/chat";
-import { HookMark } from "@hook/ui";
+import { HookMark, InstallCta } from "@hook/ui";
 import {
   Code2,
   FileText,
@@ -56,7 +56,7 @@ import { erase } from "./lib/storage";
 import { applyTheme } from "@hook/ui";
 
 import { SettingsPage, type SettingsHandlers } from "./components/SettingsPage";
-import { SignInCard } from "./components/SignInCard";
+import { SignInButton } from "./components/SignInButton";
 import { SyncLoop, syncNote, type SyncStatus } from "./lib/sync";
 
 type Engine = Awaited<ReturnType<typeof boot>>["engine"];
@@ -109,6 +109,9 @@ const SUGGESTIONS: ShellSuggestion[] = [
   { icon: Sparkles, label: "Compare two approaches" },
 ];
 
+/** Where Hook is described and installed: its own page on hookcode.io. */
+const HOOK_PAGE = "https://hookcode.io/";
+
 const landingStartKey = "hook.web.landing-start";
 
 function landingStart(): string | null {
@@ -137,6 +140,10 @@ export function App({ account, authError }: { account: AccountUser | null; authE
   const [settings, setSettings] = useState<Settings | null>(null);
   const [panel, setPanel] = useState<"none" | "settings">("none");
   const [fatal, setFatal] = useState<string | null>(null);
+  // Why signing in did not happen: a refused callback, or a Google sheet that
+  // would not open. It is said where the page says everything else — the
+  // composer's error line — instead of inside a card the page no longer draws.
+  const [authNote, setAuthNote] = useState<string | null>(authError);
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<ChatHit[] | null>(null);
   const [focusKey, setFocusKey] = useState(0);
@@ -733,6 +740,9 @@ export function App({ account, authError }: { account: AccountUser | null; authE
   }
 
   const title = chats.find((chat) => chat.id === state.chatId)?.title ?? "New chat";
+  // The one line above the composer: this conversation's failure, or the
+  // account's.
+  const notice = state.error ?? authNote;
 
   // One list for both composers: this device's endpoint first, then Hook's
   // catalogue — the order `modelGroupsFrom` gives the desktop's picker too.
@@ -916,11 +926,22 @@ export function App({ account, authError }: { account: AccountUser | null; authE
             {signedIn ? (sync.phase === "syncing" ? "Syncing…" : "Synced") : "Local only"}
           </span>
         </div>
+
+        {/* A tab is the whole product except being on the computer. The way
+            there is the product's own page, in the new tab a link opens. */}
+        <div className="sidebar-install">
+          <InstallCta href={HOOK_PAGE} label="Get Hook for desktop" />
+        </div>
       </aside>
 
       <main className="pane">
         <div className="pane-head">
           <h1 className="pane-title">{panel === "settings" ? "Settings" : title}</h1>
+          {/* A guest's way in, in the corner the products keep the account.
+              Settings draws its own sign-in card on its Account page, so the
+              corner button stands down while the panel is open rather than
+              offering the same click twice. */}
+          {!signedIn && panel !== "settings" ? <SignInButton onError={setAuthNote} /> : null}
         </div>
 
         <div className="pane-body">
@@ -976,7 +997,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
                 onContinue={continueTurn}
               />
               <div className="composer-dock">
-                {state.error ? <p className="hook-web-error">{state.error}</p> : null}
+                {notice ? <p className="hook-web-error">{notice}</p> : null}
                 <Composer
                   layout="stacked"
                   focusKey={focusKey}
@@ -999,7 +1020,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
               blurb={signedIn ? "Start a conversation with Hook." : "Sign in for your Hook account, or use your own model provider."}
               composer={
                 <>
-                  {state.error && <p className="hook-web-error" role="status">{state.error}</p>}
+                  {notice && <p className="hook-web-error" role="status">{notice}</p>}
                   <Composer
                     layout="stacked"
                     focusKey={focusKey}
@@ -1014,7 +1035,6 @@ export function App({ account, authError }: { account: AccountUser | null; authE
                     hint={null}
                     modelControl={modelControl}
                   />
-                  {!signedIn && <SignInCard error={authError} />}
                 </>
               }
               suggestions={SUGGESTIONS}

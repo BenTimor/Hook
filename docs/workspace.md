@@ -625,6 +625,13 @@ Three differences are deliberate rather than missing:
   Hook on a computer always works, and reaches this account through the
   encrypted endpoint copy.
 
+A browser also offers what the window already is. The rail ends with
+`InstallCta` — "Get Hook Workspace", `hookcode.io/workspace` in a new tab — and
+the sign-in card carries the same link as a pill under Sign in with Google;
+`isTauri()` keeps both out of the desktop window and the macOS view, which are
+the product they would point at. `docs/design.md` has the placement and the
+reasoning.
+
 The page is static and uses its own origin for Workspace API calls
 (`infra/workspace.caddy`). Browser sign-in uses the dedicated account routes
 on `hookcode.io`. The policy in `index.html` parses document Markdown without

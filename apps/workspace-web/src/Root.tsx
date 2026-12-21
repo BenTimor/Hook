@@ -8,7 +8,7 @@
  */
 
 import { useEffect, useState } from "react";
-import { SignInCard, WorkspaceMark, applyTheme } from "@hook/ui";
+import { InstallCta, SignInCard, WorkspaceMark, applyTheme } from "@hook/ui";
 import { reloadOnAccountChange, takeSignupError } from "@hook/account";
 
 import { Workspace } from "../../workspace/src/App";
@@ -17,6 +17,9 @@ import { stopPolling } from "../../workspace/src/store/useWorkspaceStore";
 
 /** Where the chat product is, for the rail's Chat row. */
 const CHAT_HREF = "https://chat.hookcode.io/";
+
+/** Where the installed Workspace is described and downloaded. */
+const WORKSPACE_PAGE = "https://hookcode.io/workspace";
 
 export function WorkspaceRoot() {
   const [auth, setAuth] = useState<AuthView | null>(null);
@@ -68,7 +71,7 @@ export function WorkspaceRoot() {
         <header className="ws-drag">
           <span className="ws-drag-title">Hook Workspace</span>
         </header>
-        <main className="ws-signin">
+        <main className="ws-signin ws-signin-web">
           <SignInCard
             title="Hook Workspace"
             mark={<WorkspaceMark />}
@@ -78,6 +81,15 @@ export function WorkspaceRoot() {
             busy={busy}
             error={callbackError ?? auth.message ?? undefined}
             onSignIn={() => void signIn()}
+            // A guest deciding whether to sign in should also see that this
+            // product has a window of its own, on the computer the tab is on.
+            secondaryAction={
+              <InstallCta
+                href={WORKSPACE_PAGE}
+                label="Get Hook Workspace for desktop"
+                shape="pill"
+              />
+            }
           />
         </main>
       </div>

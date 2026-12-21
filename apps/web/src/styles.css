@@ -40,6 +40,30 @@ body,
   color: var(--ink-3);
 }
 
+/* The way to the desktop app, at the very bottom of the rail, under the quiet
+ * footer: a band as wide as the inset the rows above it use. A link that opens
+ * a new tab, so it reads like one. */
+.sidebar-install {
+  padding: 0 10px 8px;
+}
+
+.sidebar-install .install-cta {
+  display: flex;
+  width: 100%;
+}
+
+/* The guest's way in, in the corner of the pane's header every other product
+ * keeps the account. The header is 44px and a drag region in a window, so the
+ * button is its own 30px pill rather than the 34px row Settings uses. */
+.pane-head .pane-signin {
+  margin-inline-start: auto;
+  height: 30px;
+  padding: 0 13px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 560;
+}
+
 /* The sync state, under the rows in the rail: one word, and the whole sentence
  * in the tooltip. */
 .sidebar-sync {

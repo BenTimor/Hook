@@ -2100,6 +2100,79 @@ textarea {
   text-align: left;
 }
 
+/* ---------------------------------------------------------------------------
+ * Getting the desktop app
+ *
+ * A browser tab is the whole product but one thing: it is not on the computer.
+ * The chat tab's rail, Workspace's rail and Workspace's sign-in card each offer
+ * the product's own page on hookcode.io in a new tab, from the one component
+ * (`InstallCta`), tinted with the accent instead of competing with a primary
+ * action. `row` ends a rail, among rows; `pill` sits under a sign-in button,
+ * where every other action is a pill.
+ * ------------------------------------------------------------------------- */
+
+.install-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  max-width: 100%;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: var(--radius-row);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.18);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: color 120ms, box-shadow 120ms;
+}
+
+.install-cta:hover {
+  color: var(--accent-hover);
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.38);
+}
+
+.install-cta-icon {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+}
+
+.install-cta-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.install-cta-arrow {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+  margin-inline-start: auto;
+  opacity: 0.55;
+  transition: opacity 120ms, transform 120ms var(--ease);
+}
+
+.install-cta:hover .install-cta-arrow {
+  opacity: 0.95;
+  transform: translate(1px, -1px);
+}
+
+.install-cta[data-shape="pill"] {
+  justify-content: center;
+  height: 38px;
+  margin-top: 12px;
+  padding: 0 18px;
+  border-radius: 999px;
+  font-size: 12.8px;
+  font-weight: 560;
+}
+
+.install-cta[data-shape="pill"] .install-cta-arrow {
+  margin-inline-start: 0;
+}
+
 /* A code sample carries both GitHub palettes in its markup (see
    `packages/chat/src/highlight.ts`); the window chooses which one is painted. */
 @media screen {
