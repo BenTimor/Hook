@@ -137,7 +137,7 @@ IndexedDB, and only these keys:
 | `hook.web.legacy-owner` | verified owner of the old Chat database, when migrating from a legacy browser sign-in |
 | `hook.theme` | the last palette, written by `applyTheme` so the first frame is painted before the settings read answers |
 | `hook.web.open` | the chat tab's last open conversation, so a refresh lands where the person was (never the newest chat) |
-| IndexedDB `hook-web` and account-specific databases | the chat tab keeps chats, drafts, memories and sync cursors separate by account. A signed-out tab keeps its data local. The Workspace tab reads its data from `/api/ws` |
+| IndexedDB `hook-web` and account-specific databases | the chat tab keeps chats, drafts, memories and sync cursors separate by account. A signed-out tab keeps its data local. Inside: `chats` (the sidebar index — each conversation's `meta`), `chat/<id>` (one conversation with its messages), `chat/<id>/title`, `settings`, `memory`, `drafts`, `sync`. The Workspace tab reads its data from `/api/ws` |
 | `hook.workspace.*` | Workspace's device-local view state: per-project shortcuts and history, the Settings page last open, board column widths, a brainstorm's layout. The shared things — saved views, filters, the default view — are account rows (`ws_board_prefs`), not these |
 
 Nothing else is written, no cookie is read or written, and a signed-out page

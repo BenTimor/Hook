@@ -59,7 +59,16 @@ pub struct SyncState {
     /// When the last cycle finished, so the page can say "synced a minute ago".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<i64>,
+    /// The store layout this tab's conversations were last checked over: 0 is
+    /// an unexamined copy from an older build (one document for every chat, a
+    /// turn's rows possibly stored with an empty id), 1 is one document per
+    /// conversation with `store::repair` run over each once.
+    #[serde(default)]
+    pub layout: u32,
 }
+
+/// The current store layout; see `SyncState::layout`.
+const LAYOUT: u32 = 1;
 
 /// What one cycle did.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -95,30 +104,41 @@ impl<'a> Syncer<'a> {
         };
         let _ = token;
         let mut state = self.state().await?;
-        let mut chats = self.chats().await?;
-        // A chat stored by an older build may carry the engine's parsed tool
-        // arguments or an empty title. Rewrite it to the desktop's document and
-        // queue it: the account has the old copy, and the desktop could not read
-        // it until this push replaces it.
-        for chat in &mut chats {
-            if crate::store::repair(chat) {
-                chat.touch();
-                mark_dirty(&mut state, chat);
-            }
-        }
+        // The index alone: one chat's messages are read only when that chat is
+        // pushed or pulled, so a cycle over a small change stays small.
+        let mut index = crate::chats::index(self.backend).await?;
         let mut report = Report {
             cursor: state.cursor,
             ..Default::default()
         };
+        // A copy stored by an older build may still carry the engine's parsed
+        // tool arguments, an empty title or a row with an empty id. One pass
+        // over every conversation repairs it to the desktop's document and
+        // queues it: the account has the old copy, and the desktop could not
+        // read it until a push replaces it.
+        if state.layout < LAYOUT {
+            for entry in index.clone() {
+                let Some(mut chat) = crate::chats::load(self.backend, entry.id()).await? else {
+                    continue;
+                };
+                if crate::store::repair(&mut chat) {
+                    chat.touch();
+                    crate::chats::save_doc(self.backend, &chat).await?;
+                    mark_dirty(&mut state, &chat);
+                    crate::chats::upsert(&mut index, &chat);
+                }
+            }
+            state.layout = LAYOUT;
+        }
 
-        self.push(&mut state, &mut chats, &mut report).await?;
-        self.pull(&mut state, &mut chats, &mut report).await?;
+        self.push(&mut state, &mut index, &mut report).await?;
+        self.pull(&mut state, &mut index, &mut report).await?;
         self.push_memory(&mut state).await?;
         self.account_settings(settings).await?;
 
         state.last = Some(crate::now_ms());
         report.cursor = state.cursor;
-        self.save_chats(&chats).await?;
+        crate::chats::save_index(self.backend, &index).await?;
         self.save_state(&state).await?;
         Ok(report)
     }
@@ -139,18 +159,10 @@ impl<'a> Syncer<'a> {
         self.backend.save(SYNC_KEY, &document).await
     }
 
+    /// Every conversation with its messages, for a caller reading the whole
+    /// store (tests, the footprint). A cycle itself reads only what it needs.
     pub async fn chats(&self) -> Result<Vec<Chat>, String> {
-        Ok(self
-            .backend
-            .load(CHATS_KEY)
-            .await?
-            .and_then(|value| serde_json::from_value(value).ok())
-            .unwrap_or_default())
-    }
-
-    pub async fn save_chats(&self, chats: &[Chat]) -> Result<(), String> {
-        let document = serde_json::to_value(chats).map_err(|error| error.to_string())?;
-        self.backend.save(CHATS_KEY, &document).await
+        crate::chats::all(self.backend).await
     }
 
     // ---- push -------------------------------------------------------------
@@ -158,7 +170,7 @@ impl<'a> Syncer<'a> {
     async fn push(
         &self,
         state: &mut SyncState,
-        chats: &mut Vec<Chat>,
+        index: &mut Vec<Chat>,
         report: &mut Report,
     ) -> Result<(), String> {
         if state.dirty.is_empty() && state.deleted.is_empty() {
@@ -172,20 +184,29 @@ impl<'a> Syncer<'a> {
             bodies.push(json!({ "id": id, "deleted": true, "updatedAt": stamp }));
             sent.push((id.clone(), *stamp));
         }
-        for (id, stamp) in state.dirty.iter().take(PUSH_BATCH) {
-            let Some(chat) = chats.iter().find(|chat| chat.id() == id) else {
+        let dirty: Vec<(String, i64)> = state
+            .dirty
+            .iter()
+            .take(PUSH_BATCH)
+            .map(|(id, stamp)| (id.clone(), *stamp))
+            .collect();
+        for (id, stamp) in dirty {
+            let Some(mut chat) = crate::chats::load(self.backend, &id).await? else {
                 // Deleted here between the mark and the push: the tombstone is
                 // what the account needs, and `deleted` already carries it.
                 continue;
             };
+            // A conversation written before the layout was checked could still
+            // carry the old shape; only the document is written, no stamp moved.
+            crate::store::repair(&mut chat);
             // The stamp travels with the conversation, so an answer to an older
             // edit cannot be mistaken for an answer to this one.
-            let mut body = serde_json::to_value(chat).map_err(|error| error.to_string())?;
+            let mut body = serde_json::to_value(&chat).map_err(|error| error.to_string())?;
             if let Some(meta) = body.get_mut("meta").and_then(Value::as_object_mut) {
-                meta.insert("updatedAt".into(), json!((*stamp).max(chat.updated_at())));
+                meta.insert("updatedAt".into(), json!(stamp.max(chat.updated_at())));
             }
             bodies.push(body);
-            sent.push((chat.id().to_string(), *stamp));
+            sent.push((chat.id().to_string(), stamp));
         }
 
         if bodies.is_empty() {
@@ -218,23 +239,23 @@ impl<'a> Syncer<'a> {
                 };
                 let deleted = result.get("deleted").and_then(Value::as_bool).unwrap_or(false);
                 if deleted {
-                    let before = chats.len();
-                    chats.retain(|chat| chat.id() != id);
-                    report.deleted += before.saturating_sub(chats.len());
+                    crate::chats::delete_doc(self.backend, id).await?;
+                    if crate::chats::remove(index, id) {
+                        report.deleted += 1;
+                    }
                     continue;
                 }
                 let Some(copy) = result.get("chat").cloned() else {
                     continue;
                 };
-                let Ok(theirs) = serde_json::from_value::<Chat>(copy) else {
+                let Ok(mut theirs) = serde_json::from_value::<Chat>(copy) else {
                     continue;
                 };
+                crate::store::repair(&mut theirs);
                 // The account's copy is the merged one: it may have a message
                 // from another device that this tab has never seen.
-                match chats.iter_mut().find(|chat| chat.id() == id) {
-                    Some(mine) => *mine = theirs,
-                    None => chats.push(theirs),
-                }
+                crate::chats::save_doc(self.backend, &theirs).await?;
+                crate::chats::upsert(index, &theirs);
                 report.pushed += 1;
             }
         }
@@ -250,7 +271,7 @@ impl<'a> Syncer<'a> {
     async fn pull(
         &self,
         state: &mut SyncState,
-        chats: &mut Vec<Chat>,
+        index: &mut Vec<Chat>,
         report: &mut Report,
     ) -> Result<(), String> {
         // A page, then another while the service says there is more: a first
@@ -275,30 +296,29 @@ impl<'a> Syncer<'a> {
                 match kind {
                     "chat" if deleted => {
                         if !id.is_empty() && !state.dirty.contains_key(&id) {
-                            let before = chats.len();
-                            chats.retain(|chat| chat.id() != id);
-                            report.deleted += before.saturating_sub(chats.len());
+                            crate::chats::delete_doc(self.backend, &id).await?;
+                            if crate::chats::remove(index, &id) {
+                                report.deleted += 1;
+                            }
                         }
                     }
                     "chat" => {
                         let Some(copy) = change.get("chat").cloned() else {
                             continue;
                         };
-                        let Ok(theirs) = serde_json::from_value::<Chat>(copy) else {
+                        let Ok(mut theirs) = serde_json::from_value::<Chat>(copy) else {
                             continue;
                         };
-                        match chats.iter_mut().find(|chat| chat.id() == theirs.id()) {
+                        crate::store::repair(&mut theirs);
+                        match index.iter().find(|entry| entry.id() == theirs.id()) {
                             // This tab has a newer copy: it is the one that has
                             // to travel, so it is queued rather than replaced.
                             Some(mine) if mine.updated_at() > theirs.updated_at() => {
                                 state.dirty.insert(mine.id().to_string(), mine.updated_at());
                             }
-                            Some(mine) => {
-                                *mine = theirs;
-                                report.pulled += 1;
-                            }
-                            None => {
-                                chats.push(theirs);
+                            _ => {
+                                crate::chats::save_doc(self.backend, &theirs).await?;
+                                crate::chats::upsert(index, &theirs);
                                 report.pulled += 1;
                             }
                         }
@@ -586,7 +606,8 @@ pub fn settings_document(settings: &Settings) -> Value {
     serde_json::to_value(settings).unwrap_or(Value::Null)
 }
 
-/// The keys a cycle may touch, for a caller that has to invalidate a cache.
+/// The keys a cycle may touch besides each conversation's own document
+/// (`chats::chat_key`), for a caller that has to invalidate a cache.
 pub const TOUCHED: [&str; 4] = [CHATS_KEY, SETTINGS_KEY, memory::KEY, SYNC_KEY];
 
 #[cfg(test)]

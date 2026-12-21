@@ -21,6 +21,7 @@
 //! a host. The rules about machines are `hook_engine::machines`, shared with the
 //! desktop.
 
+pub mod chats;
 pub mod host;
 pub mod memory;
 pub mod model;

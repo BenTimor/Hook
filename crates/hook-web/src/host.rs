@@ -486,7 +486,7 @@ impl WebHost {
                 let title = clean_title(raw).map_err(|message| HostError::invalid(message).at(name))?;
                 self.backend
                     .save(
-                        &format!("chat/{}/title", self.chat_id),
+                        &crate::chats::title_key(&self.chat_id),
                         &json!({ "title": title }),
                     )
                     .await
@@ -559,14 +559,23 @@ impl WebHost {
             }
 
             "chats.list" | "chats.find" | "chats.read" => {
-                let stored = self
-                    .backend
-                    .load(crate::store::CHATS_KEY)
-                    .await
-                    .map_err(|message| HostError::failed(message).at(name))?;
-                let chats: Vec<Chat> = stored
-                    .and_then(|value| serde_json::from_value(value).ok())
-                    .unwrap_or_default();
+                let backend = self.backend.as_ref();
+                let chats: Vec<Chat> = match name {
+                    // The list is the index alone; a search reads every
+                    // conversation's messages; a read loads the one it asks for.
+                    "chats.list" => crate::chats::index(backend).await,
+                    "chats.find" => crate::chats::all(backend).await,
+                    _ => {
+                        let id = args
+                            .get("chat_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        crate::chats::load(backend, id)
+                            .await
+                            .map(|chat| chat.into_iter().collect())
+                    }
+                }
+                .map_err(|message| HostError::failed(message).at(name))?;
                 Ok(crate::store::chats(&chats, name, args))
             }
 

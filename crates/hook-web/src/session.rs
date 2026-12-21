@@ -31,6 +31,7 @@ use hook_engine::message::{ImagePart, Message, Role, ToolCall};
 use hook_engine::model::{Completion, Model, ModelError, Request, Usage};
 use hook_engine::{Engine, EngineConfig, RuntimeBook, TurnInput, TurnStop};
 
+use crate::chats;
 use crate::host::{Backend, WebHost};
 use crate::relay::BackendRelay;
 use crate::memory::{self, Memory};
@@ -391,24 +392,25 @@ impl WebSession {
 
         let settings = self.settings().await?;
         let memory = self.memory().await?;
-        let mut chats = self.chats().await?;
+        let backend = self.backend.as_ref();
+        // The index alone, then this one conversation: sending to a chat never
+        // reads any other chat's messages.
+        let index = chats::index(backend).await?;
 
         let id = match chat_id.map(str::trim).filter(|id| !id.is_empty()) {
             Some(id) => id.to_string(),
             None => crate::next_id("chat"),
         };
-        let index = match chats.iter().position(|chat| chat.id() == id) {
-            Some(index) => index,
-            None => {
-                chats.push(Chat::new(id.clone()));
-                chats.len() - 1
-            }
+        let mut chat = match index.iter().find(|entry| entry.id() == id) {
+            Some(entry) => chats::load(backend, &id)
+                .await?
+                .unwrap_or_else(|| entry.clone()),
+            None => Chat::new(id),
         };
 
         // The frame goes in before the message that caused the turn, which is
         // the only place it can go without rewriting what a provider cached.
         let frame = memory.marker_frame();
-        let chat = &mut chats[index];
         if memory.live().next().is_none() || chat.messages.iter().any(is_memory_frame) {
             // Nothing remembered, or this chat already has its frame.
         } else {
@@ -421,7 +423,6 @@ impl WebSession {
                 .unwrap_or(0);
             chat.messages.insert(at, message);
         }
-        let chat = &mut chats[index];
         let mut message = StoredMessage::new("user", text);
         // The same line every product stores on a user message: who sent it, so
         // a conversation read on another machine still says where it was typed.
@@ -446,13 +447,13 @@ impl WebSession {
         // The chat as it now stands — memory frame and the new message in —
         // is saved before the engine is asked anything, so a tab that closes
         // mid-turn still has what the person sent.
-        self.save_chats(&chats).await?;
-        self.note_changes(&chats, &[chat_id_string]).await?;
+        chats::save(backend, &chat).await?;
+        self.note_change(&chat).await?;
         // The chat exists now: the sidebar draws its row as `Untitled` while
         // the first turn runs, the way the desktop's `started` event does,
         // instead of waiting for the turn to return the list.
-        self.backend.chat(&crate::store::row(&chats[index]));
-        self.run_turn(chats, index, model, events).await
+        self.backend.chat(&crate::store::row(&chat));
+        self.run_turn(chat, model, events).await
     }
 
     /// Continue a reply that was cut off before it finished — the last round it
@@ -467,14 +468,18 @@ impl WebSession {
             return Err("A turn is already running in this conversation.".into());
         }
         let settings = self.settings().await?;
-        let mut chats = self.chats().await?;
-        let Some(index) = chats.iter().position(|chat| chat.id() == chat_id) else {
+        let backend = self.backend.as_ref();
+        let index = chats::index(backend).await?;
+        let Some(entry) = index.iter().find(|entry| entry.id() == chat_id) else {
             return Err("That conversation is not in this tab.".into());
         };
+        let mut chat = chats::load(backend, chat_id)
+            .await?
+            .unwrap_or_else(|| entry.clone());
         // A reply left `streaming` by a tab that closed mid-turn was cut off
         // between rounds: settle it the same way the desktop's boot does.
         let mut settled = false;
-        for message in &mut chats[index].messages {
+        for message in &mut chat.messages {
             if message.role == "assistant" && message.status == "streaming" {
                 message.status = "interrupted".into();
                 if message.error.is_none() {
@@ -483,7 +488,7 @@ impl WebSession {
                 settled = true;
             }
         }
-        let can_continue = chats[index]
+        let can_continue = chat
             .messages
             .iter()
             .rev()
@@ -491,11 +496,10 @@ impl WebSession {
             .is_some_and(|m| m.role == "assistant" && m.status == "interrupted");
         if !can_continue {
             if settled {
-                self.save_chats(&chats).await?;
+                chats::save(backend, &chat).await?;
             }
             return Err("There is no interrupted reply to continue.".into());
         }
-        let chat = &mut chats[index];
         let mut frame = StoredMessage::hidden("user", CONTINUE_TEXT);
         frame.kind = Some(CONTINUE_KIND.into());
         let message_id = frame.id.clone();
@@ -509,9 +513,9 @@ impl WebSession {
                 message_id: Some(&message_id),
             },
         )?;
-        self.save_chats(&chats).await?;
-        self.note_changes(&chats, &[chat_id_string]).await?;
-        self.run_turn(chats, index, model, events).await
+        chats::save(backend, &chat).await?;
+        self.note_change(&chat).await?;
+        self.run_turn(chat, model, events).await
     }
 
     /// One turn over a chat whose messages are already in place (the new user
@@ -519,13 +523,12 @@ impl WebSession {
     /// and the finished save.
     async fn run_turn(
         &self,
-        chats: Vec<Chat>,
-        index: usize,
+        chat: Chat,
         model: Arc<dyn Model>,
         events: &dyn EventSink,
     ) -> Result<TurnSummary, String> {
-        let before = chats[index].messages.clone();
-        let chat_id = chats[index].id().to_string();
+        let before = chat.messages.clone();
+        let chat_id = chat.id().to_string();
 
         let cancel = Cancellation::new();
         *self.running.lock().expect("session poisoned") =
@@ -567,7 +570,7 @@ impl WebSession {
         // untitled conversation, the reminder to name it. It sits at the very
         // end, where changing it costs one small message instead of the cached
         // prefix — the desktop's rule.
-        if let Some(frame) = self.context_frame(&chats[index].meta, &before) {
+        if let Some(frame) = self.context_frame(&chat.meta, &before) {
             messages.push(Message::system(frame));
         }
         let input = TurnInput {
@@ -583,13 +586,13 @@ impl WebSession {
 
         // The title the host wrote, and any save the checkpoints made while the
         // turn ran, are in storage now: the final save is built on that copy.
-        let mut chat = self
-            .chats()
+        let backend = self.backend.as_ref();
+        let mut chat = chats::load(backend, &chat_id)
             .await
             .ok()
-            .and_then(|stored| stored.into_iter().find(|chat| chat.id() == chat_id))
-            .unwrap_or_else(|| chats[index].clone());
-        if let Ok(Some(stored)) = self.backend.load(&format!("chat/{}/title", chat_id)).await {
+            .flatten()
+            .unwrap_or(chat);
+        if let Ok(Some(stored)) = self.backend.load(&chats::title_key(&chat_id)).await {
             if let Some(title) = stored.get("title").and_then(|value| value.as_str()) {
                 if !title.trim().is_empty() {
                     chat.meta.title = title.to_string();
@@ -670,17 +673,11 @@ impl WebSession {
 
         // The final save replaces the checkpoint's placeholder with the
         // finished transcript: nothing left saying it is still streaming. The
-        // chat list is read again first, so a rename or a conversation opened
-        // while the turn ran is not put back to its older copy.
+        // conversation is read again first, so a rename or a save a checkpoint
+        // made while the turn ran is not put back to its older copy.
         chat.touch();
-        let mut all = self.chats().await.unwrap_or(chats);
-        match all.iter().position(|entry| entry.id() == chat_id) {
-            Some(at) => all[at] = chat,
-            None => all.push(chat),
-        }
-        self.save_chats(&all).await?;
-        self.note_changes(&all, &[chat_id]).await?;
-        let _ = index;
+        chats::save(backend, &chat).await?;
+        self.note_change(&chat).await?;
         Ok(summary)
     }
 
@@ -719,19 +716,15 @@ impl WebSession {
         .await
     }
 
-    /// Queues a conversation for the next push. Called wherever a chat changes,
-    /// rather than comparing stamps later: a conversation pulled from the account
-    /// must not come straight back as if this tab had written it.
-    async fn note_changes(&self, chats: &[Chat], ids: &[String]) -> Result<(), String> {
-        if !self.signed_in() || ids.is_empty() {
+    /// Queues one conversation for the next push. Called wherever a chat
+    /// changes, rather than comparing stamps later: a conversation pulled from
+    /// the account must not come straight back as if this tab had written it.
+    async fn note_change(&self, chat: &Chat) -> Result<(), String> {
+        if !self.signed_in() {
             return Ok(());
         }
         let mut state = self.sync_state().await?;
-        for id in ids {
-            if let Some(chat) = chats.iter().find(|chat| chat.id() == id) {
-                crate::sync::mark_dirty(&mut state, chat);
-            }
-        }
+        crate::sync::mark_dirty(&mut state, chat);
         self.save_sync_state(&state).await
     }
 
@@ -784,21 +777,18 @@ impl WebSession {
         }))
     }
 
+    /// Every conversation with its messages. For the whole-store questions
+    /// only — searching, the footprint; opening one chat reads that chat's own
+    /// document (`chats::load`) and never the rest.
     pub async fn chats(&self) -> Result<Vec<Chat>, String> {
-        let stored = self.backend.load(CHATS_KEY).await?;
-        Ok(stored
-            .and_then(|value| serde_json::from_value(value).ok())
-            .unwrap_or_default())
+        chats::all(self.backend.as_ref()).await
     }
 
-    async fn save_chats(&self, chats: &[Chat]) -> Result<(), String> {
-        let document = serde_json::to_value(chats).map_err(|error| error.to_string())?;
-        self.backend.save(CHATS_KEY, &document).await
-    }
-
-    /// The list rows, newest first.
+    /// The list rows, newest first: the index has everything a row draws.
     pub async fn chat_list(&self) -> Result<serde_json::Value, String> {
-        Ok(crate::store::list(&self.chats().await?))
+        Ok(crate::store::list(
+            &chats::index(self.backend.as_ref()).await?,
+        ))
     }
 
     /// Conversations whose messages match every word of `query`, newest first.
@@ -840,8 +830,7 @@ impl WebSession {
     /// reply reported usage, the whole chat is estimated. The window is the
     /// page's to know (its catalogue's card), so only tokens are answered here.
     pub async fn context_used(&self, chat_id: &str) -> Result<u64, String> {
-        let chats = self.chats().await?;
-        let Some(chat) = chats.into_iter().find(|chat| chat.id() == chat_id) else {
+        let Some(chat) = chats::load(self.backend.as_ref(), chat_id).await? else {
             return Ok(0);
         };
         let start = chat
@@ -902,8 +891,7 @@ impl WebSession {
 
     /// One conversation, as the thread draws it.
     pub async fn history(&self, chat_id: &str) -> Result<serde_json::Value, String> {
-        let chats = self.chats().await?;
-        let Some(chat) = chats.into_iter().find(|chat| chat.id() == chat_id) else {
+        let Some(chat) = chats::load(self.backend.as_ref(), chat_id).await? else {
             return Ok(serde_json::json!({ "chat_id": chat_id, "messages": [] }));
         };
         Ok(serde_json::json!({
@@ -929,11 +917,8 @@ impl WebSession {
     }
 
     pub async fn delete_chat(&self, chat_id: &str) -> Result<(), String> {
-        let mut chats = self.chats().await?;
-        let before = chats.len();
-        chats.retain(|chat| chat.id() != chat_id);
-        self.save_chats(&chats).await?;
-        if chats.len() != before {
+        let removed = chats::delete(self.backend.as_ref(), chat_id).await?;
+        if removed {
             // The account has to learn about it, or the next pull puts the
             // conversation back: a tombstone, not an absence.
             let mut state = self.sync_state().await?;
@@ -945,28 +930,28 @@ impl WebSession {
     }
 
     pub async fn set_model(&self, chat_id: &str, model: Option<&str>) -> Result<(), String> {
-        let mut chats = self.chats().await?;
-        if let Some(chat) = chats.iter_mut().find(|chat| chat.id() == chat_id) {
-            chat.meta.model = model.map(str::to_string);
-            chat.touch();
-            self.save_chats(&chats).await?;
-            self.note_changes(&chats, &[chat_id.to_string()]).await?;
-        }
-        Ok(())
+        let backend = self.backend.as_ref();
+        let Some(mut chat) = chats::load(backend, chat_id).await? else {
+            return Ok(());
+        };
+        chat.meta.model = model.map(str::to_string);
+        chat.touch();
+        chats::save(backend, &chat).await?;
+        self.note_change(&chat).await
     }
 
     /// Pin or unpin: the one list action the tab shares with the desktop's
     /// sidebar. Pinned is account data — it rides on `meta`, so it syncs.
     pub async fn set_pinned(&self, chat_id: &str, pinned: bool) -> Result<(), String> {
-        let mut chats = self.chats().await?;
-        if let Some(chat) = chats.iter_mut().find(|chat| chat.id() == chat_id) {
-            chat.meta.pinned = pinned;
-            chat.meta.pinned_at = pinned.then(crate::now_ms);
-            chat.touch();
-            self.save_chats(&chats).await?;
-            self.note_changes(&chats, &[chat_id.to_string()]).await?;
-        }
-        Ok(())
+        let backend = self.backend.as_ref();
+        let Some(mut chat) = chats::load(backend, chat_id).await? else {
+            return Ok(());
+        };
+        chat.meta.pinned = pinned;
+        chat.meta.pinned_at = pinned.then(crate::now_ms);
+        chat.touch();
+        chats::save(backend, &chat).await?;
+        self.note_change(&chat).await
     }
 
     /// The composer's draft, kept per chat so a reload does not lose it.
@@ -1054,6 +1039,13 @@ impl WebSession {
 
     /// Forget everything this tab kept.
     pub async fn wipe(&self) -> Result<(), String> {
+        // Every conversation's own document and title, then the index and the
+        // rest of what this tab keeps.
+        if let Ok(index) = chats::index(self.backend.as_ref()).await {
+            for entry in index {
+                let _ = chats::delete_doc(self.backend.as_ref(), entry.id()).await;
+            }
+        }
         for key in [CHATS_KEY, SETTINGS_KEY, memory::KEY, crate::store::DRAFTS_KEY] {
             let _ = self.backend.save(key, &serde_json::Value::Null).await;
         }
@@ -1241,29 +1233,15 @@ impl PendingRound {
         }
         stored.push(placeholder);
         *self.last.lock().expect("checkpoint last poisoned") = Some(stored.clone());
-        let loaded = self.load_chats().await;
-        let Ok(mut chats) = loaded else {
+        // The conversation's own document, not the whole store: the rows go in
+        // where a rename or another save left the meta.
+        let backend = self.backend.as_ref();
+        let Ok(Some(mut chat)) = chats::load(backend, &self.chat_id).await else {
             return;
         };
-        if let Some(chat) = chats.iter_mut().find(|chat| chat.id() == self.chat_id) {
-            chat.messages = stored;
-            chat.touch();
-            let _ = self.save_chats(&chats).await;
-        }
-    }
-
-    async fn load_chats(&self) -> Result<Vec<Chat>, String> {
-        Ok(self
-            .backend
-            .load(CHATS_KEY)
-            .await?
-            .and_then(|value| serde_json::from_value(value).ok())
-            .unwrap_or_default())
-    }
-
-    async fn save_chats(&self, chats: &[Chat]) -> Result<(), String> {
-        let document = serde_json::to_value(chats).map_err(|error| error.to_string())?;
-        self.backend.save(CHATS_KEY, &document).await
+        chat.messages = stored;
+        chat.touch();
+        let _ = chats::save(backend, &chat).await;
     }
 }
 
@@ -1377,6 +1355,9 @@ mod tests {
         rpcs: Mutex<Vec<(String, String, serde_json::Value)>>,
         /// Every sidebar row the session pushed to the page, in order.
         rows: Mutex<Vec<serde_json::Value>>,
+        /// Every storage key this session read, in order: what opening one chat
+        /// is allowed to cost.
+        loads: Mutex<Vec<String>>,
     }
 
     #[async_trait::async_trait]
@@ -1389,6 +1370,7 @@ mod tests {
             Ok(serde_json::Value::Null)
         }
         async fn load(&self, key: &str) -> Result<Option<serde_json::Value>, String> {
+            self.loads.lock().unwrap().push(key.to_string());
             Ok(self.documents.lock().unwrap().get(key).cloned())
         }
         async fn save(&self, key: &str, value: &serde_json::Value) -> Result<(), String> {
@@ -1575,8 +1557,11 @@ mod tests {
         assert_eq!(chats[0].messages.len(), 2);
         assert_eq!(chats[0].messages[0].content, "hi");
         assert_eq!(chats[0].messages[1].content, "Hello.");
-        // It survived the save, which is what a reload reads.
-        assert!(backend.documents.lock().unwrap().contains_key(CHATS_KEY));
+        // It survived the save, which is what a reload reads: the
+        // conversation in its own document, its meta in the index.
+        let documents = backend.documents.lock().unwrap();
+        assert!(documents.contains_key(CHATS_KEY));
+        assert!(documents.contains_key(&crate::chats::chat_key(chats[0].id())));
     }
 
     #[tokio::test]
@@ -1863,15 +1848,18 @@ mod tests {
 
         // A chat left mid-turn with its checkpointed rows and a streaming
         // placeholder: continuing settles it and runs the rest from there.
-        let mut chats = session.chats().await.unwrap();
-        let placeholder = chats[0].messages.pop().unwrap();
-        let _ = placeholder;
+        let id = chats[0].id().to_string();
+        let mut chat = crate::chats::load(backend.as_ref(), &id)
+            .await
+            .unwrap()
+            .expect("the chat's own document");
+        let _ = chat.messages.pop();
         let mut interrupted = StoredMessage::new("assistant", "");
         interrupted.status = "streaming".into();
-        chats[0].messages.push(interrupted);
-        session.save_chats(&chats).await.unwrap();
+        chat.messages.push(interrupted);
+        crate::chats::save(backend.as_ref(), &chat).await.unwrap();
         let resumed = session
-            .continue_turn(&chats[0].id(), &NoopSink)
+            .continue_turn(&id, &NoopSink)
             .await
             .expect("a continued turn");
         assert!(resumed.stop == "end" || resumed.stop == "error", "{}", resumed.stop);
@@ -1909,16 +1897,19 @@ mod tests {
                 events: &dyn EventSink,
                 cancel: &Cancellation,
             ) -> Result<Completion, ModelError> {
-                let stored = self.backend.documents.lock().unwrap().get(CHATS_KEY).cloned();
-                let ids: Vec<String> = stored
-                    .and_then(|value| serde_json::from_value::<Vec<Chat>>(value).ok())
-                    .map(|chats| {
-                        chats
-                            .into_iter()
-                            .flat_map(|chat| chat.messages.into_iter().map(|m| m.id))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let ids: Vec<String> = {
+                    let documents = self.backend.documents.lock().unwrap();
+                    let mut ids: Vec<String> = Vec::new();
+                    for (key, value) in documents.iter() {
+                        if !key.starts_with("chat/") || key.ends_with("/title") {
+                            continue;
+                        }
+                        if let Ok(chat) = serde_json::from_value::<Chat>(value.clone()) {
+                            ids.extend(chat.messages.into_iter().map(|m| m.id));
+                        }
+                    }
+                    ids
+                };
                 self.rounds.lock().unwrap().push(ids);
                 self.inner.complete(request, events, cancel).await
             }
@@ -1976,6 +1967,84 @@ mod tests {
         assert_eq!(checkpoint[1], stored[1]);
         assert_eq!(checkpoint[2], stored[2]);
         assert_eq!(checkpoint[3], stored[3]);
+    }
+
+    #[tokio::test]
+    async fn opening_one_chat_reads_only_that_chats_document() {
+        // Why the store is one document per conversation: opening a chat used
+        // to read and parse every conversation the tab held, so the click got
+        // slower with the whole history.
+        let backend = Arc::new(MapBackend::default());
+        let (_, session) = session(backend.clone(), vec![answer("one"), answer("two")]);
+        let first = session.send(None, "first", &NoopSink).await.unwrap();
+        let second = session.send(None, "second", &NoopSink).await.unwrap();
+        assert_ne!(first.chat_id, second.chat_id);
+        backend.loads.lock().unwrap().clear();
+
+        let history = session.history(&first.chat_id).await.unwrap();
+        assert_eq!(history["messages"].as_array().unwrap().len(), 2);
+        session.context_used(&first.chat_id).await.unwrap();
+        session.chat_list().await.unwrap();
+        let loads = backend.loads.lock().unwrap().clone();
+        // One document per call that opens the chat — never another
+        // conversation — and the index for the sidebar list.
+        assert_eq!(
+            loads,
+            vec![
+                crate::chats::chat_key(&first.chat_id),
+                crate::chats::chat_key(&first.chat_id),
+                CHATS_KEY.to_string(),
+            ]
+        );
+
+        // And the store itself: the index carries no messages, and each
+        // conversation has its own document.
+        let documents = backend.documents.lock().unwrap();
+        let index: Vec<Chat> =
+            serde_json::from_value(documents.get(CHATS_KEY).unwrap().clone()).unwrap();
+        assert_eq!(index.len(), 2);
+        assert!(index.iter().all(|entry| entry.messages.is_empty()));
+        assert!(documents.contains_key(&crate::chats::chat_key(&second.chat_id)));
+    }
+
+    #[tokio::test]
+    async fn a_store_written_as_one_document_is_split_into_one_per_chat() {
+        let backend = Arc::new(MapBackend::default());
+        let mut old = Chat::new("chat_old");
+        old.push(StoredMessage::new("user", "hello"));
+        old.push(StoredMessage::new("assistant", "hi"));
+        backend.documents.lock().unwrap().insert(
+            CHATS_KEY.into(),
+            serde_json::to_value(vec![old]).unwrap(),
+        );
+        let (_, session) = session(backend.clone(), vec![]);
+
+        let chats = session.chats().await.unwrap();
+        assert_eq!(chats.len(), 1);
+        assert_eq!(chats[0].messages.len(), 2);
+        assert_eq!(chats[0].messages[0].content, "hello");
+
+        let index: Vec<Chat> = {
+            let documents = backend.documents.lock().unwrap();
+            let index: Vec<Chat> =
+                serde_json::from_value(documents.get(CHATS_KEY).unwrap().clone()).unwrap();
+            assert_eq!(index.len(), 1);
+            assert_eq!(index[0].meta.id, "chat_old");
+            assert!(index[0].messages.is_empty(), "the index keeps no messages");
+            let doc: Chat = serde_json::from_value(
+                documents
+                    .get(&crate::chats::chat_key("chat_old"))
+                    .expect("the conversation's own document")
+                    .clone(),
+            )
+            .unwrap();
+            assert_eq!(doc.messages.len(), 2);
+            assert_eq!(doc.messages[1].content, "hi");
+            index
+        };
+        // The index is the same shape a fresh save writes: a second read finds
+        // nothing left to split.
+        assert_eq!(crate::chats::index(backend.as_ref()).await.unwrap(), index);
     }
 
     #[tokio::test]

@@ -802,6 +802,19 @@ most of the time. Two consequences shaped the code:
   row a checkpoint streamed into passes to the first finished row and is spent,
   never shared and never empty — and `store::repair` replaces an empty,
   malformed or duplicated id with a fresh one before queueing the chat.
+- **One document per conversation, like the desktop.** `hook-web::chats` keeps
+  the tab's conversations the way `hook-core` keeps its files: the `chats`
+  document is the index the sidebar draws (each chat's `meta`, no messages) and
+  `chat/<id>` is one conversation with its messages. Opening a chat
+  (`session.rs::history`, `context_used`) reads that one document; searching,
+  the footprint and the model's `chats.find` are the only readers that load
+  every conversation. The first shape kept everything in `chats`, so a click on
+  a sidebar row read, stringified and parsed the whole history twice on the
+  page's thread — and got slower as the account grew. `chats::index` splits an
+  old one-document copy into documents on the first read, and
+  `SyncState::layout` records the one cycle that runs `store::repair` over every
+  stored conversation (a row is written valid, so later cycles only repair what
+  they push or pull).
 - **Unknown fields round-trip.** A conversation that came from a desktop carries
   `agent`, `deviceId`, `usage`, `attachments`, `compaction` and a question card on
   its messages. The tab draws none of them and keeps all of them (`#[serde(flatten)]
