@@ -916,8 +916,16 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         return;
       }
       case "done": {
+        // A turn's done is sent for more than the end of its reply: a question
+        // card shown or answered and a picture made mid-turn each announce the
+        // chat as it now stands. While a reply is still streaming the turn goes
+        // on, so what it has written so far stays on screen with it.
+        const running = event.messages.some(
+          (message) =>
+            message.role === "assistant" && message.status === "streaming",
+        );
         const streams = { ...state.streams };
-        delete streams[chatId];
+        if (!running) delete streams[chatId];
         // A reply that ended in a tool call hands the turn to the next model
         // call, so the activity line keeps what it has — otherwise the fold
         // collapses and reopens on every tool round. Anything else is the end
@@ -926,13 +934,14 @@ export const useMobileChat = create<MobileState>((set, get) => ({
           .reverse()
           .find((message) => message.role === "assistant");
         const activity = { ...state.activity };
-        if (!last || !last.toolCalls?.length) delete activity[chatId];
+        if (!running && (!last || !last.toolCalls?.length)) delete activity[chatId];
         set({
           streams,
           activity,
-          notes: last?.toolCalls?.length
-            ? state.notes
-            : without(state.notes, chatId),
+          notes:
+            running || last?.toolCalls?.length
+              ? state.notes
+              : without(state.notes, chatId),
           ...(state.activeId === chatId
             ? { messages: mergeMessages(state.messages, event.messages) }
             : {}),

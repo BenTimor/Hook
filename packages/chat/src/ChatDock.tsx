@@ -500,15 +500,23 @@ export function ChatDock({
           setStreamReasoning((current) => current + (event.text ?? ""));
           break;
         case "done": {
+          // A done is sent for more than the end of the reply: a question card
+          // shown or answered and a picture made mid-turn each announce the
+          // chat as it now stands. While a reply is still streaming the turn
+          // goes on and what it has written stays.
+          const running = (event.messages ?? []).some(
+            (message) =>
+              message.role === "assistant" && message.status === "streaming",
+          );
           if (event.messages) setMessages(event.messages);
-          setStreamReasoning("");
+          if (!running) setStreamReasoning("");
           // A reply that ended in a tool call hands the turn to the next model
           // call; anything else is the end of it, and the line goes with it
           // rather than waiting for the turn's final event.
           const last = [...(event.messages ?? [])]
             .reverse()
             .find((message) => message.role === "assistant");
-          if (!last || !last.toolCalls?.length) {
+          if (!running && (!last || !last.toolCalls?.length)) {
             setActivity(null);
             setNote(null);
           }

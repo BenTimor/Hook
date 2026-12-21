@@ -695,6 +695,21 @@ fn fail_compact(state: &Arc<AppState>, chat_id: &str, error: String) {
     finish(state, chat_id);
 }
 
+/// Put a message the turn did not write into the chat where the reader saw
+/// it: right before the streaming placeholder the turn is answering into, so
+/// the reply that comes after it stays under the picture or question instead
+/// of pushing it to the bottom. With no placeholder it goes at the end.
+pub(crate) fn push_mid_turn(chat: &mut Chat, message: Message) {
+    let at = chat
+        .messages
+        .iter()
+        .rposition(|entry| entry.role == "assistant" && entry.status == "streaming");
+    match at {
+        Some(index) => chat.messages.insert(index, message),
+        None => chat.messages.push(message),
+    }
+}
+
 /// Change the chat this turn is writing, on the copy that is on disk now, and
 /// carry on from that copy.
 ///

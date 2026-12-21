@@ -362,7 +362,9 @@ pub async fn ask(
     // Shown before the wait, not after: the card is the question, and a turn
     // that painted nothing until answered would look like it had hung.
     let stored = state.store.update(chat_id, |chat| {
-        chat.messages.push(message);
+        // The card stands where the question was asked: before the streaming
+        // placeholder of the turn that is waiting on the answer.
+        turn::push_mid_turn(chat, message);
         chat.meta.updated_at = now_ms();
     });
     let Ok(chat) = stored else {

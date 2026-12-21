@@ -222,7 +222,11 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     // error rather than a turn that never finishes.
     let assistant = StoredMessage::new("assistant", "", "streaming");
     let assistant_id = assistant.id.clone();
+    // The message the turn starts after: its rows are written back after this
+    // one, and whatever arrives while the turn runs keeps its place among them.
+    let mut anchor: Option<String> = None;
     let _ = turn::change_chat(&state, &chat_id, &mut chat, |stored| {
+        anchor = stored.messages.last().map(|message| message.id.clone());
         stored.messages.push(assistant);
         if turn::memory_on(&state.settings, &cfg) {
             turn::ensure_memory_frames(&state.memory, stored, &assistant_id);
@@ -420,14 +424,27 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     // being looked at. The turn's own machine is the local one either way; the
     // relayed execution context is only what a script started from here would
     // have been given.
+    // Ids of messages that arrived while the turn ran and were written into
+    // the chat between its rows — a picture it showed, a question it asked.
+    // They belong after the rows that had been produced by that moment.
+    let mid_turn: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let host: Arc<dyn Host> = Arc::new(EngineHost::new(
         state.clone(),
         chat_id.clone(),
         user_initiated,
         cancel.clone(),
         true,
+        mid_turn.clone(),
     ));
-    let sink = EngineSink::new(state.clone(), chat_id.clone(), assistant_id.clone(), rules, owned_rows.clone());
+    let sink = EngineSink::new(
+        state.clone(),
+        chat_id.clone(),
+        assistant_id.clone(),
+        rules,
+        owned_rows.clone(),
+        anchor,
+        mid_turn,
+    );
     // The meter starts from the conversation's own estimate; each round's
     // reported usage then replaces it with the provider's true count.
     sink.seed_context(crate::compact::estimate(&chat));
@@ -491,14 +508,14 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
                     &content,
                     if cancelled { "aborted" } else { "complete" },
                 );
-                stored.id = live;
+                stored.id = live.clone();
                 stored.reasoning = Some(reasoning).filter(|text| !text.trim().is_empty());
                 converted.push(stored);
             } else if cancelled && !content.trim().is_empty() {
                 // Stopped mid-stream after a finished round: the words that had
                 // arrived so far stay where the reader saw them.
                 let mut stored = StoredMessage::new("assistant", &content, "aborted");
-                stored.id = live;
+                stored.id = live.clone();
                 stored.reasoning = Some(reasoning).filter(|text| !text.trim().is_empty());
                 converted.push(stored);
             }
@@ -539,9 +556,10 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
             let saved = turn::change_chat(&state, &chat_id, &mut chat, |stored| {
                 // Every row this turn put in the chat — the checkpoints the
                 // rounds left behind and the placeholder they streamed into —
-                // becomes the one finished transcript of the whole turn.
-                stored.messages.retain(|message| !owned.contains(&message.id));
-                stored.messages.extend(converted);
+                // becomes the one finished transcript of the whole turn, back
+                // where those rows stood, with what arrived mid-turn left
+                // where it happened.
+                sink.restore(stored, converted, &owned, live.clone());
                 stored.meta.updated_at = now_ms();
             });
             if let Err(error) = saved {
@@ -622,7 +640,7 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
                     &content,
                     if cancelled { "aborted" } else { "error" },
                 );
-                stored.id = live;
+                stored.id = live.clone();
                 if !cancelled {
                     stored.error = Some(message.clone());
                 }
@@ -649,8 +667,7 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
             }
 
             let _ = turn::change_chat(&state, &chat_id, &mut chat, |chat| {
-                chat.messages.retain(|entry| !owned.contains(&entry.id));
-                chat.messages.extend(converted);
+                sink.restore(chat, converted, &owned, live.clone());
                 chat.meta.updated_at = now_ms();
             });
 
@@ -1156,6 +1173,131 @@ fn assign_rows(book: &mut RoundBook, len: usize) -> Vec<String> {
     book.rows[..len].to_vec()
 }
 
+/// Put a turn's transcript back into the chat where its rows stood.
+///
+/// Every message that arrived while the turn ran — a picture it showed, a
+/// question card, a folded summary, a note from a child — keeps the place it
+/// happened: after the rows that had been produced before it and before the
+/// rows that came after it. `marks` says how many rows stood before each such
+/// message; `pending` names the messages that arrived since the last round
+/// completed, so they go after all of `rows`. `live` is the placeholder being
+/// replaced; `placeholder`, when given, is the fresh one the answer still
+/// streams into, standing after the rows.
+fn restore_turn(
+    chat: &mut Chat,
+    owned: &HashSet<String>,
+    rows: Vec<StoredMessage>,
+    marks: &mut Vec<(usize, String)>,
+    pending: &[String],
+    live: &str,
+    placeholder: Option<StoredMessage>,
+    anchor: Option<&str>,
+) {
+    // The turn's rows start after the message it began after. When that
+    // message is gone, they start where the turn's own rows already stand.
+    let from = anchor
+        .and_then(|id| chat.messages.iter().position(|message| message.id == id))
+        .map(|at| at + 1)
+        .unwrap_or_else(|| {
+            chat.messages
+                .iter()
+                .position(|message| owned.contains(&message.id))
+                .unwrap_or(chat.messages.len())
+        });
+    let from = from.min(chat.messages.len());
+    // Everything after the placeholder being replaced belongs to the
+    // conversation rather than to this turn: it stays after the new rows.
+    let after = chat.messages[from..]
+        .iter()
+        .position(|message| message.id == live)
+        .or_else(|| {
+            chat.messages[from..]
+                .iter()
+                .rposition(|message| owned.contains(&message.id))
+        })
+        .map(|at| from + at + 1)
+        .unwrap_or(from);
+    // How many of the turn's rows stood before each message of the chat.
+    let mut rows_before = Vec::with_capacity(chat.messages.len() + 1);
+    let mut seen = 0usize;
+    rows_before.push(0);
+    for message in &chat.messages {
+        if owned.contains(&message.id) {
+            seen += 1;
+        }
+        rows_before.push(seen);
+    }
+    let total = rows.len();
+    let mut out: Vec<StoredMessage> = Vec::with_capacity(chat.messages.len() + total + 1);
+    let mut inside: Vec<(usize, StoredMessage)> = Vec::new();
+    let mut tail: Vec<StoredMessage> = Vec::new();
+    for (index, message) in std::mem::take(&mut chat.messages).into_iter().enumerate() {
+        if index < from {
+            out.push(message);
+        } else if owned.contains(&message.id) {
+            // One of the turn's own rows: the transcript replaces it.
+        } else if index < after {
+            inside.push((index, message));
+        } else {
+            tail.push(message);
+        }
+    }
+    let mut placed: Vec<(usize, usize, StoredMessage)> = Vec::new();
+    for (index, message) in inside {
+        let offset = marks
+            .iter()
+            .find(|(_, id)| *id == message.id)
+            .map(|(offset, _)| *offset)
+            .or_else(|| pending.iter().any(|id| *id == message.id).then_some(total))
+            .unwrap_or(rows_before[index])
+            .min(total);
+        placed.push((offset, index, message));
+    }
+    // Two messages of the same moment keep the order they arrived in.
+    placed.sort_by_key(|(offset, index, _)| (*offset, *index));
+    let mut source = rows.into_iter();
+    let mut done = 0usize;
+    let mut kept: Vec<(usize, String)> = Vec::with_capacity(placed.len());
+    for (offset, _, message) in placed {
+        while done < offset {
+            let Some(row) = source.next() else {
+                break;
+            };
+            out.push(row);
+            done += 1;
+        }
+        kept.push((offset, message.id.clone()));
+        out.push(message);
+    }
+    out.extend(source);
+    if let Some(placeholder) = placeholder {
+        out.push(placeholder);
+    }
+    out.extend(tail);
+    chat.messages = out;
+    *marks = kept;
+}
+
+/// The messages standing between the one the turn started after and the
+/// placeholder it is streaming into, in the order the chat holds them.
+fn inside_turn(messages: &[StoredMessage], anchor: Option<&str>, live: &str) -> Vec<String> {
+    let from = anchor
+        .and_then(|id| messages.iter().position(|message| message.id == id))
+        .map(|at| at + 1)
+        .unwrap_or(0);
+    let to = messages
+        .iter()
+        .position(|message| message.id == live)
+        .unwrap_or(messages.len());
+    if to <= from {
+        return Vec::new();
+    }
+    messages[from..to]
+        .iter()
+        .map(|message| message.id.clone())
+        .collect()
+}
+
 /// The rows one turn has put in the chat while it runs.
 ///
 /// The engine reports every finished round (`EngineEvent::Round`), and the
@@ -1175,6 +1317,11 @@ struct RoundBook {
     owned: Vec<String>,
     /// The row the answer is streaming into right now.
     live: String,
+    /// How many of the turn's rows stood before a message that arrived while
+    /// it ran — a picture, a question card, a note — when it was last written.
+    /// The next save puts the message back after that many rows, so it stays
+    /// where the reader saw it as the transcript grows around it.
+    marks: Vec<(usize, String)>,
 }
 
 struct EngineSink {
@@ -1196,6 +1343,13 @@ struct EngineSink {
     /// The compaction rules this turn obeys: the window and the fold mark the
     /// meter shows.
     rules: crate::compact::Rules,
+    /// The message the turn started after: its rows go back after this one.
+    anchor: Option<String>,
+    /// Ids of messages that arrived while the turn ran and are already in the
+    /// chat before its placeholder. The host writes the id after it has
+    /// written the message; the next save places it after the rows completed
+    /// by that moment.
+    mid_turn: Arc<Mutex<Vec<String>>>,
 }
 
 impl EngineSink {
@@ -1205,6 +1359,8 @@ impl EngineSink {
         assistant_id: String,
         rules: crate::compact::Rules,
         owned_rows: Arc<Mutex<HashSet<String>>>,
+        anchor: Option<String>,
+        mid_turn: Arc<Mutex<Vec<String>>>,
     ) -> Self {
         let live = assistant_id.clone();
         Self {
@@ -1215,7 +1371,10 @@ impl EngineSink {
                 rows: Vec::new(),
                 owned: vec![live.clone()],
                 live,
+                marks: Vec::new(),
             }),
+            anchor,
+            mid_turn,
             content: Mutex::new(String::new()),
             reasoning: Mutex::new(String::new()),
             last_save: Mutex::new(Instant::now()),
@@ -1383,10 +1542,12 @@ impl EngineSink {
     /// that summary, so the rows this turn had added are taken back out and the
     /// next round starts again from the placeholder.
     fn checkpoint(&self, messages: &[EngineMessage], fresh: bool) {
+        let anchor = self.anchor.clone();
         let mut book = self.round.lock().unwrap_or_else(|error| error.into_inner());
         if fresh {
             let live = book.live.clone();
             book.rows.clear();
+            book.marks.clear();
             let stale: Vec<String> = book
                 .owned
                 .iter()
@@ -1396,14 +1557,27 @@ impl EngineSink {
             book.owned = vec![live.clone()];
             self.sync_owned(&book);
             drop(book);
+            let mut marks: Vec<(usize, String)> = Vec::new();
             let _ = self.state.store.update(&self.chat_id, |chat| {
                 chat.messages.retain(|message| !stale.contains(&message.id));
                 if let Some(placeholder) = chat.messages.iter_mut().find(|m| m.id == live) {
                     placeholder.content.clear();
                     placeholder.reasoning = None;
                 }
+                // The rows are gone, so everything that arrived while the turn
+                // ran stands at the start of the next round: nothing of this
+                // turn is left before it.
+                marks = inside_turn(&chat.messages, anchor.as_deref(), &live)
+                    .into_iter()
+                    .chain(self.take_mid())
+                    .map(|id| (0usize, id))
+                    .collect();
                 chat.meta.updated_at = now_ms();
             });
+            self.round
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .marks = marks;
             self.content
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
@@ -1414,43 +1588,38 @@ impl EngineSink {
                 .clear();
             return;
         }
+        let old_live = book.live.clone();
         let ids = self.assign_rows(&mut book, row_count(messages));
         let converted = stored_from_engine(messages, &ids);
         let placeholder = StoredMessage::new("assistant", "", "streaming");
         book.live = placeholder.id.clone();
         book.owned.push(placeholder.id.clone());
         self.sync_owned(&book);
-        let owned = book.owned.clone();
+        let owned: HashSet<String> = book.owned.iter().cloned().collect();
+        let mut marks = book.marks.clone();
         drop(book);
+        let pending = self.take_mid();
 
-        // The rows go back where the placeholder was: a picture or a question
-        // that arrived during the turn stays after them, and a fold's summary
-        // stays where it was written, before them.
+        // The rows go back where the placeholder was, and every message that
+        // arrived while the turn ran stays where the reader saw it: after the
+        // rows produced before it and before the rows that came after it.
         let _ = self.state.store.update(&self.chat_id, |chat| {
-            let first = chat
-                .messages
-                .iter()
-                .position(|message| owned.contains(&message.id));
-            let mut before = 0usize;
-            let mut kept: Vec<StoredMessage> =
-                Vec::with_capacity(chat.messages.len() + converted.len() + 1);
-            for (index, message) in chat.messages.drain(..).enumerate() {
-                if owned.contains(&message.id) {
-                    continue;
-                }
-                if first.is_some_and(|at| index < at) {
-                    before += 1;
-                }
-                kept.push(message);
-            }
-            let at = if first.is_some() { before } else { kept.len() }.min(kept.len());
-            let tail = kept.split_off(at);
-            kept.extend(converted);
-            kept.push(placeholder);
-            kept.extend(tail);
-            chat.messages = kept;
+            restore_turn(
+                chat,
+                &owned,
+                converted,
+                &mut marks,
+                &pending,
+                &old_live,
+                Some(placeholder),
+                anchor.as_deref(),
+            );
             chat.meta.updated_at = now_ms();
         });
+        self.round
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .marks = marks;
         // The placeholder is new, so what streams into it starts empty.
         self.content
             .lock()
@@ -1460,6 +1629,38 @@ impl EngineSink {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clear();
+    }
+
+    /// The ids of messages that arrived since the last round completed.
+    fn take_mid(&self) -> Vec<String> {
+        std::mem::take(
+            &mut *self
+                .mid_turn
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()),
+        )
+    }
+
+    /// The save a finished or failed turn makes: its whole transcript replaces
+    /// the rows the checkpoints left behind, back where those rows stood, with
+    /// every message that arrived mid-turn left where it happened.
+    fn restore(&self, chat: &mut Chat, rows: Vec<StoredMessage>, owned: &[String], live: String) {
+        let owned: HashSet<String> = owned.iter().cloned().collect();
+        let mut marks = {
+            let book = self.round.lock().unwrap_or_else(|error| error.into_inner());
+            book.marks.clone()
+        };
+        let pending = self.take_mid();
+        restore_turn(
+            chat,
+            &owned,
+            rows,
+            &mut marks,
+            &pending,
+            &live,
+            None,
+            self.anchor.as_deref(),
+        );
     }
 }
 
@@ -1563,6 +1764,10 @@ struct EngineHost {
     /// Set when a call folded this conversation. The engine reads it after each
     /// execution and rebuilds its history; see `Host::take_rewrite`.
     rewritten: std::sync::atomic::AtomicBool,
+    /// Ids of messages this turn wrote between its rows while it ran — a
+    /// picture it showed, a question it asked — shared with the sink so the
+    /// next checkpoint puts them after the rows completed by then.
+    mid_turn: Arc<Mutex<Vec<String>>>,
 }
 
 impl EngineHost {
@@ -1572,6 +1777,7 @@ impl EngineHost {
         user_initiated: bool,
         cancel: CancelToken,
         parent_owned: bool,
+        mid_turn: Arc<Mutex<Vec<String>>>,
     ) -> Self {
         let machine = local_machine_name(&state);
         Self {
@@ -1588,6 +1794,7 @@ impl EngineHost {
             images: Mutex::new(Vec::new()),
             deadline: Mutex::new(None),
             rewritten: std::sync::atomic::AtomicBool::new(false),
+            mid_turn,
         }
     }
 }
@@ -1946,6 +2153,28 @@ impl Host for EngineHost {
             turn::run_tool(&state, &chat_id, &record, user_initiated, &cancel).await
         });
 
+        // A question the turn asked is a message the reader saw while the turn
+        // ran: it belongs between the rows of the round that asked and the
+        // rows of the round that follows the answer.
+        if path == "ask" {
+            if let Ok(chat) = self.state.store.load(&self.chat_id) {
+                if let Some(asked) = chat
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|message| message.role == crate::question::ROLE)
+                {
+                    let mut mid = self
+                        .mid_turn
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    if !mid.contains(&asked.id) {
+                        mid.push(asked.id.clone());
+                    }
+                }
+            }
+        }
+
         for attachment in outcome.images {
             if let Ok(data_url) = self.state.store.read_image(&self.chat_id, &attachment.id) {
                 self.images
@@ -1962,12 +2191,21 @@ impl Host for EngineHost {
             // ordinary `picture` message in the transcript, the same one the
             // old loop writes. The engine still gets a user frame for the
             // current turn, so the model sees it right after the tool result.
+            // It goes before the placeholder the turn is answering into, and
+            // the sink puts it after the rows produced by that moment.
             let mut message = StoredMessage::new("picture", caption, "complete");
             message.attachments = attachments.clone();
-            let _ = self.state.store.update(&self.chat_id, |chat| {
-                chat.messages.push(message);
+            let id = message.id.clone();
+            let shown = self.state.store.update(&self.chat_id, |chat| {
+                turn::push_mid_turn(chat, message);
                 chat.meta.updated_at = now_ms();
             });
+            if shown.is_ok() {
+                self.mid_turn
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .push(id);
+            }
         }
         if let Some((caption, attachments)) = outcome.picture {
             for attachment in attachments {
@@ -2075,6 +2313,7 @@ mod tests {
             rows: Vec::new(),
             owned: vec!["placeholder".into()],
             live: "placeholder".into(),
+            marks: Vec::new(),
         };
         // The first round's two messages: the streamed placeholder becomes the
         // message the model wrote, and the tool result gets a row of its own.
@@ -2154,6 +2393,214 @@ mod tests {
         assert_eq!(clipped.chars().count(), 160);
         assert!(clipped.ends_with('…'));
     }
+
+    /// A message written under a chosen id, for the ordering tests below: the
+    /// id is what the turn wrote the row under.
+    fn row(id: &str, role: &str) -> StoredMessage {
+        let mut message = StoredMessage::new(role, id, "complete");
+        message.id = id.into();
+        message
+    }
+
+    fn ids(chat: &Chat) -> Vec<&str> {
+        chat.messages
+            .iter()
+            .map(|message| message.id.as_str())
+            .collect()
+    }
+
+    fn owned(ids: &[&str]) -> HashSet<String> {
+        ids.iter().map(|id| id.to_string()).collect()
+    }
+
+    #[test]
+    fn a_picture_shown_mid_turn_stays_between_the_rounds_it_fell_between() {
+        let mut chat = Chat::new();
+        chat.messages.push(row("user", "user"));
+        let mut placeholder = row("placeholder", "assistant");
+        placeholder.status = "streaming".into();
+        chat.messages.push(placeholder);
+        // The round showed a picture: it stands before the placeholder, where
+        // the reader saw it.
+        turn::push_mid_turn(&mut chat, row("picture", "picture"));
+        assert_eq!(ids(&chat), vec!["user", "picture", "placeholder"]);
+
+        // The checkpoint after that round puts the picture after the rows the
+        // round produced.
+        let mut marks = Vec::new();
+        let set = owned(&["placeholder", "row-1", "row-2", "placeholder-2"]);
+        restore_turn(
+            &mut chat,
+            &set,
+            vec![row("row-1", "assistant"), row("row-2", "tool")],
+            &mut marks,
+            &["picture".into()],
+            "placeholder",
+            Some(row("placeholder-2", "assistant")),
+            Some("user"),
+        );
+        assert_eq!(
+            ids(&chat),
+            vec!["user", "row-1", "row-2", "picture", "placeholder-2"]
+        );
+        assert_eq!(marks, vec![(2usize, "picture".to_string())]);
+
+        // The next round asked a question and waited on the answer: the card
+        // and the picture both keep their place as more rows arrive.
+        chat.messages.last_mut().expect("the placeholder").status = "streaming".into();
+        turn::push_mid_turn(&mut chat, row("question", "question"));
+        assert_eq!(
+            ids(&chat),
+            vec!["user", "row-1", "row-2", "picture", "question", "placeholder-2"]
+        );
+        let set = owned(&[
+            "placeholder",
+            "row-1",
+            "row-2",
+            "row-3",
+            "placeholder-2",
+            "placeholder-3",
+        ]);
+        restore_turn(
+            &mut chat,
+            &set,
+            vec![
+                row("row-1", "assistant"),
+                row("row-2", "tool"),
+                row("row-3", "tool"),
+            ],
+            &mut marks,
+            &["question".into()],
+            "placeholder-2",
+            Some(row("placeholder-3", "assistant")),
+            Some("user"),
+        );
+        assert_eq!(
+            ids(&chat),
+            vec![
+                "user",
+                "row-1",
+                "row-2",
+                "picture",
+                "row-3",
+                "question",
+                "placeholder-3"
+            ]
+        );
+
+        // The finished turn keeps the same order, with the answer under the
+        // question.
+        let set = owned(&[
+            "row-1",
+            "row-2",
+            "row-3",
+            "row-4",
+            "placeholder-3",
+        ]);
+        restore_turn(
+            &mut chat,
+            &set,
+            vec![
+                row("row-1", "assistant"),
+                row("row-2", "tool"),
+                row("row-3", "tool"),
+                row("row-4", "assistant"),
+            ],
+            &mut marks,
+            &[],
+            "placeholder-3",
+            None,
+            Some("user"),
+        );
+        assert_eq!(
+            ids(&chat),
+            vec![
+                "user",
+                "row-1",
+                "row-2",
+                "picture",
+                "row-3",
+                "question",
+                "row-4"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fold_keeps_what_arrived_between_the_rows_it_took_back() {
+        let mut chat = Chat::new();
+        chat.messages.push(row("earlier", "user"));
+        chat.messages.push(row("summary", "system"));
+        chat.messages.push(row("user", "user"));
+        chat.messages.push(row("picture", "picture"));
+        chat.messages.push(row("question", "question"));
+        chat.messages.push(row("placeholder", "assistant"));
+        assert_eq!(
+            inside_turn(&chat.messages, Some("user"), "placeholder"),
+            vec!["picture".to_string(), "question".to_string()]
+        );
+
+        // After the fold nothing of the turn is left before them, so they
+        // stand at the start of the next round's rows.
+        let mut marks = vec![
+            (0usize, "picture".to_string()),
+            (0usize, "question".to_string()),
+        ];
+        restore_turn(
+            &mut chat,
+            &owned(&["placeholder", "row-1", "placeholder-2"]),
+            vec![row("row-1", "assistant")],
+            &mut marks,
+            &[],
+            "placeholder",
+            Some(row("placeholder-2", "assistant")),
+            Some("user"),
+        );
+        assert_eq!(
+            ids(&chat),
+            vec![
+                "earlier",
+                "summary",
+                "user",
+                "picture",
+                "question",
+                "row-1",
+                "placeholder-2"
+            ]
+        );
+        assert_eq!(
+            marks,
+            vec![(0usize, "picture".to_string()), (0usize, "question".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_message_that_arrived_without_a_mark_keeps_its_place() {
+        let mut chat = Chat::new();
+        chat.messages.push(row("user", "user"));
+        chat.messages.push(row("row-1", "assistant"));
+        // A memory frame another device wrote while the turn ran: nobody told
+        // the turn about it, so its place is read from where it stands.
+        chat.messages.push(row("frame", "system"));
+        chat.messages.push(row("placeholder", "assistant"));
+        chat.messages.push(row("queued", "user"));
+        let mut marks = Vec::new();
+        restore_turn(
+            &mut chat,
+            &owned(&["row-1", "placeholder", "row-2", "placeholder-2"]),
+            vec![row("row-1", "assistant"), row("row-2", "tool")],
+            &mut marks,
+            &[],
+            "placeholder",
+            Some(row("placeholder-2", "assistant")),
+            Some("user"),
+        );
+        assert_eq!(
+            ids(&chat),
+            vec!["user", "row-1", "frame", "row-2", "placeholder-2", "queued"]
+        );
+        assert_eq!(marks, vec![(1usize, "frame".to_string())]);
+    }
 }
 
 /// The machine this process is running on, by the same name `machines.list`
@@ -2228,6 +2675,7 @@ pub(crate) fn remote_host(
         user_initiated,
         CancelToken::new(),
         false,
+        Arc::new(Mutex::new(Vec::new())),
     ))
 }
 
