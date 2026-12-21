@@ -123,7 +123,8 @@ The browser starts the host, on demand, once per browser run — implemented in
    shell), from a **fixed path** resolved at build time: `hook.exe` beside
    `chrome.exe` for a packaged build, and `hook_host_path` from the GN args for a
    dev tree (`browser/tools/build.mjs` writes the repository's debug binary into
-   `out/Dev/args.gn`, so `browser/args.gn` stays machine-agnostic). A path that
+   the build directory's `args.gn`, so `browser/args.gn` and
+   `browser/args.release.gn` stay machine-agnostic). A path that
    comes from a page, a preference or an environment variable is not something
    the browser may execute.
 2. Wait for the descriptor and require its `pid` to be the child's. A descriptor
@@ -349,9 +350,10 @@ the browser, not by the host.
   to the browser binary and only then falls back to the build-time path, so a
   packaged browser needs no new code — `pnpm browser:host` builds the release
   binary the archive must contain. What is missing is the archive step that puts
-  it there (and a release build of Chromium to put it beside, which needs the OS
-  decoder stages of `docs/browser-os-decoders.md` so it can be built with
-  `proprietary_codecs = false`).
+  it there (and a release build of Chromium to put it beside — reproducible
+  from `browser/args.release.gn` with `node browser/tools/build.mjs --release`
+  into `out/NoComp`, codec-off through the OS decoder stages of
+  `docs/browser-os-decoders.md`).
 - **A product entry.** `scripts/products.mjs` lists what `pnpm release` builds and
   publishes; the browser deliberately is not in it (no Chromium build runs on a
   push, and `hooks-host` is not an installer). An entry needs a version, a source

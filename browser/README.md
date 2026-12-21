@@ -16,6 +16,7 @@ is in [`docs/browser-poc-plan.md`](../docs/browser-poc-plan.md).
 browser/
   VERSION               the one pinned tag; every tool reads it
   args.gn               the dev GN args, copied into out/Dev
+  args.release.gn       the release-shaped GN args, copied into out/NoComp
   .gclient.in           gclient config template, with __TAG__ substituted
   overlay/src/hook/     new paths only — this is what //hook resolves to
   patches/series        the only edits to upstream files, in apply order
@@ -47,6 +48,7 @@ browser/
 ```bash
 node browser/tools/sync.mjs      # fetch/refresh the tree at browser/VERSION (~30-90 min clean)
 node browser/tools/build.mjs     # gn gen + autoninja -C out/Dev chrome (hours, once)
+node browser/tools/build.mjs --release   # the same for out/NoComp, from args.release.gn
 node browser/tools/verify.mjs    # tag, overlay rule, patch stack, junction
 node browser/tools/smoke.mjs     # launch the built browser, read chrome://hook over CDP
 node browser/tools/patch.mjs     # list | add <slug> [-- paths] | apply
@@ -57,7 +59,7 @@ node browser/tools/patch.mjs     # list | add <slug> [-- paths] | apply
 tree defaults to `C:\Dev\cr`; override with `--root` or `HOOK_CHROMIUM_ROOT`.
 
 `build.mjs --gen-only` stops after `gn gen`, which is what a WebUI-only iteration
-usually needs.
+usually needs. It combines with `--release` for the release-shaped directory.
 
 One more command belongs to the panel rather than to the tree:
 
@@ -201,27 +203,29 @@ file and read what it prints.
 
 Every other build has `is_component_build = true`: a small executable plus ~100
 DLLs, one module relinked per C++ change. A release is the opposite — one image.
-This directory is that configuration: built from scratch once, deliberately before
-the codec work so a failure had one possible cause, and refreshed by hand since.
+`browser/args.release.gn` is that configuration, committed so the shipping shape
+is reproducible from the repository, and `build.mjs --release` materialises it
+into `out/NoComp` — a separate directory on purpose, so `out/Dev` keeps working.
+The file is the only source of truth: each run copies it into
+`out/NoComp/args.gn` (overwriting what was there) and appends the machine's own
+`hook_host_path`.
 
 ```bash
-cd /c/Dev/cr/src
-export PATH="/c/Dev/depot_tools:$PATH" DEPOT_TOOLS_WIN_TOOLCHAIN=0
-# vswhere -products '*' -property installationPath reports this machine's path
-# (BuildTools installs under Program Files (x86), one folder deeper than 2022\)
-export vs2022_install="C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools"
-
-gn gen out/NoComp --args='is_debug=false is_component_build=false dcheck_always_on=false symbol_level=0 blink_symbol_level=0 v8_symbol_level=0 use_siso=false proprietary_codecs=true ffmpeg_branding="Chrome" hook_host_path="C:/Users/user/Documents/Dev/Hook/target/release/hook-host.exe"'
-
-autoninja -C out/NoComp chrome
+node browser/tools/build.mjs --release     # args.release.gn -> out/NoComp
+pnpm browser:check --out out/NoComp        # the whole matrix, on it
 ```
 
-A separate directory on purpose: `out/Dev` keeps working, and `build.mjs` keeps
-owning it. Do not point `build.mjs` at `out/NoComp` — it writes `out/Dev/args.gn`
-and runs Vite. Refresh it by hand: `pnpm browser:ui` first if `packages/chat` or
-`browser/ui` changed (that is the Vite step `build.mjs` does for `out/Dev`), then
-`gn gen out/NoComp` with no `--args` (that keeps the existing `args.gn`, which is
-the whole point of the directory) and `autoninja -C out/NoComp chrome`.
+A release build requires the release `hook-host` (`pnpm browser:host`): it refuses
+to fall back to a debug one. What the file holds, and why:
+
+- `is_component_build = false`, `dcheck_always_on = false`, symbol levels 0 —
+  one image, DCHECKs compiled out as in shipping Chrome, no symbols.
+- `proprietary_codecs = false`, `ffmpeg_branding = "Chromium"` — H.264 and AAC
+  decode through Windows' Media Foundation (patches `0022`–`0025`,
+  `docs/browser-os-decoders.md`); FFmpeg keeps the open codecs and the demuxers.
+- `is_component_ffmpeg = false` — FFmpeg stays in the image, which is the only
+  thing an unsigned build can run (see the trap below). A signed release flips
+  it to `true` and signs `ffmpeg.dll`; the file says so beside the flag.
 
 **A refresh is minutes, not hours**; the overnight run is the first one only.
 Ninja compiles what the overlay and the patch stack touched and relinks the rest,
@@ -251,7 +255,7 @@ surprise:
   not fatal (`dcheck_always_on=false`), which is what makes this the build pages
   are judged on: a Blink assertion must not kill a page a person is reading
   ("Assertions, and the two builds").
-- **Leave `is_component_ffmpeg` alone (it defaults to `is_component_build`, so false).**
+- **`is_component_ffmpeg` stays false in an unsigned build (it defaults to `is_component_build`, so false).**
   There is no `enable_component_ffmpeg` — gn warns that the argument has no effect and
   ignores it. Setting `is_component_ffmpeg = true` builds a separate, unsigned
   `ffmpeg.dll`, and in a non-component build that kills every renderer: the sandbox's
@@ -262,7 +266,9 @@ surprise:
   cannot verify the digital signature for this file", once per renderer, and pages
   never draw.
 - **`hook_host_path`** keeps the browser able to start its own host; without the
-  define it compiles, but the launcher has no path.
+  define it compiles, but the launcher has no path. `build.mjs --release` appends
+  the release binary's path to `out/NoComp/args.gn` and fails early when
+  `pnpm browser:host` has not produced one.
 
 Test it the same way as any build:
 
@@ -435,9 +441,11 @@ exist. When a check fails, the smoke now prints the browser's exit code and the
 last of its stderr instead of an empty target list — a browser that dies during
 startup says why there.
 
-`build.mjs` picks that up and writes its path into `out/Dev/args.gn` at `gn gen`
-time, so **re-run `build.mjs --gen-only` after building the host** if you built
-the browser first. A debug host is fine: the browser launches it with
+`build.mjs` picks that up and writes its path into the build directory's
+`args.gn` at `gn gen` time, so **re-run `build.mjs --gen-only` (or
+`--release --gen-only`) after building the host** if you built the browser first.
+For the dev build a debug host is fine — `--release` accepts only `target/release`.
+The browser launches the host with
 `HOOK_DATA_DIR` pinned to `%APPDATA%\app.hook.browser` and `HOOK_SHARED_DIR` to
 the browser's own shared folder, so it does not resolve `%USERPROFILE%\.hook-dev\`
 and vanish (`docs/browser-host.md`, "Starting it").

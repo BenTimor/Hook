@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { parseArgs, parseChromeVersion, parsePinnedTag, parseSeries, requiredSdkVersion } from "./lib.mjs";
+import { browserDir, parseArgs, parseChromeVersion, parsePinnedTag, parseSeries, requiredSdkVersion } from "./lib.mjs";
+import { buildConfig } from "./build.mjs";
 import { listFiles, inspectOverlay, overlayCopies } from "./verify.mjs";
 import { analyseNetLog, componentsProblems, matrixPlan, parseComponentsPage } from "./smoke.mjs";
 
@@ -237,4 +238,39 @@ test("the allowlist check fails on a stray component and on a missing one", () =
   assert.equal(missing.length, 1);
   assert.match(missing[0], /CRLSet.*upstream rename/);
   assert.match(componentsProblems([])[0], /listed nothing/);
+});
+
+// ------------------------------------------------------------- build config --
+
+test("--release builds args.release.gn into out/NoComp", () => {
+  const config = buildConfig(new Map([["release", true]]));
+  assert.equal(config.release, true);
+  assert.equal(config.outRel, "out/NoComp");
+  assert.match(config.argsFile, /args\.release\.gn$/);
+});
+
+test("the dev build keeps out/Dev and args.gn", () => {
+  const config = buildConfig(new Map());
+  assert.equal(config.release, false);
+  assert.equal(config.outRel, "out/Dev");
+  assert.match(config.argsFile, /[\\/]args\.gn$/);
+});
+
+test("--release refuses out/Dev", () => {
+  // out/Dev is the component build the dev loop relinks; a release run must not
+  // overwrite its args.gn and quietly turn it into something else.
+  assert.throws(() => buildConfig(new Map([["release", true], ["out", "out/Dev"]])), /out\/Dev/);
+});
+
+test("args.release.gn is the shipping shape: one image, no DCHECKs, no proprietary codecs", () => {
+  const text = readFileSync(join(browserDir, "args.release.gn"), "utf8");
+  const value = (name) => text.match(new RegExp(`^\\s*${name}\\s*=\\s*(.+?)\\s*$`, "m"))?.[1];
+  assert.equal(value("is_component_build"), "false");
+  assert.equal(value("dcheck_always_on"), "false");
+  assert.equal(value("proprietary_codecs"), "false");
+  assert.equal(value("ffmpeg_branding"), '"Chromium"');
+  assert.equal(value("is_component_ffmpeg"), "false");
+  assert.equal(value("use_siso"), "false");
+  // Per-machine, written by build.mjs into the out directory: never committed.
+  assert.equal(/^\s*hook_host_path\s*=/m.test(text), false);
 });

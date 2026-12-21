@@ -107,6 +107,7 @@ Hook\browser\                     committed
   README.md                       dev loop, traps, rebase ritual
   .gclient.in                     gclient config with the overlay as a dep
   args.gn                         dev args (symbol levels set before build 1)
+  args.release.gn                 release-shaped args, copied into out/NoComp
   patches/series + *.patch        the only edits to upstream files
   overlay/src/hook/               new paths only; this is what `//hook` resolves to
   ui/                             the dock bundle's Vite project (panel.tsx, transport)
@@ -266,7 +267,7 @@ Hook is.
 (`browser/host/hook_host.cc`): one launch per browser run, `hook --headless`, from
 a path fixed at build time — beside `chrome.exe` for a packaged build, the
 repository's debug binary for a dev tree, which `browser/tools/build.mjs` writes
-into `out/Dev/args.gn` (`hook_host_path`) so no machine-specific path is
+into the build directory's `args.gn` (`hook_host_path`) so no machine-specific path is
 committed and nothing a page or the environment says can name an executable. It
 accepts the descriptor only when its `pid` is the child's, so a host another
 product started is never mistaken for ours, and it terminates the child on an
@@ -398,10 +399,11 @@ someone installs, split by what only a decision can unblock.
 
 - **Codecs.** Decided and **landed**: the shipped browser decodes through the
   OS's Media Foundation, not through a decoder we ship — so the dev build's
-  `args.gn` flags (`proprietary_codecs`, `ffmpeg_branding = "Chrome"`) come off
-  for a release build, and `docs/browser-os-decoders.md`'s stages 1–2 are in
-  (patches `0022`–`0025`, verified on a codec-off build). The FFmpeg build is
-  still what a tester runs until a release build exists. A build that ever keeps
+  `args.gn` flags (`proprietary_codecs`, `ffmpeg_branding = "Chrome"`) stay out
+  of `browser/args.release.gn` (`out/NoComp`), and `docs/browser-os-decoders.md`'s
+  stages 1–2 are in (patches `0022`–`0025`, verified on a codec-off build). The
+  release-shaped build is reproducible from the repository
+  (`node browser/tools/build.mjs --release`). A build that ever keeps
   both is the licensed configuration with extra steps, which is the one thing
   the decision rules out.
 - **Widevine.** A separate licence from Google. Without it, Netflix, Disney+ and
@@ -493,7 +495,7 @@ is instead of here:
   Windows' Media Foundation (`docs/browser-os-decoders.md`), not through FFmpeg
   we ship. Patches `0022`–`0025` are in and a codec-off build plays an MP4,
   an `.m4a` and a fragmented MP4. The dev build keeps FFmpeg; the release
-  `args.gn` drops both flags.
+  `args.release.gn` drops both flags.
 - ~~Whether the browser can run without another product's daemon.~~ Done: the
   browser starts its own `hook-host` (`Product::Browser`, `%APPDATA%\app.hook.browser`,
   no Tauri), and `browser:smoke --host` proves the launch, the descriptor and the

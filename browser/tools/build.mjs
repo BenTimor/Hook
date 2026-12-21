@@ -3,12 +3,18 @@
  * Generate and build the stock `chrome` target in a synced tree.
  *
  *   node browser/tools/build.mjs [--root C:\Dev\cr] [--out out/Dev] [--target chrome]
+ *   node browser/tools/build.mjs --release           # args.release.gn into out/NoComp
  *   node browser/tools/build.mjs --gen-only          # just gn gen
  *
  * `browser/args.gn` is copied into the build directory first, so the dev
  * configuration is one file in the repository rather than a flag someone has to
  * remember. Symbol levels are part of it on purpose: changing them after the
  * first build forces a full recompile.
+ *
+ * `--release` does the same with `browser/args.release.gn` into `out/NoComp` —
+ * the non-component, DCHECK-off, codec-off configuration a shipped browser has
+ * (README, "A non-component build"). A release build needs the release
+ * `hook-host` (`pnpm browser:host`); it will not quietly launch a debug one.
  *
  * Build `chrome`, never `all` — `all` drags in every test binary.
  *
@@ -41,7 +47,25 @@ import {
   treeRoot,
 } from "./lib.mjs";
 
-const ARGS_FILE = join(browserDir, "args.gn");
+const DEV_ARGS_FILE = join(browserDir, "args.gn");
+const RELEASE_ARGS_FILE = join(browserDir, "args.release.gn");
+const DEV_OUT = "out/Dev";
+const RELEASE_OUT = "out/NoComp";
+
+/**
+ * Which configuration a run builds: dev (`args.gn` into `out/Dev`) or release
+ * (`args.release.gn` into `out/NoComp`). `--release` must never share
+ * `out/Dev`: that directory is the component build the dev loop relinks.
+ */
+export function buildConfig(flags) {
+  const release = flags.get("release") === true;
+  const explicitOut = typeof flags.get("out") === "string" ? flags.get("out") : null;
+  const outRel = explicitOut ?? (release ? RELEASE_OUT : DEV_OUT);
+  if (release && outRel === DEV_OUT) {
+    throw new Error("--release cannot build into out/Dev; that directory belongs to the dev build");
+  }
+  return { release, outRel, argsFile: release ? RELEASE_ARGS_FILE : DEV_ARGS_FILE };
+}
 
 /**
  * Where the browser should start its Hook host from (`docs/browser-host.md`,
@@ -49,22 +73,27 @@ const ARGS_FILE = join(browserDir, "args.gn");
  *
  * A packaged browser finds `hook-host.exe` beside itself and never reads this. A dev
  * tree has no such file, so the path to the workspace's `hook-host` binary is
- * written into
- * `out/Dev/args.gn` — computed per machine rather than committed, because
- * `browser/args.gn` has to stay the same file on every checkout. It is resolved
- * once, at build time, which is what keeps the launcher from ever executing a
- * path a page or the environment named; an absent binary just means the browser
- * says it cannot start a host.
+ * written into the build directory's `args.gn` — computed per machine rather
+ * than committed, because `browser/args.gn` and `browser/args.release.gn` have to
+ * stay the same files on every checkout. It is resolved once, at build time,
+ * which is what keeps the launcher from ever executing a path a page or the
+ * environment named; an absent binary just means the browser says it cannot
+ * start a host.
+ *
+ * `release` only accepts the release binary: a release-shaped browser launching
+ * a debug host would be a surprise, and `pnpm browser:host` builds the one that
+ * ships. Returns "" when no usable binary exists; the caller decides whether
+ * that is an error (release) or just "no host" (dev).
  */
-function hostArg() {
+export function hostArg(release) {
   // Release first: that is the binary `pnpm app:build` leaves behind, and it is
-  // the one that behaves like an installed product's. A debug build works too —
-  // the browser names the host's data folder when it launches it, so a
-  // `%APPDATA%\hook-dev\` build still publishes where the browser looks.
+  // the one that behaves like an installed product's. A debug build works too
+  // for the dev build — the browser names the host's data folder when it launches
+  // it, so a `%APPDATA%\hook-dev\` build still publishes where the browser looks.
   // `crates/hook-host` shares the workspace's target directory, so both kinds sit
   // beside the products' binaries.
   const base = join(browserDir, "..", "target");
-  const binary = ["release", "debug"]
+  const binary = (release ? ["release"] : ["release", "debug"])
     .map((kind) =>
       join(base, kind, process.platform === "win32" ? "hook-host.exe" : "hook-host"),
     )
@@ -75,9 +104,16 @@ function hostArg() {
 }
 
 export async function main(argv) {
-  const { flags } = parseArgs(argv, { switches: ["gen-only"] });
+  const { flags } = parseArgs(argv, { switches: ["gen-only", "release"] });
   const root = treeRoot(flags);
-  const outRel = flags.get("out") ?? "out/Dev";
+  let config;
+  try {
+    config = buildConfig(flags);
+  } catch (error) {
+    console.error(fail(error.message));
+    return 1;
+  }
+  const { release, outRel, argsFile } = config;
   const target = flags.get("target") ?? "chrome";
   const genOnly = flags.get("gen-only") === true;
 
@@ -98,6 +134,15 @@ export async function main(argv) {
       console.error(fail(`SDK ${sdk.required} is installed without "Debugging Tools for Windows"; gn gen needs dbghelp.dll.`));
       return 1;
     }
+  }
+
+  // A release build's host path is required, not best-effort: check it before
+  // any work starts, so a missing `pnpm browser:host` fails in a second rather
+  // than after the bundle and gn gen.
+  const host = hostArg(release);
+  if (release && host === "") {
+    console.error(fail("a release build needs the release hook-host, and none is built; run pnpm browser:host first."));
+    return 1;
   }
 
   // The bundle before the build: `build_webui` packs `panel.mjs` as a static file
@@ -173,7 +218,7 @@ export async function main(argv) {
 
   const out = resolve(join(src, outRel));
   mkdirSync(out, { recursive: true });
-  const argsGn = readFileSync(ARGS_FILE, "utf8") + hostArg();
+  const argsGn = readFileSync(argsFile, "utf8") + host;
   writeFileSync(join(out, "args.gn"), argsGn);
 
   // A directory built by siso keeps a marker that depot_tools' ninja wrapper
