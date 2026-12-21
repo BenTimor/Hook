@@ -36,18 +36,18 @@ each product is its own listing with its own `store.productId`; see
 
 `store.productId` is the `9N…` id of that product's listing. HookChat kept
 `9NX9J93HP25M` through the rename, so its Store button still links the same
-product; an empty id would hide the website's Store button instead, which is
-what a product without a listing should do.
+product; an empty id is what a product without a listing reports, and nothing
+can offer the listing until one is filled.
 `store.latest` names the version Microsoft has certified (0.6.7 for HookChat,
 0.1.9 for HookWorkspace) and moves again only after the next submission is
 certified; an empty value means Store builds are never told an update exists.
 Its floor is `0.6.1`: a Store install below that is required to update, and one
 above it is offered 0.6.7 as a banner. The server never forces a version its
 channel does not have, so a floor above `store.latest` falls back to it. The
-direct floor is `0.6.1` as well. That channel keeps an index — a self-hosted
-deployment can still serve its own installers — but hookcode.io serves none, so
-its `releases` list is a record of what was published rather than a set of
-downloads. The two channels lag each other on purpose: 0.6.4 reached only the
+direct floor is `0.6.1` as well. That channel keeps an index, and hookcode.io
+serves those installers publicly at `GET /api/download/windows` for the
+website's one-line install command (below); a self-hosted deployment can serve
+its own the same way. The two channels lag each other on purpose: 0.6.4 reached only the
 direct channel, and 0.6.7 reached the Store only once Microsoft certified it,
 which is when `store.latest` moved. The HookChat rename kept the listing's
 package identity (`BenTimor.HookCode`) and its Store id, so 0.6.7 was an
@@ -58,12 +58,24 @@ channel does not: see
 "Update now" on the direct channel downloads an installer, checks it against the
 published SHA-256, and hands it to the NSIS installer in passive update mode
 (`/P /UPDATE /R`); the installer replaces Hook and starts it again, with chats,
-projects and the agent's data staying on disk. **hookcode.io no longer serves
-that download.** Windows installs and updates through the Microsoft Store, so
-`/api/download/*` is gone and a direct build's update answers "This build
-updates through the Microsoft Store." The updater still honours an absolute
-`url` in the index, which is what a self-hosted deployment that keeps its own
-installers needs; a relative one is refused rather than fetched as a 404.
+projects and the agent's data staying on disk. **hookcode.io serves that download again, publicly**, at
+`GET /api/download/windows?version=<version>&product=<product>`: it is the
+installer behind the website's one-line install command, which runs before
+anyone has an account. `public/install.ps1` (chat) and
+`public/install-workspace.ps1` (Workspace: it sets `$HookProduct` and runs the
+same script) are static files in `dist-waitlist`, so the command is
+`irm https://hookcode.io/install.ps1 | iex` (and `install-workspace.ps1` for
+Workspace). The script reads `/api/releases`, downloads the installer the index
+names, checks its SHA-256 against the entry, clears the mark of the web and
+runs it silently for the current user — no administrator prompt, installs to
+`%LOCALAPPDATA%\Hook`. Running the command again is how an install made that
+way updates; a direct build's own update still answers "This build updates
+through the Microsoft Store." The route resolves the version through the
+published index and never builds a path from the request, so an unknown product
+or version is a 404 (`unknown_product`, `unknown_version`, `release_missing`).
+The updater still honours an absolute `url` in the index, which is what a
+self-hosted deployment that keeps its own installers needs; a relative one is
+refused rather than fetched as a 404.
 `release.config.json` is the only file to edit to force updates:
 
 ```json
@@ -72,9 +84,9 @@ installers needs; a relative one is refused rather than fetched as a 404.
 
 `0.0.0` never forces an update. The public history lives at
 `https://hookcode.io/api/releases`: versions, each channel's floor and the Store
-listing, never an installer URL. The website links the Microsoft Store listing,
-and a Store build reads `store.latest` / `store.minimumVersion` from it to decide
-when to send someone to the Store.
+listing, never an installer URL. The website links no Store listing for now —
+it shows the install command — and a Store build reads `store.latest` /
+`store.minimumVersion` from it to decide when to send someone to the Store.
 
 ## macOS builds (local, unsigned)
 

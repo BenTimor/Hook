@@ -36,14 +36,16 @@ like any other tracked file.
 | File | Product | Public route |
 |------|---------|--------------|
 | `releases.json` | Hook (chat) | `GET /api/releases` |
-| `Hook-<version>-setup.exe` | Hook (chat) | none — the Store installs it |
+| `Hook-<version>-setup.exe` | Hook (chat) | `GET /api/download/windows?version=<version>` |
 | `releases.workspace.json` | Hook Workspace | `GET /api/releases/workspace` |
-| `Hook-Workspace-<version>-setup.exe` | Hook Workspace | none — the Store installs it |
+| `Hook-Workspace-<version>-setup.exe` | Hook Workspace | `GET /api/download/windows?version=<version>&product=workspace` |
 
-The installers are still uploaded, because an entry only counts while the file it
+The installers are uploaded because an entry only counts while the file it
 names is present — that is what stops an index from advertising a version that
-was never published. Nothing serves them: Windows installs and updates through
-the Microsoft Store, so `/api/download/*` is gone. Each workflow only deletes
+was never published. The public `/api/download/windows` route serves them for
+the website's one-line install command (`irm https://hookcode.io/install.ps1 |
+iex`), which runs before anyone has an account; it resolves the version through
+the published index, so an unpublished version is a 404. Each workflow only deletes
 installers its own index mentions (`Hook-[0-9]*.exe` versus
 `Hook-Workspace-*.exe`), so publishing one product cannot remove the other's.
 The indexes are swapped last, after the installer is in place.

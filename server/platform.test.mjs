@@ -786,12 +786,11 @@ test("approved users can sign in a device, use the proxy, see usage, download an
       assert.equal(index.releases[0].url, undefined);
     });
 
-    await t.test("an approved session installs from the Store", async () => {
+    await t.test("an approved session is told about its Store listing", async () => {
       const status = await request("/waitlist/status", {
         cookie: approvedCookie,
       });
       assert.equal(status.status, 200);
-      // The website installs through the Store, never through an installer.
       assert.deepEqual((await status.json()).store, {
         productId: "9NX9J93HP25M",
         url: "ms-windows-store://pdp/?productid=9NX9J93HP25M",
@@ -802,12 +801,38 @@ test("approved users can sign in a device, use the proxy, see usage, download an
       });
       assert.equal(revokedStatus.status, 200);
       assert.equal((await revokedStatus.json()).store, undefined);
+    });
 
-      // No route serves an installer any more: the Store owns the bytes.
-      for (const path of ["/download/windows", "/download/info"]) {
-        const gone = await request(path, { cookie: approvedCookie });
-        assert.equal(gone.status, 404, `${path} is still mounted`);
-      }
+    await t.test("the installer is public, because the install command runs before any account", async () => {
+      // No cookie and no token: `irm https://hookcode.io/install.ps1 | iex` has
+      // no account to offer, and Hook runs without one.
+      const download = await request("/download/windows");
+      assert.equal(download.status, 200);
+      assert.match(
+        download.headers.get("content-disposition") || "",
+        /attachment; filename="?Hook-setup\.exe"?/,
+      );
+      assert.deepEqual(
+        Buffer.from(await download.arrayBuffer()),
+        Buffer.from("fake-installer"),
+      );
+
+      const pinned = await request("/download/windows?version=1.2.3");
+      assert.equal(pinned.status, 200);
+
+      const unknown = await request("/download/windows?version=9.9.9");
+      assert.equal(unknown.status, 404);
+      assert.equal((await unknown.json()).error.code, "unknown_version");
+
+      // A product with no published index serves nothing, and an unknown one is
+      // refused rather than answered with the chat installer.
+      const unpublished = await request("/download/windows?product=workspace");
+      assert.equal(unpublished.status, 404);
+      assert.equal((await unpublished.json()).error.code, "release_missing");
+
+      const mobile = await request("/download/windows?product=mobile");
+      assert.equal(mobile.status, 404);
+      assert.equal((await mobile.json()).error.code, "unknown_product");
     });
 
     await t.test("an approved user can report AI output, with the conversation if opted in", async () => {

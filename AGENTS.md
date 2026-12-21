@@ -418,6 +418,15 @@ Three shapes cover most of them:
   version from `env!("CARGO_PKG_VERSION")` inside that crate — that is 0.2.1 in
   every release, which made Store builds show the wrong version and offer an
   update the Store had already installed.
+- **The website installs by command, not by a download.** hookcode.io shows
+  `irm https://hookcode.io/install.ps1 | iex` (and `install-workspace.ps1` for
+  Workspace), static files in `public/` copied into `dist-waitlist`. The script
+  reads the release index, downloads the installer from the public
+  `GET /api/download/windows` route, checks its SHA-256, clears the mark of the
+  web and runs it silently for the current user; running the command again is
+  how that install updates. No page links the Microsoft Store while the chat
+  listing is being certified, and the header menu is the same for a guest and a
+  signed-in account.
 - **Publishing must stay non-breaking.** Installers are immutable and versioned;
   a product's index is swapped last. Never delete or overwrite the installer the
   current index points at. The chat app's index keeps its historical URL.

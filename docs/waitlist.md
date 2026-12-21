@@ -21,9 +21,12 @@ Workspace web apps. Sign-in saves the verified email and returns the visitor
 to the page where they started. For local cross-product testing, run the three
 dev servers with the same loopback hostname and set `VITE_HOOK_API` for the two
 web apps to the landing server's `WAITLIST_ORIGIN`. The local composer sends to
-Chat on port 1432. Visitors see **Workspace**, **Browser Soon**, and **Mobile**
-in the header. The homepage introduces Chat. After sign-in, **Chat** and
-**Workspace** open their web apps, and **Products** links to the public pages.
+Chat on port 1432. The header is the same for a guest and a signed-in account:
+**Chat** and **Workspace** open the web apps at `chat.hookcode.io` and
+`workspace.hookcode.io`, and the **Products** menu lists the public pages
+(Chat, Workspace, Browser Soon, Mobile). Nothing in the menu moves when someone
+signs in, so a guest sees the product the way a member does. The homepage
+introduces Chat.
 
 Signing in **creates an approved account** — there is no
 waitlist to join and no approval step. A first Google sign-in from the website,
@@ -79,9 +82,14 @@ it. The models shown are examples for users connecting their own provider.
   Workspace browser preview with an example reply. The active tab's progress
   bar drives rotation and holds on hover or keyboard focus. With reduced
   motion, visitors can choose a slide and the Ask Hook example is a still.
-  The Workspace
-  download button opens the Microsoft Store app on Windows, with an adjacent
-  link to the web listing. Both use the Workspace id in `release.config.json`.
+  There is no download button: the
+  homepage and `/workspace` show the one-line install command with a copy
+  button (`waitlist/InstallCommand.tsx`; the strings are `installCommand` and
+  `workspaceInstallCommand` in `waitlist/publicContent.ts`), and the homepage's
+  GitHub link stays beside it. Both pages link to their web app as well — the
+  homepage note to `chat.hookcode.io`, an "Open in browser" button beside the
+  command on `/workspace` — and no page links the Microsoft Store while the
+  chat listing is still being certified.
   The HTML template links `waitlist/site.css` in its head so the first paint
   gets the site styles even before the app script runs.
 - Edit public product facts, setup steps, and FAQs in `waitlist/publicContent.ts`.

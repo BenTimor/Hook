@@ -3,13 +3,14 @@ import {
   ArrowRight,
   Check,
   LogOut,
-  Store,
 } from "lucide-react";
 import { motion } from "motion/react";
 import { HookMark } from "@hook/ui";
 import { FloatingVisualStage } from "./FloatingVisualStage";
+import { InstallCommand } from "./InstallCommand";
+import { installCommand } from "./publicContent";
 import { interests } from "./interests";
-import type { Profile, StoreLink } from "./onboarding";
+import type { Profile } from "./onboarding";
 
 export function InterestsScreen({
   selected,
@@ -114,18 +115,16 @@ export function ConfirmationScreen({ onHome }: { onHome: () => void }) {
 }
 
 /**
- * The screen a signed-in member sees instead of the public hero. Hook is
- * installed from the Microsoft Store here: the website never hands out an
- * installer, and the Store listing opens for any signed-in account.
+ * The screen a signed-in member sees instead of the public hero: the same
+ * one-line install command as the landing page, with the account named so it is
+ * obvious what to sign in with once the app is open.
  */
 export function ApprovedScreen({
   profile,
-  store,
   signingOut,
   onSignOut,
 }: {
   profile: Profile;
-  store: StoreLink | null;
   signingOut: boolean;
   onSignOut: () => void;
 }) {
@@ -146,27 +145,17 @@ export function ApprovedScreen({
       <p className="step-label">Signed in</p>
       <h1 tabIndex={-1}>Welcome in, {name}.</h1>
       <p className="screen-description">
-        Get Hook from the Microsoft Store, then sign in with{" "}
+        Install Hook on your computer with the command below, then sign in with{" "}
         <strong>{profile.email}</strong>. The app will ask Google to confirm
         it’s you, and the same account unlocks both chat and coding agents.
       </p>
 
-      {store ? (
-        <>
-          <a className="primary-button store-button" href={store.url}>
-            <Store size={17} strokeWidth={1.9} aria-hidden="true" />
-            Get Hook from Microsoft Store
-          </a>
-          <p className="store-meta">Opens the Microsoft Store app on this PC.</p>
-        </>
-      ) : (
-        <button className="primary-button" disabled>
-          The Store listing is being prepared
-        </button>
-      )}
-      <p className="store-note">
-        Hook installs and updates through the Store — no installer to download,
-        nothing to keep up to date by hand.
+      <div className="approved-install">
+        <InstallCommand command={installCommand} />
+      </div>
+      <p className="approved-note">
+        Run the command again to install the newest version — there is nothing to
+        keep up to date by hand.
       </p>
 
       <div className="approved-account">

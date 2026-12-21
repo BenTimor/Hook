@@ -3,7 +3,7 @@ import { GuidePage } from "./GuidePage";
 import { Waitlist } from "./Waitlist";
 import { WorkspacePage } from "./WorkspacePage";
 import { MobilePage } from "./MobilePage";
-import { guidePaths, mobile, mobilePath, origin, pages, product, questions, repository, setupSteps, workspace, workspacePath, type GuidePath } from "./publicContent";
+import { chatWeb, guidePaths, installCommand, mobile, mobilePath, origin, pages, product, questions, repository, setupSteps, workspace, workspaceInstallCommand, workspacePath, workspaceWeb, type GuidePath } from "./publicContent";
 
 const schema = "https://schema.org";
 const organizationId = `${origin}/#organization`;
@@ -72,7 +72,9 @@ export function renderWorkspace(template: string) {
       name: workspace.name,
       description: workspace.description,
       url: origin + workspacePath,
-      downloadUrl: workspace.storeWeb,
+      // There is no installer file to download from the site: the Windows app
+      // is installed by a command, and the web app is where it opens now.
+      installUrl: workspaceWeb,
       applicationCategory: "BusinessApplication",
       operatingSystem: "Windows",
       publisher: { "@id": organizationId },
@@ -147,9 +149,13 @@ export function renderLlms() {
     product.desktopAccess, product.providerBilling, product.payments, "",
     "## Product", "",
     `- [Home](${origin}/): Overview of Hook, desktop access and working across devices.`,
-    `- [${workspace.name}](${origin}${workspacePath}): ${workspace.description} Download the Windows app from Microsoft Store.`,
+    `- [${workspace.name}](${origin}${workspacePath}): ${workspace.description} Open it in the browser at ${workspaceWeb} or install the Windows app.`,
     `- [${mobile.title}](${origin}${mobilePath}): ${mobile.description}`,
     ...guidePaths.map((path) => `- [${pages[path].title}](${origin}${path}): ${pages[path].description}`),
+    "", "## Install", "",
+    `- Hook for Windows, in PowerShell: \`${installCommand}\``,
+    `- ${workspace.name} for Windows, in PowerShell: \`${workspaceInstallCommand}\``,
+    `- Both also open in a browser tab: [Hook](${chatWeb}) and [${workspace.name}](${workspaceWeb}).`,
     "", "## Source and policies", "",
     `- [Source code](${repository}): Inspect the source, read the license or follow the build instructions.`,
     ...entries.filter(([path]) => path === "/privacy" || path === "/terms")

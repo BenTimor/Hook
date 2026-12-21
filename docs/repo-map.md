@@ -722,7 +722,9 @@ the roles; the tokens below are the values.
   and `revoked` is the only status that keeps someone out), device login, the
   release index, sync,
   git, events, devices, the preview ticket route and the model proxy under
-  `/api`. It mounts no download route: Windows builds come from the Store. `/git`
+  `/api`. Its only download route is the public `GET /api/download/windows`,
+  the installer behind the website's install command, which serves the file the
+  published index names and nothing else. `/git`
   is mounted but answers `git_sync_disabled` until `HOOK_GIT_SYNC=1`
   (`server/git.mjs::gitSyncEnabled`).
 - `server/devices.mjs` — the account's machine registry (`GET/PATCH/DELETE

@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import { json, Router } from "express";
 import { createWaitlistApi } from "./api.mjs";
 import { createAuthRouter } from "./auth.mjs";
@@ -16,7 +17,7 @@ import { liveCapabilities } from "./providers.mjs";
 import { remoteRefusal } from "./plans.mjs";
 import { createProviderRouter } from "./provider.mjs";
 import { createReportsRouter } from "./reports.mjs";
-import { publicReleaseInfo } from "./releases.mjs";
+import { publicReleaseInfo, releaseFile } from "./releases.mjs";
 import { createSyncRouter } from "./sync.mjs";
 import { requireApiUser } from "./tokens.mjs";
 import { createWorkspaceRouter } from "./workspace.mjs";
@@ -26,9 +27,10 @@ import { createWorkspaceRouter } from "./workspace.mjs";
  * for coding agents, conversation sync, the release index and the model proxy.
  * Everything is mounted under `/api` so Caddy has one upstream rule.
  *
- * No route serves an installer: Windows builds install and update through the
- * Microsoft Store, so this service publishes versions and the Store listing
- * (`/releases`) and never bytes.
+ * An installer is served at `/download/windows`, publicly: the one-line
+ * install command on the website downloads it before anyone has an account,
+ * and Hook works without one. The bytes are resolved through the published
+ * index, so a version that was never published is a 404.
  *
  * `options.verifyGoogle` replaces the real ID-token check. Only tests use it:
  * verifying a token means fetching Google's certificates, which a test suite
@@ -92,6 +94,37 @@ export function createPlatform(env, { verifyGoogle } = {}) {
       return res.status(404).json({ error: "unknown_product" });
     }
     res.json(info);
+  });
+
+  // The installer behind `irm https://hookcode.io/install.ps1 | iex`. Public on
+  // purpose: the command runs before anyone has an account, and Hook works
+  // without one. `?version=` pins an exact build; without it the newest is
+  // served. The version is resolved against the published index, so a request
+  // that names a missing build fails instead of quietly installing a different
+  // one. `?product=` picks the product's index; the chat app keeps the bare URL.
+  router.get("/download/windows", (req, res) => {
+    const requested =
+      typeof req.query.version === "string" ? req.query.version : null;
+    const product =
+      typeof req.query.product === "string" ? req.query.product : "chat";
+    const file = releaseFile(env, requested, product);
+    if (!file) {
+      const known = product === "chat" || product === "workspace";
+      return res.status(404).json({
+        error: {
+          message: !known
+            ? `There is no Windows build for "${product}".`
+            : requested
+              ? `Hook ${requested} is not available for download.`
+              : "The Windows build is still being prepared. Try again shortly.",
+          type: "invalid_request_error",
+          code: !known ? "unknown_product" : requested ? "unknown_version" : "release_missing",
+        },
+      });
+    }
+    // res.download handles Content-Length, ranges and HEAD for us, and the file
+    // keeps its published name so what was downloaded is what was verified.
+    res.download(file, basename(file));
   });
 
   if (!waitlist.db) {

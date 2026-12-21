@@ -10,11 +10,12 @@ import { basename, join, resolve } from "node:path";
  *     Hook-0.2.0-setup.exe          the installer the index names
  *     Hook-setup.exe, latest.json   legacy single-slot layout (read-only fallback)
  *
- * The service reads this directory but never serves it: Windows builds install
- * and update through the Microsoft Store, so an installer is not downloaded
- * from here any more. The file is still consulted because an entry only counts
- * while the build it names is present, which is what stops the index from
- * advertising a version that was never published.
+ * The service serves an installer from here for the one-line install command
+ * on the website (GET /api/download/windows), which runs before anyone has an
+ * account: Hook works without one. The index is the only thing that decides
+ * which bytes exist, because an entry only counts while the build it names is
+ * present — that is what stops the index from advertising a version that was
+ * never published.
  *
  * Publishing a release never removes or overwrites the version the index
  * currently names: the new executable is uploaded under its own name first,
@@ -252,11 +253,29 @@ export function releaseIndex(env, product = "chat") {
 }
 
 /**
- * The public version history: what the website and the desktop updater read.
+ * Resolve a downloadable installer. `version` is matched against the index
+ * (never turned into a path), so an unknown or malformed value simply misses.
+ * A product with no published index has nothing to serve; the chat app is the
+ * one exception, and its historical single-slot layout still answers.
+ */
+export function releaseFile(env, version = null, product = "chat") {
+  if (!productIndexName(product)) return null;
+  const index = releaseIndex(env, product);
+  const entry = version
+    ? index.releases.find((release) => release.version === version)
+    : index.releases[0];
+  if (!entry) return null;
+  return installerPath(releaseDir(env), entry.file);
+}
+
+/**
+ * The public version history: what the website, the install script and the
+ * desktop updater read.
  *
- * No installer URL travels in it. Windows builds install and update through the
- * Microsoft Store, so the server publishes versions, the floor and the Store
- * listing, and never bytes.
+ * No installer URL travels in it: the one-line install command builds that URL
+ * from the version it names (`/api/download/windows?version=`). Windows
+ * installs and updates through the Microsoft Store once a build has one, so
+ * the server publishes versions, the floor and the Store listing.
  */
 export function publicReleaseInfo(env, product = "chat") {
   const name = productIndexName(product);

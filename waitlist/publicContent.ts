@@ -1,8 +1,11 @@
-import releaseConfig from "../release.config.json";
-
 export const origin = "https://hookcode.io";
 export const repository = "https://github.com/BenTimor/Hook";
-export const microsoftStore = `https://apps.microsoft.com/detail/${encodeURIComponent(releaseConfig.store.productId)}`;
+// The one-line install commands the website shows. They run the scripts in
+// public/, which read the release index and download the published installer —
+// the website itself never links the Microsoft Store while the chat listing is
+// still being certified.
+export const installCommand = `irm ${origin}/install.ps1 | iex`;
+export const workspaceInstallCommand = `irm ${origin}/install-workspace.ps1 | iex`;
 export const workspacePath = "/workspace";
 export const mobilePath = "/mobile";
 export const mobile = {
@@ -20,13 +23,10 @@ function webApp(publicUrl: string, port: number) {
 
 export const chatWeb = webApp("https://chat.hookcode.io/", 1432);
 export const workspaceWeb = webApp("https://workspace.hookcode.io/", 1431);
-const workspaceStoreId = encodeURIComponent(releaseConfig.products.workspace.store.productId);
 
 export const workspace = {
   name: "Hook Workspace",
   description: "Track tasks on boards, write shared docs, map milestones, and brainstorm with your team. Ask Hook about the work on your screen.",
-  storeApp: `ms-windows-store://pdp/?productid=${workspaceStoreId}`,
-  storeWeb: `https://apps.microsoft.com/detail/${workspaceStoreId}`,
 };
 
 export const product = {
@@ -49,11 +49,11 @@ export const pages = {
   },
   "/getting-started": {
     title: "Getting started",
-    description: "Build Hook from source, connect an OpenAI-compatible model provider, and start a chat on desktop.",
+    description: "Install Hook on Windows with one command, connect an OpenAI-compatible model provider, and start a chat on desktop.",
   },
   "/pricing": {
     title: "Pricing",
-    description: "Hook is free to build and run on desktop. Learn what your own model provider may charge and how payments work today.",
+    description: "Hook is free to install, build and run on desktop. Learn what your own model provider may charge and how payments work today.",
   },
   "/faq": {
     title: "Frequently asked questions",
@@ -73,7 +73,7 @@ export const guidePaths = ["/getting-started", "/pricing", "/faq"] as const;
 export type GuidePath = (typeof guidePaths)[number];
 
 export const setupSteps = [
-  { name: "Build Hook on your computer", text: "Follow the GitHub quick start for Windows or macOS." },
+  { name: "Install Hook on your computer", text: `On Windows, run the install command in PowerShell: ${installCommand} — or follow the GitHub quick start to build it from source on Windows or macOS.` },
   { name: "Choose how to start", text: "In the desktop app, select “Continue without an account” to work locally, or sign in for account features." },
   { name: "Connect a model provider", text: "In Settings, open “Your model providers” and select “Add provider.” Enter your OpenAI-compatible endpoint and its API key if required." },
   { name: "Pick a model and start a chat", text: "Use the model picker in the composer. Check that the model supports tool calling if you want to use coding agents." },

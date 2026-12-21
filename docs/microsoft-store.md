@@ -68,17 +68,20 @@ the one place to change if a product is renamed again.
    An empty id is honest rather than broken: the packaged app's "Update from
    Microsoft Store" opens the Store's Downloads & updates page instead of
    someone else's product page, and `/api/waitlist/status` returns no `store`
-   object, so the website hides its Store button until the id is filled. Two
+   object, so nothing can offer the listing until the id is filled. Two
    products are two listings, and each opens its own page — never the other's.
 
    `[update] store_id` (one id, the chat app's) is still read as HookChat's
    fallback, so a config that predates the split keeps working. It is never
    offered to Workspace.
 
-The landing page links each listing publicly: the hero's Download button is
-`microsoftStore` from `waitlist/publicContent.ts`, built from the product id
-(`store.productId` in `release.config.json`), and `/api/waitlist/status` returns
-`store: { productId, url }` from `storeListing()` in `server/releases.mjs`.
+The website links neither listing for now: while HookChat is being certified the
+pages show the one-line install command instead (see
+[Releasing](releasing.md)), and no page carries an `apps.microsoft.com` or
+`ms-windows-store:` link. The server still reports the listings —
+`/api/waitlist/status` returns `store: { productId, url }` from
+`storeListing()` in `server/releases.mjs` — so a Store button can come back by
+reading that object.
 Whether the listing itself is still restricted is a Partner Center audience
 setting, not something the site decides; Microsoft checks the account there.
 

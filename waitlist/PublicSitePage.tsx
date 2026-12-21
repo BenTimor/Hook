@@ -125,7 +125,7 @@ export function PublicSitePage({ current, children }: {
       <header className="site-header">
         <div className="site-header-left">
           <a className="wordmark" href="/" aria-label="Hook home"><HookMark size={29} /><span>Hook</span></a>
-          <ProductLinks current={current} canOpenApps={profile?.approved === true} />
+          <ProductLinks current={current} />
         </div>
         <div className="landing-header-actions">
           <SiteLinksDropdown />

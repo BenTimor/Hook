@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { publicReleaseInfo } from "./releases.mjs";
-import { compareVersions, parseVersion, releaseIndex, storeListing } from "./releases.mjs";
+import { compareVersions, parseVersion, releaseFile, releaseIndex, storeListing } from "./releases.mjs";
 
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "hook-releases-test-"));
@@ -252,4 +252,28 @@ test("each product publishes its own index, and an unpublished one is absent", (
   assert.equal(workspace.releases[0].url, undefined);
   // The chat app's index is untouched by the second product.
   assert.equal(releaseIndex(f.env).latest, null);
+});
+
+test("an installer is resolved through the index, never from the request", (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.directory, { recursive: true, force: true }));
+
+  f.writeInstaller("Hook-0.1.0-setup.exe", "old");
+  f.writeInstaller("Hook-0.2.0-setup.exe", "new");
+  f.writeIndex({
+    "0.1.0": { file: "Hook-0.1.0-setup.exe" },
+    "0.2.0": { file: "Hook-0.2.0-setup.exe" },
+  });
+
+  // Without a version the newest published build is served.
+  assert.equal(releaseFile(f.env), join(f.releases, "Hook-0.2.0-setup.exe"));
+  assert.equal(
+    releaseFile(f.env, "0.1.0"),
+    join(f.releases, "Hook-0.1.0-setup.exe"),
+  );
+  // A version, a traversal and a missing file all miss rather than guess.
+  assert.equal(releaseFile(f.env, "9.9.9"), null);
+  assert.equal(releaseFile(f.env, "../outside.exe"), null);
+  assert.equal(releaseFile(f.env, "0.1.0", "workspace"), null);
+  assert.equal(releaseFile(f.env, null, "mobile"), null);
 });

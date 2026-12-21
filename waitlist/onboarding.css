@@ -1920,20 +1920,13 @@ main,
   color: var(--ink);
   font-weight: 600;
 }
-.store-button {
+/* The install command the signed-in screen offers, in the same pill the
+   landing hero uses (landing.css owns .install-command). */
+.approved-install {
+  max-width: 100%;
   margin-top: 26px;
-  padding-inline: 22px;
-  text-decoration: none;
 }
-.store-meta {
-  max-width: 44ch;
-  margin: 10px 0 0;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.5;
-  text-wrap: pretty;
-}
-.store-note {
+.approved-note {
   max-width: 44ch;
   margin: 14px 0 0;
   color: var(--muted);

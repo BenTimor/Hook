@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 
 const base = process.argv[2] ?? "http://localhost:4173";
 const origin = "https://hookcode.io";
-const releaseConfig = JSON.parse(await readFile(new URL("../release.config.json", import.meta.url), "utf8"));
-const workspaceId = releaseConfig.products.workspace.store.productId;
+const install = "irm https://hookcode.io/install.ps1 | iex";
+const workspaceInstall = "irm https://hookcode.io/install-workspace.ps1 | iex";
 const pages = new Map([
   ["/", "Chat, code, and build with your favorite open models. Bring your own API key or connect a local model."],
   ["/workspace", "Track tasks on boards, write shared docs, map milestones"],
@@ -53,10 +52,15 @@ assert.ok(received.get("/").includes('href="/mobile"'));
 for (const path of ["/", "/workspace", "/mobile"]) {
   const html = received.get(path);
   const navigation = html.match(/<nav\b[^>]*class="product-links"[^>]*>([^]*?)<\/nav>/)?.[1] ?? "";
+  // One menu for every visitor, signed in or not: the web apps first, then
+  // every product page.
+  assert.match(navigation, /href="https:\/\/chat\.hookcode\.io\/"[^>]*>Chat<\/a>/);
+  assert.match(navigation, /href="https:\/\/workspace\.hookcode\.io\/"[^>]*>Workspace<\/a>/);
+  assert.match(navigation, /aria-label="Products"/);
+  assert.match(navigation, /href="\/"[^>]*>Chat<\/a>/);
   assert.match(navigation, /href="\/workspace"[^>]*>Workspace<\/a>/);
   assert.match(navigation, /class="browser-coming-soon">Browser <span>Soon<\/span>/);
   assert.match(navigation, /href="\/mobile"[^>]*>Mobile<\/a>/);
-  assert.doesNotMatch(navigation, /aria-label="Products"|>Chat<\/a>/);
   assert.doesNotMatch(html, /Try Hook/);
 }
 assert.match(received.get("/").replaceAll("<!-- -->", ""), /A home for\s+<em>the open models you love\.<\/em>/);
@@ -64,8 +68,18 @@ assert.match(received.get("/mobile").replaceAll("<!-- -->", ""), /Start it here\
 assert.match(received.get("/"), /aria-label="Start a new Hook chat"/);
 assert.doesNotMatch(received.get("/"), /class="sync-scene"/);
 assert.match(received.get("/mobile"), /class="sync-scene"/);
-assert.ok(workspace.includes(`href="ms-windows-store://pdp/?productid=${workspaceId}"`));
-assert.equal(schema(workspace).SoftwareApplication.downloadUrl, `https://apps.microsoft.com/detail/${workspaceId}`);
+// The website installs with a command, not a Store listing: no page links the
+// Microsoft Store while the chat listing is still being certified.
+const homeHtml = received.get("/");
+assert.ok(homeHtml.includes(install), "the home page carries the install command");
+assert.ok(homeHtml.includes('href="https://chat.hookcode.io/"'), "the home page links the web app");
+assert.ok(workspace.includes(workspaceInstall), "the Workspace page carries its install command");
+assert.ok(workspace.includes("Open in browser"), "the Workspace page links the web app");
+for (const html of [homeHtml, workspace, received.get("/mobile")]) {
+  assert.doesNotMatch(html, /apps\.microsoft\.com|ms-windows-store:/);
+}
+assert.equal(schema(workspace).SoftwareApplication.installUrl, "https://workspace.hookcode.io/");
+assert.equal(schema(workspace).SoftwareApplication.downloadUrl, undefined);
 const guide = schema(received.get("/getting-started"));
 assert.ok(guide.BreadcrumbList);
 for (const step of guide.HowTo.step) assert.ok(received.get("/getting-started").includes(step.text), step.name);

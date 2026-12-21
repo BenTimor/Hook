@@ -1,8 +1,8 @@
-import { ArrowUpRight } from "lucide-react";
 import githubMark from "./github-mark.svg?no-inline";
 import { ModelRail } from "./ModelRail";
 import { LandingChat } from "./LandingChat";
-import { microsoftStore, product, repository } from "./publicContent";
+import { InstallCommand } from "./InstallCommand";
+import { chatWeb, installCommand, product, repository } from "./publicContent";
 
 export function LandingPage({ visible, error }: {
   visible: boolean;
@@ -18,14 +18,7 @@ export function LandingPage({ visible, error }: {
           </h1>
           <p className="landing-description">{product.intro}</p>
           <div className="landing-actions">
-            <a
-              className="account-start"
-              href={microsoftStore}
-              aria-label="Download Hook from Microsoft Store"
-            >
-              <span>Download</span>
-              <ArrowUpRight size={17} aria-hidden="true" />
-            </a>
+            <InstallCommand command={installCommand} />
             <a
               className="local-start"
               href={`${repository}#quick-start`}
@@ -47,7 +40,8 @@ export function LandingPage({ visible, error }: {
             <p className="signup-error" role="alert">{error}</p>
           ) : (
             <p className="landing-note">
-              {product.desktopAccess}
+              {product.desktopAccess} You can also{" "}
+              <a href={chatWeb}>open Hook in your browser</a>.
             </p>
           )}
         </div>
