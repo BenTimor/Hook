@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { PanelTop } from "lucide-react";
 
-import { MessageImages, ReportDialog, Thread, TurnStatus } from "@hook/chat";
+import { MessageImages, ReportDialog, Thread } from "@hook/chat";
 
 import { mobile } from "../lib/api";
 import { BACK_LAYER, useBackHandler } from "../lib/back";
@@ -32,10 +32,6 @@ export function Conversation() {
   const declineQuestion = useMobileChat((s) => s.declineQuestion);
   const continueTurn = useMobileChat((s) => s.continueTurn);
   const showDetails = useMobileChat((s) => Boolean(s.settings?.advancedMode));
-  // Who is running this conversation's turn when it is another machine: the
-  // line above the composer says so, and says when that machine went away.
-  const turn = useMobileChat((s) => (s.activeId ? s.turns[s.activeId] : undefined));
-  const devices = useMobileChat((s) => s.devices);
 
   const [reporting, setReporting] = useState<Message | null>(null);
 
@@ -94,13 +90,6 @@ export function Conversation() {
             active.blur();
           }
         }}
-      />
-
-      <TurnStatus
-        ownerName={turn?.ownerName ?? turn?.ownerDevice ?? null}
-        live={turn?.live}
-        mine={turn?.mine ?? true}
-        canAdopt={devices?.state === "online"}
       />
 
       <ChatComposer className="mobile-composer" />

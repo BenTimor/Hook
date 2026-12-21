@@ -2875,23 +2875,3 @@
   color: var(--ink-faint);
   font-size: 11.5px;
 }
-/* ── which machine is running the turn ───────────────────────────── */
-.turn-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  align-self: flex-start;
-  margin: 0 0 6px 4px;
-  font-size: 11.5px;
-  line-height: 1;
-  letter-spacing: 0.005em;
-  color: var(--ink-3);
-  user-select: none;
-}
-.turn-status svg {
-  flex: 0 0 13px;
-  color: var(--ink-4);
-}
-.turn-status[data-live="true"] svg {
-  color: var(--accent);
-}

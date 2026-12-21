@@ -471,9 +471,9 @@ export function createRelay({ server, db, presence, previewTunnel, verifyTicket 
   }
 
   /**
-   * Tell every subscriber of a chat who holds its turn now. The desk and the
-   * phone draw "Running on <device>" from this while another machine runs the
-   * conversation, and clear it the moment the lease is released or runs out.
+   * Tell every subscriber of a chat who holds its turn now: the device ids the
+   * holders changed between. A window draws nothing from it; it is how a device
+   * knows which machine a Stop belongs to.
    */
   function broadcastTurn(subject, chatId) {
     const lease = readLease(db, subject, chatId);
@@ -708,7 +708,7 @@ export function createRelay({ server, db, presence, previewTunnel, verifyTicket 
           epoch: entry.epoch,
         });
       }
-      // The owner is gone: watchers see the turn end ("<device> went away").
+      // The owner is gone: subscribers see the lease end.
       broadcastTurn(entry.subject, entry.chatId);
     }
   }

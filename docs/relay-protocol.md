@@ -143,9 +143,10 @@ renderer does not learn that the run is remote.
   settles), otherwise answers the last unanswered message, and mirrors the turn
   back to the caller. Its copy of the chat must already have arrived through sync.
 - **Watching a turn.** A chat's subscribers get a `turn` frame when they subscribe
-  and whenever the holder changes, the lease is released, or it expires — so a
-  window can show "Running on <device>" and, when the owner stopped renewing,
-  "<device> went away — continuing here" on a host that takes it over.
+  and whenever the holder changes, the lease is released, or it expires. No
+  window draws a line from it: which machine holds a lease is plumbing, and a
+  person reading the thread only needs the reply's own state. The clients keep it
+  because it says where a Stop has to go.
 - When a lease expires and its owner does not renew it (a locked phone, a quit, a
   crash), the relay offers the chat to the account's hosts as `leaseExpired`
   `{chatId, ownerDevice, epoch}`. A host takes it over only if it holds this
