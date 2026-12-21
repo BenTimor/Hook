@@ -948,7 +948,11 @@ Contents:
   `Untitled` (`DEFAULT_TITLE`), never `""`. The desktop's reader accepts the
   parsed value as well, `hook-web::store::repair` rewrites an old tab copy and
   queues it, and `server/sync.mjs::normalizeChat` turns either into the text and
-  an empty title into `Untitled`. Add the raw JSON a client writes to
+  an empty title into `Untitled`. A message's `id` is non-empty and unique
+  (`/^[A-Za-z0-9_-]{1,64}$/`): the server refuses the whole chat when one is
+  not, so `session.rs::assign_row` gives every new row of a turn its own id
+  (the streaming placeholder row is handed to one row and spent) and
+  `store::repair` replaces an empty, unsafe or duplicated id with `next_id("m")`. Add the raw JSON a client writes to
   `hook-core`'s store tests and `server/sync.test.mjs` when the document grows a
   field, and remember the desktop's sidebar row appears when a turn starts only
   because `started` carries `meta` — the tab's equivalent is

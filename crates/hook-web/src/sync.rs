@@ -715,11 +715,14 @@ mod tests {
     #[tokio::test]
     async fn a_chat_from_an_older_build_is_repaired_and_pushed_again() {
         let fake = Fake::signed_in();
-        // What an older tab stored: an empty title and the engine's parsed
-        // arguments, which the desktop could not read.
+        // What an older tab stored: an empty title, the engine's parsed
+        // arguments and rows with no id of their own — each of which the
+        // account service or the desktop refused.
         let mut old = chat("chat_1", 10, "hello");
         old.meta.title = String::new();
+        old.messages[0].id = String::new();
         let mut call = Message::new("assistant", "");
+        call.id = String::new();
         call.tool_calls = Some(json!([
             { "id": "call_1", "name": "execute_code", "arguments": { "machine": "BMO" } }
         ]));
@@ -743,11 +746,17 @@ mod tests {
             .as_str()
             .expect("arguments stored as the JSON text the desktop reads");
         assert_eq!(serde_json::from_str::<Value>(text).unwrap()["machine"], "BMO");
+        let user_id = pushed["messages"][0]["id"].as_str().expect("an id on the user row");
+        let call_id = pushed["messages"][1]["id"].as_str().expect("an id on the call row");
+        assert!(crate::store::safe_id(user_id), "{user_id:?}");
+        assert!(crate::store::safe_id(call_id), "{call_id:?}");
+        assert_ne!(user_id, call_id, "no two rows share an id");
 
         // And the repaired copy is what this tab keeps, with a newer stamp so
         // the account takes it over the old one.
         let stored = Syncer { backend: &fake }.chats().await.unwrap();
         assert_eq!(stored[0].meta.title, "Untitled");
+        assert_eq!(stored[0].messages[0].id, user_id, "the pushed id is the stored one");
         assert!(stored[0].meta.updated_at > 10);
         assert!(Syncer { backend: &fake }.state().await.unwrap().dirty.is_empty());
     }

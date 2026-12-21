@@ -795,7 +795,13 @@ most of the time. Two consequences shaped the code:
   `meta.title` raw and its title hint and anti-unname guard key on that string.
   The desktop's reader now also accepts the parsed value, `store::repair`
   rewrites an old tab copy and queues it for the account, and the server's
-  `normalizeChat` heals either on push.
+  `normalizeChat` heals either on push. A message's `id` has to be non-empty
+  and unique (`normalizeChat` refuses the whole chat with a 400 when one is
+  not, and the failed push left the chat queued and rejected on every cycle):
+  `session.rs::assign_row` gives each new row of a turn an id of its own — the
+  row a checkpoint streamed into passes to the first finished row and is spent,
+  never shared and never empty — and `store::repair` replaces an empty,
+  malformed or duplicated id with a fresh one before queueing the chat.
 - **Unknown fields round-trip.** A conversation that came from a desktop carries
   `agent`, `deviceId`, `usage`, `attachments`, `compaction` and a question card on
   its messages. The tab draws none of them and keeps all of them (`#[serde(flatten)]

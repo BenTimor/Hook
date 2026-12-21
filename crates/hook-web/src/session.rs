@@ -519,7 +519,7 @@ impl WebSession {
     /// and the finished save.
     async fn run_turn(
         &self,
-        mut chats: Vec<Chat>,
+        chats: Vec<Chat>,
         index: usize,
         model: Arc<dyn Model>,
         events: &dyn EventSink,
@@ -643,7 +643,7 @@ impl WebSession {
                         (error.to_string(), messages.clone())
                     }
                 };
-                let mut converted = finished_rows(&rounds, &mut pending.book.lock().expect("checkpoint book poisoned"));
+                let converted = finished_rows(&rounds, &mut pending.book.lock().expect("checkpoint book poisoned"));
                 let finished = converted.iter().any(|m| m.role == "assistant");
                 chat.messages = before.clone();
                 if finished {
@@ -1136,14 +1136,23 @@ struct RowBook {
 }
 
 /// The row one finished message of the turn is written under: a position
-/// already handed out keeps its id; the first new one takes the placeholder;
-/// anything after it gets a fresh id.
+/// already handed out keeps its id; the first new one takes the row that was
+/// streaming when the round started, if there was one; anything after it gets a
+/// fresh id.
+///
+/// The live row is spent when it is taken, and a turn's first checkpoint has
+/// none yet (the placeholder is created after that round's rows): an empty id
+/// is never handed out, and two new rows never share one. The account service
+/// refuses a chat with an empty or duplicated message id, so one empty id here
+/// would leave the whole conversation stuck in the tab, pushed and rejected on
+/// every sync cycle.
 fn assign_row(book: &mut RowBook, position: usize) -> String {
     if position < book.ids.len() {
         return book.ids[position].clone();
     }
-    let id = if position == book.ids.len() {
-        book.live.clone()
+    let live = std::mem::take(&mut book.live);
+    let id = if position == book.ids.len() && !live.is_empty() {
+        live
     } else {
         crate::next_id("m")
     };
@@ -1866,6 +1875,107 @@ mod tests {
             .await
             .expect("a continued turn");
         assert!(resumed.stop == "end" || resumed.stop == "error", "{}", resumed.stop);
+    }
+
+    #[tokio::test]
+    async fn every_row_a_turn_stores_has_a_non_empty_id_of_its_own() {
+        // A turn that runs a script and then answers. The checkpoint written
+        // between the two rounds, and the finished transcript, both keep every
+        // row under a safe id of its own: an empty or shared id makes the
+        // account service refuse the whole chat, which then stuck in the tab,
+        // pushed and rejected on every sync cycle.
+        let backend = Arc::new(MapBackend::default());
+        let scripted = Arc::new(ScriptedModel::new(vec![
+            Completion::call(
+                "",
+                "call-1",
+                serde_json::json!({ "machine": "tab", "code": "return 1", "timeout": 30 }),
+            ),
+            answer("Done."),
+        ]));
+
+        /// Reads the stored chat at each model round: the second round is asked
+        /// only after the checkpoint was written, so that is what it sees.
+        struct SeenIds {
+            inner: Arc<ScriptedModel>,
+            backend: Arc<MapBackend>,
+            rounds: Arc<Mutex<Vec<Vec<String>>>>,
+        }
+        #[async_trait::async_trait]
+        impl Model for SeenIds {
+            async fn complete(
+                &self,
+                request: &Request,
+                events: &dyn EventSink,
+                cancel: &Cancellation,
+            ) -> Result<Completion, ModelError> {
+                let stored = self.backend.documents.lock().unwrap().get(CHATS_KEY).cloned();
+                let ids: Vec<String> = stored
+                    .and_then(|value| serde_json::from_value::<Vec<Chat>>(value).ok())
+                    .map(|chats| {
+                        chats
+                            .into_iter()
+                            .flat_map(|chat| chat.messages.into_iter().map(|m| m.id))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.rounds.lock().unwrap().push(ids);
+                self.inner.complete(request, events, cancel).await
+            }
+        }
+        struct SeenModels(Arc<dyn Model>);
+        impl Models for SeenModels {
+            fn model_for(
+                &self,
+                _settings: &Settings,
+                _turn: &TurnRef<'_>,
+            ) -> Result<Arc<dyn Model>, String> {
+                Ok(self.0.clone())
+            }
+        }
+        let rounds = Arc::new(Mutex::new(Vec::new()));
+        let watching: Arc<dyn Model> = Arc::new(SeenIds {
+            inner: scripted.clone(),
+            backend: backend.clone(),
+            rounds: rounds.clone(),
+        });
+        let session = WebSession::new(
+            backend.clone(),
+            Arc::new(hook_code::mock::MockRuntime::new(vec![hook_code::Execution::ok(
+                Some(serde_json::json!(1)),
+                String::new(),
+                String::new(),
+            )])),
+            Arc::new(SeenModels(watching)),
+            "tab",
+        );
+        session.send(None, "go", &NoopSink).await.expect("a turn");
+
+        let rounds = rounds.lock().unwrap().clone();
+        assert_eq!(rounds.len(), 2, "a script round and an answer round");
+        let checkpoint = &rounds[1];
+        assert_eq!(
+            checkpoint.len(),
+            4,
+            "the user, the call, its result and the placeholder: {checkpoint:?}"
+        );
+
+        let chats = session.chats().await.unwrap();
+        let stored: Vec<String> = chats[0].messages.iter().map(|m| m.id.clone()).collect();
+        assert_eq!(chats[0].messages.len(), 4);
+        assert_eq!(chats[0].messages[3].content, "Done.");
+        for ids in [checkpoint, &stored] {
+            let mut seen = std::collections::HashSet::new();
+            for id in ids {
+                assert!(crate::store::safe_id(id), "unsafe id {id:?}");
+                assert!(seen.insert(id.clone()), "duplicate id {id:?}");
+            }
+        }
+        // The row the reply streamed into is the one the finished answer keeps,
+        // and the call and its result kept theirs from the checkpoint.
+        assert_eq!(checkpoint[1], stored[1]);
+        assert_eq!(checkpoint[2], stored[2]);
+        assert_eq!(checkpoint[3], stored[3]);
     }
 
     #[tokio::test]

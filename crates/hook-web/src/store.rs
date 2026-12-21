@@ -281,20 +281,42 @@ pub fn list(chats: &[Chat]) -> Value {
     Value::Array(rows.into_iter().map(row).collect())
 }
 
+/// An id the account service accepts: one to sixty-four ASCII letters,
+/// digits, underscores or hyphens. A chat with any message whose id is empty,
+/// outside this set or shared with another message is refused as a whole (400),
+/// which leaves it stuck in the tab forever, re-pushed on every sync cycle.
+pub(crate) fn safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
 /// Brings a conversation stored by an older build up to the desktop's document.
 ///
-/// Two drifts made a tab's chat unreadable to the desktop, whose `Chat` is the
-/// account's own shape: a tool call's `arguments` was stored as the engine's
-/// parsed JSON value instead of the JSON text the provider sent, and a new
-/// chat's title was `""` instead of the desktop's `Untitled`. Reading either
-/// back is fine here, so this only rewrites them. Returns whether anything
-/// changed, which is the caller's cue to stamp the chat and queue it for the
-/// account again.
+/// Three drifts made a tab's chat unreadable to the desktop, whose `Chat` is
+/// the account's own shape: a tool call's `arguments` was stored as the
+/// engine's parsed JSON value instead of the JSON text the provider sent, a new
+/// chat's title was `""` instead of the desktop's `Untitled`, and a turn's
+/// rows could be stored with an empty id (or two rows with the same one) —
+/// the account service refuses such a chat outright. Reading any of them back is
+/// fine here, so this only rewrites them. Returns whether anything changed,
+/// which is the caller's cue to stamp the chat and queue it for the account
+/// again.
 pub fn repair(chat: &mut Chat) -> bool {
     let mut changed = false;
     if chat.meta.title.trim().is_empty() {
         chat.meta.title = DEFAULT_TITLE.into();
         changed = true;
+    }
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for message in &mut chat.messages {
+        if !safe_id(&message.id) || !seen.insert(message.id.clone()) {
+            message.id = crate::next_id("m");
+            seen.insert(message.id.clone());
+            changed = true;
+        }
     }
     for message in &mut chat.messages {
         let Some(calls) = message
@@ -639,6 +661,42 @@ mod tests {
             .expect("arguments stored as the JSON text");
         let parsed: serde_json::Value = serde_json::from_str(text).unwrap();
         assert_eq!(parsed["machine"], "Hook Web");
+        assert!(!repair(&mut chat), "a repaired chat is left alone");
+    }
+
+    #[test]
+    fn repair_gives_every_row_a_safe_id_of_its_own() {
+        let mut chat = Chat::new("chat_1");
+        // What the row-id bug wrote: a tool call and its result with empty ids,
+        // and two rows sharing one id. The account service refuses the whole
+        // chat for either.
+        let mut user = Message::new("user", "go");
+        user.id = "m_kept".into();
+        chat.push(user);
+        let mut call = Message::new("assistant", "");
+        call.id = String::new();
+        chat.push(call);
+        let mut result = Message::new("tool", "1");
+        result.id = String::new();
+        chat.push(result);
+        let mut first = Message::new("assistant", "one");
+        first.id = "m_twice".into();
+        chat.push(first);
+        let mut second = Message::new("assistant", "two");
+        second.id = "m_twice".into();
+        chat.push(second);
+        let mut odd = Message::new("assistant", "three");
+        odd.id = "not a safe id!".into();
+        chat.push(odd);
+
+        assert!(repair(&mut chat));
+        assert_eq!(chat.messages[0].id, "m_kept", "a good id stays as it was");
+        let mut seen = std::collections::HashSet::new();
+        for message in &chat.messages {
+            assert!(safe_id(&message.id), "unsafe id {:?}", message.id);
+            assert!(seen.insert(message.id.clone()), "duplicate id {:?}", message.id);
+        }
+        assert_eq!(chat.messages[3].id, "m_twice", "the first holder keeps it");
         assert!(!repair(&mut chat), "a repaired chat is left alone");
     }
 
