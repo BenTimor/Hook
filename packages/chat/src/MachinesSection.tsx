@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   Check,
   Laptop,
+  Monitor,
   Pencil,
   Server,
   Smartphone,
@@ -41,6 +42,7 @@ export interface MachinesSectionProps {
 function kindLabel(kind: string): string {
   if (kind === "headless") return "Cloud machine";
   if (kind === "mobile") return "Phone";
+  if (kind === "web") return "Browser tab";
   return "Computer";
 }
 
@@ -48,6 +50,7 @@ function KindIcon({ kind }: { kind: string }) {
   const props = { size: 18, strokeWidth: 1.8, "aria-hidden": true } as const;
   if (kind === "headless") return <Server {...props} />;
   if (kind === "mobile") return <Smartphone {...props} />;
+  if (kind === "web") return <Monitor {...props} />;
   return <Laptop {...props} />;
 }
 

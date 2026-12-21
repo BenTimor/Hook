@@ -550,7 +550,23 @@ frame is the next step, not a promise.
 machine can host; the list includes the device the person is writing from, so a
 script meant for it names it. A phone runs account-only code on itself by name and
 hands a script to a PC when the work needs a filesystem or a shell; a PC that is
-offline returns a clear error.
+offline returns a clear error. Hook Web is a controller with a machine of its
+own, and the two work the same way there: a script naming another device is a
+`code.run` RPC over the tab's relay socket, one naming Hook Web runs in the tab
+with the tab's account-only tools.
+
+None of that is per product. `hook-engine::machines` is the one copy of the
+machine model: the device row a product renders, the sentence for a machine that
+is on no account or is off, the "Which machine? a, b" question for an ambiguous
+name, the refusal for a device that cannot host, the `[Sent from …]` suffix a
+user message carries, the identity frame and the title hint. What a product
+supplies is the transport — one `Relay` trait, `rpc(host_id, method, params,
+wait)` — and `RemoteCodeRuntime` turns its answer into an `Execution`
+(`timeout` becomes a timeout, anything else an unavailable machine, an unreadable
+answer an internal error) and races the call against the turn's cancellation. The
+desktop's `StateRelay` wraps its account client; the tab's `BackendRelay` asks
+the page. A second implementation of those sentences is how a phone, a desktop
+and a tab start telling the model different things about the same machine.
 
 `ask` and `set_title` belong to the conversation, not to the computer. When a
 script runs on a PC and the person is on a phone, the question is a message in
@@ -593,6 +609,46 @@ contains the *real* `hook-engine` rather than a second one:
 Run it with `pnpm web:dev` (:1432) against `pnpm mock` on :8787 — the mock
 answers a message containing "run code" with an `execute_code` call, so the
 sandbox path is exercised without a token or a bill.
+
+**A tab is a controller, and a machine on the account.** `apps/web/src/lib/relay.ts`
+asks `POST /api/relay/ticket` with the session token and opens
+`wss://…/api/relay?ticket=…`, because a WebSocket handshake cannot carry an
+`Authorization` header. The ticket is good for a minute and names the device id
+the tab keeps in `localStorage` (`web_…`, one browser profile per device). Its
+`hello` says `{kind:"web", name:"Hook Web", platform:"web", product:"chat",
+role:"controller", canHost:false}`, so the relay puts the tab on the account's
+presence like any other device: it appears in Settings → Devices as **Browser
+tab**, and drops off when the tab closes. The page hands the relay's view and an
+`rpc` to the Rust side (`relayView` / `relayRpc` on `hook-web::host::Backend`,
+wrapped as `hook-web::relay::BackendRelay`).
+
+`WebSession::machine_book` builds the engine's book from that view: the tab
+itself — its own name and id, both spellings resolving to the tab's local runtime
+— and every other device as a `RemoteCodeRuntime` over the relay, or an
+`UnavailableRuntime` carrying the shared refusal when it cannot host. The tab's
+`machines.list` is the relay's list plus the tab's own row at the front
+(`this_computer: true`, `can_host: false`, `can_read_pages: false`); signed
+out it shows only the tab. The host's table (`host.rs`) forwards the
+machine-scoped calls instead of answering them — `projects.*`, `folders.list`
+and `browser.*` (`relay::machine_scoped`) name a target, defaulting through the
+shared `pick_device` to the one device that fits, and a browser call needs a
+device whose Hook Browser is running; the `machine` argument is dropped before
+the call crosses. A call naming the tab itself is answered with the tab's own
+sentence ("This machine has no browser to drive. Ask for a machine that runs Hook
+Browser."), since a tab has no browser of its own to drive.
+
+**A message from a tab says where it came from, and who is listening.** A user
+message the tab sends stores `extra["origin"] = "Hook on Hook Web"`, and the
+engine's history serializer appends `[Sent from Hook on Hook Web]` when the
+model reads it — on this host and on any other machine the conversation is
+continued on, so a chat carried between desk, phone and tab keeps its provenance.
+When the tab is signed in, the request ends with one trailing system frame
+(`session.rs::context_frame`): the identity frame (`## Who you are talking to`
+with the account's name, email, subject and plan — `machines::identity_frame`)
+and, on the first message of an untitled conversation, the reminder to call
+`set_title`. The frame comes after the history, never inside it: the prefix is
+the same as the desktop's for the same conversation. Signed out, there is no
+identity to state, and the tab's title hint still applies.
 
 **A tab is not a filesystem.** `fs`, `shell`, `cwd` and `scratch` answer "this
 machine has no project folder" (or, for `scratch`, its own sentence: a tab

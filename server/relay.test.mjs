@@ -22,6 +22,9 @@ const SHARED_TOKEN = "hk_shared_token_0123456789abcdefghi";
 const OTHER_TOKEN = "hk_other_token_0123456789abcdefghij";
 const FREE_TOKEN = "hk_relay_free_token_0123456789abcdefgh";
 const SYNC_OFF_TOKEN = "hk_relay_off_token_0123456789abcdefgh";
+// A Hook Web session token: the row a page's sign-in writes, bound to no
+// device, because the page names its own in the ticket.
+const WEB_TOKEN = "hk_relay_web_token_0123456789abcdefgh";
 
 function hello(id, overrides = {}) {
   return {
@@ -123,7 +126,12 @@ async function setup(t) {
     SYNC_ROOT: join(directory, "sync"),
   });
   app.use("/api", api.router);
-  const relay = createRelay({ server, db: api.db, presence: api.presence });
+  const relay = createRelay({
+    server,
+    db: api.db,
+    presence: api.presence,
+    verifyTicket: api.verifyRelayTicket,
+  });
 
   const db = new DatabaseSync(dbPath);
   const accounts = [
@@ -156,6 +164,10 @@ async function setup(t) {
        VALUES (?, ?, 'test', 'app', ?)`,
     ).run(hashToken(token), subject, device);
   }
+  db.prepare(
+    `INSERT INTO api_tokens (token_hash, google_subject, label, scope)
+     VALUES (?, 'relay-pro', 'web', 'app')`,
+  ).run(hashToken(WEB_TOKEN));
   db.close();
 
   const clients = [];
@@ -172,6 +184,34 @@ async function setup(t) {
         ws.once("unexpected-response", (_request, response) => {
           resolve(response.statusCode);
         });
+        ws.once("error", () => {});
+      });
+      ws.terminate();
+      return status;
+    }
+    await new Promise((resolve, reject) => {
+      ws.once("open", resolve);
+      ws.once("unexpected-response", (_request, response) =>
+        reject(new Error(`refused with ${response.statusCode}`)),
+      );
+      ws.once("error", reject);
+    });
+    const client = new Client(ws);
+    clients.push(client);
+    return client;
+  }
+
+  // Hook Web's way in: no header at all. The ticket in the URL is the session
+  // and the device at once, which is the one thing a browser can put on a
+  // WebSocket handshake.
+  async function connectTicket(ticket, { expectStatus } = {}) {
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${port}/api/relay?ticket=${encodeURIComponent(ticket)}`,
+    );
+    if (expectStatus) {
+      const status = await new Promise((resolve, reject) => {
+        ws.once("open", () => reject(new Error("connection was accepted")));
+        ws.once("unexpected-response", (_request, response) => resolve(response.statusCode));
         ws.once("error", () => {});
       });
       ws.terminate();
@@ -213,7 +253,7 @@ async function setup(t) {
     rmSync(directory, { recursive: true, force: true });
   });
 
-  return { port, origin, request, connect };
+  return { port, origin, request, connect, connectTicket };
 }
 
 test("only the sync switch keeps an account off the relay", async (t) => {
@@ -738,4 +778,53 @@ test("a chat's subscribers learn who holds its turn when that changes", async (t
   // The tablet does not subscribe, so it heard none of it.
   const heard = await tablet.quiet();
   assert.equal(heard.filter((frame) => frame.kind === "turn").length, 0);
+});
+
+test("a tab joins with the ticket the API issued it, and is a machine on the account", async (t) => {
+  const { request, connect, connectTicket } = await setup(t);
+  // No ticket, no socket: a page that never signed in cannot fake one.
+  assert.equal(await connectTicket("nothing", { expectStatus: true }), 401);
+
+  const issued = await request("/relay/ticket", {
+    method: "POST",
+    token: WEB_TOKEN,
+    body: { deviceId: "device-web1" },
+  });
+  assert.equal(issued.status, 200);
+  assert.ok(issued.body.ticket);
+
+  const tab = await connectTicket(issued.body.ticket);
+  tab.send(
+    hello("device-web1", {
+      kind: "web",
+      name: "Hook Web",
+      product: "chat",
+      role: "controller",
+      canHost: false,
+      capabilities: {},
+      specs: {},
+    }),
+  );
+  const ready = await tab.next((frame) => frame.kind === "ready");
+  assert.equal(ready.device.kind, "web");
+  assert.equal(ready.device.name, "Hook Web");
+  assert.equal(ready.device.online, true);
+  assert.equal(ready.device.hostOnline, false);
+
+  // The desktop lists the tab among the account's machines...
+  const host = await connect(HOST_TOKEN, "device-host");
+  host.send(hello("device-host"));
+  await host.next((frame) => frame.kind === "ready");
+  const presence = await host.next(
+    (frame) => frame.kind === "presence" && frame.devices.some((device) => device.id === "device-web1"),
+  );
+  const tabRow = presence.devices.find((device) => device.id === "device-web1");
+  assert.equal(tabRow.online, true);
+  assert.equal(tabRow.canHost, false);
+
+  // ...and it is a controller: work sent to it is refused, not queued.
+  host.send({ kind: "rpc", id: "to-tab", to: "device-web1", method: "code.run", params: {} });
+  const refused = await host.next((frame) => frame.kind === "rpcResult" && frame.id === "to-tab");
+  assert.equal(refused.ok, false);
+  assert.equal(refused.error.code, "not_a_host");
 });

@@ -47,8 +47,9 @@ Contents:
   writes assignees must go through `assigneesFrom` / `resolveAssignees`, and
   anything that lists people needs the `pending` half.
 - **Identity, or anything the agent says about who it is serving:**
-  `turn.rs::identity_frame` (name, address, subject and plan, in the trailing
-  context frame — never in the cached instructions) → the Workspace window's
+  `hook_engine::machines::identity_frame` (called from `turn.rs`; name,
+  address, subject and plan, in the trailing context frame — never in the cached
+  instructions) → the Workspace window's
   context push (`apps/workspace/src/App.tsx`, the caller's role per project) →
   `workspace.rs` (`mark_you` on `workspace_members`, `me` in a person filter
   and as an `assignee`) → `docs/workspace.md`. There is one answer per request
@@ -716,6 +717,40 @@ Contents:
   host names its own rule: `browser.*` reaches a device whose capabilities
   include `browser` (`server/relay.mjs`), which is what lets a page read target
   Hook Browser on a controller. Do not widen `can_host` for it.
+- **The shared machine layer, and Hook Web as a controller:** every sentence a
+  product gives the model about a machine lives once in
+  `crates/hook-engine/src/machines.rs`: `DeviceView` (re-exported by
+  `hook-core::devices`), `device_row`/`machines_view` for `machines.list`,
+  `no_such_machine`, `unavailable_message`, `pick_device` (exact id or name,
+  then substring; an ambiguous name is "Which machine? a, b"), `agent_refusal`,
+  `origin`/`with_origin` (the `[Sent from Hook on <machine>]` line), and
+  `Identity`/`identity_frame`/`title_hint`/`context_frame`. A product
+  implements one trait, `Relay::rpc(host_id, method, params, wait)` — the
+  desktop's `StateRelay` over its account client, the tab's `BackendRelay` over
+  the page — and `RemoteCodeRuntime` is the `CodeRuntime` on top of it
+  (`code_run_params` clamps to the relay's 50 seconds, `execution_from_reply`
+  maps a timeout, a refusal or an unreadable answer).
+  `UnavailableRuntime` is the same refusal as a runtime. Change the words there,
+  not in a product: the desktop, the phone, the browser's dock and Hook Web are
+  meant to answer the same question with the same sentence.
+- **Hook Web joining the relay, and being a machine of its own:**
+  `server/relay-ticket.mjs` (HMAC over subject, device id, one-minute expiry) →
+  `POST /api/relay/ticket` in `server/platform.mjs` (bearer token, sync gate,
+  `device_mismatch` when the token is bound to another device) →
+  `server/relay.mjs` (`verifyTicket` fallback in `onUpgrade`, `web` in
+  `KINDS`, never a host) → `apps/web/src/lib/relay.ts` (ticket, socket,
+  `hello` as `kind:"web"`, `name:"Hook Web"`, `role:"controller"`,
+  `canHost:false`; id `web_…` in `localStorage`, one browser profile per
+  device) → `crates/hook-web/src/relay.rs` (`state`, `machines_list` with the
+  tab's own row at the front, `forward_request`/`machine_scoped`),
+  `host.rs` (forwards `projects.*`, `folders.list` and `browser.*` to the
+  device the user named; the tab never answers them itself), `session.rs`
+  (`machine_book` treats the tab's own name and id as the local runtime and
+  every other device as remote or unavailable; `extra["origin"]`;
+  `context_frame`). A new machine-scoped method from the tab needs an arm in
+  `relay::machine_scoped` and `forward_request`, a test in `host.rs`, and a
+  line in `docs/relay-protocol.md`; the row appears in Settings → Devices with
+  the tab and goes when the tab closes.
 - **Remote sub-agents:** `remote.rs::code_run` marks the controller's chat as
   watched, then runs the script on the host with `EngineHost`; `agents.spawn`
   inside it creates a child on the host with `parent_owned = false`, so that

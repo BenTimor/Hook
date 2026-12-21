@@ -13,10 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use hook_code::{
-    Cancellation, CodeRuntime, Execution, Host, HostContext, HostError, HostImage, RunRequest,
-    ScriptErrorKind,
-};
+use hook_code::{Cancellation, CodeRuntime, Host, HostContext, HostError, HostImage, RunRequest};
+use hook_engine::machines::{self, Relay, RelayFailure, RemoteCodeRuntime, UnavailableRuntime};
 use hook_engine::{
     Completion, Engine, EngineConfig as RunConfig, EngineError, EngineEvent, EventSink,
     ImagePart,
@@ -389,12 +387,12 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
         }
         remote.insert(
             device.name.to_ascii_lowercase(),
-            RemoteRuntime {
-                state: state.clone(),
-                host_id: device.id.clone(),
-                chat_id: chat_id.clone(),
+            RemoteCodeRuntime::new(
+                Arc::new(StateRelay(state.clone())),
+                device.id.clone(),
+                chat_id.clone(),
                 user_initiated,
-            },
+            ),
         );
     }
     // On Hook Browser's host the sandbox that runs a script is the browser's own
@@ -963,13 +961,7 @@ fn user_message(
             text.push_str(&format!("\n- {kind}: {}", path.path));
         }
     }
-    if let Some(origin) = origin.map(str::trim).filter(|origin| !origin.is_empty()) {
-        text.push_str("
-
-[Sent from ");
-        text.push_str(origin);
-        text.push(']');
-    }
+    machines::with_origin(&mut text, origin);
     let mut images = Vec::new();
 
     for attachment in attachments {
@@ -2170,7 +2162,7 @@ fn local_machine_name(state: &AppState) -> String {
 struct MachineBook {
     local: String,
     local_runtime: Arc<dyn CodeRuntime>,
-    remote: HashMap<String, RemoteRuntime>,
+    remote: HashMap<String, RemoteCodeRuntime>,
 }
 
 impl RuntimeBook for MachineBook {
@@ -2181,94 +2173,41 @@ impl RuntimeBook for MachineBook {
         if let Some(runtime) = self.remote.get(&machine.to_ascii_lowercase()) {
             return Arc::new(runtime.clone());
         }
-        Arc::new(UnavailableRuntime {
-            message: format!(
-                "No machine named `{machine}` is running Hook right now. Call machines.list for the current names."
-            ),
-        })
+        Arc::new(UnavailableRuntime::new(machines::unavailable_message(machine)))
     }
 }
 
-#[derive(Clone)]
-struct RemoteRuntime {
-    state: Arc<AppState>,
-    host_id: String,
-    chat_id: String,
-    user_initiated: bool,
-}
+/// This computer's relay, as the shared machine layer asks for it. The request
+/// and the mapping back to an execution live in `hook_engine::machines`; only
+/// the socket and the clock are here.
+struct StateRelay(Arc<AppState>);
 
 #[async_trait]
-impl CodeRuntime for RemoteRuntime {
-    async fn run(&self, request: RunRequest, _host: Arc<dyn Host>) -> Execution {
-        // The relay answers one RPC; a longer run is not streamed yet. Fifty
-        // seconds is the transport's budget, not the model's timeout.
-        let timeout_ms = (request.limits.timeout.as_millis() as u64).clamp(1_000, 50_000);
-        let params = json!({
-            "chatId": self.chat_id,
-            "userInitiated": self.user_initiated,
-            "code": request.code,
-            "timeoutMs": timeout_ms,
-            "maxOutputBytes": request.limits.max_output_bytes,
-            "maxOutputLines": request.limits.max_output_lines,
-            "memoryBytes": request.limits.memory_bytes,
-            "stackBytes": request.limits.stack_bytes,
-            "maxHostCalls": request.limits.max_host_calls,
-        });
-        let wait = Duration::from_millis(timeout_ms + 5_000);
-        let cancel = request.cancel.clone();
-        let rpc = self.state.relay.rpc(&self.host_id, "code.run", params, wait);
-        let stopped = async move {
-            loop {
-                if cancel.is_cancelled() {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
+impl Relay for StateRelay {
+    async fn rpc(
+        &self,
+        host_id: &str,
+        method: &str,
+        params: Value,
+        wait: Duration,
+    ) -> Result<Value, RelayFailure> {
+        self.0
+            .relay
+            .rpc(host_id, method, params, wait)
+            .await
+            .map_err(|failure| RelayFailure {
+                code: failure.code,
+                message: failure.message,
+            })
+    }
+
+    async fn stopped(&self, cancel: &Cancellation) {
+        loop {
+            if cancel.is_cancelled() {
+                return;
             }
-        };
-        let answer = tokio::select! {
-            answer = rpc => answer,
-            _ = stopped => {
-                return Execution::failed(
-                    ScriptErrorKind::Cancelled,
-                    "The turn was stopped. The machine may finish the script it had already started.",
-                );
-            }
-        };
-        match answer
-        {
-            Ok(value) => serde_json::from_value::<Execution>(value).unwrap_or_else(|error| {
-                Execution::failed(
-                    ScriptErrorKind::Internal,
-                    format!("The machine answered with an execution this build cannot read: {error}"),
-                )
-            }),
-            Err(error) => {
-                let timed_out = error.code == "timeout";
-                Execution::failed(
-                    if timed_out {
-                        ScriptErrorKind::Timeout
-                    } else {
-                        ScriptErrorKind::Unavailable
-                    },
-                    if timed_out {
-                        "The remote run did not finish within the relay's 50-second budget.".into()
-                    } else {
-                        error.message
-                    },
-                )
-            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-    }
-}
-
-struct UnavailableRuntime {
-    message: String,
-}
-
-#[async_trait]
-impl CodeRuntime for UnavailableRuntime {
-    async fn run(&self, _request: RunRequest, _host: Arc<dyn Host>) -> Execution {
-        Execution::failed(ScriptErrorKind::Unavailable, self.message.clone())
     }
 }
 

@@ -9,10 +9,18 @@ that missed frames catches up by reloading the chat.
 The machine that actually runs an agent is the **host**. Every other device is a
 **controller**. Hook's desktop app is the host (`Product::Chat` with
 `coding_agents`), and `hook --headless` is the same backend with no window; Hook
-on a phone, Hook Workspace, the two web tabs and Hook Browser's `hook-host` are
+on a phone, Hook Workspace, Hook Web and Hook Browser's `hook-host` are
 controllers. A machine can have one host connection and
 any number of controller connections — Hook and Workspace on the same computer
 share one device id, and a command for that machine always goes to the host.
+
+Hook Web — Hook in a browser tab — is both at once. It is a controller that runs
+`code.run` on the account's other machines and forwards its project, folder and
+browser calls to the machine that owns them (see *RPC* below). It is also a
+**machine of its own** on the account: `kind: "web"`, `platform: "web"`,
+`canHost: false`, named "Hook Web", present in `GET /api/devices` and in
+Settings → Devices while a tab is open and gone when the tab closes. One browser
+profile is one device: its id (`web_…`) lives in the tab's `localStorage`.
 
 ## Connecting
 
@@ -27,6 +35,23 @@ cloud-sync switch (`remoteRefusal`; every account may use remote control while
 the switch is on), and verifies the
 device id matches the token row when one is recorded. A refused connection is
 answered before the upgrade with the usual JSON error shape.
+
+A browser tab cannot set an `Authorization` header on a WebSocket handshake, and
+a token in a URL would end up in every log on the way, so it joins with a
+short-lived **relay ticket** instead:
+
+```
+POST /api/relay/ticket  { "deviceId": "web_…" }  ->  { "ticket": "…", "expiresAt": … }
+wss://hookcode.io/api/relay?ticket=<ticket>
+```
+
+The route takes the ordinary Bearer app token and answers `503` when the server
+has no session secret to sign with, `403` when the account refuses remote
+control and `401 device_mismatch` when the token is already bound to another
+device. The ticket is an HMAC over the account subject, the device id and an
+expiry a minute out (`relay-ticket.mjs`); the relay accepts it only for an
+approved account, and from there the connection is the ticket's device. Presence
+and the device row work as they do for a native client.
 
 The first frame must be `hello`:
 
@@ -56,7 +81,9 @@ The first frame must be `hello`:
 `role` is `host` only when the product can run agents (`chat` or `headless`).
 Anything else is a controller. `name` is used only when the account has never
 seen this device; after that the server is authoritative and the UI reads it
-from `GET /api/devices`. A host that has remote control switched off is present
+from `GET /api/devices`. A Hook Web tab sends `{ "kind": "web", "name":
+"Hook Web", "platform": "web", "product": "chat", "role": "controller",
+"canHost": false, "capabilities": {}, "specs": {} }`. A host that has remote control switched off is present
 but refuses commands.
 
 ## Frames
@@ -164,6 +191,11 @@ renderer does not learn that the run is remote.
   rather than a place agents run. Their own budgets are set to fit under the
   60-second RPC timeout below: a protocol call waits 50 seconds, and a script is
   stopped at 40.
+- Hook Web is a controller whose machine calls are forwarded, not answered: the
+  `projects.*`, `folders.browse` and `browser.*` methods it accepts from its
+  own agent go over the relay to the device the user named — or to the one
+  device that fits — and are served by that device's host (or, for `browser.*`,
+  its Hook Browser). The tab itself is never a host.
 - `projects.create` creates a folder on the host from a name and an optional
   description; `projects.delete` takes the name `projects.list` showed and moves
   the folder into the host's trash; `projects.trash` lists it and
@@ -237,6 +269,7 @@ sync-on gate as the socket.
 | `GET /api/devices` | `{devices:[...]}` — online and offline, newest first. |
 | `PATCH /api/devices/:id` | `{name?, remoteAllowed?}` — rename, or stop this machine accepting remote commands. |
 | `DELETE /api/devices/:id` | Forget the device and revoke every token it held. |
+| `POST /api/relay/ticket` | `{deviceId}` → `{ticket, expiresAt}`: a one-minute ticket for the relay socket, for a client that cannot send an `Authorization` header (Hook Web). |
 
 The server never stores chat content in these routes. A device row is a name, a
 shape, a version, a capability summary and a last-seen time.

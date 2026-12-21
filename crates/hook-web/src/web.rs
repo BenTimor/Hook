@@ -9,9 +9,12 @@
 //!
 //! ```js
 //! {
-//!   machine: "tab",                  // the name a tool result carries
+//!   machine: "Hook Web",             // the name a tool result carries
 //!   base: "https://hookcode.io",     // the service root
 //!   token: "…" | null,               // the session, when signed in
+//!   account: { name, email, subject, plan } | null, // who is signed in
+//!   relayView() -> json string,      // the relay's machines, as the page last heard
+//!   relayRpc(to, method, paramsJson, waitMs) -> Promise<json string>, // one relay RPC
 //!   byokProxy: "https://byok.hookcode.io", // where a personal endpoint is relayed
 //!   appVersion: "0.1.0",             // this page's version (X-Hook-App-Version)
 //!   workerUrl: "/sandbox-worker.js", // @hook/sandbox's worker entry
@@ -55,6 +58,10 @@ struct Page {
     save: Function,
     note: Function,
     event: Function,
+    /// The relay, when the page wired one. A page with no relay is a tab that
+    /// is signed out: it lists only itself.
+    relay_view: Option<Function>,
+    relay_rpc: Option<Function>,
     /// Makes a fresh sandbox Worker. The page owns this because only it can
     /// write the `new Worker(new URL(…), { type: "module" })` Vite can see and
     /// bundle; a URL string would be invisible to the build.
@@ -193,6 +200,46 @@ impl Backend for PageBackend {
 
     fn take_images(&self) -> Vec<HostImage> {
         IMAGES.with(|images| std::mem::take(&mut *images.borrow_mut()))
+    }
+
+    async fn relay_view(&self) -> Result<serde_json::Value, String> {
+        let Some(function) = with_page(|page| page.relay_view.clone()).ok().flatten() else {
+            return Ok(serde_json::json!({
+                "state": "signedOut",
+                "message": null,
+                "selfId": "",
+                "selfName": "",
+                "devices": [],
+            }));
+        };
+        let answer = function.call0(&JsValue::NULL).map_err(js_error)?;
+        // The page answers with the JSON text of the view, synchronously: it is
+        // what the socket last said, not a request.
+        let parsed = parsed(answer)?.unwrap_or(serde_json::Value::Null);
+        Ok(parsed)
+    }
+
+    async fn relay_rpc(
+        &self,
+        to: &str,
+        method: &str,
+        params: serde_json::Value,
+        wait_ms: u64,
+    ) -> Result<serde_json::Value, String> {
+        let Some(function) = with_page(|page| page.relay_rpc.clone()).ok().flatten() else {
+            return Err("This tab is not connected to Hook right now.".into());
+        };
+        let promise = function
+            .call4(
+                &JsValue::NULL,
+                &JsValue::from_str(to),
+                &JsValue::from_str(method),
+                &JsValue::from_str(&params.to_string()),
+                &JsValue::from_f64(wait_ms as f64),
+            )
+            .map_err(js_error)?;
+        let answer = call(Ok(promise)).await?;
+        Ok(parsed(answer)?.unwrap_or(serde_json::Value::Null))
     }
 }
 
@@ -367,7 +414,7 @@ pub fn boot(config: JsValue) -> Promise {
             };
 
             let page = Page {
-                machine: text("machine").unwrap_or_else(|| "tab".into()),
+                machine: text("machine").unwrap_or_else(|| "Hook Web".into()),
                 base: text("base").unwrap_or_else(|| "https://hookcode.io".into()),
                 token: text("token").filter(|token| !token.trim().is_empty()),
                 http: function("http")?,
@@ -375,8 +422,36 @@ pub fn boot(config: JsValue) -> Promise {
                 save: function("save")?,
                 note: function("note").unwrap_or_else(|_| Function::new_no_args("")),
                 event: function("event").unwrap_or_else(|_| Function::new_no_args("")),
+                relay_view: function("relayView").ok(),
+                relay_rpc: function("relayRpc").ok(),
                 worker: function("worker").ok(),
                 worker_url: text("workerUrl").unwrap_or_else(|| "/sandbox-worker.js".into()),
+            };
+            // Who is signed in, as the page's account call reported them. A tab
+            // with no account gets no identity frame.
+            let account = {
+                let value = field("account").ok().unwrap_or(JsValue::NULL);
+                let take = |key: &str| -> Option<String> {
+                    Reflect::get(&value, &JsValue::from_str(key))
+                        .ok()
+                        .and_then(|field| field.as_string())
+                        .map(|field| field.trim().to_string())
+                        .filter(|field| !field.is_empty())
+                };
+                let name = take("name");
+                let email = take("email");
+                let subject = take("subject").unwrap_or_default();
+                let plan = take("plan");
+                if name.is_none() && email.is_none() && subject.is_empty() {
+                    None
+                } else {
+                    Some(crate::session::Account {
+                        name,
+                        email,
+                        subject,
+                        plan,
+                    })
+                }
             };
             let machine = page.machine.clone();
             let base = page.base.clone();
@@ -406,12 +481,10 @@ pub fn boot(config: JsValue) -> Promise {
                 byok_proxy,
                 version,
             });
-            let session = Arc::new(WebSession::new(
-                Arc::new(PageBackend),
-                runtime,
-                models,
-                machine,
-            ));
+            let session = Arc::new(
+                WebSession::new(Arc::new(PageBackend), runtime, models, machine)
+                    .with_account(account),
+            );
             let chat_id = session
                 .chat_list()
                 .await

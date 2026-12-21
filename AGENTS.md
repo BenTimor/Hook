@@ -353,6 +353,20 @@ Three shapes cover most of them:
   Do not write a provider-level header or body field into one transport: the
   desktop and the tab drifted exactly that way, and an OpenCode model that
   worked in the window answered `400 missing x-opencode-session` in the browser.
+- **So is what a product says about a machine.**
+  `crates/hook-engine/src/machines.rs` is the one copy of the machine model: the
+  device row `machines.list` shows, the sentence for a machine that is unknown or
+  offline, "Which machine? a, b", the refusal for a device that cannot host, the
+  `[Sent from …]` line a user message carries, the identity frame and the title
+  hint. A product implements `Relay::rpc` — the desktop's `StateRelay`, the
+  tab's `BackendRelay` — and `RemoteCodeRuntime` turns its answer into an
+  `Execution`; `hook-core` re-exports `DeviceView` from it. Hook Web is a
+  controller on those rules *and* a machine of its own (`kind: "web"`,
+  `can_host: false`), joined with a one-minute ticket from `POST
+  /api/relay/ticket` and forwarding `projects.*`, `folders.list` and
+  `browser.*` over the relay (`crates/hook-web/src/relay.rs`). Add a sentence
+  there, not in a product: two copies is how the desktop, the phone and the tab
+  start telling the model different things about the same machine.
 - **Sync is account-scoped, and off means off.** Chats/pictures push and pull in
   the background while the account has the account-wide switch on. The server
   refuses an account with the switch off (`sync_disabled`) on the sync routes,

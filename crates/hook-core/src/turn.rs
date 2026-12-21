@@ -757,14 +757,13 @@ pub(crate) fn context_frame(state: &AppState, chat: &Chat) -> Option<String> {
             "## What the user is looking at right now\n{context}\nUse it when the message is about \"this\" or \"that\"; do not recite it back."
         ));
     }
-    if parts.is_empty() {
-        return None;
-    }
-    Some(parts.join("\n\n"))
+    hook_engine::machines::context_frame(parts)
 }
 
 /// The signed-in person, as the account service reports them: the one answer
-/// to "who am I talking to", used by every product that embeds the chat.
+/// to "who am I talking to", used by every product that embeds the chat. The
+/// frame itself is shared (`hook_engine::machines::identity_frame`); this only
+/// reads the desktop's session.
 ///
 /// It is a frame rather than part of the instructions because the account can
 /// change between turns (a sign-out, another person on the same machine) and
@@ -772,32 +771,13 @@ pub(crate) fn context_frame(state: &AppState, chat: &Chat) -> Option<String> {
 /// in, which is the only case where the agent has to ask.
 fn identity_frame(session: Option<&crate::auth::StoredSession>) -> Option<String> {
     let session = session?;
-    let email = session.email.trim();
-    let name = session
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .or_else(|| email.split('@').next())
-        .unwrap_or_default();
-    if name.is_empty() && session.subject.trim().is_empty() {
-        return None;
-    }
-    let mut text = String::from("## Who you are talking to\n");
-    if !name.is_empty() {
-        text.push_str(&format!("- Name: {name}\n"));
-    }
-    if !email.is_empty() {
-        text.push_str(&format!("- Email: {email}\n"));
-    }
-    text.push_str(&format!("- Account subject: {}\n", session.subject.trim()));
-    if let Some(plan) = session.plan.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
-        text.push_str(&format!("- Plan: {plan}\n"));
-    }
-    text.push_str(
-        "\nThis is the signed-in account on this machine, read from their profile - not something to work out from the data. In their messages, \"I\", \"me\" and \"my\" always mean this person: filter on the subject above rather than on the name that appears on most of the work, because someone can be an editor looking at a board its owner filled. Say the name (and, when a project is in view, their role in it) when the answer depends on who they are, so a wrong assumption is visible instead of silent.",
+    let identity = hook_engine::machines::Identity::new(
+        session.name.as_deref(),
+        Some(session.email.as_str()),
+        &session.subject,
+        session.plan.as_deref(),
     );
-    Some(text)
+    hook_engine::machines::identity_frame(&identity)
 }
 
 /// The reminder that goes with the first reply of an untitled conversation.
@@ -805,16 +785,9 @@ fn identity_frame(session: Option<&crate::auth::StoredSession>) -> Option<String
 /// already says to name it first, and this is not a rule the store enforces, so
 /// nagging after turn one would only be noise.
 fn title_hint(chat: &Chat) -> Option<String> {
-    if chat.meta.title != crate::store::DEFAULT_TITLE {
-        return None;
-    }
-    if chat.messages.iter().filter(|m| m.role == "user" && !m.hidden).count() != 1 {
-        return None;
-    }
-    Some(
-        "## This conversation has no title yet\nCall `set_title` now with a short name for it (three to six words, no quotes), then carry on with your answer."
-            .to_string(),
-    )
+    let untitled = chat.meta.title == crate::store::DEFAULT_TITLE;
+    let visible = chat.messages.iter().filter(|m| m.role == "user" && !m.hidden).count();
+    hook_engine::machines::title_hint(untitled, visible)
 }
 
 /// The role a trailing frame uses. The live context is the main one; the

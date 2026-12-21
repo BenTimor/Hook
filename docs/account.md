@@ -54,9 +54,18 @@ family's centre of gravity:
   registry** (`/api/devices`): the name, platform, app version, capabilities and
   last-seen time. No conversation or project content lives there.
 - **One relay.** Every running product holds an outbound WebSocket to
-  `/api/relay`. Hook and a headless install are hosts; Hook Workspace, the phone
-  and Hook Browser's host are controllers. The phone can start and watch work on
-  a computer without that computer accepting an inbound connection.
+  `/api/relay`. Hook and a headless install are hosts; Hook Workspace, the phone,
+  Hook Browser's host and Hook Web are controllers. The phone can start and
+  watch work on a computer without that computer accepting an inbound
+  connection. A browser tab cannot set an `Authorization` header on the
+  handshake, so Hook Web asks `POST /api/relay/ticket` for a one-minute ticket
+  over the bearer API and puts it in the socket's URL. The tab also puts a
+  machine of its own on the account — `kind: "web"`, named "Hook Web",
+  `can_host: false`, listed as **Browser tab** in Settings → Devices while a
+  tab is open — so every product's `machines.list` shows the tab beside the
+  account's computers, and naming it in a script gives a clear refusal rather
+  than an unknown machine. Its id (`web_…`) lives in the browser profile's
+  `localStorage`, so one profile is one device.
 - **Capabilities, not forks.** The backend is a single crate (`hook-core`). A
   window passes `Product` and `Capabilities` to `hook_core::builder`; a product
   with no window — Hook Browser's host, `crates/hook-host` — links the same crate

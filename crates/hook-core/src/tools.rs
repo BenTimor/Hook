@@ -137,22 +137,7 @@ pub(crate) fn machine_view(state: &crate::state::AppState) -> Value {
     let mut machines: Vec<Value> = view
         .devices
         .iter()
-        .map(|device| {
-            json!({
-                "machine": device.name,
-                "id": device.id,
-                "kind": device.kind,
-                "platform": device.platform,
-                "online": device.online,
-                "can_run_agents": device.host_online,
-                "this_computer": device.id == view.self_id,
-                "remote_allowed": device.remote_allowed,
-                "projects": device.specs.as_ref().and_then(|specs| specs.get("projects")).cloned(),
-                // A tab can be read where Hook Browser is *running*. Without
-                // this the model has to try a machine to find out.
-                "can_read_pages": device.browser_online,
-            })
-        })
+        .map(|device| hook_engine::machines::device_row(device, &view.self_id))
         .collect();
     // The machine this process runs on, when it hosts a browser. A tab is local
     // work: it does not need the relay, and a chat on Hook Browser must not be
@@ -198,16 +183,11 @@ pub(crate) fn machine_view(state: &crate::state::AppState) -> Value {
             }),
         );
     }
-    json!({
-        "machines": machines,
-        "connected": view.state == "online" || state.capabilities.browser,
-        "message": view.message,
-        "hint": if machines.is_empty() {
-            "No computers are connected. Ask the user to turn one on, or add a cloud machine."
-        } else {
-            "Name one of these machines in `execute_code`; the functions inside do not take a machine."
-        },
-    })
+    hook_engine::machines::machines_view(
+        machines,
+        view.state == "online" || state.capabilities.browser,
+        view.message,
+    )
 }
 
 /// Reads a browser: here when this process hosts the browser, over the relay
@@ -347,75 +327,39 @@ fn resolve_machine(
                 .into(),
         );
     }
-    let exact: Vec<_> = view
-        .devices
-        .iter()
-        .filter(|device| device.id == requested || device.name.eq_ignore_ascii_case(requested))
-        .collect();
-    let candidates: Vec<_> = if exact.is_empty() {
-        let needle = requested.to_ascii_lowercase();
-        view.devices
-            .iter()
-            .filter(|device| device.name.to_ascii_lowercase().contains(&needle))
-            .collect()
-    } else {
-        exact
-    };
-    match candidates.as_slice() {
-        [] => Err(format!(
-            "There is no machine called \"{requested}\". Call list_machines for the current names."
-        )),
-        [one] => {
-            let has_browser = one.browser_online;
-            if need == Need::Browser {
-                if !has_browser {
-                    return Err(format!(
-                        "{} has no Hook Browser, so there is nothing to read there.",
-                        one.name
-                    ));
-                }
-                if !one.online {
-                    return Err(format!(
-                        "{} is not running right now, so its browser cannot be read. Turn it on, then ask again.",
-                        one.name
-                    ));
-                }
-                return Ok(TargetMachine {
-                    id: one.id.clone(),
-                    name: one.name.clone(),
-                    local: false,
-                    is_self: one.id == view.self_id,
-                    can_read_pages: true,
-                });
-            }
-            if !one.can_host {
-                return Err(format!(
-                    "\"{}\" cannot run coding agents. Choose a computer running Hook.",
-                    one.name
-                ));
-            }
-            if !one.host_online {
-                return Err(format!(
-                    "\"{}\" is not running Hook right now. Turn it on, then ask again.",
-                    one.name
-                ));
-            }
-            Ok(TargetMachine {
-                id: one.id.clone(),
-                name: one.name.clone(),
-                local: one.id == view.self_id && state.capabilities.coding_agents,
-                is_self: one.id == view.self_id,
-                can_read_pages: has_browser,
-            })
+    let one = hook_engine::machines::pick_device(&view.devices, requested)?;
+    let has_browser = one.browser_online;
+    if need == Need::Browser {
+        if !has_browser {
+            return Err(format!(
+                "{} has no Hook Browser, so there is nothing to read there.",
+                one.name
+            ));
         }
-        many => Err(format!(
-            "Which machine? {}",
-            many.iter()
-                .map(|device| device.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )),
+        if !one.online {
+            return Err(format!(
+                "{} is not running right now, so its browser cannot be read. Turn it on, then ask again.",
+                one.name
+            ));
+        }
+        return Ok(TargetMachine {
+            id: one.id.clone(),
+            name: one.name.clone(),
+            local: false,
+            is_self: one.id == view.self_id,
+            can_read_pages: true,
+        });
     }
+    if let Some(reason) = hook_engine::machines::agent_refusal(one) {
+        return Err(reason);
+    }
+    Ok(TargetMachine {
+        id: one.id.clone(),
+        name: one.name.clone(),
+        local: one.id == view.self_id && state.capabilities.coding_agents,
+        is_self: one.id == view.self_id,
+        can_read_pages: has_browser,
+    })
 }
 
 async fn run_machine(env: &ToolEnv<'_>, name: &str, args: &Value) -> Result<Value, String> {

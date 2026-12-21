@@ -18,6 +18,7 @@ import { applyTheme, cachedTheme } from "@hook/ui";
 import { getWebSession, reloadOnAccountChange, setToken, takeSignupError } from "@hook/account";
 
 import { App } from "./App";
+import { rememberAccount } from "./lib/session";
 import { selectStorage } from "./lib/storage";
 
 // A tab has no account to fetch a picture from, so a `hook:picture` reference is
@@ -33,6 +34,7 @@ async function start() {
   const authError = takeSignupError();
   const account = await getWebSession().catch(() => null);
   setToken(account?.token ?? null);
+  rememberAccount(account?.user ?? null);
   await selectStorage(account?.user.subject ?? null);
   reloadOnAccountChange();
   root.render(

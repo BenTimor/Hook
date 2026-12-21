@@ -61,6 +61,16 @@ Contents:
   ceiling) and optional output caps. `title` is the model's name for the run,
   three to eight words: it is the code card's heading and the status line while
   it runs. A script gets a fresh context and no ambient authority.
+  `machines.rs` is the one machine model every product shares: `DeviceView` and
+  the `machines.list` row a product renders, the sentences for a machine that is
+  unknown, offline or cannot host, `pick_device` ("Which machine? a, b" for an
+  ambiguous name), `origin`/`with_origin` (the `[Sent from …]` line on a user
+  message), `Identity`/`identity_frame`/`title_hint`/`context_frame`, and the
+  `Relay` trait a product implements (`rpc(host_id, method, params, wait)`)
+  with `RemoteCodeRuntime`, `UnavailableRuntime`, `code_run_params` and
+  `execution_from_reply` on top of it. `hook-core` re-exports `DeviceView`
+  from here and implements `Relay` as `StateRelay`; the tab does it as
+  `BackendRelay`.
 - `crates/hook-web/` — Hook in a browser tab. The loop is the real `hook-engine`,
   the API and prompt are `hook-api`, and a script runs in `hook-code`'s
   `WorkerRuntime`, so a tab is a machine with the phone's abilities. The two
@@ -91,6 +101,15 @@ Contents:
   named `memory` makes the whole module fail to instantiate, and the Worker wire
   is JSON *text* in both directions — `packages/sandbox/src/worker.ts` parses and
   stringifies, because `worker.rs` posts a string and parses one back.
+  `relay.rs` is the tab's half of the shared machine model: `RelayState` built
+  from the page's relay view, `machines_list` (the relay's devices with the
+  tab's own row at the front, and only the tab when signed out), `BackendRelay`
+  over the page's `relayRpc`, and `forward_request`/`machine_scoped` for the
+  `projects.*`, `folders.list` and `browser.*` calls `host.rs` sends on to the
+  machine that owns them instead of answering them in the tab. `session.rs`'s
+  `machine_book` keys the tab's own name and id to its local runtime and every
+  other device to a remote or unavailable one, and its `send` stamps
+  `extra["origin"] = "Hook on Hook Web"` on a user message.
 - `crates/hook-api/` — the universal API and the universal prompt: every tool
   Hook has, as a namespaced path (`list_machines` → `machines.list`), the schemas
   in `src/schemas/`, the generated `.d.ts` that is the API half of the system
@@ -412,7 +431,12 @@ Contents:
   tab with its own frame is a second product, and it looked like one. Everything
   that decides an answer is `crates/hook-web` compiled to wasm. The page's half is
   a handful of small modules: `lib/storage.ts` (one IndexedDB store, one key per
-  document), `lib/api.ts` (the service root and the in-memory bearer token), `lib/sandbox.ts`
+  document), `lib/api.ts` (the service root and the in-memory bearer token),
+  `lib/relay.ts` (the tab's relay socket: the device id `web_…` kept in
+  `localStorage` so one browser profile is one device, `POST /api/relay/ticket`,
+  `hello` as `kind:"web"`/`name:"Hook Web"`/`role:"controller"`, presence
+  view, and `rpc` answered as a promise — the page's half of
+  `hook-web::relay`), `lib/sandbox.ts`
   (`new Worker(new URL(...))`, the one form Vite can bundle), `lib/sync.ts` (when
   a cycle runs: boot, after a turn, after a write, on focus — never a timer) and
   `lib/session.ts`, the single seam where Rust is told what the page has.
@@ -704,7 +728,14 @@ the roles; the tokens below are the values.
 - `server/devices.mjs` — the account's machine registry (`GET/PATCH/DELETE
   /api/devices`) and the in-memory presence map.
 - `server/relay.mjs` — the WebSocket hub at `/api/relay`: host/controller
-  connections, presence, RPC routing, per-chat fan-out, preview frames.
+  connections, presence, RPC routing, per-chat fan-out, preview frames. A
+  browser tab cannot set the handshake's headers, so it joins with a ticket
+  (`?ticket=…`, verified by `verifyTicket` in `onUpgrade`) and is a
+  `kind: "web"` controller that never hosts.
+- `server/relay-ticket.mjs` — the one-minute ticket `POST /api/relay/ticket`
+  (`server/platform.mjs`) issues to Hook Web: an HMAC with
+  `WAITLIST_SESSION_SECRET` over the account subject, the device id and the
+  expiry. The relay verifies it with the same function.
 - `server/preview-tunnel.mjs` — `*.preview.hookcode.io`: mints a ticket and
   tunnels each HTTP request over the machine's outbound socket.
 - `server/workspace.mjs` — Workspace projects/boards/tasks/documents/members.

@@ -9,8 +9,9 @@
 //!    same append-only rule the desktop follows, so a chat can move between the
 //!    two without throwing away a cached prefix.
 //! 2. **Where the work happens.** A script runs through `hook-code`'s runtime,
-//!    with [`crate::host::WebHost`] answering the API. That is the same sandbox
-//!    every product uses.
+//!    with [`crate::host::WebHost`] answering the API — in the tab for `Hook Web`,
+//!    or in another of the account's machines over the relay (`machine_book`).
+//!    That is the same sandbox every product uses.
 //! 3. **Whether it works signed out.** A tab with no account still runs turns:
 //!    the chat, its messages and its memory are all local, and the model is the
 //!    endpoint the person typed in. Signing in adds the account's Workspace, the
@@ -19,16 +20,19 @@
 //! The transport and the storage are traits, so every rule above is tested in
 //! plain Rust ([`tests`]) without a browser.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 
 use hook_code::{Cancellation, CodeRuntime};
 use hook_engine::events::{EngineEvent, EventSink};
+use hook_engine::machines::{self, Identity, RemoteCodeRuntime, UnavailableRuntime};
 use hook_engine::message::{ImagePart, Message, Role, ToolCall};
 use hook_engine::model::{Completion, Model, ModelError, Request, Usage};
-use hook_engine::{Engine, EngineConfig, FixedRuntime, TurnInput, TurnStop};
+use hook_engine::{Engine, EngineConfig, RuntimeBook, TurnInput, TurnStop};
 
 use crate::host::{Backend, WebHost};
+use crate::relay::BackendRelay;
 use crate::memory::{self, Memory};
 use crate::model::{Transport, WebModel};
 use crate::store::{Chat, Endpoint, Message as StoredMessage, Settings, CHATS_KEY, SETTINGS_KEY};
@@ -260,6 +264,16 @@ pub struct TurnSummary {
     pub error: Option<String>,
 }
 
+/// The signed-in person, as the page learned them when it booted. The context
+/// frame tells the model who it is talking to; a signed-out tab has none.
+#[derive(Clone, Debug, Default)]
+pub struct Account {
+    pub name: Option<String>,
+    pub email: Option<String>,
+    pub subject: String,
+    pub plan: Option<String>,
+}
+
 /// The tab's conversation service.
 pub struct WebSession {
     backend: Arc<dyn Backend>,
@@ -267,6 +281,8 @@ pub struct WebSession {
     models: Arc<dyn Models>,
     /// The device name a tool result carries. One tab is one machine.
     machine: String,
+    /// Who is signed in, for the trailing context frame.
+    account: Option<Account>,
     /// The turn that is running, so Stop can reach it.
     running: Mutex<Option<(String, Cancellation)>>,
 }
@@ -283,7 +299,77 @@ impl WebSession {
             runtime,
             models,
             machine: machine.into(),
+            account: None,
             running: Mutex::new(None),
+        }
+    }
+
+    /// The signed-in person, as the page reported them at boot. `None` for a
+    /// tab with no account, which sends no identity frame.
+    pub fn with_account(mut self, account: Option<Account>) -> Self {
+        self.account = account;
+        self
+    }
+
+    /// The trailing frame of one request: who is asking, and — on the first
+    /// reply of an untitled conversation — the reminder to name it. The frame
+    /// itself is shared with the desktop (`hook_engine::machines`).
+    fn context_frame(
+        &self,
+        meta: &crate::store::ChatMeta,
+        messages: &[StoredMessage],
+    ) -> Option<String> {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(account) = &self.account {
+            let identity = Identity::new(
+                account.name.as_deref(),
+                account.email.as_deref(),
+                &account.subject,
+                account.plan.as_deref(),
+            );
+            if let Some(frame) = machines::identity_frame(&identity) {
+                parts.push(frame);
+            }
+        }
+        let untitled = meta.title.trim().is_empty() || meta.title == "Untitled";
+        let visible = messages
+            .iter()
+            .filter(|message| message.role == "user" && !message.hidden)
+            .count();
+        if let Some(hint) = machines::title_hint(untitled, visible) {
+            parts.push(hint);
+        }
+        machines::context_frame(parts)
+    }
+
+    /// Which sandbox runs a script: the tab's own Worker, or another machine of
+    /// the account reached over the relay. The tab is a controller like a phone
+    /// is — every name it lists must resolve, and one that cannot run work says
+    /// why instead of pretending it does not exist.
+    async fn machine_book(&self, chat_id: &str) -> WebMachineBook {
+        let relay: Arc<dyn machines::Relay> = Arc::new(BackendRelay(self.backend.clone()));
+        let view = crate::relay::state(&self.backend).await;
+        let mut remote: HashMap<String, Arc<dyn CodeRuntime>> = HashMap::new();
+        for device in &view.devices {
+            if device.id == view.self_id {
+                continue;
+            }
+            let runtime: Arc<dyn CodeRuntime> = match machines::agent_refusal(device) {
+                None => Arc::new(RemoteCodeRuntime::new(
+                    relay.clone(),
+                    device.id.clone(),
+                    chat_id.to_string(),
+                    true,
+                )),
+                Some(reason) => Arc::new(UnavailableRuntime::new(reason)),
+            };
+            remote.insert(device.name.to_ascii_lowercase(), runtime.clone());
+            remote.insert(device.id.to_ascii_lowercase(), runtime);
+        }
+        WebMachineBook {
+            local: self.machine.clone(),
+            local_runtime: self.runtime.clone(),
+            remote,
         }
     }
 
@@ -336,7 +422,13 @@ impl WebSession {
             chat.messages.insert(at, message);
         }
         let chat = &mut chats[index];
-        let message = StoredMessage::new("user", text);
+        let mut message = StoredMessage::new("user", text);
+        // The same line every product stores on a user message: who sent it, so
+        // a conversation read on another machine still says where it was typed.
+        message.extra.insert(
+            "origin".into(),
+            serde_json::Value::String(machines::origin(&self.machine)),
+        );
         let message_id = message.id.clone();
         chat.push(message);
         chat.touch();
@@ -451,9 +543,12 @@ impl WebSession {
             inner: events,
             pending: pending.clone(),
         };
+        // Who runs a script: the tab itself, or the machine `execute_code`
+        // named, reached over the relay the page holds.
+        let runtime: Arc<dyn RuntimeBook> = Arc::new(self.machine_book(&chat_id).await);
         let engine = Engine::new(
             checkpoint_model,
-            Arc::new(FixedRuntime(self.runtime.clone())),
+            runtime,
             EngineConfig::default(),
             crate::system_message(None),
             hook_api::paths(),
@@ -463,8 +558,16 @@ impl WebSession {
             self.machine.clone(),
             chat_id.clone(),
         ));
+        let mut messages: Vec<Message> = before.iter().map(to_engine).collect();
+        // The trailing frame: who is asking and, on the first reply of an
+        // untitled conversation, the reminder to name it. It sits at the very
+        // end, where changing it costs one small message instead of the cached
+        // prefix — the desktop's rule.
+        if let Some(frame) = self.context_frame(&chats[index].meta, &before) {
+            messages.push(Message::system(frame));
+        }
         let input = TurnInput {
-            messages: before.iter().map(to_engine).collect(),
+            messages,
             cancel,
             // A tab never offers `context.compact`: the conversation it holds is
             // the one in this page, and there is no second writer to rebuild it
@@ -958,6 +1061,26 @@ fn is_memory_frame(message: &StoredMessage) -> bool {
     message.hidden && message.role == "system" && message.content.starts_with("[memory rev ")
 }
 
+/// The machine book of one tab: its own name runs in the Worker here, every
+/// other name is a machine of the account, and anything else says so.
+struct WebMachineBook {
+    local: String,
+    local_runtime: Arc<dyn CodeRuntime>,
+    remote: HashMap<String, Arc<dyn CodeRuntime>>,
+}
+
+impl RuntimeBook for WebMachineBook {
+    fn runtime_for(&self, machine: &str) -> Arc<dyn CodeRuntime> {
+        if machine.eq_ignore_ascii_case(&self.local) {
+            return self.local_runtime.clone();
+        }
+        if let Some(runtime) = self.remote.get(&machine.to_ascii_lowercase()) {
+            return runtime.clone();
+        }
+        Arc::new(UnavailableRuntime::new(machines::unavailable_message(machine)))
+    }
+}
+
 fn to_engine(message: &StoredMessage) -> Message {
     let role = match message.role.as_str() {
         "system" => Role::System,
@@ -966,9 +1089,15 @@ fn to_engine(message: &StoredMessage) -> Message {
         "compaction" => Role::Compaction,
         _ => Role::User,
     };
+    // A user message carries which device sent it, as the desktop's does.
+    let mut content = message.content.clone();
+    if role == Role::User {
+        let origin = message.extra.get("origin").and_then(|value| value.as_str());
+        machines::with_origin(&mut content, origin);
+    }
     let mut out = Message {
         role,
-        content: message.content.clone(),
+        content,
         tool_calls: message
             .tool_calls
             .as_ref()
@@ -1216,6 +1345,10 @@ mod tests {
         /// whether something was pushed at all.
         sent: Mutex<Vec<(String, serde_json::Value)>>,
         token: Option<String>,
+        /// The relay's view of the account's machines, when the tab has one.
+        presence: Mutex<Option<serde_json::Value>>,
+        /// Every relay RPC the session sent: to, method, params.
+        rpcs: Mutex<Vec<(String, String, serde_json::Value)>>,
     }
 
     #[async_trait::async_trait]
@@ -1244,6 +1377,33 @@ mod tests {
         fn token(&self) -> Option<String> {
             self.token.clone()
         }
+        async fn relay_view(&self) -> Result<serde_json::Value, String> {
+            Ok(self.presence.lock().unwrap().clone().unwrap_or_else(|| {
+                serde_json::json!({
+                    "state": "signedOut",
+                    "message": null,
+                    "selfId": "tab_0123456789",
+                    "selfName": "Hook Web",
+                    "devices": [],
+                })
+            }))
+        }
+        async fn relay_rpc(
+            &self,
+            to: &str,
+            method: &str,
+            params: serde_json::Value,
+            _wait_ms: u64,
+        ) -> Result<serde_json::Value, String> {
+            self.rpcs
+                .lock()
+                .unwrap()
+                .push((to.to_string(), method.to_string(), params));
+            Ok(serde_json::json!({
+                "ok": true,
+                "result": hook_code::Execution::ok(Some(serde_json::json!(7)), String::new(), String::new()),
+            }))
+        }
     }
 
     struct Scripted(Arc<ScriptedModel>);
@@ -1264,9 +1424,42 @@ mod tests {
             backend,
             Arc::new(hook_code::mock::MockRuntime::new(vec![])),
             Arc::new(Scripted(model.clone())),
-            "tab",
+            "Hook Web",
         );
         (model, session)
+    }
+
+    struct NoHost;
+
+    impl hook_code::Host for NoHost {
+        fn call(
+            &self,
+            name: &str,
+            _args: &serde_json::Value,
+        ) -> Result<serde_json::Value, hook_code::HostError> {
+            Err(hook_code::HostError::unavailable("no host").at(name))
+        }
+
+        fn call_future<'a>(
+            &'a self,
+            _name: &'a str,
+            _args: &'a serde_json::Value,
+        ) -> hook_code::HostFuture<'a> {
+            Box::pin(async { Err(hook_code::HostError::unavailable("no host")) })
+        }
+
+        fn context(&self) -> hook_code::HostContext {
+            hook_code::HostContext::default()
+        }
+    }
+
+    fn request() -> hook_code::RunRequest {
+        hook_code::RunRequest {
+            code: "return 1".into(),
+            functions: Vec::new(),
+            limits: hook_code::Limits::default(),
+            cancel: hook_code::Cancellation::new(),
+        }
     }
 
     fn answer(text: &str) -> Completion {
@@ -1319,10 +1512,115 @@ mod tests {
             .unwrap();
         let requests = model.requests();
         assert_eq!(requests.len(), 2);
-        // The prefix grew; it was not rewritten.
-        assert_eq!(requests[0].messages.len(), 1);
+        // The prefix grew; it was not rewritten. The first request ends in the
+        // frame that asks for a title; the second one names no frame at all,
+        // because the conversation has two user messages now.
+        assert_eq!(requests[0].messages.len(), 2);
+        assert!(requests[0].messages[1]
+            .content
+            .contains("This conversation has no title yet"));
         assert_eq!(requests[1].messages.len(), 3);
-        assert_eq!(requests[1].messages[0].content, "first");
+        assert!(requests[1].messages[0].content.starts_with("first"));
+    }
+
+    #[tokio::test]
+    async fn a_message_from_a_tab_says_which_machine_sent_it() {
+        let backend = Arc::new(MapBackend::default());
+        let (model, session) = session(backend, vec![answer("ok")]);
+        session.send(None, "hi", &NoopSink).await.unwrap();
+        let chats = session.chats().await.unwrap();
+        let stored = &chats[0].messages[0];
+        assert_eq!(stored.content, "hi", "the thread shows what was typed");
+        assert_eq!(stored.extra["origin"], "Hook on Hook Web");
+        let requests = model.requests();
+        let sent = &requests[0].messages[0].content;
+        assert!(sent.ends_with("[Sent from Hook on Hook Web]"), "{sent}");
+    }
+
+    #[tokio::test]
+    async fn the_first_reply_knows_who_it_is_talking_to_and_names_the_conversation() {
+        let backend = Arc::new(MapBackend::default());
+        let (model, session) = session(backend, vec![answer("ok")]);
+        let session = session.with_account(Some(Account {
+            name: Some("Ben".into()),
+            email: Some("ben@example.com".into()),
+            subject: "sub_1".into(),
+            plan: Some("pro".into()),
+        }));
+        session.send(None, "hi", &NoopSink).await.unwrap();
+        let requests = model.requests();
+        let frame = requests[0].messages.last().expect("the trailing frame");
+        assert!(matches!(frame.role, Role::System));
+        assert!(frame.content.contains("## Who you are talking to"), "{}", frame.content);
+        assert!(frame.content.contains("- Name: Ben"), "{}", frame.content);
+        assert!(frame.content.contains("- Account subject: sub_1"), "{}", frame.content);
+        assert!(frame.content.contains("- Plan: pro"), "{}", frame.content);
+        assert!(frame.content.contains("## This conversation has no title yet"), "{}", frame.content);
+    }
+
+    #[tokio::test]
+    async fn a_named_conversation_is_not_asked_for_a_title_again() {
+        let backend = Arc::new(MapBackend::default());
+        let (model, session) = session(backend.clone(), vec![answer("one"), answer("two")]);
+        let first = session.send(None, "first", &NoopSink).await.unwrap();
+        backend.documents.lock().unwrap().insert(
+            format!("chat/{}/title", first.chat_id),
+            serde_json::json!({ "title": "Named" }),
+        );
+        session
+            .send(Some(&first.chat_id), "second", &NoopSink)
+            .await
+            .unwrap();
+        let requests = model.requests();
+        let last = requests[1].messages.last().unwrap();
+        assert!(
+            !last.content.contains("This conversation has no title yet"),
+            "{}",
+            last.content
+        );
+        assert_eq!(last.content, "second\n\n[Sent from Hook on Hook Web]");
+    }
+
+    #[tokio::test]
+    async fn a_tab_is_a_controller_with_a_machine_of_its_own() {
+        let backend = Arc::new(MapBackend::default());
+        *backend.presence.lock().unwrap() = Some(serde_json::json!({
+            "state": "online",
+            "message": null,
+            "selfId": "tab_0123456789",
+            "selfName": "Hook Web",
+            "devices": [
+                { "id": "tab_0123456789", "name": "Hook Web", "kind": "web", "online": true, "canHost": false, "hostOnline": false },
+                { "id": "dev_bmo", "name": "BMO", "kind": "desktop", "online": true, "canHost": true, "hostOnline": true, "remoteAllowed": true },
+                { "id": "dev_phone", "name": "Phone", "kind": "mobile", "online": true, "canHost": false, "hostOnline": false }
+            ]
+        }));
+        let (_, session) = session(backend.clone(), vec![]);
+        let book = session.machine_book("chat_1").await;
+        // The tab's own name runs in this page's Worker.
+        assert!(Arc::ptr_eq(&book.runtime_for("hook web"), &book.local_runtime));
+        // Another computer is reached over the relay, as one code.run RPC.
+        let execution = book.runtime_for("BMO").run(request(), Arc::new(NoHost)).await;
+        assert!(execution.error.is_none(), "{execution:?}");
+        assert_eq!(execution.value, Some(serde_json::json!(7)));
+        {
+            let rpcs = backend.rpcs.lock().unwrap();
+            assert_eq!(rpcs[0].0, "dev_bmo");
+            assert_eq!(rpcs[0].1, "code.run");
+            assert_eq!(rpcs[0].2["chatId"], "chat_1");
+        }
+        // A listed machine that cannot run work says why.
+        let phone = book.runtime_for("Phone").run(request(), Arc::new(NoHost)).await;
+        assert_eq!(
+            phone.error.unwrap().message,
+            "\"Phone\" cannot run coding agents. Choose a computer running Hook."
+        );
+        // A name on no machine at all.
+        let ghost = book.runtime_for("ghost").run(request(), Arc::new(NoHost)).await;
+        assert!(
+            ghost.error.unwrap().message.starts_with("No machine named `ghost` is running Hook right now."),
+            "the name list is what a model reads next"
+        );
     }
 
     #[tokio::test]

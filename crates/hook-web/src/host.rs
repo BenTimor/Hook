@@ -19,6 +19,12 @@
 //! - [`Answer::Refused`] — this machine cannot serve it, and the sentence is what
 //!   the model reads. It is written to be actionable rather than apologetic,
 //!   because a model that knows *why* routes around it.
+//!
+//! One family is not answered here at all: [`crate::relay::machine_scoped`]
+//! names the calls `projects.*`, `folders.*` and `browser.*`, which belong to a
+//! machine that has a folder and a browser. `WebHost` forwards them over the
+//! relay to the device the user named, and refuses one that names the tab itself:
+//! a tab has neither a folder of its own nor a browser to drive.
 
 use std::sync::Arc;
 
@@ -70,6 +76,32 @@ pub trait Backend: MaybeSend {
     /// desktop's, because a tool result is text-only for every provider.
     fn take_images(&self) -> Vec<HostImage> {
         Vec::new()
+    }
+
+    /// The account's machines as the relay last reported them:
+    /// `{ state, message, selfId, selfName, devices }`. The default is a tab
+    /// with no relay connection at all — signed out, with only itself on the
+    /// list.
+    async fn relay_view(&self) -> Result<Value, String> {
+        Ok(json!({
+            "state": "signedOut",
+            "message": Value::Null,
+            "selfId": "",
+            "selfName": "",
+            "devices": [],
+        }))
+    }
+
+    /// One relay RPC to another machine, answered with the relay's envelope:
+    /// `{ ok: true, result }` or `{ ok: false, error: { code, message } }`.
+    async fn relay_rpc(
+        &self,
+        _to: &str,
+        _method: &str,
+        _params: Value,
+        _wait_ms: u64,
+    ) -> Result<Value, String> {
+        Err("This tab is not connected to Hook right now.".into())
     }
 }
 
@@ -138,11 +170,12 @@ pub fn route(path: &str) -> Option<Answer> {
             "A browser tab cannot fold its own conversation yet. The desktop and the phone app do that between turns.",
         ),
 
+        // The account's machines come from the tab's own relay connection: it
+        // knows what is online right now, and it is the only list that can
+        // contain this tab itself.
+        "machines.list" => Answer::Local,
+
         // The account answers these.
-        "machines.list" => Answer::Http {
-            method: "GET",
-            path: "/api/devices",
-        },
         "web.search" => Answer::Http {
             method: "POST",
             path: "/api/proxy/search",
@@ -271,6 +304,13 @@ impl Host for WebHost {
 
 impl WebHost {
     async fn answer(&self, name: &str, args: &Value) -> Result<Value, HostError> {
+        // A function addressed to a machine goes to that machine over the
+        // relay; the tab answers only what is its own.
+        if crate::relay::machine_scoped(name) {
+            if let Some(outcome) = self.machine_call(name, args).await {
+                return outcome;
+            }
+        }
         let Some(answer) = route(name) else {
             return Err(HostError::unavailable(format!(
                 "`{name}` is not part of the API this build serves."
@@ -299,8 +339,127 @@ impl WebHost {
         }
     }
 
+    /// A machine-scoped function: forwarded to the machine the call names, or
+    /// answered here when the tab itself is the target (it has no folder and no
+    /// browser, so that answer is the refusal). `None` when the function is one
+    /// this host has no way to forward at all.
+    async fn machine_call(&self, name: &str, args: &Value) -> Option<Result<Value, HostError>> {
+        let browser = name.starts_with("browser.");
+        let requested = args
+            .get("machine")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        // No machine named: say which one to run the script on, the same words
+        // a phone gives for the same call.
+        if requested.is_empty() {
+            let sentence = if browser {
+                "Run this on a machine with Hook Browser: name it on execute_code."
+            } else if name == "folders.list" {
+                "Run this on the machine whose folders you want: name it on execute_code."
+            } else if matches!(
+                name,
+                "projects.list" | "projects.create" | "projects.delete" | "projects.restore"
+            ) {
+                "Run this on the machine whose projects you want: name it on execute_code."
+            } else {
+                return None;
+            };
+            return Some(Err(HostError::unavailable(sentence).at(name)));
+        }
+        let mine = requested.eq_ignore_ascii_case(&self.machine)
+            || matches!(
+                requested.to_ascii_lowercase().as_str(),
+                "this computer" | "this machine" | "this pc" | "local"
+            );
+        if mine {
+            // The tab's own answer, unchanged: there is nothing of the kind
+            // here to list or drive.
+            let sentence = if browser {
+                "This machine has no browser to drive. Ask for a machine that runs Hook Browser."
+            } else {
+                NO_FOLDER
+            };
+            return Some(Err(HostError::unavailable(sentence).at(name)));
+        }
+        let (method, params, wait_ms) = match crate::relay::forward_request(name, args) {
+            Ok(Some(request)) => request,
+            Ok(None) => return None,
+            Err(message) => return Some(Err(HostError::invalid(message).at(name))),
+        };
+        let view = crate::relay::state(&self.backend).await;
+        let device = match hook_engine::machines::pick_device(&view.devices, requested) {
+            Ok(device) => device.clone(),
+            Err(message) => return Some(Err(HostError::unavailable(message).at(name))),
+        };
+        if browser {
+            if !device.browser_online {
+                return Some(Err(HostError::unavailable(format!(
+                    "{} has no Hook Browser running. Any machine with one can answer; list_machines marks them.",
+                    device.name
+                ))
+                .at(name)));
+            }
+            if !device.online {
+                return Some(Err(HostError::unavailable(format!(
+                    "{} is not running right now, so its browser cannot be read. Turn it on, then ask again.",
+                    device.name
+                ))
+                .at(name)));
+            }
+        } else if let Some(reason) = hook_engine::machines::agent_refusal(&device) {
+            return Some(Err(HostError::unavailable(reason).at(name)));
+        }
+        let relay = crate::relay::BackendRelay(self.backend.clone());
+        let answer = hook_engine::machines::Relay::rpc(
+            &relay,
+            &device.id,
+            &method,
+            params,
+            std::time::Duration::from_millis(wait_ms),
+        )
+        .await;
+        Some(match answer {
+            Ok(mut value) => {
+                // The machine's reply says which one it was, as a desktop's
+                // forwarded call does.
+                if let Some(object) = value.as_object_mut() {
+                    object
+                        .entry("machine")
+                        .or_insert_with(|| Value::String(device.name.clone()));
+                }
+                Ok(value)
+            }
+            Err(failure) => {
+                let message = if failure.code == "device_offline" {
+                    format!(
+                        "{} is not running Hook right now. Turn it on, then ask again.",
+                        device.name
+                    )
+                } else {
+                    failure.message
+                };
+                let kind = if matches!(
+                    failure.code.as_str(),
+                    "timeout" | "offline" | "device_offline" | "remote_disabled" | "not_a_host"
+                ) {
+                    hook_code::HostErrorKind::Unavailable
+                } else {
+                    hook_code::HostErrorKind::Failed
+                };
+                Err(HostError::new(kind, message).at(name))
+            }
+        })
+    }
+
     async fn local(&self, name: &str, args: &Value) -> Result<Value, HostError> {
         match name {
+            // The account's machines, as the tab's own relay connection knows
+            // them, with the tab itself on the list.
+            "machines.list" => {
+                Ok(crate::relay::machines_list(&self.backend, &self.machine).await)
+            }
+
             "progress.note" => {
                 let text = args.get("text").and_then(Value::as_str).unwrap_or_default();
                 let note: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -514,6 +673,12 @@ mod tests {
         titles: Mutex<Vec<(String, String)>>,
         /// What the fake service answers, by path.
         answers: Mutex<BTreeMap<String, Value>>,
+        /// The relay's view of the account's machines, when it is connected.
+        presence: Mutex<Option<Value>>,
+        /// Every relay RPC this tab sent: to, method, params.
+        rpcs: Mutex<Vec<(String, String, Value)>>,
+        /// What the machine on the other end answers with.
+        rpc_answer: Mutex<Option<Value>>,
     }
 
     #[async_trait]
@@ -551,11 +716,88 @@ mod tests {
                 .unwrap()
                 .push((chat_id.to_string(), title.to_string()));
         }
+
+        async fn relay_view(&self) -> Result<Value, String> {
+            Ok(self.presence.lock().unwrap().clone().unwrap_or_else(|| {
+                json!({
+                    "state": "signedOut",
+                    "message": null,
+                    "selfId": "tab_0123456789",
+                    "selfName": "Hook Web",
+                    "devices": [],
+                })
+            }))
+        }
+
+        async fn relay_rpc(
+            &self,
+            to: &str,
+            method: &str,
+            params: Value,
+            _wait_ms: u64,
+        ) -> Result<Value, String> {
+            self.rpcs
+                .lock()
+                .unwrap()
+                .push((to.to_string(), method.to_string(), params));
+            Ok(self.rpc_answer.lock().unwrap().clone().unwrap_or_else(|| {
+                json!({ "ok": true, "result": { "tabs": [] } })
+            }))
+        }
+    }
+
+    /// A signed-in account whose relay is online: the tab itself and the
+    /// computer whose browser and projects it can reach.
+    fn online(view: &MapBackend) {
+        *view.presence.lock().unwrap() = Some(json!({
+            "state": "online",
+            "message": null,
+            "selfId": "tab_0123456789",
+            "selfName": "Hook Web",
+            "devices": [
+                {
+                    "id": "tab_0123456789",
+                    "name": "Hook Web",
+                    "kind": "web",
+                    "platform": "web",
+                    "product": "chat",
+                    "canHost": false,
+                    "online": true,
+                    "hostOnline": false,
+                    "browserOnline": false,
+                    "remoteAllowed": false
+                },
+                {
+                    "id": "dev_bmo",
+                    "name": "BMO",
+                    "kind": "desktop",
+                    "platform": "windows",
+                    "product": "chat",
+                    "canHost": true,
+                    "online": true,
+                    "hostOnline": true,
+                    "browserOnline": true,
+                    "remoteAllowed": true
+                },
+                {
+                    "id": "dev_phone",
+                    "name": "Ben's phone",
+                    "kind": "mobile",
+                    "platform": "ios",
+                    "product": "mobile",
+                    "canHost": false,
+                    "online": true,
+                    "hostOnline": false,
+                    "browserOnline": false,
+                    "remoteAllowed": false
+                }
+            ]
+        }));
     }
 
     fn host() -> (Arc<MapBackend>, WebHost) {
         let backend = Arc::new(MapBackend::default());
-        let host = WebHost::new(backend.clone(), "tab", "chat_1");
+        let host = WebHost::new(backend.clone(), "Hook Web", "chat_1");
         (backend, host)
     }
 
@@ -665,13 +907,110 @@ mod tests {
             .answers
             .lock()
             .unwrap()
-            .insert("/api/devices".into(), json!([{ "name": "studio" }]));
-        let machines = call(&host, "machines.list", json!({})).expect("machines");
-        assert_eq!(machines[0]["name"], "studio");
+            .insert("/api/pictures/look".into(), json!({ "caption": "a cat" }));
+        let picture = call(&host, "pictures.look", json!({})).expect("a picture");
+        assert_eq!(picture["caption"], "a cat");
         let calls = backend.calls.lock().unwrap();
         assert_eq!(calls[0].method, "GET");
-        assert_eq!(calls[0].path, "/api/devices");
+        assert_eq!(calls[0].path, "/api/pictures/look");
         assert!(calls[0].body.is_none(), "a GET carries no body");
+    }
+
+    #[test]
+    fn machines_list_is_the_relay_s_view_with_the_tab_on_it() {
+        let (backend, host) = host();
+        online(&backend);
+        let machines = call(&host, "machines.list", json!({})).expect("machines");
+        let list = machines["machines"].as_array().expect("rows");
+        let tab = list
+            .iter()
+            .find(|row| row["id"] == "tab_0123456789")
+            .expect("the tab itself is a machine");
+        assert_eq!(tab["machine"], "Hook Web");
+        assert_eq!(tab["this_computer"], true);
+        assert_eq!(tab["can_run_agents"], false);
+        let bmo = list
+            .iter()
+            .find(|row| row["id"] == "dev_bmo")
+            .expect("the other computer");
+        assert_eq!(bmo["this_computer"], false);
+        assert_eq!(bmo["can_run_agents"], true);
+        assert_eq!(bmo["can_read_pages"], true);
+        assert_eq!(machines["connected"], true);
+        // The relay answers it; the HTTP device list is not asked at all.
+        assert!(backend.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn signed_out_machines_list_is_just_the_tab() {
+        let (_, host) = host();
+        let machines = call(&host, "machines.list", json!({})).expect("machines");
+        let list = machines["machines"].as_array().expect("rows");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["machine"], "Hook Web");
+        assert_eq!(list[0]["this_computer"], true);
+        assert_eq!(list[0]["can_run_code"], true);
+        assert_eq!(machines["connected"], true);
+    }
+
+    #[test]
+    fn a_tab_forwards_a_machine_call_over_the_relay_and_says_which_machine_answered() {
+        let (backend, host) = host();
+        online(&backend);
+        *backend.rpc_answer.lock().unwrap() = Some(json!({
+            "ok": true,
+            "result": { "projects": ["Site"] },
+        }));
+        let answer = call(&host, "projects.list", json!({ "machine": "BMO" })).expect("projects");
+        assert_eq!(answer["projects"][0], "Site");
+        // The reply says which machine answered, as a desktop's forwarded call
+        // does.
+        assert_eq!(answer["machine"], "BMO");
+        let rpcs = backend.rpcs.lock().unwrap();
+        assert_eq!(rpcs[0].0, "dev_bmo");
+        assert_eq!(rpcs[0].1, "projects.list");
+        assert_eq!(rpcs[0].2, json!({}));
+    }
+
+    #[test]
+    fn a_browser_call_keeps_its_arguments_and_loses_the_machine() {
+        let (backend, host) = host();
+        online(&backend);
+        let _ = call(&host, "browser.tabs", json!({ "machine": "BMO" })).expect("tabs");
+        let _ = call(&host, "browser.read", json!({ "machine": "BMO", "tab": 1 })).expect("page");
+        let rpcs = backend.rpcs.lock().unwrap();
+        assert_eq!(rpcs[0].1, "browser.tabs");
+        assert_eq!(rpcs[0].2, json!({}));
+        assert_eq!(rpcs[1].1, "browser.read");
+        assert_eq!(rpcs[1].2, json!({ "tab": 1 }));
+    }
+
+    #[test]
+    fn a_machine_scoped_call_names_every_reason_it_cannot_be_served() {
+        let (backend, host) = host();
+        online(&backend);
+        // No machine named: the sentence that says which one to name.
+        let error = call(&host, "projects.list", json!({})).unwrap_err();
+        assert_eq!(
+            error.message,
+            "Run this on the machine whose projects you want: name it on execute_code."
+        );
+        // The tab itself: no folder here.
+        let error = call(&host, "projects.list", json!({ "machine": "Hook Web" })).unwrap_err();
+        assert_eq!(error.message, NO_FOLDER);
+        // A machine the account does not have.
+        let error = call(&host, "projects.list", json!({ "machine": "ghost" })).unwrap_err();
+        assert!(error.message.contains("no machine called \"ghost\""), "{}", error.message);
+        // A phone cannot run agent work.
+        let error = call(&host, "projects.list", json!({ "machine": "Ben's phone" })).unwrap_err();
+        assert_eq!(
+            error.message,
+            "\"Ben's phone\" cannot run coding agents. Choose a computer running Hook."
+        );
+        // A machine with no Hook Browser has no tabs to read.
+        let error = call(&host, "browser.tabs", json!({ "machine": "Ben's phone" })).unwrap_err();
+        assert!(error.message.contains("has no Hook Browser running"), "{}", error.message);
+        assert!(backend.rpcs.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -703,10 +1042,10 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_result_says_the_machine_was_a_tab() {
+    fn a_tool_result_says_which_machine_ran_it() {
         let (_, host) = host();
         let context = host.context();
-        assert_eq!(context.machine, "tab");
+        assert_eq!(context.machine, "Hook Web");
         assert_eq!(context.platform, "web");
         assert!(context.directory.is_none());
     }

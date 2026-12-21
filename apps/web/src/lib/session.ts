@@ -10,10 +10,32 @@
 
 import { byokRoot } from "@hook/account";
 import { version as appVersion } from "../../package.json";
-import { http, serviceRoot, token } from "./api";
+import { http, serviceRoot, token, type AccountUser } from "./api";
 import { parse, type ChatRow, loadEngine } from "./engine";
+import { MACHINE_NAME, rpc, startRelay, view } from "./relay";
 import { sandboxWorker } from "./sandbox";
 import { load, openChatKey, save } from "./storage";
+
+/**
+ * The account the page signed in as, read before boot. It is what the context
+ * frame tells the model — who it is talking to — so it has to travel with the
+ * boot rather than be looked up later from inside the turn.
+ */
+let signedIn: AccountUser | null = null;
+
+export function rememberAccount(user: AccountUser | null): void {
+  signedIn = user;
+}
+
+function accountInfo() {
+  if (!signedIn) return null;
+  return {
+    name: signedIn.name ?? null,
+    email: signedIn.email ?? null,
+    subject: signedIn.subject ?? "",
+    plan: signedIn.plan ?? null,
+  };
+}
 
 export interface Session {
   /** The chat list, as a first paint needs it. */
@@ -28,10 +50,17 @@ export function boot() {
 
 async function bootEngine(): Promise<{ session: Session; engine: Awaited<ReturnType<typeof loadEngine>> }> {
   const engine = await loadEngine();
+  // The tab is a machine on the account like any other, and a controller of the
+  // rest: the relay connection is what says so to the account's other devices.
+  startRelay({ base: serviceRoot(), token: token(), appVersion });
   const chats = await engine.boot({
-    machine: "tab",
+    machine: MACHINE_NAME,
     base: serviceRoot(),
     token: token(),
+    account: accountInfo(),
+    relayView: () => view(),
+    relayRpc: (to: string, method: string, params: string, waitMs: number) =>
+      rpc(to, method, JSON.parse(params) as unknown, waitMs),
     // Where a personal endpoint's request is relayed: a provider refuses a page
     // on this origin, and the relay on another one is not its to refuse.
     byokProxy: byokRoot(),

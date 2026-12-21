@@ -9,7 +9,8 @@ and Hook on a phone run the same engine for their own conversations and
 account-only code, but they are controllers, not machines another device can
 name. They can send `code.run` to a host and stop a child there with
 `agent.stop`. A sub-agent started inside a script sent to a host runs on that
-host and syncs its own conversation.
+host and syncs its own conversation. Hook Web is a controller too, and it also
+puts a row of its own on the list — see **Hook Web** below.
 
 - **A turn is never handed over by hand.** The composer used to offer another
   of the account's machines for the next message; it does not any more. A
@@ -23,6 +24,18 @@ host and syncs its own conversation.
   its editable name, platform, app version, whether it is online, and whether it
   accepts remote work. A machine appears while Hook is running on it; turning
   the last switch off stops it accepting commands without removing it.
+- **Hook Web.** Hook in a browser tab is a controller, and a machine of its
+  own on the list as well. A script that names another of the account's
+  machines is sent that machine's `code.run` over the relay; one that names Hook
+  Web runs in the tab, with the tab's account-only tools. The tab's project,
+  folder and browser calls are forwarded to the machine that owns them, and one
+  that names the tab itself gets a sentence saying so ("This machine has no
+  browser to drive. Ask for a machine that runs Hook Browser."). The tab's row
+  is named **Hook Web**, platform `web`, labelled **Browser tab**, with
+  `can_host` false: no other device can run a script on it and no script can
+  run coding agents on it. The row is there while a tab is open and gone when
+  the last one closes; one browser profile is one device. Signed out, the tab's
+  `machines.list` shows only itself.
 - **Starting work.** The model calls `machines.list` and chooses: the machine
   the person named, the one this work ran on last, or the only one online. If
   none are on it says so and starts nothing; if several are possible it asks one

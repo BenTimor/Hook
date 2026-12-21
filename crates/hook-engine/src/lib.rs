@@ -8,6 +8,7 @@
 pub mod engine;
 pub mod events;
 pub mod history;
+pub mod machines;
 pub mod message;
 pub mod model;
 pub mod runtime;

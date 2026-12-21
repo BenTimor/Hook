@@ -53,7 +53,9 @@ const LEASE_METHODS = new Set(["turn.claim", "turn.renew", "turn.release", "turn
  * it runs no engine and takes no agent commands.
  */
 const PRODUCTS = new Set(["chat", "workspace", "mobile", "headless", "browser"]);
-const KINDS = new Set(["desktop", "headless", "mobile"]);
+// `web` is Hook in a browser tab: the chat product with a machine of its own,
+// connected as a controller and present so the account can list it.
+const KINDS = new Set(["desktop", "headless", "mobile", "web"]);
 const HOST_PRODUCTS = new Set(["chat", "headless"]);
 
 const nowSql = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
@@ -117,7 +119,7 @@ function frameError(conn, code, message, id) {
   conn.send({ kind: "error", code, message, ...(id ? { id } : {}) });
 }
 
-export function createRelay({ server, db, presence, previewTunnel }) {
+export function createRelay({ server, db, presence, previewTunnel, verifyTicket }) {
   if (!db || !server) return { close() {} };
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME });
@@ -173,7 +175,28 @@ export function createRelay({ server, db, presence, previewTunnel }) {
       return;
     }
 
-    const result = apiUser(db, req);
+    // A browser cannot set an Authorization header on a WebSocket handshake, so
+    // a tab puts a short-lived ticket in the URL instead (`relay-ticket.mjs`),
+    // which it asked for over the ordinary bearer API.
+    let result = apiUser(db, req);
+    let ticketDevice = null;
+    if (!result.row && verifyTicket) {
+      let ticket = null;
+      try {
+        ticket = verifyTicket(new URL(req.url, "http://localhost").searchParams.get("ticket"));
+      } catch {
+        ticket = null;
+      }
+      if (ticket) {
+        const row = db
+          .prepare("SELECT * FROM waitlist_signups WHERE google_subject = ?")
+          .get(ticket.subject);
+        if (row?.waitlist_status === "approved") {
+          result = { row };
+          ticketDevice = ticket.deviceId;
+        }
+      }
+    }
     if (!result.row) {
       reject(socket, result.status, result.code, result.message);
       return;
@@ -183,7 +206,7 @@ export function createRelay({ server, db, presence, previewTunnel }) {
       reject(socket, 403, refusal.code, refusal.message);
       return;
     }
-    const headerDevice = deviceId(req);
+    const headerDevice = deviceId(req) ?? ticketDevice;
     const tokenDevice = result.row.token_device_id ?? null;
     if (tokenDevice && headerDevice && headerDevice !== tokenDevice) {
       reject(

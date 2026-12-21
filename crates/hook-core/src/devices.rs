@@ -33,44 +33,9 @@ pub struct DeviceProfile {
 }
 
 /// One row of `GET /api/devices`, merged with the live connection state by the
-/// relay. The UI reads this shape directly.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeviceView {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    #[serde(default)]
-    pub platform: Option<String>,
-    #[serde(default)]
-    pub arch: Option<String>,
-    #[serde(default)]
-    pub app_version: Option<String>,
-    #[serde(default)]
-    pub product: Option<String>,
-    #[serde(default)]
-    pub can_host: bool,
-    #[serde(default)]
-    pub online: bool,
-    /// Whether Hook Browser is running on that machine *now*. Products share a
-    /// device row and one account file, so `capabilities` holds whichever of
-    /// them connected last; this is the live answer the server reads off the
-    /// sockets.
-    #[serde(default)]
-    pub browser_online: bool,
-    #[serde(default)]
-    pub host_online: bool,
-    #[serde(default)]
-    pub role: String,
-    #[serde(default)]
-    pub remote_allowed: bool,
-    #[serde(default)]
-    pub last_seen: Option<String>,
-    #[serde(default)]
-    pub capabilities: Option<Value>,
-    #[serde(default)]
-    pub specs: Option<Value>,
-}
+/// relay. The UI reads this shape directly. It is the shared machine row every
+/// product reads, so a tab's `machines.list` and the desktop's cannot drift.
+pub use hook_engine::machines::DeviceView;
 
 fn platform_label() -> String {
     std::env::consts::OS.to_string()
@@ -121,12 +86,7 @@ pub fn local_id(state: &crate::state::AppState) -> String {
 }
 
 pub fn origin(state: &crate::state::AppState) -> String {
-    let name = local_name(state);
-    if name.trim().is_empty() {
-        "Hook".into()
-    } else {
-        format!("Hook on {name}")
-    }
+    hook_engine::machines::origin(&local_name(state))
 }
 
 pub fn default_name() -> String {

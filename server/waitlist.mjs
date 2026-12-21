@@ -42,6 +42,9 @@ const relay = createRelay({
   db: api.db,
   presence: api.presence,
   previewTunnel: api.previewTunnel,
+  // Hook Web has no header to put its session in on a WebSocket, so it connects
+  // with the short-lived ticket the API issued it.
+  verifyTicket: api.verifyRelayTicket,
 });
 server.once("close", () => {
   relay.close();

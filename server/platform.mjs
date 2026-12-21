@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { json, Router } from "express";
 import { createWaitlistApi } from "./api.mjs";
 import { createAuthRouter } from "./auth.mjs";
 import { createByokRouter } from "./byok.mjs";
@@ -8,14 +8,17 @@ import { createCreditsRouter } from "./credits.mjs";
 import { createDevicesRouter, createPresence } from "./devices.mjs";
 import { createProxyRouter } from "./deepseek.mjs";
 import { createPreviewTunnel } from "./preview-tunnel.mjs";
+import { createRelayTickets } from "./relay-ticket.mjs";
 import { createEventsRouter } from "./events.mjs";
 import { createGitRouter } from "./git.mjs";
 import { createImageRouter } from "./images.mjs";
 import { liveCapabilities } from "./providers.mjs";
+import { remoteRefusal } from "./plans.mjs";
 import { createProviderRouter } from "./provider.mjs";
 import { createReportsRouter } from "./reports.mjs";
 import { publicReleaseInfo } from "./releases.mjs";
 import { createSyncRouter } from "./sync.mjs";
+import { requireApiUser } from "./tokens.mjs";
 import { createWorkspaceRouter } from "./workspace.mjs";
 
 /**
@@ -34,6 +37,10 @@ import { createWorkspaceRouter } from "./workspace.mjs";
 export function createPlatform(env, { verifyGoogle } = {}) {
   const waitlist = createWaitlistApi(env, { verifyGoogle });
   const presence = createPresence();
+  // The relay's browser half: a tab cannot set a bearer on a WebSocket, so it
+  // trades its session for a one-minute ticket (`relay-ticket.mjs`) and the
+  // relay verifies that ticket with the same secret.
+  const relayTickets = createRelayTickets(env.WAITLIST_SESSION_SECRET);
   const previewTunnel = createPreviewTunnel({ db: waitlist.db, presence });
   const router = Router();
 
@@ -117,6 +124,45 @@ export function createPlatform(env, { verifyGoogle } = {}) {
       "/sync",
       createSyncRouter({ env, db: waitlist.db }),
     );
+    // POST /api/relay/ticket { deviceId } -> { ticket, expiresAt }. For the
+    // bearer a page already holds; the ticket it returns is what the relay's
+    // WebSocket accepts in the URL.
+    router.post(
+      "/relay/ticket",
+      json({ limit: "4kb" }),
+      (req, res) => {
+        if (!relayTickets.configured) {
+          return res.status(503).json({ error: "unavailable" });
+        }
+        const row = requireApiUser(waitlist.db, req, res);
+        if (!row) return;
+        const refusal = remoteRefusal(row);
+        if (refusal) {
+          return res.status(403).json({
+            error: {
+              message: refusal.message,
+              type: "invalid_request_error",
+              code: refusal.code,
+            },
+          });
+        }
+        const device = req.body?.deviceId;
+        if (row.token_device_id && row.token_device_id !== device) {
+          return res.status(401).json({
+            error: {
+              message: "This session belongs to a different device. Sign in again.",
+              type: "invalid_request_error",
+              code: "device_mismatch",
+            },
+          });
+        }
+        const issued = relayTickets.issue(row.google_subject, device);
+        if (!issued) {
+          return res.status(400).json({ error: "invalid_device" });
+        }
+        res.json(issued);
+      },
+    );
     // The personal model endpoint of an account that syncs it. Kept apart from
     // `/sync` because the key needs its own storage rule: encrypted at rest,
     // and never in a response body that also carries ordinary data.
@@ -182,5 +228,6 @@ export function createPlatform(env, { verifyGoogle } = {}) {
     db: waitlist.db,
     presence,
     previewTunnel,
+    verifyRelayTicket: relayTickets.verify,
   };
 }

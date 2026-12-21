@@ -12,10 +12,19 @@
 //!   that is `fetch`; in a test it is a script.
 //! - the host's backend answers the functions in the universal API. In a page it
 //!   is IndexedDB locally and HTTP to the account when signed in.
+//!
+//! A signed-in tab is a controller as well: its relay connection lives in the
+//! page, and `relay.rs` is the Rust half of it. `execute_code` can name another
+//! of the account's machines, and the machine-scoped calls (`projects.*`,
+//! `folders.*`, `browser.*`) are forwarded to the machine that owns them. The tab
+//! is also a machine of its own on that relay — `Hook Web`, `kind: "web"`, never
+//! a host. The rules about machines are `hook_engine::machines`, shared with the
+//! desktop.
 
 pub mod host;
 pub mod memory;
 pub mod model;
+pub mod relay;
 pub mod session;
 pub mod sse;
 pub mod store;
