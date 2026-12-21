@@ -463,18 +463,12 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
         .await;
     watcher.abort();
     lost_watch.abort();
-    // The turn's own engine work is done: give the lease up so another machine
-    // can take the chat on at once (a Continue after a failure, a Stop's own
-    // follow-up), and so the next turn here claims a fresh epoch.
     // True when another machine took the chat on mid-turn: the rounds this
-    // turn wrote after that belong to the machine that owns the chat now.
-    let lease_lost = if let Some(hold) = lease_hold {
-        let lost = hold.lost();
-        hold.release().await;
-        lost
-    } else {
-        false
-    };
+    // turn wrote after that belong to the machine that owns the chat now. The
+    // lease itself is given up once the turn's last events are out: a machine
+    // publishes the stream only while it holds the lease, and the Done (or
+    // Error) and the closing of the status line belong to that stream.
+    let lease_lost = lease_hold.as_ref().is_some_and(|hold| hold.lost());
     turn::trace("engine returned");
 
     let content = sink.content();
@@ -685,6 +679,14 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
         }
     };
 
+    // The reply is written and its closing events are out: the status line and
+    // the lease go now, and the chat is free for whatever was queued behind it.
+    turn::emit(&state, &chat_id, StreamEvent::Note { text: None });
+    turn::emit(&state, &chat_id, StreamEvent::Activity { label: None });
+    crate::lease::clear_leased(&state, &chat_id);
+    if let Some(hold) = lease_hold {
+        hold.release().await;
+    }
     state
         .extensions
         .emit("turn.end", json!({ "chatId": chat_id }), &chat_id);
