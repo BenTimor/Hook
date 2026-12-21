@@ -22,7 +22,6 @@ use hook_engine::events::{EngineEvent, EventSink};
 use hook_engine::history::{provider_history, ReasoningEcho};
 use hook_engine::message::Message;
 use hook_engine::model::{Completion, Model, ModelError, Request, StopReason, Usage};
-use serde_json::{json, Value};
 
 use crate::sse::{Delta, StreamParser};
 
@@ -165,6 +164,10 @@ impl Model for WebModel {
 
 impl WebModel {
     /// The request body, which is the one thing a provider contract fixes.
+    ///
+    /// Built by `hook_engine::request::chat_body`, the same builder the desktop
+    /// uses: the tool list, `tool_choice`, `stream_options.include_usage` and
+    /// the reasoning field are the desktop's, not this transport's opinion.
     fn body(&self, request: &Request) -> String {
         let history = provider_history(
             &request.system,
@@ -172,32 +175,24 @@ impl WebModel {
             &self.echo,
             self.require_reasoning,
         );
-        let tools: Vec<Value> = request
-            .tools
-            .iter()
-            .map(|tool| {
-                json!({
-                    "type": "function",
-                    "function": {
-                        "name": &tool.name,
-                        "description": &tool.description,
-                        "parameters": &tool.parameters,
-                    }
-                })
-            })
-            .collect();
-
-        let mut body = json!({
-            "model": self.model,
-            "messages": history,
-            "stream": true,
+        let tools = hook_engine::request::tool_schemas(&request.tools);
+        let reasoning = self
+            .reasoning_param
+            .as_ref()
+            .map(|(field, value)| (field.as_str(), value.as_str()));
+        let body = hook_engine::request::chat_body(&hook_engine::request::ChatBody {
+            model: &self.model,
+            messages: &history,
+            tools: Some(&tools),
+            // The desktop asks every endpoint for the usage block in the stream
+            // (`[provider] stream_usage`, on by default), and a gateway that
+            // honours it only when asked sends no token counts in the tab
+            // without it.
+            include_usage: true,
+            reasoning,
+            temperature: None,
+            max_tokens: None,
         });
-        if !tools.is_empty() {
-            body["tools"] = Value::Array(tools);
-        }
-        if let Some((field, value)) = &self.reasoning_param {
-            body[field] = json!(value);
-        }
         body.to_string()
     }
 }
@@ -214,7 +209,7 @@ mod tests {
     use hook_engine::events::EventSink;
     use hook_engine::message::Role;
     use hook_engine::model::ToolSchema;
-    use serde_json::json;
+    use serde_json::{json, Value};
     use std::sync::Mutex;
 
     struct Replay {
@@ -322,6 +317,10 @@ mod tests {
         assert_eq!(body["messages"][1]["role"], "user");
         assert_eq!(body["messages"][1]["content"], "hello");
         assert_eq!(body["tools"][0]["function"]["name"], "execute_code");
+        // The desktop's body fields, from the shared builder: without these the
+        // two products sent different requests to the same provider.
+        assert_eq!(body["tool_choice"], "auto");
+        assert_eq!(body["stream_options"]["include_usage"], true);
         assert_eq!(seen[0].url, "https://example.test/v1/chat/completions");
         assert_eq!(seen[0].headers[0].1, "Bearer t");
     }

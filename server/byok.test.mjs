@@ -26,6 +26,8 @@ async function upstream(t) {
     seen.push({
       path: req.path,
       authorization: req.get("authorization") ?? null,
+      session: req.get("x-opencode-session") ?? null,
+      names: Object.keys(req.headers),
       body: req.body,
     });
     res.set({
@@ -75,6 +77,7 @@ test("only Hook's pages may call the relay", async (t) => {
   assert.equal(preflight.status, 204);
   assert.equal(preflight.headers.get("access-control-allow-origin"), ORIGIN);
   assert.match(preflight.headers.get("access-control-allow-headers"), /x-hook-upstream/);
+  assert.match(preflight.headers.get("access-control-allow-headers"), /x-opencode-session/);
   assert.equal(preflight.headers.get("access-control-allow-credentials"), null);
 
   // A page the allowlist does not name is refused outright, not merely left
@@ -110,6 +113,11 @@ test("a chat request is relayed to the named endpoint with the caller's key", as
       // The base the person typed, without the route: the relay appends it, the
       // same rule the chat side applies to a direct request.
       "x-hook-upstream": `http://127.0.0.1:${up.port}/v1`,
+      // OpenCode's conversation session, as the tab derives it from the chat id.
+      "x-opencode-session": "hook-session-for-chat-a",
+      // Anything else a page might try to add is not forwarded.
+      cookie: "session=not-ours",
+      "x-other": "not-forwarded",
     },
     body: JSON.stringify({
       model: "model-one",
@@ -128,6 +136,11 @@ test("a chat request is relayed to the named endpoint with the caller's key", as
   assert.equal(up.seen[0].path, "/v1/chat/completions");
   assert.equal(up.seen[0].authorization, "Bearer sk-person-123");
   assert.equal(up.seen[0].body.model, "model-one");
+  // The provider's session header crosses the relay; a cookie or an unnamed
+  // header does not — the whitelist is the whole of what a page may send on.
+  assert.equal(up.seen[0].session, "hook-session-for-chat-a");
+  assert.ok(!up.seen[0].names.includes("cookie"), "no cookie reaches the provider");
+  assert.ok(!up.seen[0].names.includes("x-other"), "no arbitrary header is forwarded");
 
   // A full chat-completions URL is not doubled.
   assert.equal(

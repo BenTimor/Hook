@@ -11,6 +11,7 @@ import { balanceMicros, grant } from "./credits.mjs";
 import { corsForWeb, webOrigins } from "./cors.mjs";
 import { createProxyRouter } from "./deepseek.mjs";
 import { createPlatform } from "./platform.mjs";
+import { opencodeSession } from "./providers.mjs";
 import { hashToken } from "./tokens.mjs";
 
 const secret = "hook-platform-test-secret-with-at-least-32-characters";
@@ -609,8 +610,16 @@ test("approved users can sign in a device, use the proxy, see usage, download an
       });
       assert.equal(response.status, 200);
       // The chat wins over the agent: one gateway session per conversation, or
-      // the upstream loses its routing and its prompt cache.
-      assert.equal(sawUpstreamHeaders["x-opencode-session"], "chat_routed");
+      // the upstream loses its routing and its prompt cache. The value is the
+      // derived one the clients send directly (`opencode_session` in
+      // `crates/hook-engine/src/request.rs`), so a chat is one session whether it
+      // was served from credits or from a personal key — and the raw chat id
+      // does not reach the provider.
+      assert.equal(
+        sawUpstreamHeaders["x-opencode-session"],
+        opencodeSession("chat_routed"),
+      );
+      assert.ok(!sawUpstreamHeaders["x-opencode-session"].includes("chat_routed"));
       await response.text();
     });
 

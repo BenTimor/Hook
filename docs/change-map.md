@@ -550,11 +550,20 @@ Contents:
   single-provider commands. Its fallback dialog claims the Android dialog Back
   layer, and touch-sized fields/actions use `providers.css`'s phone layout.
   OpenCode endpoints are recognized by their parsed `opencode.ai` host (including
-  subdomains), independently of the provider's display name. `provider.rs` adds
-  `x-opencode-session` with an opaque hash stable per chat and a Hook User-Agent;
-  compaction uses that same chat id. Agents use the same hash through
-  `$HOOK_OPENCODE_SESSION` in `models.json`, set per process rather than written
-  into the shared file. Other providers receive neither OpenCode header.
+  subdomains), independently of the provider's display name. The rule lives once,
+  in `crates/hook-engine/src/request.rs` (`request_headers`, `opencode_session`):
+  the desktop (`hook-core/src/provider.rs`), the browser tab
+  (`hook-web/src/session.rs`) and the server (`server/providers.mjs::opencodeSession`)
+  all build from it, so one conversation is one OpenCode session whichever
+  product or route (credits or a personal key through `server/byok.mjs`, which
+  forwards the header by name) served the request. It adds
+  `x-opencode-session` with an opaque hash stable per chat and a Hook
+  User-Agent; compaction uses that same chat id. Agents use the same hash
+  through `$HOOK_OPENCODE_SESSION` in `models.json`, set per process rather than
+  written into the shared file. Other providers receive neither OpenCode
+  header. The request body and tool list come from the same module
+  (`chat_body`, `tool_schemas`): a provider-level header or body field belongs
+  there, not in one transport.
 
 ## The account lifecycle
 
@@ -681,9 +690,11 @@ Contents:
   `crates/hook-web` sends an `https` endpoint through it
   (`session.rs::endpoint_request`), and `apps/workspace-web` does the same for
   model discovery; the address reaches the page from `@hook/account::byokRoot`
-  (`VITE_HOOK_BYOK` overrides the default). The model picker's footer and
-  Settings say the key leaves the browser. Tests: `server/byok.test.mjs` and
-  `crates/hook-web`'s `session.rs`.
+  (`VITE_HOOK_BYOK` overrides the default). Only named headers cross the relay:
+  `authorization` and `x-opencode-session` (derived by
+  `hook-engine/src/request.rs`, allowed in the preflight). The model picker's
+  footer and Settings say the key leaves the browser. Tests:
+  `server/byok.test.mjs` and `crates/hook-web`'s `session.rs`.
 
 ## Remote machines, the browser and a new product
 

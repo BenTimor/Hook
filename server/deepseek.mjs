@@ -7,6 +7,7 @@ import {
   keyed,
   liveCapabilities,
   minimumMicros,
+  opencodeSession,
   priced,
   providers as catalogueProviders,
   refForId,
@@ -123,13 +124,16 @@ export function searchUrl(env) {
  * The conversation a request belongs to, in the form a routing gateway wants:
  * one value per chat, one per coding-agent run, the account for anything that
  * names neither. It has to be stable across a conversation, or the gateway
- * loses both its routing and its prompt cache.
+ * loses both its routing and its prompt cache — and it is the same derived
+ * value the clients send a provider directly (`opencodeSession`), so a
+ * conversation is one session whether it was served from credits or from a
+ * personal key.
  */
 function sessionId(req, row) {
-  return (
+  return opencodeSession(
     headerId(req, "x-hook-chat-id") ||
-    headerId(req, "x-hook-agent-id") ||
-    row.google_subject
+      headerId(req, "x-hook-agent-id") ||
+      row.google_subject,
   );
 }
 

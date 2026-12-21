@@ -9,6 +9,7 @@
  */
 
 import { byokRoot } from "@hook/account";
+import { version as appVersion } from "../../package.json";
 import { http, serviceRoot, token } from "./api";
 import { parse, type ChatRow, loadEngine } from "./engine";
 import { sandboxWorker } from "./sandbox";
@@ -34,6 +35,9 @@ async function bootEngine(): Promise<{ session: Session; engine: Awaited<ReturnT
     // Where a personal endpoint's request is relayed: a provider refuses a page
     // on this origin, and the relay on another one is not its to refuse.
     byokProxy: byokRoot(),
+    // The tab's own number, sent as X-Hook-App-Version on a request to Hook's
+    // proxy — the desktop sends its build's version in the same header.
+    appVersion,
     worker: sandboxWorker,
     http: (method: string, path: string, body: string) => http(method, path, body),
     load: (key: string) => load(key),

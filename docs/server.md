@@ -91,10 +91,12 @@ relay (`server/byok.mjs`, `infra/byok.caddy`). A browser tab cannot read most
 providers' answers directly — their CORS policy refuses our origin — so the page
 asks the relay, which forwards the request with the person's own key in
 `authorization` and the endpoint's URL in `x-hook-upstream`, streaming the
-answer back byte for byte. It needs no account and holds no key of ours; it
-answers only `byokOrigins` (`server/cors.mjs`: the web allowlist plus
-`https://workspace.<site>`), calls only public https hosts, and never logs the
-key. Adding the site needs a DNS `A` record for `byok` pointing at the box.
+answer back byte for byte, along with `x-opencode-session` when the tab sends
+it (the conversation's session for OpenCode, derived client-side). It needs no
+account and holds no key of ours; it answers only `byokOrigins`
+(`server/cors.mjs`: the web allowlist plus `https://workspace.<site>`), calls
+only public https hosts, and never logs the key. Adding the site needs a DNS
+`A` record for `byok` pointing at the box.
 Run it standalone anywhere with `docker build -t hook-waitlist . && docker run -p
 5173:5173 --env-file .env.waitlist.local hook-waitlist`.
 
@@ -111,7 +113,7 @@ Required environment (local `.env.waitlist.local`, server `/opt/hook-web/.env`):
 | `DEEPSEEK_BASE_URL` | Upstream chat API, default `https://api.deepseek.com`. |
 | `DEEPSEEK_MODEL` | Model the proxy asks for, default `deepseek-flash`; the model field in app requests only picks a catalogue ref, and a request that names none is served by this one. It is the id **the gateway speaks**, so it must have a price in `server/providers/` (the catalogue resolves a bare id like `deepseek-v4.1-flash` to the one ref that sells it) — otherwise `HOOK_CREDITS=enforce` refuses that default for every account. |
 | `DEEPSEEK_API_KEY` | Key for the **chat upstream** (`DEEPSEEK_BASE_URL`). A deployment that sells several providers gives each one its own variable instead — see the catalogue below. |
-| `DEEPSEEK_SESSION_HEADER` | Header the upstream routes each request by, sent with the conversation's id (its chat, else the account). Empty sends none. **OpenCode Go** needs `x-opencode-session` and answers `400 MissingSessionID` to every request without it, before it looks at the key. |
+| `DEEPSEEK_SESSION_HEADER` | Header the upstream routes each request by, sent with an opaque id derived from the conversation (its chat, else its coding agent, else the account): `hook-` + SHA-256 of `hook/opencode/session/<id>`, the same value the clients derive for a personal endpoint (`crates/hook-engine/src/request.rs::opencode_session`, `server/providers.mjs::opencodeSession`), so one conversation is one provider session whichever route — credits or a personal key — served it. Empty sends none. **OpenCode Go** needs `x-opencode-session` and answers `400 MissingSessionID` to every request without it, before it looks at the key. |
 | `DEEPSEEK_SEARCH_BASE_URL` | Upstream for the agent's `web.search` function, default: `DEEPSEEK_BASE_URL`. OpenCode Go is a model gateway with no search API, so a deployment that moves the chat there keeps a DeepSeek base here. |
 | `DEEPSEEK_SEARCH_API_KEY` | Key for that search service, default: `DEEPSEEK_API_KEY`. Same DeepSeek account either way. |
 | `OPENCODE_GO_API_KEY` | OpenCode Go's own key (`server/providers/opencode-go.json`). One credential per vendor is what lets the picker offer DeepSeek and OpenCode side by side: a provider whose key is empty is not in the picker at all, because every ref it sells would fail. |

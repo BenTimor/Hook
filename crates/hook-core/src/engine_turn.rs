@@ -1052,22 +1052,7 @@ impl Model for ProviderModel {
                 }));
             }
         }
-        let tools = Value::Array(
-            request
-                .tools
-                .iter()
-                .map(|tool| {
-                    json!({
-                        "type": "function",
-                        "function": {
-                            "name": &tool.name,
-                            "description": &tool.description,
-                            "parameters": &tool.parameters,
-                        }
-                    })
-                })
-                .collect(),
-        );
+        let tools = hook_engine::request::tool_schemas(&request.tools);
 
         let outcome = provider::stream_chat(
             &self.cfg,

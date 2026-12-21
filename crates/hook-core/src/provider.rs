@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use sha2::{Digest, Sha256};
+use hook_engine::request::{self, RequestHeaders, RequestIdentity};
 
 use crate::config::HarnessConfig;
 use crate::state::AppState;
@@ -86,36 +86,6 @@ impl RequestContext {
     }
 }
 
-/// A stable, opaque routing id, shared by chat turns, compaction and agents in
-/// the same conversation. No account identifiers or project paths travel here.
-pub(crate) fn opencode_session(chat_id: &str) -> String {
-    format!(
-        "hook-{:x}",
-        Sha256::digest(format!("hook/opencode/session/{chat_id}")),
-    )
-}
-
-/// OpenCode requires a conversation session and an identifiable client. Match
-/// the parsed host, never a provider's editable name or a substring of the URL.
-pub(crate) fn opencode_headers(
-    endpoint: &str,
-    session: &str,
-) -> std::collections::BTreeMap<String, String> {
-    let mut headers = std::collections::BTreeMap::new();
-    let is_opencode = reqwest::Url::parse(endpoint)
-        .ok()
-        .and_then(|url| url.host_str().map(|host| {
-            let host = host.trim_end_matches('.');
-            host == "opencode.ai" || host.ends_with(".opencode.ai")
-        }))
-        .unwrap_or(false);
-    if is_opencode {
-        headers.insert("x-opencode-session".into(), session.into());
-        headers.insert("User-Agent".into(), format!("Hook/{}", crate::version::current()));
-    }
-    headers
-}
-
 /// One finished assistant response, tool calls included.
 pub struct Completion {
     pub text: String,
@@ -184,6 +154,27 @@ impl ToolCallAccumulator {
     }
 }
 
+/// The headers one request carries, from the one rule every product shares
+/// (`hook_engine::request::request_headers`): Hook's attribution for its own
+/// proxy, and what a provider itself demands — OpenCode's conversation session.
+fn request_headers(cfg: &HarnessConfig, context: &RequestContext) -> RequestHeaders {
+    let version = crate::version::current();
+    request::request_headers(
+        &cfg.provider.endpoint(),
+        &RequestIdentity {
+            // The window and the phone both link this crate and have always
+            // named themselves the desktop client.
+            product: "hook-desktop",
+            version: &version,
+            surface: context.surface,
+            chat_id: &context.chat_id,
+            agent_id: context.agent_id.as_deref(),
+            message_id: context.message_id.as_deref(),
+        },
+        context.byok,
+    )
+}
+
 fn chat_request(
     client: &reqwest::Client,
     cfg: &HarnessConfig,
@@ -198,31 +189,26 @@ fn chat_request(
         .header(reqwest::header::ACCEPT, "text/event-stream")
         .bearer_auth(token)
         .json(&build_body(cfg, messages, tools));
-    // Hook's own attribution headers belong to Hook's proxy. A personal
-    // endpoint learns the model and the messages, nothing about the account.
-    if !context.byok {
-        request = request
-            .header("X-Hook-Client", "hook-desktop")
-            .header("X-Hook-Surface", context.surface)
-            .header("X-Hook-Chat-Id", &context.chat_id)
-            .header("X-Hook-App-Version", crate::version::current());
-        if let Some(message_id) = &context.message_id {
-            request = request.header("X-Hook-Message-Id", message_id);
-        }
-        if let Some(agent_id) = &context.agent_id {
-            request = request.header("X-Hook-Agent-Id", agent_id);
-        }
+    let shared = request_headers(cfg, context);
+    for (name, value) in &shared.attribution {
+        request = request.header(name.as_str(), value.as_str());
     }
 
-    let automatic = opencode_headers(&cfg.provider.endpoint(), &opencode_session(&context.chat_id));
     for (name, value) in &cfg.provider.headers {
-        if !automatic.keys().any(|key| key.eq_ignore_ascii_case(name)) {
+        if !shared
+            .automatic
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case(name))
+        {
             request = request.header(name, value);
         }
     }
 
-    for (name, value) in automatic {
-        request = request.header(name, value);
+    for (name, value) in &shared.automatic {
+        request = request.header(name.as_str(), value.as_str());
+    }
+    if let Some(user_agent) = shared.user_agent {
+        request = request.header(reqwest::header::USER_AGENT, user_agent);
     }
     request
 }
@@ -438,46 +424,34 @@ where
     }))
 }
 
+/// The request body, from the one builder every product shares
+/// (`hook_engine::request::chat_body`), so the desktop and the tab send the same
+/// fields — `tool_choice`, `stream_options` and the reasoning level included.
 fn build_body(
     cfg: &HarnessConfig,
     messages: &[serde_json::Value],
     tools: Option<&serde_json::Value>,
 ) -> serde_json::Value {
-    let mut body = serde_json::Map::new();
-    body.insert("model".into(), serde_json::json!(cfg.model.name));
-    body.insert("messages".into(), serde_json::json!(messages));
-    body.insert("stream".into(), serde_json::json!(true));
-
-    if let Some(tools) = tools.filter(|t| !t.as_array().map(|a| a.is_empty()).unwrap_or(true)) {
-        body.insert("tools".into(), tools.clone());
-        body.insert("tool_choice".into(), serde_json::json!("auto"));
-    }
-
-    if cfg.provider.stream_usage {
-        body.insert(
-            "stream_options".into(),
-            serde_json::json!({ "include_usage": true }),
-        );
-    }
-
-    if let Some(level) = cfg.model.thinking_level() {
-        let key = cfg.provider.reasoning_param();
-        if !key.eq_ignore_ascii_case("none") {
-            body.insert(key.to_string(), serde_json::json!(level));
+    let reasoning_param = cfg.provider.reasoning_param();
+    let mut body = request::chat_body(&request::ChatBody {
+        model: &cfg.model.name,
+        messages,
+        tools,
+        include_usage: cfg.provider.stream_usage,
+        reasoning: cfg
+            .model
+            .thinking_level()
+            .map(|level| (reasoning_param, level)),
+        temperature: cfg.model.temperature,
+        max_tokens: cfg.model.max_tokens,
+    });
+    // Fields the endpoint's own configuration adds, applied last.
+    if let Some(map) = body.as_object_mut() {
+        for (key, value) in &cfg.provider.extra {
+            map.insert(key.clone(), value.clone());
         }
     }
-
-    if let Some(temperature) = cfg.model.temperature {
-        body.insert("temperature".into(), serde_json::json!(temperature));
-    }
-    if let Some(max_tokens) = cfg.model.max_tokens {
-        body.insert("max_tokens".into(), serde_json::json!(max_tokens));
-    }
-    for (key, value) in &cfg.provider.extra {
-        body.insert(key.clone(), value.clone());
-    }
-
-    serde_json::Value::Object(body)
+    body
 }
 
 /// Pull one complete SSE frame out of the buffer, handling both LF and CRLF.
@@ -1874,36 +1848,13 @@ mod tests {
         let next = request(&cfg, "conversation-a", "message-2");
         let different = request(&cfg, "conversation-b", "message-1");
         let session = &first.headers()["x-opencode-session"];
-        assert_eq!(session, opencode_session("conversation-a").as_str());
+        assert_eq!(session, request::opencode_session("conversation-a").as_str());
         assert_eq!(session, &next.headers()["x-opencode-session"]);
         assert_ne!(session, &different.headers()["x-opencode-session"]);
         assert_eq!(first.headers().get_all("x-opencode-session").iter().count(), 1);
         assert!(first.headers()["user-agent"].to_str().unwrap().starts_with("Hook/"));
         assert_eq!(first.headers()["authorization"], "Bearer provider-key");
         assert!(!first.headers().keys().any(|name| name.as_str().starts_with("x-hook-")));
-    }
-
-    #[test]
-    fn opencode_headers_match_only_the_actual_provider_host() {
-        for endpoint in [
-            "https://opencode.ai/zen/v1",
-            "https://opencode.ai/zen/go/v1/chat/completions",
-            "https://OPENCODE.AI/inference/go/openai/v1",
-            "https://api.opencode.ai/v1",
-        ] {
-            assert_eq!(opencode_headers(endpoint, "session-a")["x-opencode-session"], "session-a");
-        }
-        for endpoint in [
-            "https://api.deepseek.com/v1",
-            "https://hookcode.io/api/v1",
-            "https://opencode.ai.example.test/v1",
-            "https://notopencode.ai/v1",
-            "https://opencode.ai@other.example.test/v1",
-            "https://example.test/opencode.ai?provider=opencode.ai",
-            "not a URL",
-        ] {
-            assert!(opencode_headers(endpoint, "session-a").is_empty(), "{endpoint}");
-        }
     }
 
     #[test]

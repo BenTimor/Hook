@@ -15,6 +15,7 @@ description = "The one agent loop: a model, one script, a host, and the messages
 hook-code = { path = "../hook-code" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 async-trait = "0.1"
 futures-util = "0.3"
 

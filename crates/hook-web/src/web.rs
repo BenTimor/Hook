@@ -13,6 +13,7 @@
 //!   base: "https://hookcode.io",     // the service root
 //!   token: "…" | null,               // the session, when signed in
 //!   byokProxy: "https://byok.hookcode.io", // where a personal endpoint is relayed
+//!   appVersion: "0.1.0",             // this page's version (X-Hook-App-Version)
 //!   workerUrl: "/sandbox-worker.js", // @hook/sandbox's worker entry
 //!   http(method, path, bodyJson) -> Promise<json|null>,
 //!   load(key) -> Promise<json|null>,
@@ -381,6 +382,7 @@ pub fn boot(config: JsValue) -> Promise {
             let base = page.base.clone();
             let token = page.token.clone();
             let byok_proxy = text("byokProxy").filter(|value| !value.trim().is_empty());
+            let version = text("appVersion").unwrap_or_default();
             PAGE.with(|slot| *slot.borrow_mut() = Some(page));
 
             // The closure captures nothing: it reads the booted page, so it is
@@ -402,6 +404,7 @@ pub fn boot(config: JsValue) -> Promise {
                 base,
                 token,
                 byok_proxy,
+                version,
             });
             let session = Arc::new(WebSession::new(
                 Arc::new(PageBackend),

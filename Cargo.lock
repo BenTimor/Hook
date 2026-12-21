@@ -1739,6 +1739,7 @@ dependencies = [
  "hook-code",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

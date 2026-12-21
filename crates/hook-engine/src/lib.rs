@@ -13,6 +13,7 @@ pub mod model;
 pub mod runtime;
 pub mod testing;
 pub mod tool;
+pub mod request;
 
 pub use engine::{Engine, EngineConfig, EngineError, Reload, TurnInput, TurnOutcome, TurnStop};
 pub use events::{EngineEvent, EventSink, NoopSink};
@@ -23,3 +24,4 @@ pub use model::{Completion, Model, ModelError, Request, StopReason, ToolSchema, 
 pub use runtime::{FixedRuntime, RuntimeBook};
 pub use testing::ScriptedModel;
 pub use tool::{ExecuteCode, ToolError, EXECUTE_CODE};
+pub use request::{chat_body, request_headers, tool_schemas, ChatBody, RequestHeaders, RequestIdentity};

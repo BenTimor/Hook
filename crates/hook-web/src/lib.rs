@@ -28,7 +28,7 @@ pub mod web;
 pub use host::{route, Answer, Backend, HttpCall, WebHost};
 pub use model::{ByteStream, HttpRequest, Transport, WebModel};
 pub use sse::{Delta, StreamParser};
-pub use session::{HttpModels, Models, TurnSummary, WebSession};
+pub use session::{HttpModels, Models, TurnRef, TurnSummary, WebSession};
 pub use store::{Chat, ChatMeta, Endpoint, Message, Settings};
 
 /// The clock.

@@ -43,12 +43,19 @@ import { apiError } from "./tokens.mjs";
  *     body = the OpenAI-compatible request, unchanged
  *     authorization: Bearer <the person's provider key>  (forwarded as-is)
  *     x-hook-upstream: the endpoint's base URL, or its full /chat/completions URL
+ *     x-opencode-session: the conversation's session for OpenCode (forwarded)
  *
  *   GET /models
  *     authorization and x-hook-upstream as above
  *
  * The answer — SSE or JSON, or the provider's own error body — is relayed with
  * its status and content type.
+ *
+ * Only those named headers cross the relay. A page cannot make it forward an
+ * arbitrary header (no cookie, no host override): `x-opencode-session` is here
+ * because OpenCode refuses a request without it and a browser cannot send it
+ * to OpenCode itself — the value is derived from the chat id by the shared rule
+ * in `crates/hook-engine/src/request.rs`.
  */
 
 const CHAT = "/chat/completions";
@@ -296,7 +303,8 @@ function gate(origins) {
     if (req.method === "OPTIONS") {
       res.set({
         "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers": "authorization, content-type, x-hook-upstream",
+        "Access-Control-Allow-Headers":
+          "authorization, content-type, x-hook-upstream, x-opencode-session",
         "Access-Control-Max-Age": "600",
       });
       res.status(204).end();
@@ -359,6 +367,13 @@ async function relay(req, res, kind, { local, limiter }) {
     // no cookie, no Hook header, no account.
     const authorization = req.get("authorization");
     if (authorization) headers.authorization = authorization;
+    // The one other header a provider needs from a page: OpenCode routes a
+    // conversation by this and answers 400 without it. Named, validated and
+    // forwarded — never an arbitrary pass-through.
+    const session = (req.get("x-opencode-session") || "").trim();
+    if (/^[A-Za-z0-9._:-]{1,200}$/.test(session)) {
+      headers["x-opencode-session"] = session;
+    }
 
     let body;
     if (kind === "chat") {

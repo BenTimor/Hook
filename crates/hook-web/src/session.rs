@@ -39,13 +39,28 @@ use crate::store::{Chat, Endpoint, Message as StoredMessage, Settings, CHATS_KEY
 const CONTINUE_KIND: &str = "continue";
 const CONTINUE_TEXT: &str = "Your reply was interrupted before it finished. The work and the scripts from the rounds before this message already happened: do not repeat them. Continue from where you left off and finish answering the user's last message.";
 
+/// Which conversation, and which message in it, a model call is for.
+///
+/// The request carries both: Hook's proxy attributes a turn's tokens to the
+/// conversation and counts messages by it, and a provider that routes by session
+/// (OpenCode) keys on the chat. `hook_engine::request` turns these into headers,
+/// the same rule the desktop transport reads.
+#[derive(Clone, Copy, Debug)]
+pub struct TurnRef<'a> {
+    pub chat_id: &'a str,
+    /// The message that caused the turn. Every model call of that turn repeats
+    /// it, which is how the proxy counts messages rather than requests. `None`
+    /// for a turn with no new message.
+    pub message_id: Option<&'a str>,
+}
+
 /// How a tab gets a model for a turn.
 ///
 /// The page supplies [`HttpModels`] (one request over `fetch`); a test supplies
 /// one that answers from a script. Everything else — the history, the tools, the
 /// loop — is the same code either way.
 pub trait Models: hook_code::MaybeSend {
-    fn model_for(&self, settings: &Settings) -> Result<Arc<dyn Model>, String>;
+    fn model_for(&self, settings: &Settings, turn: &TurnRef<'_>) -> Result<Arc<dyn Model>, String>;
 }
 
 /// The two ways a tab reaches a model, in the order a person expects.
@@ -69,10 +84,51 @@ pub struct HttpModels {
     /// personal endpoint directly, which only a deployment that serves the page
     /// same-origin as the provider (or a test) ever wants.
     pub byok_proxy: Option<String>,
+    /// The page's own version, sent as `X-Hook-App-Version` when the request
+    /// goes to Hook's proxy — the tab's number beside the desktop's.
+    pub version: String,
 }
 
-impl Models for HttpModels {
-    fn model_for(&self, settings: &Settings) -> Result<Arc<dyn Model>, String> {
+impl HttpModels {
+    /// The headers a request carries, from the one rule every product shares
+    /// (`hook_engine::request::request_headers`): Hook's attribution for its own
+    /// proxy, and what the provider itself demands — OpenCode's conversation
+    /// session.
+    ///
+    /// `upstream` is the endpoint the request is *for*, which is what decides
+    /// whether the provider is OpenCode; it is the provider's own URL even when
+    /// the request travels through Hook's relay. The relay's own address never
+    /// decides anything.
+    fn headers(&self, upstream: &str, byok: bool, turn: &TurnRef<'_>) -> Vec<(String, String)> {
+        let shared = hook_engine::request::request_headers(
+            upstream,
+            &hook_engine::request::RequestIdentity {
+                product: "hook-web",
+                version: &self.version,
+                surface: "chat",
+                chat_id: turn.chat_id,
+                agent_id: None,
+                message_id: turn.message_id,
+            },
+            byok,
+        );
+        // `user_agent` is deliberately dropped: `User-Agent` is a forbidden header
+        // in a browser, and the relay names itself on the way to the provider.
+        shared
+            .attribution
+            .into_iter()
+            .chain(shared.automatic)
+            .collect()
+    }
+
+    /// Where a request goes and what it carries, before it is wrapped in a
+    /// `WebModel`. Split out so a test can read the URL and headers without a
+    /// transport.
+    fn request_parts(
+        &self,
+        settings: &Settings,
+        turn: &TurnRef<'_>,
+    ) -> Result<(String, String, Vec<(String, String)>), String> {
         let wanted = settings
             .model
             .as_deref()
@@ -85,20 +141,11 @@ impl Models for HttpModels {
                 .map(str::to_string)
                 .or_else(|| endpoint.models.first().cloned())
                 .ok_or_else(|| "Name the model this endpoint serves in Settings.".to_string())?;
-            let (url, headers) = endpoint_request(
-                self.byok_proxy.as_deref(),
-                &chat_url(&endpoint.base_url),
-                &endpoint.key,
-            );
-            return Ok(Arc::new(WebModel {
-                transport: self.transport.clone(),
-                url,
-                model,
-                headers,
-                echo: hook_engine::ReasoningEcho::Auto,
-                require_reasoning: false,
-                reasoning_param: None,
-            }));
+            let upstream = chat_url(&endpoint.base_url);
+            let (url, mut headers) =
+                endpoint_request(self.byok_proxy.as_deref(), &upstream, &endpoint.key);
+            headers.extend(self.headers(&upstream, true, turn));
+            return Ok((url, model, headers));
         }
 
         let Some(token) = self.token.as_deref().map(str::trim).filter(|t| !t.is_empty()) else {
@@ -110,14 +157,24 @@ impl Models for HttpModels {
         let model = wanted
             .ok_or_else(|| "Choose a model in Settings.".to_string())?
             .to_string();
+        let url = account_chat_url(&self.base);
+        let mut headers = vec![
+            ("Content-Type".to_string(), "application/json".to_string()),
+            ("Authorization".to_string(), format!("Bearer {token}")),
+        ];
+        headers.extend(self.headers(&url, false, turn));
+        Ok((url, model, headers))
+    }
+}
+
+impl Models for HttpModels {
+    fn model_for(&self, settings: &Settings, turn: &TurnRef<'_>) -> Result<Arc<dyn Model>, String> {
+        let (url, model, headers) = self.request_parts(settings, turn)?;
         Ok(Arc::new(WebModel {
             transport: self.transport.clone(),
-            url: account_chat_url(&self.base),
+            url,
             model,
-            headers: vec![
-                ("Content-Type".to_string(), "application/json".to_string()),
-                ("Authorization".to_string(), format!("Bearer {token}")),
-            ],
+            headers,
             echo: hook_engine::ReasoningEcho::Auto,
             require_reasoning: false,
             reasoning_param: None,
@@ -247,7 +304,6 @@ impl WebSession {
         }
 
         let settings = self.settings().await?;
-        let model = self.models.model_for(&settings)?;
         let memory = self.memory().await?;
         let mut chats = self.chats().await?;
 
@@ -280,12 +336,24 @@ impl WebSession {
             chat.messages.insert(at, message);
         }
         let chat = &mut chats[index];
-        chat.push(StoredMessage::new("user", text));
+        let message = StoredMessage::new("user", text);
+        let message_id = message.id.clone();
+        chat.push(message);
+        chat.touch();
+        let chat_id_string = chat.id().to_string();
+        // The model is resolved once the turn's chat and message are known: the
+        // request carries both (Hook's attribution and a provider's session), and
+        // a refused model must still save nothing.
+        let model = self.models.model_for(
+            &settings,
+            &TurnRef {
+                chat_id: &chat_id_string,
+                message_id: Some(&message_id),
+            },
+        )?;
         // The chat as it now stands — memory frame and the new message in —
         // is saved before the engine is asked anything, so a tab that closes
         // mid-turn still has what the person sent.
-        chat.touch();
-        let chat_id_string = chat.id().to_string();
         self.save_chats(&chats).await?;
         self.note_changes(&chats, &[chat_id_string]).await?;
         self.run_turn(chats, index, model, events).await
@@ -303,7 +371,6 @@ impl WebSession {
             return Err("A turn is already running in this conversation.".into());
         }
         let settings = self.settings().await?;
-        let model = self.models.model_for(&settings)?;
         let mut chats = self.chats().await?;
         let Some(index) = chats.iter().position(|chat| chat.id() == chat_id) else {
             return Err("That conversation is not in this tab.".into());
@@ -335,10 +402,18 @@ impl WebSession {
         let chat = &mut chats[index];
         let mut frame = StoredMessage::hidden("user", CONTINUE_TEXT);
         frame.kind = Some(CONTINUE_KIND.into());
+        let message_id = frame.id.clone();
         chat.messages.push(frame);
         chat.touch();
-        self.save_chats(&chats).await?;
         let chat_id_string = chat_id.to_string();
+        let model = self.models.model_for(
+            &settings,
+            &TurnRef {
+                chat_id: &chat_id_string,
+                message_id: Some(&message_id),
+            },
+        )?;
+        self.save_chats(&chats).await?;
         self.note_changes(&chats, &[chat_id_string]).await?;
         self.run_turn(chats, index, model, events).await
     }
@@ -1174,7 +1249,11 @@ mod tests {
     struct Scripted(Arc<ScriptedModel>);
 
     impl Models for Scripted {
-        fn model_for(&self, _settings: &Settings) -> Result<Arc<dyn Model>, String> {
+        fn model_for(
+            &self,
+            _settings: &Settings,
+            _turn: &TurnRef<'_>,
+        ) -> Result<Arc<dyn Model>, String> {
             Ok(self.0.clone())
         }
     }
@@ -1331,7 +1410,11 @@ mod tests {
     async fn a_failed_turn_says_so_in_the_conversation_instead_of_spinning() {
         struct Broken;
         impl Models for Broken {
-            fn model_for(&self, _settings: &Settings) -> Result<Arc<dyn Model>, String> {
+            fn model_for(
+                &self,
+                _settings: &Settings,
+                _turn: &TurnRef<'_>,
+            ) -> Result<Arc<dyn Model>, String> {
                 Err("Sign in for Hook's models.".into())
             }
         }
@@ -1368,7 +1451,11 @@ mod tests {
         ]));
         struct Scripts(Arc<ScriptedModel>);
         impl Models for Scripts {
-            fn model_for(&self, _settings: &Settings) -> Result<Arc<dyn Model>, String> {
+            fn model_for(
+                &self,
+                _settings: &Settings,
+                _turn: &TurnRef<'_>,
+            ) -> Result<Arc<dyn Model>, String> {
                 Ok(self.0.clone())
             }
         }
@@ -1429,8 +1516,13 @@ mod tests {
             base: "https://hookcode.io".into(),
             token: None,
             byok_proxy: None,
+            version: "1.0.0".into(),
         };
-        let error = match models.model_for(&Settings::default()) {
+        let turn = TurnRef {
+            chat_id: "chat_a",
+            message_id: None,
+        };
+        let error = match models.model_for(&Settings::default(), &turn) {
             Err(error) => error,
             Ok(_) => panic!("a tab with no endpoint and no account has no model"),
         };
@@ -1445,6 +1537,7 @@ mod tests {
             base: "https://hookcode.io".into(),
             token: Some("token".into()),
             byok_proxy: Some("https://byok.hookcode.io".into()),
+            version: "1.0.0".into(),
         };
         let settings = Settings {
             model: None,
@@ -1455,8 +1548,129 @@ mod tests {
             }),
             ..Default::default()
         };
-        let model = models.model_for(&settings).expect("a model");
+        let turn = TurnRef {
+            chat_id: "chat_a",
+            message_id: None,
+        };
+        let model = models.model_for(&settings, &turn).expect("a model");
         drop(model);
+    }
+
+    #[test]
+    fn a_personal_opencode_endpoint_carries_one_session_per_conversation() {
+        // The desktop's rule, read from the shared wire module: OpenCode is
+        // recognised by the endpoint's own host — the relay's address decides
+        // nothing — and the session is derived from the conversation.
+        let models = HttpModels {
+            transport: Arc::new(NoTransport),
+            base: "https://hookcode.io".into(),
+            token: None,
+            byok_proxy: Some("https://byok.hookcode.io".into()),
+            version: "1.0.0".into(),
+        };
+        let settings = Settings {
+            model: None,
+            endpoint: Some(Endpoint {
+                base_url: "https://opencode.ai/zen/go/v1".into(),
+                models: vec!["glm-5.1".into()],
+                key: "sk-local".into(),
+            }),
+            ..Default::default()
+        };
+        let header = |headers: &[(String, String)], name: &str| {
+            headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+        };
+        let turn = TurnRef {
+            chat_id: "chat_a",
+            message_id: Some("m_1"),
+        };
+        let (url, model, headers) = models.request_parts(&settings, &turn).expect("a request");
+        assert_eq!(url, "https://byok.hookcode.io/v1/chat/completions");
+        assert_eq!(model, "glm-5.1");
+        assert_eq!(
+            header(&headers, "x-hook-upstream").as_deref(),
+            Some("https://opencode.ai/zen/go/v1/chat/completions")
+        );
+        assert_eq!(
+            header(&headers, "x-opencode-session").as_deref(),
+            Some(hook_engine::request::opencode_session("chat_a").as_str())
+        );
+        assert_eq!(header(&headers, "authorization").as_deref(), Some("Bearer sk-local"));
+        // A personal endpoint learns nothing about the account.
+        assert!(!headers.iter().any(|(name, _)| name.starts_with("X-Hook-")));
+
+        // Another conversation is another provider session.
+        let (_, _, other) = models
+            .request_parts(
+                &settings,
+                &TurnRef {
+                    chat_id: "chat_b",
+                    message_id: Some("m_2"),
+                },
+            )
+            .expect("a request");
+        assert_ne!(
+            header(&other, "x-opencode-session"),
+            header(&headers, "x-opencode-session")
+        );
+
+        // A provider that is not OpenCode gets no session header.
+        let plain = Settings {
+            endpoint: Some(Endpoint {
+                base_url: "https://api.example.test/v1".into(),
+                models: vec!["my-model".into()],
+                key: "sk-local".into(),
+            }),
+            ..Default::default()
+        };
+        let (_, _, headers) = models.request_parts(&plain, &turn).expect("a request");
+        assert!(header(&headers, "x-opencode-session").is_none());
+    }
+
+    #[test]
+    fn hook_s_own_models_carry_the_conversations_attribution() {
+        // Signed in, a turn names its conversation to Hook's proxy — the same
+        // headers the desktop sends — so usage is attributed to the chat and a
+        // provider that routes by session sees this conversation's id.
+        let models = HttpModels {
+            transport: Arc::new(NoTransport),
+            base: "https://hookcode.io".into(),
+            token: Some("token".into()),
+            byok_proxy: Some("https://byok.hookcode.io".into()),
+            version: "1.0.0".into(),
+        };
+        let settings = Settings {
+            model: Some("deepseek/deepseek-flash".into()),
+            ..Default::default()
+        };
+        let (url, model, headers) = models
+            .request_parts(
+                &settings,
+                &TurnRef {
+                    chat_id: "chat_a",
+                    message_id: Some("m_1"),
+                },
+            )
+            .expect("a request");
+        assert_eq!(url, "https://hookcode.io/api/v1/chat/completions");
+        assert_eq!(model, "deepseek/deepseek-flash");
+        let header = |name: &str| {
+            headers
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(header("X-Hook-Client"), Some("hook-web"));
+        assert_eq!(header("X-Hook-Surface"), Some("chat"));
+        assert_eq!(header("X-Hook-Chat-Id"), Some("chat_a"));
+        assert_eq!(header("X-Hook-Message-Id"), Some("m_1"));
+        assert_eq!(header("X-Hook-App-Version"), Some("1.0.0"));
+        // Hook's proxy is not OpenCode; the server adds the provider's own
+        // session header for the upstream it routes to.
+        assert!(header("x-opencode-session").is_none());
     }
 
     struct NoTransport;

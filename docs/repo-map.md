@@ -40,7 +40,11 @@ Contents:
   frame budget, and the frames it missed are never replayed.
 - `crates/hook-engine/` and `crates/hook-code/` — the one agent, split in two.
   `hook-engine` owns the message shape, the `Model` and `RuntimeBook` traits,
-  the loop, events and cancellation; it must not name Hook or touch a file,
+  the loop, events and cancellation, and `request.rs`: the OpenAI-compatible
+  request every product sends — the history serializer, the tool list and body
+  (`chat_body`, `tool_schemas`) and the per-request headers (`request_headers`:
+  Hook's attribution, OpenCode's `x-opencode-session`), so the desktop transport
+  and the tab's cannot drift. It must not name Hook or touch a file,
   process, network or tokio. `hook-code` owns the TypeScript transform (`oxc`),
   the QuickJS sandbox, the one `Host::call` boundary, output limits, timeouts
   and error shaping; it must not name a Hook tool. Both compile for
@@ -73,8 +77,10 @@ Contents:
   `every_function_has_an_answer` fails when a new function appears without one.
   `session.rs` is one turn: the memory frame goes in above the message that
   caused it, the history is `hook_engine`'s, the model is `HttpModels` (the
-  person's own endpoint first, then Hook's catalogue with a session), and the
-  outcome is written back through the store.
+  person's own endpoint first, then Hook's catalogue with a session), whose
+  request URL and headers come from `hook_engine::request` with the chat id and
+  message id of the turn (`TurnRef`), and the outcome is written back through
+  the store.
   **The threading bounds are `hook_code::MaybeSend`.** A desktop's host must be
   `Send + Sync`; a page's host holds values that belong to its one thread. Rather
   than two traits, the bound is declared per target once, and `Host::call_future`
@@ -677,13 +683,15 @@ the roles; the tokens below are the values.
 - `server/byok.mjs` — Hook's BYOK relay (`byok.hookcode.io`, and `/api/byok` on
   the main site): `POST /v1/chat/completions` and `GET /v1/models`, with the
   endpoint's URL in `x-hook-upstream` and the person's own key in
-  `authorization`, forwarded verbatim and streamed back byte for byte. No
-  account and no credential of ours — it exists because a browser tab cannot
-  read most providers' answers (their CORS policy refuses our origin). Only
-  `byokOrigins` may call it (any other `Origin` is refused, not merely left
-  without headers), it only calls public `https` hosts (a local deployment may
-  call loopback; no redirects are followed) and it rate-limits per address. The
-  key is never logged, stored or put in an error message.
+  `authorization`, forwarded verbatim and streamed back byte for byte, plus
+  `x-opencode-session` by name (OpenCode refuses a request without it; a cookie
+  or any other header a page sends is not forwarded). No account and no
+  credential of ours — it exists because a browser tab cannot read most
+  providers' answers (their CORS policy refuses our origin). Only `byokOrigins`
+  may call it (any other `Origin` is refused, not merely left without headers),
+  it only calls public `https` hosts (a local deployment may call loopback; no
+  redirects are followed) and it rate-limits per address. The key is never
+  logged, stored or put in an error message.
 - `server/platform.mjs` — mounts signup (the `waitlist_signups` row and its
   `/api/waitlist` routes keep that name; signing up creates an approved `free`
   account, and a first native Google sign-in does too, so there is no waitlist

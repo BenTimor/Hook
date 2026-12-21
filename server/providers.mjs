@@ -52,6 +52,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { createHash } from "node:crypto";
 import { declaredVision, seesImages } from "./modalities.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -59,6 +60,23 @@ const DIR = path.join(HERE, "providers");
 
 /** USD per 1M tokens, a number that means nothing without the unit. */
 export const PRICE_UNIT = "USD per 1M tokens";
+
+/**
+ * The conversation session a routing gateway keys on (OpenCode answers 400
+ * without it), derived from the conversation's id.
+ *
+ * Deliberately the same value every client derives
+ * (`crates/hook-engine/src/request.rs::opencode_session`): one conversation is one
+ * provider session whichever product — or which route, credits or a personal
+ * key — the request came from, and neither the chat id nor the account subject
+ * reaches the provider.
+ */
+export function opencodeSession(conversationId) {
+  const digest = createHash("sha256")
+    .update(`hook/opencode/session/${conversationId}`)
+    .digest("hex");
+  return `hook-${digest}`;
+}
 
 function readAll() {
   let files = [];

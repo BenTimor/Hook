@@ -327,8 +327,10 @@ Three shapes cover most of them:
   `byok.hookcode.io`: the key arrives in `authorization`, is forwarded verbatim
   and streamed back. The relay holds no credential of ours, never logs the key,
   answers only `byokOrigins` (another `Origin` is refused, not merely left
-  without CORS headers) and only calls public https hosts. The model picker and
-  Settings say the key leaves the browser — keep that true.
+  without CORS headers) and only calls public https hosts. It forwards only the
+  headers it names — `authorization` and `x-opencode-session` — never an
+  arbitrary one. The model picker and Settings say the key leaves the browser —
+  keep that true.
 - **Never rewrite the request prefix.** Providers cache a request by its longest
   common prefix with an earlier one, so anything that changes the *start* of a
   turn's message list throws away the whole cached conversation. The leading
@@ -341,6 +343,16 @@ Three shapes cover most of them:
   re-retrieved per turn for the same reason.
   `cache_hit_tokens` in `usage_events` (written by `server/deepseek.mjs`) is how
   to check that a change did not break this.
+- **The rest of the model request is shared too.** The message list is
+  `hook_engine::history`, and everything else a chat-completions call carries —
+  the per-request headers (Hook's attribution, OpenCode's `x-opencode-session`)
+  and the body (tools, `tool_choice`, `stream_options`, the reasoning field) —
+  is `crates/hook-engine/src/request.rs`. Both transports (`hook-core`'s
+  `provider.rs` and `hook-web`'s `model.rs`/`session.rs`) build from it, and the
+  server derives the same OpenCode session id (`providers.mjs::opencodeSession`).
+  Do not write a provider-level header or body field into one transport: the
+  desktop and the tab drifted exactly that way, and an OpenCode model that
+  worked in the window answered `400 missing x-opencode-session` in the browser.
 - **Sync is account-scoped, and off means off.** Chats/pictures push and pull in
   the background while the account has the account-wide switch on. The server
   refuses an account with the switch off (`sync_disabled`) on the sync routes,

@@ -612,10 +612,15 @@ model sees — the history serializer, the framing, the deltas — is therefore 
 plain Rust with tests, and `cargo test -p hook-web` runs without a browser.
 
 **The model adapter is not a second serializer.** `hook_engine::history` builds
-the request from `Message`s the same way for the desktop and the tab. It moved out
-of `hook-core` precisely for this: two serializers is how a cached prefix quietly
-stops matching, and the prefix is what makes a conversation portable between a
-phone, a laptop and a tab.
+the message list from `Message`s the same way for the desktop and the tab, and
+`hook_engine::request` builds the rest of the request — the per-request headers
+(Hook's attribution, OpenCode's `x-opencode-session`) and the body (tools,
+`tool_choice`, `stream_options`, the reasoning field). Both moved out of
+`hook-core` precisely for this: two serializers is how a cached prefix quietly
+stops matching, and a provider rule written into one transport is how an OpenCode
+model worked in the window and answered `400 missing x-opencode-session` in the
+browser. The prefix is what makes a conversation portable between a phone, a
+laptop and a tab.
 
 ## What gets deleted
 

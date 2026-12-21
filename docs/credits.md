@@ -180,9 +180,12 @@ A **browser tab** cannot call most providers directly: their CORS policy refuses
 a page on `chat.hookcode.io` and the browser blocks the answer before the page
 sees it. So a personal endpoint that is `https` is called through Hook's BYOK
 relay on its own origin (`byok.hookcode.io`, `server/byok.mjs`): the same
-request, forwarded with the person's key and streamed back byte for byte. The
-relay holds no key of ours, answers only Hook's origins, and never calls a
-private address. A local `http` endpoint (Ollama, a mock) is called directly.
+request, forwarded with the person's key and streamed back byte for byte. Only
+named headers cross it — the key and, for OpenCode, `x-opencode-session` (one
+derived session per conversation, the same value `hook-engine`'s
+`opencode_session` gives the desktop and the server gives Hook's own models) —
+so an OpenCode model works in the tab as it does in the window. The relay holds
+no key of ours, answers only Hook's origins, and never calls a private address. A local `http` endpoint (Ollama, a mock) is called directly.
 The key leaves the browser either way, which is why Settings and the model
 picker say so. The page's relay address comes from `@hook/account::byokRoot`:
 `byok.hookcode.io` in a build, whichever service `VITE_HOOK_API` names in dev
