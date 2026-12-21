@@ -49,6 +49,7 @@ browser/
 node browser/tools/sync.mjs      # fetch/refresh the tree at browser/VERSION (~30-90 min clean)
 node browser/tools/build.mjs     # gn gen + autoninja -C out/Dev chrome (hours, once)
 node browser/tools/build.mjs --release   # the same for out/NoComp, from args.release.gn
+node browser/tools/package.mjs   # that build + the release host -> release/browser (pnpm browser:package)
 node browser/tools/verify.mjs    # tag, overlay rule, patch stack, junction
 node browser/tools/smoke.mjs     # launch the built browser, read chrome://hook over CDP
 node browser/tools/patch.mjs     # list | add <slug> [-- paths] | apply
@@ -213,6 +214,7 @@ The file is the only source of truth: each run copies it into
 ```bash
 node browser/tools/build.mjs --release     # args.release.gn -> out/NoComp
 pnpm browser:check --out out/NoComp        # the whole matrix, on it
+pnpm browser:package                       # out/NoComp + release hook-host -> release/browser
 ```
 
 A release build requires the release `hook-host` (`pnpm browser:host`): it refuses

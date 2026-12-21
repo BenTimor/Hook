@@ -6,6 +6,7 @@ import test from "node:test";
 
 import { browserDir, parseArgs, parseChromeVersion, parsePinnedTag, parseSeries, requiredSdkVersion } from "./lib.mjs";
 import { buildConfig } from "./build.mjs";
+import { HOST_BINARY, RUNTIME_FILES, missingRuntime } from "./package.mjs";
 import { listFiles, inspectOverlay, overlayCopies } from "./verify.mjs";
 import { analyseNetLog, componentsProblems, matrixPlan, parseComponentsPage } from "./smoke.mjs";
 
@@ -273,4 +274,30 @@ test("args.release.gn is the shipping shape: one image, no DCHECKs, no proprieta
   assert.equal(value("use_siso"), "false");
   // Per-machine, written by build.mjs into the out directory: never committed.
   assert.equal(/^\s*hook_host_path\s*=/m.test(text), false);
+});
+
+// ---------------------------------------------------------------- packaging --
+
+test("a package carries the browser and the host the launcher looks for", () => {
+  assert.ok(RUNTIME_FILES.includes("chrome.exe"));
+  assert.ok(RUNTIME_FILES.includes("chrome.dll"));
+  // The launcher checks for the host beside chrome.exe by this exact name.
+  assert.equal(HOST_BINARY, process.platform === "win32" ? "hook-host.exe" : "hook-host");
+});
+
+test("packaging names every file the out directory lacks instead of copying half a browser", () => {
+  const empty = workspace();
+  const missing = missingRuntime(empty);
+  assert.equal(missing.length, RUNTIME_FILES.length + 1);
+  assert.ok(missing.includes("chrome.exe"));
+  assert.ok(missing.includes("<version>.manifest"));
+  const complete = workspace();
+  for (const rel of RUNTIME_FILES) {
+    const path = join(complete, ...rel.split("/"));
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, "");
+  }
+  // chrome.exe's manifest depends on the version assembly beside it.
+  writeFileSync(join(complete, "159.0.8154.13.manifest"), "<assembly/>");
+  assert.deepEqual(missingRuntime(complete), []);
 });

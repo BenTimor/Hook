@@ -11,7 +11,9 @@
 > just by compiling: `node browser/tools/smoke.mjs --host` launches the host from
 > the browser, reads the child's own `browser-channel.browser.json`, gets
 > `product: "browser"` back from `/health`, and watches the host die with the
-> browser. What is left is packaging (step 5).
+> browser. Step 5's packaged folder exists too (`browser/tools/package.mjs`,
+> `pnpm browser:package`); the installer, the version and the MSIX are the tasks
+> after it.
 
 ## The question
 
@@ -342,18 +344,32 @@ process, so they are worth knowing before touching either half.
 
 ## Step 5 — what packaging means
 
-Nothing in this step exists yet, and it is not code that can be guessed: the
-installer, the release channel and the update policy are decided by whoever ships
-the browser, not by the host.
+**The packaged folder is in.** `node browser/tools/package.mjs`
+(`pnpm browser:package`) puts the two halves together:
 
-- **The host beside the browser.** `hook_host.cc` looks for `hook-host.exe` next
-  to the browser binary and only then falls back to the build-time path, so a
-  packaged browser needs no new code — `pnpm browser:host` builds the release
-  binary the archive must contain. What is missing is the archive step that puts
-  it there (and a release build of Chromium to put it beside — reproducible
-  from `browser/args.release.gn` with `node browser/tools/build.mjs --release`
-  into `out/NoComp`, codec-off through the OS decoder stages of
-  `docs/browser-os-decoders.md`).
+- It copies what the release-shaped build in `out/NoComp` needs to start — the
+  `chrome` image, its paks, ICU, the V8 snapshot, the Windows graphics DLLs, the
+  version assembly manifest (`159.0.8154.13.manifest`, which `chrome.exe`'s own
+  manifest depends on), `locales/en-US.pak` and the small data folders — into
+  `release/browser/` (`--dest` to change it).
+- It puts the release `hook-host.exe` (`pnpm browser:host`) **beside
+  `chrome.exe`**, which is where `hook_host.cc` looks first; no code of its own
+  was needed for that.
+- Verified by launching the packaged `chrome.exe` with the machine's other Hook
+  channel removed: it starts `release/browser/hook-host.exe` (the process path
+  was checked, not only the pid), `/health` says `product: "browser"`, the dock
+  draws, and the host exits when the browser closes —
+  `node browser/tools/smoke.mjs --chrome "<folder>\chrome.exe" --host`. With a
+  Hook app already running that check is *skipped*, because a channel that
+  answers means the browser launches nothing.
+
+What step 5 still has not got, and it is not code that can be guessed: the
+installer, the release channel and the update policy are decided by whoever
+ships the browser, not by the host.
+
+- **A release build to package.** Reproducible from `browser/args.release.gn`
+  with `node browser/tools/build.mjs --release` into `out/NoComp`, codec-off
+  through the OS decoder stages of `docs/browser-os-decoders.md`.
 - **A product entry.** `scripts/products.mjs` lists what `pnpm release` builds and
   publishes; the browser deliberately is not in it (no Chromium build runs on a
   push, and `hooks-host` is not an installer). An entry needs a version, a source
