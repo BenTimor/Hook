@@ -5,7 +5,7 @@ const origin = "https://hookcode.io";
 const install = "irm https://hookcode.io/install.ps1 | iex";
 const workspaceInstall = "irm https://hookcode.io/install-workspace.ps1 | iex";
 const pages = new Map([
-  ["/", "Chat, code, and build with your favorite open models. Bring your own API key or connect a local model."],
+  ["/", "Hook is open source. Bring your own API key or connect a local model server."],
   ["/workspace", "Track tasks on boards, write shared docs, map milestones"],
   ["/mobile", "Hook for iOS and Android is coming soon."],
   ["/getting-started", "Add provider"],
@@ -47,34 +47,33 @@ for (const [path, phrase] of pages) {
 const home = schema(received.get("/"));
 for (const type of ["Organization", "WebSite", "SoftwareApplication"]) assert.ok(home[type], type);
 const workspace = received.get("/workspace");
-assert.ok(received.get("/").includes('href="/workspace"'));
-assert.ok(received.get("/").includes('href="/mobile"'));
 for (const path of ["/", "/workspace", "/mobile"]) {
   const html = received.get(path);
   const navigation = html.match(/<nav\b[^>]*class="product-links"[^>]*>([^]*?)<\/nav>/)?.[1] ?? "";
-  // One menu for every visitor, signed in or not: the web apps first, then
-  // every product page.
   assert.match(navigation, /href="https:\/\/chat\.hookcode\.io\/"[^>]*>Chat<\/a>/);
   assert.match(navigation, /href="https:\/\/workspace\.hookcode\.io\/"[^>]*>Workspace<\/a>/);
-  assert.match(navigation, /aria-label="Products"/);
-  assert.match(navigation, /href="\/"[^>]*>Chat<\/a>/);
-  assert.match(navigation, /href="\/workspace"[^>]*>Workspace<\/a>/);
-  assert.match(navigation, /class="browser-coming-soon">Browser <span>Soon<\/span>/);
-  assert.match(navigation, /href="\/mobile"[^>]*>Mobile<\/a>/);
-  assert.doesNotMatch(html, /Try Hook/);
+  assert.doesNotMatch(navigation, /<details|>Mobile<|>Browser</);
 }
-assert.match(received.get("/").replaceAll("<!-- -->", ""), /A home for\s+<em>the open models you love\.<\/em>/);
+const homeHtml = received.get("/").replaceAll("<!-- -->", "");
+assert.match(homeHtml, /AI chat and coding\s+<span>with your own models\.<\/span>/);
+assert.match(homeHtml, /<section id="chat"[^>]*aria-labelledby="landing-title"/);
+assert.match(homeHtml, /<section id="workspace"[^>]*aria-labelledby="workspace-title"/);
+assert.match(homeHtml, /id="landing-title"[^]*id="mobile-title"[^]*id="workspace-title"[^]*id="browser-title"/);
+assert.match(homeHtml, /Hook Browser <span class="home-soon">Soon<\/span>/);
+assert.match(homeHtml, /id="browser-title"[^>]*>An AI browser that works alongside you\.<\/h2>/);
+assert.match(homeHtml, /class="workspace-gallery"[^]*class="workspace-views"[^]*class="workspace-stage"/);
+assert.match(homeHtml, /<mark>54 × 35 × 21 cm<\/mark>[^]*Does this fit the carry-on limit\?[^]*Yes, it fits\./);
 assert.match(received.get("/mobile").replaceAll("<!-- -->", ""), /Start it here\.\s+<em>Finish it anywhere\.<\/em>/);
 assert.match(received.get("/"), /aria-label="Start a new Hook chat"/);
-assert.doesNotMatch(received.get("/"), /class="sync-scene"/);
+assert.match(homeHtml, /class="sync-scene"/);
 assert.match(received.get("/mobile"), /class="sync-scene"/);
 // The website installs with a command, not a Store listing: no page links the
 // Microsoft Store while the chat listing is still being certified.
-const homeHtml = received.get("/");
 assert.ok(homeHtml.includes(install), "the home page carries the install command");
+assert.ok(homeHtml.includes(workspaceInstall), "the home page carries the Workspace install command");
 assert.ok(homeHtml.includes('href="https://chat.hookcode.io/"'), "the home page links the web app");
 assert.ok(workspace.includes(workspaceInstall), "the Workspace page carries its install command");
-assert.ok(workspace.includes("Open in browser"), "the Workspace page links the web app");
+assert.ok(workspace.includes("Open Workspace"), "the Workspace page links the web app");
 for (const html of [homeHtml, workspace, received.get("/mobile")]) {
   assert.doesNotMatch(html, /apps\.microsoft\.com|ms-windows-store:/);
 }

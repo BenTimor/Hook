@@ -9,7 +9,7 @@ import { HookMark } from "@hook/ui";
 import { GoogleSignInButton, googleCallbackError, startGoogleOnboarding } from "./GoogleSignIn";
 import { LandingPage } from "./LandingPage";
 import { PublicSitePage } from "./PublicSitePage";
-import { ProductLinks, SiteLinks, SiteLinksDropdown } from "./SiteLinks";
+import { LandingFooter, ProductLinks, SiteLinks, SiteLinksDropdown } from "./SiteLinks";
 import { OnboardingTransition } from "./OnboardingTransition";
 import {
   ConfirmationScreen,
@@ -201,6 +201,7 @@ function OnboardingWaitlist() {
       <div
         className="site"
         data-screen={approved ? "approved" : screen}
+        data-home={publicLanding || undefined}
         data-visible={visible}
       >
         <motion.div
@@ -220,7 +221,7 @@ function OnboardingWaitlist() {
               <HookMark size={29} />
               <span>Hook</span>
             </button>
-            {publicLanding ? <ProductLinks /> : null}
+            {publicLanding && <ProductLinks />}
           </div>
           {approved ? (
             <span className="availability" data-approved="true">
@@ -303,7 +304,7 @@ function OnboardingWaitlist() {
           )}
         </main>
 
-        {!publicLanding && <footer
+        {publicLanding ? <LandingFooter /> : <footer
           className="site-footer"
           data-syncing={
             !approved && screen === "interests"

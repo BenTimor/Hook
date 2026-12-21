@@ -175,8 +175,8 @@ place the tab puts every other failure. The chat rail, Workspace's rail and
 Workspace's sign-in card end with `InstallCta`: one accent-tinted row — a pill
 under Workspace's sign-in button, where every other action is a pill and the
 two share the card's content width so neither reads as the afterthought — that
-opens the product's own page (`hookcode.io` for Hook, `hookcode.io/workspace`
-for Workspace) in a new tab, with the download and new-tab icons and the
+opens the product's homepage section (`hookcode.io/#chat` for Hook,
+`hookcode.io/#workspace` for Workspace) in a new tab, with the download and new-tab icons and the
 sentence in its tooltip and accessible name. It is a row, not a second primary
 action: the accent tints its surface and its type, and Dark Mode keeps the
 neutral `--accent-soft` surface with sage ink. Only a browser draws it —

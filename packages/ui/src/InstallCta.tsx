@@ -5,20 +5,20 @@ import { Download, ExternalLink } from "lucide-react";
  *
  * A tab is the whole product except one thing: it is not on the computer. The
  * chat tab's rail, Workspace's rail and Workspace's sign-in card each offer the
- * same link — the product's own page on hookcode.io, in a new tab — drawn with
+ * same link — the product's section on hookcode.io, in a new tab — drawn with
  * the family's quiet accent tint rather than a second primary action.
  *
  * `row` sits at the end of a rail, among rows; `pill` sits under a sign-in
  * button, where every other action is a pill.
  */
 export function InstallCta({
-  href,
+  product,
   label,
   hint,
   shape = "row",
 }: {
-  /** The product's page on hookcode.io. */
-  href: string;
+  /** The product's installation section on hookcode.io. */
+  product: "chat" | "workspace";
   /** What the link says: "Get Hook for desktop". */
   label: string;
   /**
@@ -33,7 +33,7 @@ export function InstallCta({
     <a
       className="install-cta"
       data-shape={shape}
-      href={href}
+      href={`https://hookcode.io/#${product}`}
       target="_blank"
       rel="noopener noreferrer"
       aria-label={sentence}

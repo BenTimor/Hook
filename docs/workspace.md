@@ -626,7 +626,7 @@ Three differences are deliberate rather than missing:
   encrypted endpoint copy.
 
 A browser also offers what the window already is. The rail ends with
-`InstallCta` — "Get Hook Workspace", `hookcode.io/workspace` in a new tab — and
+`InstallCta` — "Get Hook Workspace", `hookcode.io/#workspace` in a new tab — and
 the sign-in card carries the same link as a pill under Sign in with Google;
 `isTauri()` keeps both out of the desktop window and the macOS view, which are
 the product they would point at. `docs/design.md` has the placement and the

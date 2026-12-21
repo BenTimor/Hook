@@ -109,9 +109,6 @@ const SUGGESTIONS: ShellSuggestion[] = [
   { icon: Sparkles, label: "Compare two approaches" },
 ];
 
-/** Where Hook is described and installed: its own page on hookcode.io. */
-const HOOK_PAGE = "https://hookcode.io/";
-
 const landingStartKey = "hook.web.landing-start";
 
 function landingStart(): string | null {
@@ -930,7 +927,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
         {/* A tab is the whole product except being on the computer. The way
             there is the product's own page, in the new tab a link opens. */}
         <div className="sidebar-install">
-          <InstallCta href={HOOK_PAGE} label="Get Hook for desktop" />
+          <InstallCta product="chat" label="Get Hook for desktop" />
         </div>
       </aside>
 

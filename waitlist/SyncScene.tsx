@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { useReducedMotion } from "motion/react";
+import { useInView, useReducedMotion } from "motion/react";
 import hookDesktop from "./scene/hook-desktop.jpg?no-inline";
 import hookPhone from "./scene/hook-phone.jpg?no-inline";
 
@@ -81,19 +81,20 @@ function PcStand() {
   );
 }
 
-export function SyncScene() {
+export function SyncScene({ compact = false }: { compact?: boolean }) {
   const reduced = useReducedMotion();
   const stageRef = useRef<HTMLDivElement>(null);
   const askRef = useRef<HTMLDivElement>(null);
   const answerRef = useRef<HTMLDivElement>(null);
   const pcGlowRef = useRef<HTMLSpanElement>(null);
   const phoneGlowRef = useRef<HTMLSpanElement>(null);
+  const inView = useInView(stageRef, { amount: 0.2 });
 
   // A question leaves the desktop and lands on the phone; the answer comes
   // back. The Web Animations API drives both, so a message never waits for a
   // frame callback.
   useEffect(() => {
-    if (reduced) return;
+    if (reduced || !inView) return;
     const stage = stageRef.current;
     const ask = askRef.current;
     const answer = answerRef.current;
@@ -222,13 +223,13 @@ export function SyncScene() {
       window.clearTimeout(timer);
       running.forEach((run) => run.cancel());
     };
-  }, [reduced]);
+  }, [inView, reduced]);
 
   return (
     <figure className="sync-scene">
-      <figcaption className="sync-title">
+      {!compact && <figcaption className="sync-title">
         In your home and in your pocket.
-      </figcaption>
+      </figcaption>}
       <div className="sync-stage" ref={stageRef}>
         <span className="sync-halo" aria-hidden="true" />
         <span className="sync-ring" aria-hidden="true" />
@@ -244,6 +245,7 @@ export function SyncScene() {
                   width={1440}
                   height={901}
                   decoding="async"
+                  loading={compact ? "lazy" : undefined}
                 />
                 <span className="scene-anchor scene-anchor-pc-ask" />
                 <span className="scene-anchor scene-anchor-pc-answer" />
@@ -261,6 +263,7 @@ export function SyncScene() {
                   width={760}
                   height={1400}
                   decoding="async"
+                  loading={compact ? "lazy" : undefined}
                 />
                 <span className="scene-anchor scene-anchor-phone-ask" />
                 <span className="scene-anchor scene-anchor-phone-answer" />

@@ -21,12 +21,11 @@ Workspace web apps. Sign-in saves the verified email and returns the visitor
 to the page where they started. For local cross-product testing, run the three
 dev servers with the same loopback hostname and set `VITE_HOOK_API` for the two
 web apps to the landing server's `WAITLIST_ORIGIN`. The local composer sends to
-Chat on port 1432. The header is the same for a guest and a signed-in account:
-**Chat** and **Workspace** open the web apps at `chat.hookcode.io` and
-`workspace.hookcode.io`, and the **Products** menu lists the public pages
-(Chat, Workspace, Browser Soon, Mobile). Nothing in the menu moves when someone
-signs in, so a guest sees the product the way a member does. The homepage
-introduces Chat.
+Chat on port 1432. **Chat** and **Workspace** always open their respective web
+apps. Each app reads the shared session and offers Google sign-in when the
+visitor is signed out.
+The web apps' desktop links open their installation sections at `/#chat` and
+`/#workspace`.
 
 Signing in **creates an approved account** — there is no
 waitlist to join and no approval step. A first Google sign-in from the website,
@@ -45,14 +44,12 @@ and restart `pnpm waitlist:dev`. Sign-in is simulated in memory. If the onboardi
 flag is enabled, the button opens the interests screen and choices stay in
 memory. The preview resets on refresh and works only on loopback in Vite dev.
 
-The public page in `waitlist/LandingPage.tsx` has a Download link directly to
-the Microsoft Store web listing, with no sign-in or API request required. The
-listing id is shared with `release.config.json` through `publicContent.ts`.
-The adjacent Open Source link leads to the source and desktop build instructions.
-It introduces Hook as free and open source and
-explains local use and account sync.
-The landing is composed for one screen on desktop and typical phone viewports.
-The hero's scene (`waitlist/SyncScene.tsx`) is a monitor and a phone standing
+The homepage opens with AI chat and coding, API keys and local model servers,
+and links to Chat and the source on GitHub. The live composer and Windows
+install command share a panel in `waitlist/LandingPage.tsx`. Below it, the page
+scrolls through Mobile, Workspace, and a Browser section marked Soon. The Mobile
+and Workspace sections reuse the previews from `/mobile` and `/workspace`.
+The Mobile scene (`waitlist/SyncScene.tsx`) is a monitor and a phone standing
 side by side, and both screens show a real screenshot of the app — the same Q1
 board on the desktop's panel and in the phone's sheet — so the "In your home
 and in your pocket" line is something the reader can see. The shots are cut
@@ -67,8 +64,8 @@ frame, and it hangs below the chin, so nothing of it is ever on top of the
 screen.
 The screens face the reader directly to keep the screenshots sharp. Reduced
 motion disables the message flights.
-The composer carries only the model's mark (DeepSeek), not its name. The
-open-weight model rail is a continuous, fast marquee with no controls. It pauses
+The composer offers prompt starters for brainstorming, planning, and explaining
+code. The open-weight model rail scrolls automatically. It pauses
 on hover, keyboard focus, or while the page is hidden, and reduced motion stops
 it. The models shown are examples for users connecting their own provider.
 
@@ -77,19 +74,20 @@ it. The models shown are examples for users connecting their own provider.
 - `pnpm waitlist:build` generates static HTML for the homepage, `/workspace`,
   `/mobile`, and the three public guides. React handles browser sign-in, sends
   the homepage prompt to a new Chat conversation, and animates the monitor and
-  phone on `/mobile`. The Workspace carousel rotates through
+  phone when the Mobile preview is in view. The Workspace carousel rotates through
   Boards, Docs, Roadmaps, Brainstorm, and an Ask Hook sequence captured from the
-  Workspace browser preview with an example reply. The active tab's progress
-  bar drives rotation and holds on hover or keyboard focus. With reduced
-  motion, visitors can choose a slide and the Ask Hook example is a still.
-  There is no download button: the
-  homepage and `/workspace` show the one-line install command with a copy
-  button (`waitlist/InstallCommand.tsx`; the strings are `installCommand` and
-  `workspaceInstallCommand` in `waitlist/publicContent.ts`), and the homepage's
-  GitHub link stays beside it. Both pages link to their web app as well — the
-  homepage note to `chat.hookcode.io`, an "Open in browser" button beside the
-  command on `/workspace` — and no page links the Microsoft Store while the
-  chat listing is still being certified.
+  Workspace browser preview with an example reply. The close-up captures show the
+  work area without the navigation rail and appear beside the copy on desktop.
+  Tabs sit above the preview
+  with a progress bar under the active tab. Rotation pauses offscreen, on hover,
+  or with keyboard focus. Reduced motion keeps the preview on the selected slide.
+  The hero and Workspace section show their Windows install commands with
+  copy buttons (`waitlist/InstallCommand.tsx` and `waitlist/publicContent.ts`).
+  The standalone `/workspace` page uses the same Workspace command and web app
+  link as the homepage section.
+  The Browser teaser highlights a cabin bag’s dimensions and asks Hook to
+  compare them with the carry-on limit in another tab. It plays once in view
+  and shows the completed comparison with reduced motion.
   The HTML template links `waitlist/site.css` in its head so the first paint
   gets the site styles even before the app script runs.
 - Edit public product facts, setup steps, and FAQs in `waitlist/publicContent.ts`.

@@ -28,7 +28,6 @@ import { canMoveInto, projectTreeItems, type TreeItem } from "../lib/workspaceTr
 
 const CAN_WRITE: Role[] = ["owner", "manager", "editor"];
 /** Where Workspace is described and installed: its page on hookcode.io. */
-const WORKSPACE_PAGE = "https://hookcode.io/workspace";
 const TREE_ICONS = { folder: FolderIcon, board: KanbanSquare, document: FileText, roadmap: Route, brainstorm: Lightbulb };
 
 type Target =
@@ -969,11 +968,11 @@ export function Sidebar({
             <span className="ws-nav-label">Settings</span>
           </button>
           {/* A tab is the whole product except being on the computer. The
-              installed app is not in this window: the rail offers its page in
+              installed app is not in this window: the rail offers its section in
               the new tab a link opens, and says nothing at all in the window
               that is the app. */}
           {isTauri() ? null : (
-            <InstallCta href={WORKSPACE_PAGE} label="Get Hook Workspace" hint="for desktop" />
+            <InstallCta product="workspace" label="Get Hook Workspace" hint="for desktop" />
           )}
         </div>
       </aside>

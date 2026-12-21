@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LogOut } from "lucide-react";
 import { HookMark } from "@hook/ui";
 import { GoogleSignInButton, googleCallbackError, startGoogleOnboarding } from "./GoogleSignIn";
-import { ProductLinks, SiteLinksDropdown } from "./SiteLinks";
+import { LandingFooter, ProductLinks, SiteLinksDropdown } from "./SiteLinks";
 import { developmentPreview } from "./devMode";
 import type { Profile } from "./onboarding";
 import { mobilePath, workspacePath } from "./publicContent";
@@ -121,11 +121,11 @@ export function PublicSitePage({ current, children }: {
   }
 
   return (
-    <div className="site" data-screen="landing">
+    <div className="site" data-screen="landing" data-home={current === undefined || undefined}>
       <header className="site-header">
         <div className="site-header-left">
           <a className="wordmark" href="/" aria-label="Hook home"><HookMark size={29} /><span>Hook</span></a>
-          <ProductLinks current={current} />
+          <ProductLinks />
         </div>
         <div className="landing-header-actions">
           <SiteLinksDropdown />
@@ -140,6 +140,7 @@ export function PublicSitePage({ current, children }: {
         </div>
       </header>
       <main className="landing-page">{children({ visible, error })}</main>
+      {current === undefined && <LandingFooter />}
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUp, Lightbulb, ListChecks, PenLine } from "lucide-react";
+import { ArrowUp, CodeXml, Lightbulb, ListChecks } from "lucide-react";
 import { HookMark } from "@hook/ui";
 import { googleCallbackError, startGoogleOnboarding } from "./GoogleSignIn";
 import { developmentPreview } from "./devMode";
@@ -11,7 +11,7 @@ const maxLength = 4000;
 const examples = [
   { label: "Brainstorm", icon: Lightbulb, text: "Help me brainstorm ideas for " },
   { label: "Make a plan", icon: ListChecks, text: "Help me make a step-by-step plan for " },
-  { label: "Draft something", icon: PenLine, text: "Help me write " },
+  { label: "Explain code", icon: CodeXml, text: "Help me understand what this code does:\n" },
 ];
 
 export function LandingChat() {
@@ -100,8 +100,10 @@ export function LandingChat() {
 
   return (
     <div className="landing-chat">
-      <HookMark size={38} />
-      <h2>What’s on your mind?</h2>
+      <div className="landing-chat-header">
+        <HookMark size={23} />
+        <h2>Start a chat</h2>
+      </div>
       <form aria-label="Start a new Hook chat" aria-busy={busy} onSubmit={(event) => {
         event.preventDefault();
         void send(draft.trim());

@@ -41,6 +41,13 @@ hookcode.io. `docs/credits.md` is the whole rule.
 | **Hook Web** (chat in a tab, no install) | `apps/web/` | `pnpm web:dev` → :1432 | `pnpm web:build` → `apps/web/dist` | the same tag: `scripts/deploy-waitlist.sh` uploads it to **chat.hookcode.io** |
 | Account service | `server/` | `pnpm waitlist:start` | Docker image | `scripts/deploy-waitlist.sh` |
 
+The homepage introduces AI chat and coding with a live composer, then scrolls
+through Mobile, Workspace, and Browser (Soon). Its header links directly to the
+Chat and Workspace web apps, which handle Google sign-in through the shared
+account session. The Workspace showcase has timed tabs above its preview, and
+the Browser teaser illustrates a question about selected text across two tabs.
+The web apps' desktop links lead back to `/#chat` and `/#workspace`.
+
 Windows is the published desktop channel today. **Hook's chat app also runs and
 builds natively on macOS** (`pnpm app`; `pnpm app:build` produces an unsigned
 `Hook.app` and `.dmg` under `target/release/bundle/`), using the system git,

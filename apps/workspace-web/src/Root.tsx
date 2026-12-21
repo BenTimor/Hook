@@ -18,9 +18,6 @@ import { stopPolling } from "../../workspace/src/store/useWorkspaceStore";
 /** Where the chat product is, for the rail's Chat row. */
 const CHAT_HREF = "https://chat.hookcode.io/";
 
-/** Where the installed Workspace is described and downloaded. */
-const WORKSPACE_PAGE = "https://hookcode.io/workspace";
-
 export function WorkspaceRoot() {
   const [auth, setAuth] = useState<AuthView | null>(null);
   const [busy, setBusy] = useState(false);
@@ -85,7 +82,7 @@ export function WorkspaceRoot() {
             // product has a window of its own, on the computer the tab is on.
             secondaryAction={
               <InstallCta
-                href={WORKSPACE_PAGE}
+                product="workspace"
                 label="Get Hook Workspace for desktop"
                 shape="pill"
               />

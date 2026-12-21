@@ -3,7 +3,7 @@ import { GuidePage } from "./GuidePage";
 import { Waitlist } from "./Waitlist";
 import { WorkspacePage } from "./WorkspacePage";
 import { MobilePage } from "./MobilePage";
-import { chatWeb, guidePaths, installCommand, mobile, mobilePath, origin, pages, product, questions, repository, setupSteps, workspace, workspaceInstallCommand, workspacePath, workspaceWeb, type GuidePath } from "./publicContent";
+import { browser, chatWeb, guidePaths, installCommand, mobile, mobilePath, origin, pages, product, questions, repository, setupSteps, workspace, workspaceInstallCommand, workspacePath, workspaceWeb, type GuidePath } from "./publicContent";
 
 const schema = "https://schema.org";
 const organizationId = `${origin}/#organization`;
@@ -148,9 +148,10 @@ export function renderLlms() {
     "# Hook", "", `> ${product.description}`, "",
     product.desktopAccess, product.providerBilling, product.payments, "",
     "## Product", "",
-    `- [Home](${origin}/): Overview of Hook, desktop access and working across devices.`,
+    `- [Home](${origin}/): Try the Chat composer and explore Hook for mobile, Hook Workspace, and the upcoming Hook Browser.`,
     `- [${workspace.name}](${origin}${workspacePath}): ${workspace.description} Open it in the browser at ${workspaceWeb} or install the Windows app.`,
     `- [${mobile.title}](${origin}${mobilePath}): ${mobile.description}`,
+    `- [${browser.name}](${origin}/#browser): Coming soon. ${browser.description}`,
     ...guidePaths.map((path) => `- [${pages[path].title}](${origin}${path}): ${pages[path].description}`),
     "", "## Install", "",
     `- Hook for Windows, in PowerShell: \`${installCommand}\``,

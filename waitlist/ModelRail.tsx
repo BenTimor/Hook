@@ -34,7 +34,7 @@ export function ModelRail({ visible }: { visible: boolean }) {
       aria-labelledby="model-rail-title"
       data-paused={!visible}
     >
-      <h2 id="model-rail-title">Plays well with the open models you love</h2>
+      <h2 id="model-rail-title">Use open models like</h2>
       <div className="model-rail-viewport">
         <div className="model-rail-track">
           {[0, 1].map((pass) => (

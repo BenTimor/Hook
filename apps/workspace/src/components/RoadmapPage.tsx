@@ -491,13 +491,7 @@ export function RoadmapPage({
                   whileHover={{ y: -6, scale: 1.035 }}
                   whileTap={{ scale: 0.98 }}
                 >
-                  {active ? (
-                    <motion.span
-                      layoutId="ws-milestone-active-ring"
-                      className="ws-timeline-ring"
-                      transition={{ type: "spring", stiffness: 320, damping: 30 }}
-                    />
-                  ) : null}
+                  {active && <span className="ws-timeline-ring" aria-hidden="true" />}
                   <span className="ws-timeline-badge">
                     {STATUS.find((entry) => entry.id === milestone.status)?.label}
                   </span>
