@@ -66,6 +66,62 @@ pub fn owner_name(state: &AppState, lease: &Lease) -> String {
     device_name(state, &lease.owner_device)
 }
 
+/// Remember that this process is running a chat's turn under a lease the relay
+/// granted it. What the turn writes is then mirrored to the relay, so the other
+/// devices watching the chat see the thinking and the reply as they happen —
+/// whichever product this is; a phone that runs the turn of a message written
+/// on it publishes it exactly as a desktop does.
+pub fn mark_leased(state: &AppState, chat_id: &str) {
+    if let Ok(mut chats) = state.leased_chats.lock() {
+        chats.insert(chat_id.to_string());
+    }
+}
+
+/// The turn is over (finished, stopped, or lost to another machine): the chat's
+/// stream is this process's to publish no longer.
+pub fn clear_leased(state: &AppState, chat_id: &str) {
+    if let Ok(mut chats) = state.leased_chats.lock() {
+        chats.remove(chat_id);
+    }
+}
+
+pub fn is_leased(state: &AppState, chat_id: &str) -> bool {
+    state
+        .leased_chats
+        .lock()
+        .map(|chats| chats.contains(chat_id))
+        .unwrap_or(false)
+}
+
+/// The lease the relay holds for a chat right now, or `None` when nobody holds
+/// one — or this build has no relay to ask. A Stop pressed on any device reads
+/// it to learn which machine's engine has to be told.
+pub async fn current(state: &Arc<AppState>, chat_id: &str) -> Option<Lease> {
+    if !state.auth.required() || state.auth.token().is_none() {
+        return None;
+    }
+    if state.relay.view().state != "online" {
+        return None;
+    }
+    let to = state.relay.device_id();
+    if to.is_empty() {
+        return None;
+    }
+    let answer = state
+        .relay
+        .rpc(
+            &to,
+            "turn.lease",
+            json!({ "chatId": chat_id }),
+            Duration::from_secs(8),
+        )
+        .await;
+    match answer {
+        Ok(value) => value.get("lease").and_then(lease_from),
+        Err(_) => None,
+    }
+}
+
 fn lease_from(value: &serde_json::Value) -> Option<Lease> {
     serde_json::from_value::<Lease>(value.clone()).ok()
 }

@@ -242,6 +242,7 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
         channel: Arc::new(crate::channel::Channel::new()),
         relay: relay.clone(),
         remote_chats: Arc::new(Mutex::new(HashSet::new())),
+        leased_chats: Arc::new(Mutex::new(HashSet::new())),
         mirror: Default::default(),
         cards: cards.clone(),
         context_role_off: Arc::new(Default::default()),

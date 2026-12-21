@@ -9,7 +9,7 @@ use crate::config;
 use crate::events::EmitExt;
 use crate::preview::PreviewView;
 use crate::projects::Project;
-use crate::state::{lock, AppState};
+use crate::state::AppState;
 use crate::store::{now_ms, Chat, ChatMeta, IncomingImage, Message, MessagePath, PathKind, SearchHit};
 use crate::turn;
 
@@ -1124,9 +1124,24 @@ pub async fn stop_stream(state: State<'_, Arc<AppState>>, chat_id: String) -> Re
             return Ok(());
         }
     }
-    if let Some(token) = lock(&state.streams).get(&chat_id).cloned() {
-        token.cancel();
+    // Another of the account's machines may be the one running this chat's
+    // turn — a message written on the phone runs there, and its stream is what
+    // this window is showing. The Stop has to reach that machine's engine.
+    let me = crate::devices::local_id(state.inner());
+    if let Some(lease) = crate::lease::current(state.inner(), &chat_id).await {
+        if lease.live && lease.owner_device != me {
+            crate::session::remote_rpc(
+                state.inner(),
+                &lease.owner_device,
+                "turn.stop",
+                serde_json::json!({ "chatId": chat_id }),
+                Duration::from_secs(10),
+            )
+            .await?;
+            return Ok(());
+        }
     }
+    crate::session::stop_chat_turn(state.inner(), &chat_id);
     Ok(())
 }
 

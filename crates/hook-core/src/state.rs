@@ -62,6 +62,11 @@ pub struct AppState {
     /// events are mirrored to the relay; a chat used only here never leaves the
     /// process.
     pub remote_chats: Arc<Mutex<HashSet<String>>>,
+    /// Chats whose turn this process is running under a lease the relay granted
+    /// it. What they write is mirrored too, whichever product this is: a phone
+    /// running the turn of a message written on it is no less a turn the other
+    /// devices watching the chat should see.
+    pub leased_chats: Arc<Mutex<HashSet<String>>>,
     /// Deltas waiting for the next relay frame of a chat this machine hosts.
     /// Coalesced so a fast model cannot outrun the relay's frame budget.
     pub mirror: turn::MirrorState,

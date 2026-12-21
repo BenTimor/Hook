@@ -253,7 +253,7 @@ async function setup(t) {
     rmSync(directory, { recursive: true, force: true });
   });
 
-  return { port, origin, request, connect, connectTicket };
+  return { port, origin, request, connect, connectTicket, db: api.db };
 }
 
 test("only the sync switch keeps an account off the relay", async (t) => {
@@ -827,4 +827,213 @@ test("a tab joins with the ticket the API issued it, and is a machine on the acc
   const refused = await host.next((frame) => frame.kind === "rpcResult" && frame.id === "to-tab");
   assert.equal(refused.ok, false);
   assert.equal(refused.error.code, "not_a_host");
+});
+test("a given-up lease keeps the chat's epoch counting on", async (t) => {
+  const { connect } = await setup(t);
+  const host = await connect(HOST_TOKEN, "device-host");
+  host.send(hello("device-host"));
+  await host.next((frame) => frame.kind === "ready");
+  const phone = await connect(PHONE_TOKEN, "device-phone");
+  phone.send(
+    hello("device-phone", {
+      name: "Phone",
+      kind: "mobile",
+      product: "mobile",
+      role: "controller",
+      canHost: false,
+    }),
+  );
+  await phone.next((frame) => frame.kind === "ready");
+  const call = async (client, id, method, params) => {
+    client.send({ kind: "rpc", id, method, params });
+    return client.next((frame) => frame.kind === "rpcResult" && frame.id === id);
+  };
+
+  const first = await call(phone, "epoch-1", "turn.claim", { chatId: "chat-epoch", ttlMs: 5000 });
+  assert.equal(first.ok, true);
+  assert.equal(first.result.lease.epoch, 1);
+  const released = await call(phone, "epoch-2", "turn.release", { chatId: "chat-epoch", epoch: 1 });
+  assert.equal(released.ok, true);
+  // A turn that ended is nobody's: the chat reads as unheld...
+  const read = await call(host, "epoch-3", "turn.lease", { chatId: "chat-epoch" });
+  assert.equal(read.result.lease, null);
+  // ...and an in-flight renewal cannot bring it back.
+  const zombie = await call(phone, "epoch-4", "turn.renew", { chatId: "chat-epoch", epoch: 1 });
+  assert.equal(zombie.ok, false);
+  assert.equal(zombie.error.code, "lease_lost");
+
+  // The next turn counts on from the one that was given up, so the copy it
+  // writes in sync never carries a lower epoch than the released turn's.
+  const next = await call(host, "epoch-5", "turn.claim", { chatId: "chat-epoch", ttlMs: 5000 });
+  assert.equal(next.ok, true);
+  assert.equal(next.result.lease.ownerDevice, "device-host");
+  assert.equal(next.result.lease.epoch, 2);
+  const released2 = await call(host, "epoch-6", "turn.release", { chatId: "chat-epoch", epoch: 2 });
+  assert.equal(released2.ok, true);
+  const third = await call(phone, "epoch-7", "turn.claim", { chatId: "chat-epoch", ttlMs: 5000 });
+  assert.equal(third.result.lease.epoch, 3);
+});
+
+test("the machine holding a turn publishes its stream, and no one else", async (t) => {
+  const { connect } = await setup(t);
+  const host = await connect(HOST_TOKEN, "device-host");
+  host.send(hello("device-host"));
+  await host.next((frame) => frame.kind === "ready");
+  const phone = await connect(PHONE_TOKEN, "device-phone");
+  phone.send(
+    hello("device-phone", {
+      name: "Phone",
+      kind: "mobile",
+      product: "mobile",
+      role: "controller",
+      canHost: false,
+    }),
+  );
+  await phone.next((frame) => frame.kind === "ready");
+  const tablet = await connect(TABLET_TOKEN, "device-tablet");
+  tablet.send(
+    hello("device-tablet", {
+      name: "Tablet",
+      kind: "mobile",
+      product: "mobile",
+      role: "controller",
+      canHost: false,
+    }),
+  );
+  await tablet.next((frame) => frame.kind === "ready");
+  tablet.send({ kind: "subscribe", chatId: "chat-live" });
+  await tablet.next((frame) => frame.kind === "turn" && frame.chatId === "chat-live");
+
+  // Before it owns the chat a phone is an ordinary controller: it cannot
+  // publish.
+  phone.send({ kind: "publish", chatId: "chat-live", payload: { kind: "delta", text: "no" } });
+  const refused = await phone.next((frame) => frame.kind === "error");
+  assert.equal(refused.code, "not_a_host");
+
+  // It claims the turn and runs it there: what the model writes reaches the
+  // tablet watching the chat.
+  phone.send({ kind: "rpc", id: "live-1", method: "turn.claim", params: { chatId: "chat-live", ttlMs: 5000 } });
+  const claimed = await phone.next((frame) => frame.kind === "rpcResult" && frame.id === "live-1");
+  assert.equal(claimed.ok, true);
+  phone.send({
+    kind: "publish",
+    chatId: "chat-live",
+    payload: { kind: "reasoning", text: "thinking it over" },
+  });
+  const heard = await tablet.next((frame) => frame.kind === "event" && frame.chatId === "chat-live");
+  assert.equal(heard.payload.kind, "reasoning");
+  assert.equal(heard.payload.text, "thinking it over");
+  // The host never subscribed to the chat, so none of it reached the host.
+  assert.equal((await host.quiet()).filter((frame) => frame.kind === "event").length, 0);
+
+  // Once the turn is given up the phone is a controller again.
+  phone.send({ kind: "rpc", id: "live-2", method: "turn.release", params: { chatId: "chat-live", epoch: 1 } });
+  await phone.next((frame) => frame.kind === "rpcResult" && frame.id === "live-2");
+  phone.send({ kind: "publish", chatId: "chat-live", payload: { kind: "delta", text: "late" } });
+  const late = await phone.next((frame) => frame.kind === "error");
+  assert.equal(late.code, "not_a_host");
+});
+
+test("a Stop reaches the machine holding the turn, whatever its role", async (t) => {
+  const { connect } = await setup(t);
+  const host = await connect(HOST_TOKEN, "device-host");
+  host.send(hello("device-host"));
+  await host.next((frame) => frame.kind === "ready");
+  const phone = await connect(PHONE_TOKEN, "device-phone");
+  phone.send(
+    hello("device-phone", {
+      name: "Phone",
+      kind: "mobile",
+      product: "mobile",
+      role: "controller",
+      canHost: false,
+    }),
+  );
+  await phone.next((frame) => frame.kind === "ready");
+
+  // Nobody holds the chat: nothing to stop, and no error to show for it.
+  host.send({ kind: "rpc", id: "stop-1", to: "device-phone", method: "turn.stop", params: { chatId: "chat-stop" } });
+  const nobody = await host.next((frame) => frame.kind === "rpcResult" && frame.id === "stop-1");
+  assert.equal(nobody.ok, true);
+  assert.equal(nobody.result.stopped, false);
+  assert.equal((await phone.quiet()).filter((frame) => frame.kind === "rpc").length, 0);
+
+  // The phone runs the chat's turn: the desktop's Stop is delivered to the
+  // phone, which answers it like any host would.
+  phone.send({ kind: "rpc", id: "stop-2", method: "turn.claim", params: { chatId: "chat-stop", ttlMs: 5000 } });
+  const claimed = await phone.next((frame) => frame.kind === "rpcResult" && frame.id === "stop-2");
+  assert.equal(claimed.ok, true);
+  host.send({ kind: "rpc", id: "stop-3", to: "device-phone", method: "turn.stop", params: { chatId: "chat-stop" } });
+  const asked = await phone.next((frame) => frame.kind === "rpc" && frame.id === "stop-3");
+  assert.equal(asked.method, "turn.stop");
+  assert.equal(asked.params.chatId, "chat-stop");
+  phone.send({ kind: "rpcResult", id: "stop-3", ok: true, result: { chatId: "chat-stop", stopped: true } });
+  const answered = await host.next((frame) => frame.kind === "rpcResult" && frame.id === "stop-3");
+  assert.equal(answered.ok, true);
+  assert.equal(answered.result.stopped, true);
+
+  // And the other way round: a phone's Stop reaches the desktop's host.
+  host.send({ kind: "rpc", id: "stop-4", method: "turn.claim", params: { chatId: "chat-stop-2", ttlMs: 5000 } });
+  const held = await host.next((frame) => frame.kind === "rpcResult" && frame.id === "stop-4");
+  assert.equal(held.ok, true);
+  phone.send({ kind: "rpc", id: "stop-5", to: "device-host", method: "turn.stop", params: { chatId: "chat-stop-2" } });
+  const askedHost = await host.next((frame) => frame.kind === "rpc" && frame.id === "stop-5");
+  assert.equal(askedHost.method, "turn.stop");
+  host.send({ kind: "rpcResult", id: "stop-5", ok: true, result: { chatId: "chat-stop-2", stopped: true } });
+  const answerPhone = await phone.next((frame) => frame.kind === "rpcResult" && frame.id === "stop-5");
+  assert.equal(answerPhone.ok, true);
+
+  // The phone is gone before the Stop: the caller is told so instead of
+  // waiting for a timeout.
+  phone.send({ kind: "rpc", id: "stop-6", method: "turn.claim", params: { chatId: "chat-stop-3", ttlMs: 5000 } });
+  await phone.next((frame) => frame.kind === "rpcResult" && frame.id === "stop-6");
+  await phone.close();
+  host.send({ kind: "rpc", id: "stop-7", to: "device-phone", method: "turn.stop", params: { chatId: "chat-stop-3" } });
+  const offline = await host.next((frame) => frame.kind === "rpcResult" && frame.id === "stop-7");
+  assert.equal(offline.ok, false);
+  assert.equal(offline.error.code, "device_offline");
+});
+
+test("a host joining the relay is offered the turns orphaned while it was away", async (t) => {
+  const { connect, db } = await setup(t);
+  const phone = await connect(PHONE_TOKEN, "device-phone");
+  phone.send(
+    hello("device-phone", {
+      name: "Phone",
+      kind: "mobile",
+      product: "mobile",
+      role: "controller",
+      canHost: false,
+    }),
+  );
+  await phone.next((frame) => frame.kind === "ready");
+  const send = (id, method, params) => {
+    phone.send({ kind: "rpc", id, method, params });
+    return phone.next((frame) => frame.kind === "rpcResult" && frame.id === id);
+  };
+  // A turn runs its lease out with no host connected to hear the sweep.
+  await send("orphan-1", "turn.claim", { chatId: "chat-orphan", ttlMs: 1000 });
+  // One given up properly is not orphaned: its turn ended.
+  await send("orphan-2", "turn.claim", { chatId: "chat-done", ttlMs: 5000 });
+  await send("orphan-3", "turn.release", { chatId: "chat-done", epoch: 2 });
+  // And one that ran out long ago is old news: it wakes no model call.
+  db.prepare(
+    `INSERT INTO turn_leases
+       (google_subject, chat_id, owner_device, epoch, expires_at, updated_at, notified)
+     VALUES ('relay-pro', 'chat-old', 'device-phone', 1, ?, ?, 1)`,
+  ).run(Date.now() - 60 * 60_000, Date.now() - 60 * 60_000);
+  await new Promise((done) => setTimeout(done, 1300));
+
+  const host = await connect(HOST_TOKEN, "device-host");
+  host.send(hello("device-host"));
+  await host.next((frame) => frame.kind === "ready");
+  const offered = await host.next((frame) => frame.kind === "leaseExpired", 2000);
+  assert.equal(offered.chatId, "chat-orphan");
+  assert.equal(offered.ownerDevice, "device-phone");
+  const rest = await host.quiet(300);
+  assert.equal(
+    rest.filter((frame) => frame.kind === "leaseExpired").length,
+    0,
+    "a released lease and an old orphan are not offered again",
+  );
 });

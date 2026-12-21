@@ -228,6 +228,14 @@ pub async fn handle(
         // passed to this host. The RPC returns at once; the turn's events are
         // mirrored to the controller over the relay like any run here.
         "turn.start" => turn_start(state, decode(params)?).await,
+        // A Stop pressed on another of the account's devices, on a chat this
+        // one is running: the turn's own cancel token is pulled here, where
+        // the engine is.
+        "turn.stop" => {
+            let params: ChatParams = decode(params)?;
+            let stopped = crate::session::stop_chat_turn(state, &params.chat_id);
+            Ok(json!({ "chatId": params.chat_id, "stopped": stopped }))
+        }
         "agent.stop" => {
             let id = params
                 .get("id")

@@ -18,8 +18,11 @@ puts a row of its own on the list — see **Hook Web** below.
   value left to route it. The automatic take-over is untouched and is a
   different mechanism: when the machine holding a turn's lease stops renewing
   it (a locked phone, a quit, a crash), the relay offers the chat as
-  `leaseExpired` and a host with this machine's copy continues it — see
-  [the relay protocol](relay-protocol.md).
+  `leaseExpired` and a host with this machine's copy takes it over — continuing
+  an unfinished reply, or answering the message the dead machine never started
+  — see [the relay protocol](relay-protocol.md). A turn the phone runs is
+  mirrored to the chat's other devices while the lease is live, so the computer
+  watching shows the same thinking and answer.
 - **The list.** **Settings → Your machines** shows every machine Hook has seen:
   its editable name, platform, app version, whether it is online, and whether it
   accepts remote work. A machine appears while Hook is running on it; turning

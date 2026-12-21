@@ -167,6 +167,9 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     // is written, so every checkpoint and the final save carry it and sync
     // prefers them over a stale copy from a machine that lost the lease.
     if let Some(lease) = &lease {
+        // This process holds the chat's turn: what it writes is mirrored to the
+        // relay, so the other devices watching the chat see the reply arrive.
+        crate::lease::mark_leased(&state, &chat_id);
         let _ = state.store.update(&chat_id, |stored| {
             stored.meta.lease_device = Some(lease.owner_device.clone());
             stored.meta.lease_epoch = Some(lease.epoch);

@@ -127,10 +127,16 @@ pub(crate) fn send_chat_message(
 }
 
 /// Cancel a chat's stream, without the coding/remote branches `stop_stream`
-/// needs: the channel only serves ordinary chats.
-pub(crate) fn stop_chat_turn(state: &Arc<AppState>, chat_id: &str) {
-    if let Some(token) = lock(&state.streams).get(chat_id).cloned() {
-        token.cancel();
+/// needs: the channel only serves ordinary chats, and the relay's `turn.stop`
+/// reaches a phone that is running the conversation's turn. True when there was
+/// a stream here to cancel.
+pub(crate) fn stop_chat_turn(state: &Arc<AppState>, chat_id: &str) -> bool {
+    match lock(&state.streams).get(chat_id).cloned() {
+        Some(token) => {
+            token.cancel();
+            true
+        }
+        None => false,
     }
 }
 

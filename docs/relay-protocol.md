@@ -104,7 +104,7 @@ Client → server:
 | `unsubscribe` | `{chatId}` | Stop watching it. |
 | `rpc` | `{id, to, method, params}` | Ask a device's host to do something. |
 | `rpcResult` | `{id, ok, result?, error?}` | Answer an RPC addressed to this host. |
-| `publish` | `{chatId, payload}` | Fan out a live event to this chat's subscribers. Hosts only. |
+| `publish` | `{chatId, payload}` | Fan out a live event to this chat's subscribers. A host, or the device holding the chat's live turn lease — a phone runs the turn of a message written on it. |
 
 Server → client:
 
@@ -136,7 +136,16 @@ renderer does not learn that the run is remote.
   refused `lease_lost` (with the current lease) once someone else claimed it;
   `turn.release` `{chatId, epoch}` gives a finished turn's lease up;
   `turn.lease` `{chatId}` reads it. The caller is always the connection's own
-  device; a `to` naming another device does not claim on its behalf.
+  device; a `to` naming another device does not claim on its behalf. The epoch
+  is monotonic per chat: a lease that was given up keeps its row (`expiresAt`
+  reads `live:false`, the chat reads as unheld) so the next claim counts on
+  from its epoch instead of starting at 1 again.
+- **`turn.stop`** `{chatId}` stops the turn the chat's lease says is running.
+  It goes to whoever owns the turn, whatever its role — a phone that wrote the
+  message is the one running its turn, and a Stop pressed on the computer has to
+  reach that phone's engine. With nobody holding a live lease (or the caller
+  being the holder, whose own backend cancels locally) the answer is
+  `{stopped:false}`; an owner that is not connected is `device_offline`.
 - **`turn.start`** `{chatId, from?}` asks a host to run (or carry on) a
   conversation's turn: the host continues from the last checkpointed round when
   the reply was cut off (`interrupted`, or a leftover `streaming` row it first
@@ -145,16 +154,29 @@ renderer does not learn that the run is remote.
 - **Watching a turn.** A chat's subscribers get a `turn` frame when they subscribe
   and whenever the holder changes, the lease is released, or it expires. No
   window draws a line from it: which machine holds a lease is plumbing, and a
-  person reading the thread only needs the reply's own state. The clients keep it
-  because it says where a Stop has to go.
+  person reading the thread only needs the reply's own state.
+- **Mirroring.** The device running a turn publishes its stream — `started`,
+  reasoning, deltas, steps, `done` — to the chat's subscribers whether it is a
+  host or a controller: the lease is what entitles it to, and while the lease is
+  live it gets the host's frame budget. A phone (or a tab) that wrote the
+  message therefore shows the same thinking and answer on the computer watching
+  the chat. A single mirrored frame over 2 MB (a `started` or `done` carrying a
+  huge conversation) is left to sync rather than sent.
 - When a lease expires and its owner does not renew it (a locked phone, a quit, a
   crash), the relay offers the chat to the account's hosts as `leaseExpired`
-  `{chatId, ownerDevice, epoch}`. A host takes it over only if it holds this
-  machine's own copy of the chat, the copy's epoch is no newer than the expired
-  one, and the last reply is unfinished: it claims the lease itself, settles the
-  leftover streaming row as `interrupted`, and continues with a frame telling
-  the model which machine went away — so whatever that machine's scripts did
-  after the last recorded result is treated as unknown, never retried.
+  `{chatId, ownerDevice, epoch}`, once. A host that joins the relay later is
+  offered any turn orphaned in the last ten minutes again, so a computer that
+  was asleep at the expiry still picks it up.
+- A host takes the chat over only if it holds this machine's own copy of the
+  chat (it pulls the account's copy first), the copy's epoch is no newer than
+  the expired one, and the copy holds a turn still waiting: an unfinished reply
+  (`interrupted` or a leftover `streaming` row), or the person's own unanswered
+  message — a phone that stopped within a second of sending synced the message
+  and no reply row at all. It claims the lease itself. An unfinished reply is
+  settled as `interrupted` and continued with a frame telling the model which
+  machine went away, so whatever that machine's scripts did after the last
+  recorded result is treated as unknown, never retried; an unanswered message
+  is simply answered there.
 - `to` is the target **device id**, not a connection. The server routes it to
   that device's host connection. If no host is online the caller gets
   `rpcResult {ok:false, error:{code:"device_offline"}}` immediately; v1 does not

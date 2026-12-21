@@ -884,13 +884,21 @@ pub fn emit(state: &AppState) {
     let overview = overview(state);
     state.events.emit("hook://agents", &overview);
     if let Ok(payload) = serde_json::to_value(&overview) {
+        // The chats whose stream is mirrored to the relay: those a controller
+        // is driving here, and those this machine holds the turn lease for.
+        let mut watched: HashSet<String> = state
+            .leased_chats
+            .lock()
+            .map(|chats| chats.clone())
+            .unwrap_or_default();
         if let Ok(chats) = state.remote_chats.lock() {
-            for chat_id in chats.iter() {
-                let _ = state.relay.publish(
-                    chat_id,
-                    json!({ "type": "agents", "overview": payload }),
-                );
-            }
+            watched.extend(chats.iter().cloned());
+        }
+        for chat_id in &watched {
+            let _ = state.relay.publish(
+                chat_id,
+                json!({ "type": "agents", "overview": payload }),
+            );
         }
     }
 }

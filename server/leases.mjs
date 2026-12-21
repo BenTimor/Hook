@@ -10,7 +10,10 @@
  *
  * The epoch is the tie-breaker sync uses: every claim bumps it, and a chat copy
  * written under an older epoch never beats one written under a newer one, no
- * matter which device's clock is ahead.
+ * matter which device's clock is ahead. It is monotonic per chat, which is why
+ * a lease that was given up keeps its row: `expires_at = 0` marks a released
+ * turn, invisible to `readLease` and to the relay, but the next claim still
+ * counts on from its epoch instead of starting at 1 again.
  */
 
 export const LEASE_TTL_MS = 15_000;
@@ -46,7 +49,8 @@ export function readLease(db, subject, chatId, now = Date.now()) {
   const row = db
     .prepare("SELECT * FROM turn_leases WHERE google_subject = ? AND chat_id = ?")
     .get(subject, chatId);
-  return row ? leaseOf(row, now) : null;
+  // `expires_at = 0` is a lease that was given up: nobody holds the chat.
+  return row && row.expires_at > 0 ? leaseOf(row, now) : null;
 }
 
 /**
@@ -119,11 +123,13 @@ export function renewLease(db, subject, chatId, device, epoch, { ttlMs, now = Da
   const row = db
     .prepare("SELECT * FROM turn_leases WHERE google_subject = ? AND chat_id = ?")
     .get(subject, chatId);
-  if (!row || row.owner_device !== device || row.epoch !== epoch) {
+  // A lease that was given up (`expires_at = 0`) is over: a renewal that was
+  // still in flight must not bring it back to life.
+  if (!row || row.expires_at <= 0 || row.owner_device !== device || row.epoch !== epoch) {
     return refusal(
       "lease_lost",
       "Another of your machines took this conversation over.",
-      row ? leaseOf(row, now) : null,
+      row && row.expires_at > 0 ? leaseOf(row, now) : null,
     );
   }
   const expiresAt = now + ttl;
@@ -144,17 +150,22 @@ export function releaseLease(db, subject, chatId, device, epoch, { now = Date.no
   const row = db
     .prepare("SELECT * FROM turn_leases WHERE google_subject = ? AND chat_id = ?")
     .get(subject, chatId);
-  if (!row || row.owner_device !== device || row.epoch !== epoch) {
+  if (!row || row.expires_at <= 0 || row.owner_device !== device || row.epoch !== epoch) {
     return refusal(
       "lease_lost",
       "Another of your machines took this conversation over.",
-      row ? leaseOf(row, now) : null,
+      row && row.expires_at > 0 ? leaseOf(row, now) : null,
     );
   }
-  db.prepare("DELETE FROM turn_leases WHERE google_subject = ? AND chat_id = ?").run(
-    subject,
-    chatId,
-  );
+  // The row stays, marked given up (`expires_at = 0`, notified so the sweep
+  // never offers it): the chat's epoch has to keep counting on, or a turn
+  // started after this one would carry a lower epoch than the copy this turn
+  // left in sync.
+  db.prepare(
+    `UPDATE turn_leases
+        SET expires_at = 0, notified = 1, updated_at = ?
+      WHERE google_subject = ? AND chat_id = ?`,
+  ).run(now, subject, chatId);
   return { ok: true, lease: { ...leaseOf(row, now), live: false } };
 }
 
@@ -166,11 +177,12 @@ export function purgeLeases(db, subject) {
  * stopped renewing, so the turn they were running is orphaned. Each is returned
  * once — the row is marked notified in the same write — so the relay's sweep
  * can offer the chat to the account's other hosts without repeating it.
+ * A lease that was given up (`expires_at = 0`) is not orphaned: its turn ended.
  */
 export function takeExpiredLeases(db, now = Date.now()) {
   const rows = db
     .prepare(
-      "SELECT * FROM turn_leases WHERE expires_at <= ? AND notified = 0",
+      "SELECT * FROM turn_leases WHERE expires_at > 0 AND expires_at <= ? AND notified = 0",
     )
     .all(now);
   if (!rows.length) return [];
@@ -178,6 +190,39 @@ export function takeExpiredLeases(db, now = Date.now()) {
     "UPDATE turn_leases SET notified = 1 WHERE google_subject = ? AND chat_id = ?",
   );
   for (const row of rows) mark.run(row.google_subject, row.chat_id);
+  return rows.map((row) => ({
+    subject: row.google_subject,
+    chatId: row.chat_id,
+    ownerDevice: row.owner_device,
+    epoch: row.epoch,
+  }));
+}
+
+/**
+ * Orphaned leases a host that has just joined the relay should be told about
+ * again: they expired recently, nobody has taken them over since, and the host
+ * was not there when the sweep offered them (asleep, quit, or offline).
+ *
+ * Only recent ones: an old orphan has usually been answered on another machine
+ * by now, and waking a model call for it the moment some laptop reconnects is a
+ * cost nobody asked for. `windowMs` is how far back "recent" goes.
+ */
+export function recentOrphanedLeases(
+  db,
+  subject,
+  deviceId,
+  { now = Date.now(), windowMs = 10 * 60_000 } = {},
+) {
+  const rows = db
+    .prepare(
+      `SELECT * FROM turn_leases
+        WHERE google_subject = ?
+          AND expires_at > 0
+          AND expires_at <= ?
+          AND expires_at >= ?
+          AND owner_device != ?`,
+    )
+    .all(subject, now, now - windowMs, deviceId);
   return rows.map((row) => ({
     subject: row.google_subject,
     chatId: row.chat_id,

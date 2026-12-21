@@ -229,6 +229,11 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// on the machine that owns the chat still gets every delta.
 const MIRROR_INTERVAL_MS: i64 = 400;
 
+/// The largest single mirrored frame, in bytes. The relay closes a connection
+/// that sends it more than its 8 MB frame, so an event carrying a conversation
+/// too big to fit is left to sync rather than allowed to kill the socket.
+const MIRROR_MAX_BYTES: usize = 2 * 1024 * 1024;
+
 /// Deltas waiting for the next relay frame, per chat.
 #[derive(Default)]
 pub struct MirrorState {
@@ -294,7 +299,11 @@ impl MirrorFrame {
 pub(crate) fn emit(state: &AppState, chat_id: &str, event: StreamEvent) {
     // A controller watching this chat gets the same stream the local window
     // gets, coalesced so a fast model cannot outrun the relay's frame budget.
-    if crate::remote::is_remote(state, chat_id) {
+    // So does the chat's other devices when this one holds its turn's lease:
+    // the phone that runs the turn of a message written on it publishes it,
+    // and the computer watching the chat sees the same thinking and answer
+    // instead of a reply that never starts.
+    if crate::remote::is_remote(state, chat_id) || crate::lease::is_leased(state, chat_id) {
         mirror(state, chat_id, &event);
     }
     state.events.emit(
@@ -323,7 +332,14 @@ fn mirror(state: &AppState, chat_id: &str, event: &StreamEvent) {
         other => {
             publish_mirror(state, chat_id, state.mirror.take(chat_id, now));
             if let Ok(payload) = serde_json::to_value(other) {
-                let _ = state.relay.publish(chat_id, payload);
+                // A `started` or `done` event carries the whole conversation. A
+                // chat big enough to outgrow a relay frame would take the
+                // connection down with it, and the sync copy says the same
+                // thing a moment later: leave that one frame out.
+                let bytes = serde_json::to_vec(&payload).map(|bytes| bytes.len()).unwrap_or(0);
+                if bytes <= MIRROR_MAX_BYTES {
+                    let _ = state.relay.publish(chat_id, payload);
+                }
             }
         }
     }
@@ -379,26 +395,70 @@ impl TurnState {
     }
 }
 
+/// What taking a chat over from a machine that went away means for this copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TakeOver {
+    /// The dead machine recorded a reply that never finished (still marked
+    /// streaming, or already settled as interrupted): continue from the last
+    /// round it wrote, saying which machine went away.
+    Continue,
+    /// The dead machine recorded no reply at all before it stopped. The last
+    /// thing in this copy is the person's own message, and this host answers
+    /// it: nothing was cut off part-way, so there is nothing to continue.
+    Answer,
+}
+
+/// Whether a copy of a chat holds a turn somebody was still running, and what
+/// taking it over means. The last visible message decides.
+///
+/// A reply that is streaming or interrupted was cut off part-way and can be
+/// continued. The person's own message with no reply after it is a turn that
+/// started and left nothing behind — the phone that stopped within a second of
+/// sending, before its first round reached sync. A finished reply, a stopped
+/// one, an error: those turns are over, and nothing is taken over.
+fn take_over(chat: &Chat) -> Option<TakeOver> {
+    let last = chat
+        .messages
+        .iter()
+        .rev()
+        .find(|m| !m.hidden && (m.role == "user" || m.role == "assistant"))?;
+    if last.role == "assistant" {
+        (last.status == STATUS_INTERRUPTED || last.status == "streaming").then_some(TakeOver::Continue)
+    } else {
+        Some(TakeOver::Answer)
+    }
+}
+
 /// Take a chat over after the machine that was running it went away.
 ///
 /// The relay offers an expired lease to the account's other hosts. This host
-/// takes the chat only when it holds a copy of it (sync delivered the rounds
-/// the other machine checkpointed), the copy is its own (not a sub-agent, not
-/// a cached remote chat, not a coding chat), the copy carries the epoch the
-/// expired lease names (not a newer turn), and its last reply is unfinished —
-/// streaming or interrupted. It then claims the lease itself (a plain claim of
-/// an expired lease, with the epoch the relay will hand out next) and runs the
-/// ordinary continue with a frame that tells the model which device went away:
-/// any script that ran there afterwards has an unknown result, and its files
-/// and shell are not reachable from here.
+/// takes the chat only when it holds a copy of it (sync delivered the message,
+/// or the rounds the other machine checkpointed — pulled now, in case it
+/// stopped a moment ago), the copy is its own (not a sub-agent, not a cached
+/// remote chat, not a coding chat), the copy carries no newer epoch than the
+/// expired lease, and there is a turn still waiting in it: an unfinished reply
+/// to continue, or the person's own unanswered message to answer.
+///
+/// It then claims the lease itself (a plain claim of an expired lease, with the
+/// epoch the relay will hand out next). An unfinished reply is continued with a
+/// frame that tells the model which device went away: any script that ran there
+/// afterwards has an unknown result, and its files and shell are not reachable
+/// from here. An unanswered message is simply answered here — the dead machine
+/// left no round anyone could be misled by.
 pub async fn adopt(state: &Arc<AppState>, chat_id: &str, owner_device: &str, epoch: i64) {
+    // The account's copy is the only one that has what the dead machine synced;
+    // read it now rather than wait for the next cycle. A copy that has not
+    // arrived yet looks like a chat with nothing unfinished in it.
+    if let Err(error) = state.sync.pull_now().await {
+        crate::turn::trace(&format!("adopt could not pull the chat first: {error}"));
+    }
     let Ok(chat) = state.store.load(chat_id) else {
         return;
     };
     if chat.meta.agent.is_some() || chat.meta.remote || chat.meta.is_local_only() {
         return;
     }
-    if state.turns.is_busy(chat_id) || crate::remote::is_remote(state, chat_id) {
+    if state.turns.is_busy(chat_id) {
         return;
     }
     // A copy that already carries a newer epoch belongs to a turn that is
@@ -407,24 +467,14 @@ pub async fn adopt(state: &Arc<AppState>, chat_id: &str, owner_device: &str, epo
     if local_epoch > epoch {
         return;
     }
-    // The last visible reply must be an unfinished assistant turn this host
-    // can continue from: nothing else is an adoption.
-    let unfinished = chat
-        .messages
-        .iter()
-        .rev()
-        .find(|m| !m.hidden && (m.role == "user" || m.role == "assistant"))
-        .is_some_and(|m| m.role == "assistant" && (m.status == "interrupted" || m.status == "streaming"));
-    if !unfinished {
+    let Some(step) = take_over(&chat) else {
         return;
-    }
-    match crate::lease::claim(state, chat_id).await {
-        crate::lease::Ownership::Granted(_lease) => {}
+    };
+    let granted = match crate::lease::claim(state, chat_id).await {
+        crate::lease::Ownership::Granted(lease) => lease,
         // Someone else got there first, or there is no relay: stand down.
         _ => return,
-    }
-    // The streaming row the dead device left becomes one this host continues
-    // from, the same way boot recovery settles a leftover stream.
+    };
     let name = {
         let view = state.relay.view();
         view.devices
@@ -434,32 +484,41 @@ pub async fn adopt(state: &Arc<AppState>, chat_id: &str, owner_device: &str, epo
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| "Another of your machines".to_string())
     };
-    let frame = continue_frame_with(&format!(
-        "The reply above was interrupted: the work stopped part-way because the machine running it ({name}) went away before this turn finished. Its finished rounds already happened and are in the conversation — do not repeat them. Anything that machine's scripts may have done after the last recorded result is unknown, so check before relying on it, and that machine's own files and shell are not available for the rest of this turn. Continue from the last recorded round and finish the user's request."
-    ));
-    let settled = state.store.update(chat_id, |stored| {
-        for message in &mut stored.messages {
-            if message.role == "assistant" && message.status == "streaming" {
-                message.status = STATUS_INTERRUPTED.to_string();
-                if message.error.is_none() {
-                    message.error = Some(format!("{name} stopped before this reply finished."));
+    if step == TakeOver::Continue {
+        // The streaming row the dead device left becomes one this host
+        // continues from, the same way boot recovery settles a leftover stream.
+        let frame = continue_frame_with(&format!(
+            "The reply above was interrupted: the work stopped part-way because the machine running it ({name}) went away before this turn finished. Its finished rounds already happened and are in the conversation — do not repeat them. Anything that machine's scripts may have done after the last recorded result is unknown, so check before relying on it, and that machine's own files and shell are not available for the rest of this turn. Continue from the last recorded round and finish the user's request."
+        ));
+        let settled = state.store.update(chat_id, |stored| {
+            for message in &mut stored.messages {
+                if message.role == "assistant" && message.status == "streaming" {
+                    message.status = STATUS_INTERRUPTED.to_string();
+                    if message.error.is_none() {
+                        message.error = Some(format!("{name} stopped before this reply finished."));
+                    }
                 }
             }
+            stored.messages.push(frame);
+            stored.meta.lease_device = Some(granted.owner_device.clone());
+            stored.meta.lease_epoch = Some(granted.epoch);
+            stored.meta.updated_at = now_ms();
+        });
+        if settled.is_ok() {
+            state.sync.wake();
+            spawn_turn(state.clone(), chat_id.to_string());
         }
-        stored.meta.lease_device = Some(crate::devices::local_id(state));
-        stored.meta.updated_at = now_ms();
-    });
-    if settled.is_err() {
         return;
     }
-    if state
-        .store
-        .update(chat_id, |stored| {
-            stored.messages.push(frame);
-            stored.meta.updated_at = now_ms();
-        })
-        .is_ok()
-    {
+    // Nothing of the dead turn reached this copy but the message itself: the
+    // new turn here answers it, and stamps the chat with the lease it runs
+    // under the way any turn does.
+    let stamped = state.store.update(chat_id, |stored| {
+        stored.meta.lease_device = Some(granted.owner_device.clone());
+        stored.meta.lease_epoch = Some(granted.epoch);
+        stored.meta.updated_at = now_ms();
+    });
+    if stamped.is_ok() {
         state.sync.wake();
         spawn_turn(state.clone(), chat_id.to_string());
     }
@@ -702,6 +761,9 @@ pub(crate) fn finish(state: &Arc<AppState>, chat_id: &str) {
     emit(state, chat_id, StreamEvent::Note { text: None });
     emit(state, chat_id, StreamEvent::Activity { label: None });
     lock(&state.streams).remove(chat_id);
+    // The lease is given up (or lost) by now; either way this chat's stream is
+    // this process's to publish no longer.
+    crate::lease::clear_leased(state, chat_id);
     // Every exit goes through here, including the silent ones (a chat file that
     // could not be read, a panic). A message left "streaming" would keep the
     // window thinking until the app restarts, so it becomes an error now.
@@ -3224,6 +3286,44 @@ mod tests {
             Message::hidden("system", "[coding agent update] state: idle"),
         ]);
         assert!(user_is_waiting(&waiting));
+    }
+
+    #[test]
+    fn taking_over_reads_the_last_visible_message() {
+        // A phone that stopped within a second of sending synced the message
+        // and nothing else: the turn left no reply row to continue, and the
+        // message is simply answered here.
+        let waiting = chat_with(vec![
+            Message::new("assistant", "Done.", "complete"),
+            Message::new("user", "make the buttons the same width", "complete"),
+        ]);
+        assert_eq!(take_over(&waiting), Some(TakeOver::Answer));
+
+        // A reply still streaming or settled as interrupted is continued from
+        // its last recorded round.
+        let mut streaming = waiting.clone();
+        streaming.messages.push(Message::new("assistant", "", "streaming"));
+        assert_eq!(take_over(&streaming), Some(TakeOver::Continue));
+        streaming.messages.last_mut().unwrap().status = STATUS_INTERRUPTED.to_string();
+        assert_eq!(take_over(&streaming), Some(TakeOver::Continue));
+
+        // A reply that ended — answered, stopped, or failed — is not a turn
+        // anyone is still running.
+        for status in ["complete", "aborted", "error"] {
+            let mut finished = streaming.clone();
+            finished.messages.last_mut().unwrap().status = status.to_string();
+            assert_eq!(take_over(&finished), None, "{status} is over");
+        }
+
+        // A hidden frame after the answer is not something the person said.
+        let mut folded = chat_with(vec![
+            Message::new("user", "hi", "complete"),
+            Message::new("assistant", "Hello.", "complete"),
+            continue_frame(),
+        ]);
+        assert_eq!(take_over(&folded), None);
+        folded.messages.push(Message::new("user", "one more thing", "complete"));
+        assert_eq!(take_over(&folded), Some(TakeOver::Answer));
     }
 
     #[test]
