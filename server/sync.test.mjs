@@ -146,6 +146,49 @@ test("a chat pushed on one device is pulled unchanged on another", async (t) => 
   assert.equal(again.body.cursor, pushed.body.cursor);
 });
 
+test("a tab's parsed tool arguments and empty title are stored as the desktop's document", async (t) => {
+  const { request } = await setup(t);
+  const fromTab = chat("chat-tab", {
+    title: "",
+    messages: [
+      {
+        id: "m1",
+        role: "assistant",
+        content: "",
+        createdAt: 1000,
+        status: "complete",
+        toolCalls: [
+          {
+            id: "call_1",
+            name: "execute_code",
+            arguments: { machine: "Hook Web", code: "1 + 1", timeout: 10 },
+          },
+          { id: "call_2", name: "execute_code", arguments: '{"machine":"BMO"}' },
+        ],
+      },
+    ],
+  });
+  const pushed = await request("/sync/chats", { method: "POST", body: { chats: [fromTab] } });
+  assert.equal(pushed.status, 200);
+  const stored = pushed.body.results[0].chat;
+  // The desktop's DEFAULT_TITLE: an empty one is untitled, not a name.
+  assert.equal(stored.meta.title, "Untitled");
+  // The desktop's ToolCallRecord: arguments are always the JSON text.
+  assert.equal(typeof stored.messages[0].toolCalls[0].arguments, "string");
+  assert.deepEqual(JSON.parse(stored.messages[0].toolCalls[0].arguments), {
+    machine: "Hook Web",
+    code: "1 + 1",
+    timeout: 10,
+  });
+  assert.equal(stored.messages[0].toolCalls[1].arguments, '{"machine":"BMO"}');
+
+  // And what another device pulls is that same document.
+  const pulled = await request("/sync/changes?since=0");
+  const change = pulled.body.changes.find((entry) => entry.id === "chat-tab");
+  assert.equal(change.chat.meta.title, "Untitled");
+  assert.equal(typeof change.chat.messages[0].toolCalls[0].arguments, "string");
+});
+
 test("concurrent devices merge messages by id instead of losing one", async (t) => {
   const { request } = await setup(t);
   const first = chat("chat-two", {

@@ -61,8 +61,27 @@ pub struct ToolCallRecord {
     pub id: String,
     pub name: String,
     /// Raw JSON arguments exactly as the model produced them.
-    #[serde(default)]
+    ///
+    /// Always written as text; read as text *or* as the parsed value an older
+    /// Hook Web stored in its own copy, so a chat one build wrote is a chat this
+    /// build can read instead of a row the pull skips.
+    #[serde(default = "no_arguments", deserialize_with = "arguments_as_text")]
     pub arguments: String,
+}
+
+fn no_arguments() -> String {
+    "{}".into()
+}
+
+fn arguments_as_text<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::String(text) => text,
+        other => serde_json::to_string(&other).unwrap_or_else(|_| "{}".into()),
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1752,6 +1771,54 @@ mod tests {
         // An empty one is refused rather than becoming a blank row.
         assert!(chat.set_agent_title("   ").is_err());
         assert_ne!(chat.meta.title, DEFAULT_TITLE);
+    }
+
+    #[test]
+    fn a_tool_call_reads_its_arguments_as_text_or_as_the_parsed_value() {
+        // The desktop writes the provider's JSON text, and an older Hook Web
+        // wrote the engine's parsed value. Both are the same call; neither may
+        // make the chat unreadable.
+        let call: ToolCallRecord = serde_json::from_value(serde_json::json!({
+            "id": "call_1", "name": "execute_code",
+            "arguments": { "machine": "Hook Web", "code": "1 + 1", "timeout": 10 }
+        }))
+        .expect("the parsed value a tab wrote");
+        let parsed: serde_json::Value = serde_json::from_str(&call.arguments).unwrap();
+        assert_eq!(parsed["machine"], "Hook Web");
+        assert_eq!(parsed["code"], "1 + 1");
+
+        let text: ToolCallRecord = serde_json::from_value(serde_json::json!({
+            "id": "call_2", "name": "execute_code", "arguments": "{\"code\":\"2\"}"
+        }))
+        .unwrap();
+        assert_eq!(text.arguments, "{\"code\":\"2\"}");
+
+        // And it is stored back as text, never as the value.
+        let written = serde_json::to_value(&call).unwrap();
+        assert!(written["arguments"].is_string(), "{written}");
+
+        // A whole chat the way an older Hook Web pushed it is still a chat
+        // this desktop can read instead of a row the pull skips.
+        let chat: Chat = serde_json::from_value(serde_json::json!({
+            "meta": {
+                "id": "chat_web_1", "title": "Untitled", "createdAt": 1, "updatedAt": 2,
+                "pinned": false, "messageCount": 0, "preview": ""
+            },
+            "messages": [{
+                "id": "m_1", "role": "assistant", "content": "", "createdAt": 3,
+                "status": "complete",
+                "toolCalls": [{
+                    "id": "call_1", "name": "execute_code",
+                    "arguments": { "machine": "Hook Web", "code": "1" }
+                }]
+            }]
+        }))
+        .expect("a tab-shaped chat");
+        let read: serde_json::Value = serde_json::from_str(
+            &chat.messages[0].tool_calls.as_ref().unwrap()[0].arguments,
+        )
+        .unwrap();
+        assert_eq!(read["machine"], "Hook Web");
     }
 
     #[test]

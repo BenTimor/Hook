@@ -198,6 +198,14 @@ impl Backend for PageBackend {
         });
     }
 
+    fn chat(&self, row: &serde_json::Value) {
+        let payload = serde_json::json!({ "kind": "chat", "chat": row }).to_string();
+        let _ = with_page(|page| {
+            page.event
+                .call1(&JsValue::NULL, &JsValue::from_str(&payload))
+        });
+    }
+
     fn take_images(&self) -> Vec<HostImage> {
         IMAGES.with(|images| std::mem::take(&mut *images.borrow_mut()))
     }

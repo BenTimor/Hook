@@ -72,6 +72,13 @@ pub trait Backend: MaybeSend {
     /// shows the new name now instead of waiting for the turn to end.
     fn title(&self, _chat_id: &str, _title: &str) {}
 
+    /// A conversation row the sidebar should add or update now — when a turn
+    /// starts in a new chat, so the row is on screen as `Untitled` while the
+    /// turn runs instead of appearing when it ends. The row is
+    /// [`crate::store::row`]'s shape: `{ id, title, preview, updated_at,
+    /// pinned }`.
+    fn chat(&self, _row: &Value) {}
+
     /// A picture the turn should show. Drained after the script, like a
     /// desktop's, because a tool result is text-only for every provider.
     fn take_images(&self) -> Vec<HostImage> {

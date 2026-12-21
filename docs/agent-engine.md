@@ -785,7 +785,17 @@ most of the time. Two consequences shaped the code:
   `{ meta, messages }` in camelCase with `status` on a message and an id of its
   own, because the account service wants exactly that (`normalizeChat`) and the
   desktop reads the answer back. A private shape here was why a tab could not
-  sync at all.
+  sync at all. Two fields have one exact form: a tool call's `arguments` is the
+  JSON text the provider sent (`hook_engine::history::arguments_text`), not the
+  engine's parsed value — the desktop's `ToolCallRecord` holds a string, and a
+  chat carrying the value failed `serde_json::from_value::<Chat>` in the
+  desktop's pull, which logged "skipping an unreadable synced chat" and moved
+  its cursor past it; and an unnamed chat's title is `Untitled`
+  (`hook_core::store::DEFAULT_TITLE`), never `""`, because the desktop draws
+  `meta.title` raw and its title hint and anti-unname guard key on that string.
+  The desktop's reader now also accepts the parsed value, `store::repair`
+  rewrites an old tab copy and queues it for the account, and the server's
+  `normalizeChat` heals either on push.
 - **Unknown fields round-trip.** A conversation that came from a desktop carries
   `agent`, `deviceId`, `usage`, `attachments`, `compaction` and a question card on
   its messages. The tab draws none of them and keeps all of them (`#[serde(flatten)]
@@ -810,6 +820,16 @@ the first code card instead of growing the block above it). Without the
 placeholder the thread has no live turn to attach anything to and the whole turn
 appears at once when it is stored — which is exactly how it looked before this
 was fixed.
+
+**A new chat is in the sidebar from the minute it exists.**
+`WebSession::send` saves the chat, queues it and calls `Backend::chat` with
+`store::row` before it runs the turn; the page receives it as
+`{ kind: "chat", chat: row }` (`apps/web/src/lib/engine.ts`) and upserts the
+row — and the heading's chat id — so an untitled conversation shows as
+`Untitled` while its first reply streams. Without that event the page first
+heard the chat's id from the `TurnSummary` when the turn ended, and a mid-turn
+`title` event could only patch a row in the list, never add one. The desktop's
+`started` event plays the same part.
 
 **The tab's Settings is the desktop's Settings.** `apps/web` renders
 `@hook/ui`'s `SettingsLayout` with the same page group and the same controls

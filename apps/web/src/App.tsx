@@ -238,13 +238,41 @@ export function App({ account, authError }: { account: AccountUser | null; authE
     } catch {
       return;
     }
+    if (event.kind === "chat") {
+      // The conversation exists now. Its row is drawn while the first turn runs
+      // — `Untitled` until the agent names it — the way the desktop's
+      // `started` event upserts the chat's meta. Without it the row only
+      // appeared when the turn ended and returned the list.
+      const row = event.chat;
+      setChats((current) => {
+        const next = current.some((chat) => chat.id === row.id)
+          ? current.map((chat) => (chat.id === row.id ? { ...chat, ...row } : chat))
+          : [row, ...current];
+        return [...next].sort((a, b) => b.updated_at - a.updated_at);
+      });
+      // The heading and the active row follow the turn into the new chat.
+      setState((current) => (current.chatId ? current : { ...current, chatId: row.id }));
+      return;
+    }
     if (event.kind === "title") {
       // The agent named the conversation mid-turn: the list row and the heading
-      // show it now instead of after the turn returns its chat list.
+      // show it now instead of after the turn returns its chat list. The row
+      // normally exists already; add one if the event beats it here.
       setChats((current) =>
-        current.map((chat) =>
-          chat.id === event.chatId ? { ...chat, title: event.title } : chat,
-        ),
+        current.some((chat) => chat.id === event.chatId)
+          ? current.map((chat) =>
+              chat.id === event.chatId ? { ...chat, title: event.title } : chat,
+            )
+          : [
+              ...current,
+              {
+                id: event.chatId,
+                title: event.title,
+                preview: "",
+                updated_at: Date.now(),
+                pinned: false,
+              },
+            ],
       );
       return;
     }

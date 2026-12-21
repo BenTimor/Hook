@@ -448,6 +448,10 @@ impl WebSession {
         // mid-turn still has what the person sent.
         self.save_chats(&chats).await?;
         self.note_changes(&chats, &[chat_id_string]).await?;
+        // The chat exists now: the sidebar draws its row as `Untitled` while
+        // the first turn runs, the way the desktop's `started` event does,
+        // instead of waiting for the turn to return the list.
+        self.backend.chat(&crate::store::row(&chats[index]));
         self.run_turn(chats, index, model, events).await
     }
 
@@ -1313,10 +1317,23 @@ fn from_engine(message: Message) -> StoredMessage {
         content: message.content.clone(),
         reasoning: message.reasoning.clone(),
         reasoning_field: message.reasoning_field.clone(),
+        // The desktop's `ToolCallRecord`: the provider's arguments as the JSON
+        // text it sent, not the engine's parsed value. A chat written here has
+        // to be the document the desktop and the account already read.
         tool_calls: if message.tool_calls.is_empty() {
             None
         } else {
-            serde_json::to_value(&message.tool_calls).ok()
+            Some(serde_json::json!(
+                message
+                    .tool_calls
+                    .iter()
+                    .map(|call| serde_json::json!({
+                        "id": call.id,
+                        "name": call.name,
+                        "arguments": hook_engine::history::arguments_text(&call.arguments),
+                    }))
+                    .collect::<Vec<_>>()
+            ))
         },
         tool_call_id: message.tool_result.as_ref().map(|result| result.call_id.clone()),
         hidden: message.hidden,
@@ -1349,6 +1366,8 @@ mod tests {
         presence: Mutex<Option<serde_json::Value>>,
         /// Every relay RPC the session sent: to, method, params.
         rpcs: Mutex<Vec<(String, String, serde_json::Value)>>,
+        /// Every sidebar row the session pushed to the page, in order.
+        rows: Mutex<Vec<serde_json::Value>>,
     }
 
     #[async_trait::async_trait]
@@ -1376,6 +1395,9 @@ mod tests {
         }
         fn token(&self) -> Option<String> {
             self.token.clone()
+        }
+        fn chat(&self, row: &serde_json::Value) {
+            self.rows.lock().unwrap().push(row.clone());
         }
         async fn relay_view(&self) -> Result<serde_json::Value, String> {
             Ok(self.presence.lock().unwrap().clone().unwrap_or_else(|| {
@@ -1473,6 +1495,63 @@ mod tests {
             stop: StopReason::End,
             stream_ms: 0,
         }
+    }
+
+    /// A model that checks the page already has the chat's row when the turn
+    /// asks for its first answer — the sidebar shows it while the turn runs.
+    struct Watching {
+        inner: Arc<ScriptedModel>,
+        backend: Arc<MapBackend>,
+    }
+
+    #[async_trait::async_trait]
+    impl Model for Watching {
+        async fn complete(
+            &self,
+            request: &Request,
+            events: &dyn EventSink,
+            cancel: &Cancellation,
+        ) -> Result<Completion, ModelError> {
+            assert_eq!(
+                self.backend.rows.lock().unwrap().len(),
+                1,
+                "the row reached the page before the turn asked the model anything"
+            );
+            self.inner.complete(request, events, cancel).await
+        }
+    }
+
+    struct WatchingModels(Arc<dyn Model>);
+
+    impl Models for WatchingModels {
+        fn model_for(
+            &self,
+            _settings: &Settings,
+            _turn: &TurnRef<'_>,
+        ) -> Result<Arc<dyn Model>, String> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_chat_is_in_the_sidebar_before_its_turn_ends() {
+        let backend = Arc::new(MapBackend::default());
+        let watching: Arc<dyn Model> = Arc::new(Watching {
+            inner: Arc::new(ScriptedModel::new(vec![answer("Hello.")])),
+            backend: backend.clone(),
+        });
+        let session = WebSession::new(
+            backend.clone(),
+            Arc::new(hook_code::mock::MockRuntime::new(vec![])),
+            Arc::new(WatchingModels(watching)),
+            "Hook Web",
+        );
+        let summary = session.send(None, "hi", &NoopSink).await.expect("a turn");
+        let rows = backend.rows.lock().unwrap().clone();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], summary.chat_id.as_str());
+        assert_eq!(rows[0]["title"], "Untitled");
+        assert_eq!(rows[0]["pinned"], false);
     }
 
     #[tokio::test]
@@ -2074,5 +2153,28 @@ mod tests {
         let back: Vec<StoredMessage> = engine.into_iter().map(from_engine).collect();
         assert_eq!(back[2].tool_call_id.as_deref(), Some("call_1"));
         assert_eq!(back[1].tool_calls.as_ref().unwrap()[0]["name"], "execute_code");
+        // What this tab stores is the desktop's `ToolCallRecord`: the arguments
+        // are the JSON text, not the engine's parsed value.
+        let written = &back[1].tool_calls.as_ref().unwrap()[0];
+        let text = written["arguments"].as_str().expect("arguments as JSON text");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(text).unwrap()["machine"],
+            "tab"
+        );
+        // And a desktop chat, whose arguments are already text, is read too.
+        let mut desktop = StoredMessage::new("assistant", "");
+        desktop.tool_calls = Some(serde_json::json!([
+            {
+                "id": "call_9",
+                "name": "execute_code",
+                "arguments": r#"{"machine":"BMO","code":"1","timeout":5}"#
+            }
+        ]));
+        let read = to_engine(&desktop);
+        assert_eq!(read.tool_calls.len(), 1);
+        assert_eq!(
+            hook_engine::history::arguments_text(&read.tool_calls[0].arguments),
+            r#"{"machine":"BMO","code":"1","timeout":5}"#
+        );
     }
 }

@@ -32,7 +32,9 @@ export type EngineEvent =
       error: string | null;
     }
   | { kind: "usage"; input: number; output: number; cached: number }
-  | { kind: "title"; chatId: string; title: string };
+  | { kind: "title"; chatId: string; title: string }
+  /** A conversation exists or changed: add or update its row in the sidebar. */
+  | { kind: "chat"; chat: ChatRow };
 
 /** What a finished turn did. */
 export interface TurnSummary {

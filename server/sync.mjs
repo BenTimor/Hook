@@ -349,17 +349,46 @@ function validMessage(message) {
   );
 }
 
+/**
+ * A tool call's `arguments` is the JSON text the provider sent — the desktop's
+ * `ToolCallRecord`. An older Hook Web pushed the parsed value instead. It is
+ * the same call, so the stored copy is always the text every reader expects.
+ */
+function textArguments(messages) {
+  for (const message of messages) {
+    if (!Array.isArray(message.toolCalls)) continue;
+    for (const call of message.toolCalls) {
+      if (!call || typeof call !== "object") continue;
+      if (typeof call.arguments === "string") continue;
+      call.arguments = call.arguments === undefined ? "{}" : JSON.stringify(call.arguments);
+    }
+  }
+  return messages;
+}
+
 function normalizeChat(raw) {
   if (!raw || typeof raw !== "object") return null;
   const meta = raw.meta;
   if (!meta || typeof meta !== "object" || !SAFE_ID.test(meta.id ?? "")) return null;
   if (!Array.isArray(raw.messages) || raw.messages.length > 100_000) return null;
   if (!raw.messages.every(validMessage)) return null;
+  const messages = raw.messages.map((message) => ({
+    ...message,
+    ...(Array.isArray(message.toolCalls)
+      ? {
+          toolCalls: message.toolCalls.map((call) =>
+            call && typeof call === "object" ? { ...call } : call,
+          ),
+        }
+      : {}),
+  }));
   return {
     meta: {
       ...meta,
       id: meta.id,
-      title: typeof meta.title === "string" ? meta.title : "New chat",
+      // The desktop's `DEFAULT_TITLE`. An empty one is untitled, not a name.
+      title:
+        typeof meta.title === "string" && meta.title.trim() ? meta.title : "Untitled",
       createdAt: Number.isFinite(meta.createdAt) ? meta.createdAt : nowMs(),
       updatedAt: Number.isFinite(meta.updatedAt) ? meta.updatedAt : nowMs(),
       pinned: meta.pinned === true,
@@ -367,7 +396,7 @@ function normalizeChat(raw) {
       messageCount: 0,
       preview: "",
     },
-    messages: keepToolPairsTogether(raw.messages.map((message) => ({ ...message }))),
+    messages: keepToolPairsTogether(textArguments(messages)),
   };
 }
 

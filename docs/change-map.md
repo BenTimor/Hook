@@ -937,6 +937,22 @@ Contents:
   hands it to `take_dropped`, the way a folder removed in Explorer is deleted. A
   deletion on one computer keeps another computer's copy, which pushes the
   project back.
+- **A field on the stored chat or message document:** every product reads
+  the same `Chat` back through `serde_json::from_value::<Chat>`, and the desktop's
+  pull logs "skipping an unreadable synced chat" and advances its cursor past a
+  chat it cannot parse — so a shape only one product writes is a chat only that
+  product sees. A tool call's `arguments` is the JSON text the provider sent
+  (`ToolCallRecord` in `hook-core/src/store.rs`, written by
+  `hook-web/src/session.rs::from_engine` through
+  `hook_engine::history::arguments_text`); an unnamed chat's title is
+  `Untitled` (`DEFAULT_TITLE`), never `""`. The desktop's reader accepts the
+  parsed value as well, `hook-web::store::repair` rewrites an old tab copy and
+  queues it, and `server/sync.mjs::normalizeChat` turns either into the text and
+  an empty title into `Untitled`. Add the raw JSON a client writes to
+  `hook-core`'s store tests and `server/sync.test.mjs` when the document grows a
+  field, and remember the desktop's sidebar row appears when a turn starts only
+  because `started` carries `meta` — the tab's equivalent is
+  `Backend::chat` → `apps/web`'s `"chat"` event.
 - **A turn that seems to never answer:** run the app with `HOOK_DEBUG_TURN=1`
   and watch stderr — every step (placeholder saved, calling the model, model
   returned) is logged. `%APPDATA%\app.hook.chat\panic.log` catches panics (a

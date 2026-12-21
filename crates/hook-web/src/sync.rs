@@ -96,6 +96,16 @@ impl<'a> Syncer<'a> {
         let _ = token;
         let mut state = self.state().await?;
         let mut chats = self.chats().await?;
+        // A chat stored by an older build may carry the engine's parsed tool
+        // arguments or an empty title. Rewrite it to the desktop's document and
+        // queue it: the account has the old copy, and the desktop could not read
+        // it until this push replaces it.
+        for chat in &mut chats {
+            if crate::store::repair(chat) {
+                chat.touch();
+                mark_dirty(&mut state, chat);
+            }
+        }
         let mut report = Report {
             cursor: state.cursor,
             ..Default::default()
@@ -700,6 +710,46 @@ mod tests {
         let state = Syncer { backend: &fake }.state().await.unwrap();
         assert!(state.dirty.is_empty(), "the push was acknowledged");
         assert_eq!(state.cursor, 7);
+    }
+
+    #[tokio::test]
+    async fn a_chat_from_an_older_build_is_repaired_and_pushed_again() {
+        let fake = Fake::signed_in();
+        // What an older tab stored: an empty title and the engine's parsed
+        // arguments, which the desktop could not read.
+        let mut old = chat("chat_1", 10, "hello");
+        old.meta.title = String::new();
+        let mut call = Message::new("assistant", "");
+        call.tool_calls = Some(json!([
+            { "id": "call_1", "name": "execute_code", "arguments": { "machine": "BMO" } }
+        ]));
+        old.push(call);
+        old.meta.updated_at = 10;
+        fake.documents.lock().unwrap().insert(
+            CHATS_KEY.into(),
+            serde_json::to_value(vec![old]).unwrap(),
+        );
+
+        let mut settings = Settings::default();
+        let _ = Syncer { backend: &fake }.run(&mut settings).await.unwrap();
+        let sent = fake.sent.lock().unwrap().clone();
+        assert_eq!(
+            sent[0].0, "/api/sync/chats",
+            "the repaired chat is queued without a local edit"
+        );
+        let pushed = &sent[0].1["chats"][0];
+        assert_eq!(pushed["meta"]["title"], "Untitled");
+        let text = pushed["messages"][1]["toolCalls"][0]["arguments"]
+            .as_str()
+            .expect("arguments stored as the JSON text the desktop reads");
+        assert_eq!(serde_json::from_str::<Value>(text).unwrap()["machine"], "BMO");
+
+        // And the repaired copy is what this tab keeps, with a newer stamp so
+        // the account takes it over the old one.
+        let stored = Syncer { backend: &fake }.chats().await.unwrap();
+        assert_eq!(stored[0].meta.title, "Untitled");
+        assert!(stored[0].meta.updated_at > 10);
+        assert!(Syncer { backend: &fake }.state().await.unwrap().dirty.is_empty());
     }
 
     #[tokio::test]

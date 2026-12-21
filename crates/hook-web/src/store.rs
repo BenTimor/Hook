@@ -23,6 +23,10 @@ use serde_json::{json, Value};
 
 /// The keys a tab writes. They are the whole namespace.
 pub const CHATS_KEY: &str = "chats";
+/// What a conversation is called until its agent names it — the desktop's own
+/// `DEFAULT_TITLE`, stored in the document rather than left empty, so the two
+/// read the same file.
+pub const DEFAULT_TITLE: &str = "Untitled";
 pub const SETTINGS_KEY: &str = "settings";
 pub const MEMORY_KEY: &str = "memory";
 pub const DRAFTS_KEY: &str = "drafts";
@@ -161,6 +165,7 @@ impl Chat {
         Self {
             meta: ChatMeta {
                 id: id.into(),
+                title: DEFAULT_TITLE.into(),
                 created_at: now,
                 updated_at: now,
                 ..Default::default()
@@ -182,7 +187,7 @@ impl Chat {
     /// the first words is not a title.
     pub fn display_title(&self) -> String {
         if self.meta.title.trim().is_empty() {
-            "Untitled".into()
+            DEFAULT_TITLE.into()
         } else {
             self.meta.title.clone()
         }
@@ -257,23 +262,62 @@ pub struct Endpoint {
     pub key: String,
 }
 
+/// One conversation as a sidebar row. The list and the event that tells the
+/// page a chat was just created both draw this shape.
+pub fn row(chat: &Chat) -> Value {
+    json!({
+        "id": chat.meta.id,
+        "title": chat.display_title(),
+        "preview": chat.meta.preview,
+        "updated_at": chat.meta.updated_at,
+        "pinned": chat.meta.pinned,
+    })
+}
+
 /// The conversations, newest first, as a list row needs them.
 pub fn list(chats: &[Chat]) -> Value {
     let mut rows: Vec<&Chat> = chats.iter().collect();
     rows.sort_by(|a, b| b.meta.updated_at.cmp(&a.meta.updated_at));
-    Value::Array(
-        rows.into_iter()
-            .map(|chat| {
-                json!({
-                    "id": chat.meta.id,
-                    "title": chat.display_title(),
-                    "preview": chat.meta.preview,
-                    "updated_at": chat.meta.updated_at,
-                    "pinned": chat.meta.pinned,
-                })
-            })
-            .collect(),
-    )
+    Value::Array(rows.into_iter().map(row).collect())
+}
+
+/// Brings a conversation stored by an older build up to the desktop's document.
+///
+/// Two drifts made a tab's chat unreadable to the desktop, whose `Chat` is the
+/// account's own shape: a tool call's `arguments` was stored as the engine's
+/// parsed JSON value instead of the JSON text the provider sent, and a new
+/// chat's title was `""` instead of the desktop's `Untitled`. Reading either
+/// back is fine here, so this only rewrites them. Returns whether anything
+/// changed, which is the caller's cue to stamp the chat and queue it for the
+/// account again.
+pub fn repair(chat: &mut Chat) -> bool {
+    let mut changed = false;
+    if chat.meta.title.trim().is_empty() {
+        chat.meta.title = DEFAULT_TITLE.into();
+        changed = true;
+    }
+    for message in &mut chat.messages {
+        let Some(calls) = message
+            .tool_calls
+            .as_mut()
+            .and_then(|value| value.as_array_mut())
+        else {
+            continue;
+        };
+        for call in calls {
+            let Some(object) = call.as_object_mut() else {
+                continue;
+            };
+            let text = match object.get("arguments") {
+                Some(value) if value.is_string() => continue,
+                Some(value) => hook_engine::history::arguments_text(value),
+                None => "{}".into(),
+            };
+            object.insert("arguments".into(), Value::String(text));
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// The list's own search: conversations whose messages match every word of
@@ -564,11 +608,38 @@ mod tests {
     #[test]
     fn an_unnamed_chat_is_untitled_until_the_model_names_it() {
         let mut fresh = Chat::new("chat_1");
+        // The desktop's own sentinel, stored in the document and not only
+        // filled in when a row is drawn.
+        assert_eq!(fresh.meta.title, "Untitled");
         assert_eq!(fresh.display_title(), "Untitled");
         fresh.meta.title = "  ".into();
         assert_eq!(fresh.display_title(), "Untitled");
         fresh.meta.title = "Invoice parser".into();
         assert_eq!(fresh.display_title(), "Invoice parser");
+    }
+
+    #[test]
+    fn repair_writes_the_desktop_document_and_only_once() {
+        let mut chat = Chat::new("chat_1");
+        // What an older build wrote: an empty title and the parsed arguments.
+        chat.meta.title = String::new();
+        let mut call = Message::new("assistant", "");
+        call.tool_calls = Some(json!([
+            {
+                "id": "call_1",
+                "name": "execute_code",
+                "arguments": { "machine": "Hook Web", "code": "1 + 1", "timeout": 10 }
+            }
+        ]));
+        chat.push(call);
+        assert!(repair(&mut chat));
+        assert_eq!(chat.meta.title, "Untitled");
+        let text = chat.messages[0].tool_calls.as_ref().unwrap()[0]["arguments"]
+            .as_str()
+            .expect("arguments stored as the JSON text");
+        let parsed: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(parsed["machine"], "Hook Web");
+        assert!(!repair(&mut chat), "a repaired chat is left alone");
     }
 
     #[test]
