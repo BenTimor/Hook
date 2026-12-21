@@ -30,6 +30,7 @@ import { modelPrice } from "@hook/chat";
 import type { SettingsPage as Page, Theme } from "@hook/ui";
 
 import type { Catalogue, CatalogueModel, Endpoint, Settings } from "../lib/engine";
+import { byokRoot } from "../lib/api";
 import { SignInCard } from "./SignInCard";
 
 /** What the page needs from the app, and nothing more. */
@@ -235,6 +236,15 @@ function priceLabel(model: CatalogueModel): string {
   return rate ? ` — ${modelPrice(rate)}` : "";
 }
 
+/** The host of Hook's BYOK relay, as a sentence a person reads. */
+const relayHost = (() => {
+  try {
+    return new URL(byokRoot(), window.location.origin).host;
+  } catch {
+    return byokRoot();
+  }
+})();
+
 function EndpointForm({
   endpoint,
   onEndpoint,
@@ -279,10 +289,13 @@ function EndpointForm({
         <span>Your own endpoint</span>
       </div>
       <p className="provider-help">
-        Any OpenAI-compatible endpoint with tool calling. The key is kept in this
-        browser and sent only to that endpoint — and, signed in, your account keeps
-        an encrypted copy so your phone can use it without the key being typed
-        again.
+        Any OpenAI-compatible endpoint with tool calling. A browser cannot read most
+        providers&apos; answers directly — their CORS policy refuses this page — so a
+        request to an https endpoint goes through Hook&apos;s relay
+        ({relayHost}), which forwards your key to that endpoint and stores nothing.
+        The key is kept in this browser and leaves it only for that endpoint; signed
+        in, your account also keeps an encrypted copy so your phone can use it
+        without the key being typed again.
       </p>
 
       <form

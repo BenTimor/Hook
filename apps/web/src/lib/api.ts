@@ -9,6 +9,7 @@
 
 export {
   authHeaders,
+  byokRoot,
   http,
   me,
   request,

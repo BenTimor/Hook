@@ -1,0 +1,27 @@
+# ============================================================
+# byok.hookcode.io — Hook's BYOK relay (`server/byok.mjs`)
+#
+# A tab cannot call most model providers directly: the provider's CORS policy
+# refuses a page on chat.hookcode.io. The relay sits on its own origin so the
+# page's call is a plain cross-origin request, and the relay's own allowlist
+# (`server/cors.mjs::byokOrigins`) answers only Hook's origins.
+#
+# The container serves the relay at `/v1/…` when it is reached directly, and
+# under `/api/byok` on the main site. This block is only that host: nothing else
+# is served from here.
+#
+# `flush_interval -1` because a model's answer is server-sent events, and
+# buffering turns a reply into a pause and then all of it at once.
+# ============================================================
+
+byok.hookcode.io {
+	handle /v1/* {
+		reverse_proxy hook-waitlist:5173 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		respond "Not found" 404
+	}
+}

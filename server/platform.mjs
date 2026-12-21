@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { createWaitlistApi } from "./api.mjs";
 import { createAuthRouter } from "./auth.mjs";
+import { createByokRouter } from "./byok.mjs";
 import { createCatalogueRouter } from "./catalogue.mjs";
 import { corsForWeb } from "./cors.mjs";
 import { createCreditsRouter } from "./credits.mjs";
@@ -50,12 +51,19 @@ export function createPlatform(env, { verifyGoogle } = {}) {
   // (`cors.mjs` has the reasoning, including why there are no cookies here).
   const bearerCors = corsForWeb(env);
   router.use((req, res, next) => {
-    // Only the dedicated browser account endpoints accept cookies across origins.
-    if (/^\/waitlist\/web(?:\/|$)/i.test(req.path)) return next();
+    // The dedicated browser account endpoints accept cookies across origins, and
+    // the BYOK relay has its own allowlist and its own preflight headers
+    // (`byok.mjs`): neither is the bearer API.
+    if (/^\/(?:waitlist\/web|byok)(?:\/|$)/i.test(req.path)) return next();
     bearerCors(req, res, next);
   });
 
   router.use("/waitlist", waitlist.router);
+  // A tab's own model endpoint, relayed around the browser's CORS rules. No
+  // account and no database: it holds no key of ours (`byok.mjs`). `/v1` is
+  // the router's own root, because it is also mounted there on `byok.hookcode.io`.
+  const byok = createByokRouter({ env });
+  router.use("/byok/v1", byok);
   // Mints a ticket for a preview on `*.preview.hookcode.io`. The page requests
   // themselves are handled by the same tunnel's middleware, mounted at the root
   // by the entry point because they arrive on a different host.
@@ -166,6 +174,10 @@ export function createPlatform(env, { verifyGoogle } = {}) {
 
   return {
     router,
+    // Also mounted at the root of the container (`waitlist.mjs`): the relay's
+    // own origin (`byok.hookcode.io`) is a different host, and its paths are
+    // `/v1/…` there. The same router answers both.
+    byok,
     close: waitlist.close,
     db: waitlist.db,
     presence,

@@ -60,6 +60,16 @@ body,
   padding: 0 2px 6px;
 }
 
+/* The BYOK relay line in the model picker's footer: a personal endpoint is
+ * called through Hook's relay, so the key leaves this browser. It is drawn
+ * where the choice is made rather than only in Settings. */
+.model-relay-note {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--ink-2);
+  line-height: 1.45;
+}
+
 /* The sign-in code: read off this screen and typed somewhere else, so it is set
  * like something to copy rather than like a sentence. */
 .hook-web-code {

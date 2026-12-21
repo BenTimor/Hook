@@ -8,6 +8,7 @@
  * also keeps.
  */
 
+import { byokRoot } from "@hook/account";
 import { http, serviceRoot, token } from "./api";
 import { parse, type ChatRow, loadEngine } from "./engine";
 import { sandboxWorker } from "./sandbox";
@@ -30,6 +31,9 @@ async function bootEngine(): Promise<{ session: Session; engine: Awaited<ReturnT
     machine: "tab",
     base: serviceRoot(),
     token: token(),
+    // Where a personal endpoint's request is relayed: a provider refuses a page
+    // on this origin, and the relay on another one is not its to refuse.
+    byokProxy: byokRoot(),
     worker: sandboxWorker,
     http: (method: string, path: string, body: string) => http(method, path, body),
     load: (key: string) => load(key),

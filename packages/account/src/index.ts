@@ -26,6 +26,27 @@ export function serviceRoot(): string {
   return SERVICE.replace(/\/+$/, "");
 }
 
+/**
+ * Where Hook's BYOK relay answers (`server/byok.mjs`).
+ *
+ * A page cannot read most providers' answers directly: their CORS policy
+ * refuses this origin, and the browser blocks the response before the page sees
+ * it. The relay lives on its own subdomain so the call is a plain cross-origin
+ * request that our allowlist answers, and it forwards the request with the key
+ * the person typed — the key leaves the browser either way, which is why
+ * Settings and the model picker say so.
+ *
+ * A built tab always uses `byok.hookcode.io`; a deployment elsewhere names its
+ * own with `VITE_HOOK_BYOK`, and the dev server points at whichever service it
+ * is already talking to (whose `/api/byok` is the same router).
+ */
+const BYOK = (import.meta.env.VITE_HOOK_BYOK as string | undefined)?.trim();
+export function byokRoot(): string {
+  if (BYOK) return BYOK.replace(/\/+$/, "");
+  if (import.meta.env.DEV) return `${serviceRoot()}/api/byok`;
+  return "https://byok.hookcode.io";
+}
+
 export function token(): string | null {
   return currentToken;
 }

@@ -669,6 +669,22 @@ Contents:
   nothing — do not add a plaintext fallback.
   The metadata route carries a tombstone as an entry (`deleted: true`), which is
 
+- **A browser tab's own model endpoint (the BYOK relay):** a page cannot
+  read most providers' answers directly — their CORS policy refuses our origin —
+  so `server/byok.mjs` relays: `POST /api/byok/v1/chat/completions` and
+  `GET /v1/models`, with `x-hook-upstream` naming the endpoint and
+  `authorization` carrying the person's own key, streamed back byte for byte.
+  Mounted in `platform.mjs` at `/api/byok` and at the container root
+  (`waitlist.mjs`) for the host `infra/byok.caddy` serves, `byok.hookcode.io`,
+  which needs its own DNS `A` record. `cors.mjs::byokOrigins` is the only
+  allowlist, and a request from any other `Origin` is refused outright.
+  `crates/hook-web` sends an `https` endpoint through it
+  (`session.rs::endpoint_request`), and `apps/workspace-web` does the same for
+  model discovery; the address reaches the page from `@hook/account::byokRoot`
+  (`VITE_HOOK_BYOK` overrides the default). The model picker's footer and
+  Settings say the key leaves the browser. Tests: `server/byok.test.mjs` and
+  `crates/hook-web`'s `session.rs`.
+
 ## Remote machines, the browser and a new product
 
 - **Remote control / a new machine operation:** `docs/relay-protocol.md` →

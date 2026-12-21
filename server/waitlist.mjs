@@ -25,6 +25,10 @@ app.use((_req, res, next) => {
 // falls through to the site.
 app.use(api.previewTunnel.middleware);
 app.use("/api", api.router);
+// byok.hookcode.io reaches the container with the relay's own paths (`/v1/…`),
+// not under `/api`. Only that site block proxies here; the site's own Caddy
+// serves static files for everything else.
+app.use("/v1", api.byok);
 app.use(express.static(fileURLToPath(new URL("../dist-waitlist", import.meta.url)), {
   extensions: ["html"],
 }));

@@ -670,8 +670,20 @@ the roles; the tokens below are the values.
   `HOOK_WEB_ORIGINS` (comma list) and the tab's dev server when the site is local.
   In production the tab is same-origin anyway: `infra/chat.caddy` proxies `/api/*`
   to the container, and `apps/web`'s service root is the page it is on.
+  `byokOrigins` is the same list plus `https://workspace.<site>`, for the relay
+  below; `localDeployment` says whether the site is loopback (a dev box).
   `server/web-account.mjs` has a separate credentialed allowlist for exchanging
   the site's browser session and passing a homepage prompt to Chat.
+- `server/byok.mjs` — Hook's BYOK relay (`byok.hookcode.io`, and `/api/byok` on
+  the main site): `POST /v1/chat/completions` and `GET /v1/models`, with the
+  endpoint's URL in `x-hook-upstream` and the person's own key in
+  `authorization`, forwarded verbatim and streamed back byte for byte. No
+  account and no credential of ours — it exists because a browser tab cannot
+  read most providers' answers (their CORS policy refuses our origin). Only
+  `byokOrigins` may call it (any other `Origin` is refused, not merely left
+  without headers), it only calls public `https` hosts (a local deployment may
+  call loopback; no redirects are followed) and it rate-limits per address. The
+  key is never logged, stored or put in an error message.
 - `server/platform.mjs` — mounts signup (the `waitlist_signups` row and its
   `/api/waitlist` routes keep that name; signing up creates an approved `free`
   account, and a first native Google sign-in does too, so there is no waitlist

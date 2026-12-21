@@ -19,6 +19,7 @@
  */
 
 import {
+  byokRoot,
   endWebSession,
   getWebSession,
   me,
@@ -186,23 +187,28 @@ function syncView(cloud: boolean): SyncView {
 /**
  * Discover a model endpoint's models from the page.
  *
- * The desktop asks the endpoint from Rust. A page can only ask directly, which
- * works where the endpoint allows a browser to call it (most OpenAI-compatible
- * ones do) and fails where it does not. The failure is said out loud rather than
- * swallowed: an Add that silently does nothing reads like a bug.
+ * The desktop asks the endpoint from Rust. A page cannot: an `https` endpoint
+ * is asked through Hook's BYOK relay (`server/byok.mjs`) because the provider's
+ * CORS policy refuses this origin, and a plain-`http` one is a local server the
+ * page can call directly. The failure is said out loud rather than swallowed: an
+ * Add that silently does nothing reads like a bug.
  */
 async function customModels(baseUrl: string, apiKey: string): Promise<string[]> {
   const root = baseUrl.trim().replace(/\/+$/, "");
   if (!root) throw new Error("Enter the endpoint's address first.");
+  const relayed = /^https:\/\//i.test(root);
   let response: Response;
   try {
-    response = await fetch(`${root}/models`, {
-      headers: apiKey.trim() ? { Authorization: `Bearer ${apiKey.trim()}` } : {},
+    response = await fetch(relayed ? `${byokRoot()}/v1/models` : `${root}/models`, {
+      headers: {
+        ...(apiKey.trim() ? { Authorization: `Bearer ${apiKey.trim()}` } : {}),
+        ...(relayed ? { "x-hook-upstream": root } : {}),
+      },
       credentials: "omit",
     });
   } catch {
     throw new Error(
-      "That endpoint did not accept a call from a browser. Add the provider in Hook on your computer instead — it travels to this account.",
+      "That endpoint did not answer a call from this page. Add the provider in Hook on your computer instead — it travels to this account.",
     );
   }
   if (!response.ok) throw new Error(`The endpoint answered ${response.status}.`);

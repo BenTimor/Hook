@@ -176,6 +176,21 @@ What a choice means:
   and costs nothing; a ref naming `deepseek/…` or `opencode/…` goes to Hook's
   proxy and is charged to credits.
 
+A **browser tab** cannot call most providers directly: their CORS policy refuses
+a page on `chat.hookcode.io` and the browser blocks the answer before the page
+sees it. So a personal endpoint that is `https` is called through Hook's BYOK
+relay on its own origin (`byok.hookcode.io`, `server/byok.mjs`): the same
+request, forwarded with the person's key and streamed back byte for byte. The
+relay holds no key of ours, answers only Hook's origins, and never calls a
+private address. A local `http` endpoint (Ollama, a mock) is called directly.
+The key leaves the browser either way, which is why Settings and the model
+picker say so. The page's relay address comes from `@hook/account::byokRoot`:
+`byok.hookcode.io` in a build, whichever service `VITE_HOOK_API` names in dev
+(its `/api/byok`), and `VITE_HOOK_BYOK` when a deployment serves the relay
+somewhere else. A dev page (`localhost:1432`) is on the allowlist only when the
+deployment's own site is local (`pnpm waitlist:start`), or when the deployment
+names it in `HOOK_WEB_ORIGINS`.
+
 `None` is a real answer: the first personal endpoint if there is one (the
 behaviour BYOK had before), else whatever the build serves. That is why every
 chat written before the picker keeps working untouched.

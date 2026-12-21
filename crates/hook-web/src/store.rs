@@ -250,8 +250,9 @@ pub struct Endpoint {
     pub base_url: String,
     #[serde(default)]
     pub models: Vec<String>,
-    /// Kept in this tab's storage and sent only to that endpoint, exactly as the
-    /// desktop keeps it in `settings.json` rather than the account file.
+    /// Kept in this tab's storage and sent only to that endpoint — directly when
+    /// it is a local http one, through Hook's BYOK relay when it is https — and
+    /// to the account's encrypted copy when signed in. Never anywhere else.
     #[serde(default)]
     pub key: String,
 }

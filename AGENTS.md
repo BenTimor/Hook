@@ -321,6 +321,14 @@ Three shapes cover most of them:
   support report, and never fall back to storing it in the clear when the
   deployment has no secret. A clear is a tombstone whose fields are emptied, so a
   stale push cannot resurrect a key the user removed.
+  **A browser tab's own key also goes through `server/byok.mjs`.** A page cannot
+  read most providers' answers directly (their CORS policy refuses our origin),
+  so an https personal endpoint is called through the BYOK relay on
+  `byok.hookcode.io`: the key arrives in `authorization`, is forwarded verbatim
+  and streamed back. The relay holds no credential of ours, never logs the key,
+  answers only `byokOrigins` (another `Origin` is refused, not merely left
+  without CORS headers) and only calls public https hosts. The model picker and
+  Settings say the key leaves the browser — keep that true.
 - **Never rewrite the request prefix.** Providers cache a request by its longest
   common prefix with an earlier one, so anything that changes the *start* of a
   turn's message list throws away the whole cached conversation. The leading

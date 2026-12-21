@@ -51,7 +51,7 @@ import {
   type TurnSummary,
 } from "./lib/engine";
 import { boot, readOpen, rememberOpen } from "./lib/session";
-import { token } from "./lib/api";
+import { byokRoot, token } from "./lib/api";
 import { erase } from "./lib/storage";
 import { applyTheme } from "@hook/ui";
 
@@ -737,6 +737,20 @@ export function App({ account, authError }: { account: AccountUser | null; authE
         }
       : null;
 
+  // A personal endpoint that is https is called through Hook's relay, because
+  // the provider's CORS policy refuses a page on our origin. The picker says so
+  // beside the models it belongs to: the key leaves this browser either way.
+  const relayed = Boolean(
+    settings?.endpoint && /^https:\/\//i.test(settings.endpoint.base_url.trim()),
+  );
+  const relayHost = (() => {
+    try {
+      return new URL(byokRoot(), window.location.origin).host;
+    } catch {
+      return byokRoot();
+    }
+  })();
+
   const modelControl =
     modelGroups.length > 0 ? (
       <ModelPicker
@@ -745,9 +759,20 @@ export function App({ account, authError }: { account: AccountUser | null; authE
         groups={modelGroups}
         onPick={(ref) => void chooseModel(ref)}
         footer={
-          signedIn
-            ? "Paid from credits, or free with your own key."
-            : "Your own endpoint — nothing leaves this browser."
+          <>
+            {relayed ? (
+              <span className="model-relay-note">
+                Your own endpoint is called through Hook&apos;s relay ({relayHost})
+                so the browser&apos;s CORS rules do not block it: your key leaves
+                this browser and is sent to your provider with each request.
+              </span>
+            ) : null}
+            {signedIn
+              ? "Paid from credits, or free with your own key."
+              : relayed
+                ? "Signed out, the conversation stays in this browser."
+                : "Your own endpoint — nothing leaves this browser."}
+          </>
         }
       />
     ) : null;

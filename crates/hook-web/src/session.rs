@@ -50,9 +50,13 @@ pub trait Models: hook_code::MaybeSend {
 
 /// The two ways a tab reaches a model, in the order a person expects.
 ///
-/// 1. **Their own endpoint**, if they set one. That is the local-only path: no
-///    account, no Hook in the middle, and the key never leaves the tab except to
-///    the endpoint it was typed for.
+/// 1. **Their own endpoint**, if they set one. Signed out, that is the only way
+///    a tab answers at all. A browser cannot read most providers' answers
+///    directly — their CORS policy refuses this origin — so an `https` endpoint
+///    is called through Hook's relay on another origin (`byok.hookcode.io`, see
+///    `server/byok.mjs`), which forwards the request with the key the person
+///    typed. Either way the key leaves this browser for that endpoint; the
+///    Settings page and the model picker say so.
 /// 2. **Hook's catalogue**, when there is a session. A tab with neither says so
 ///    in one sentence instead of failing somewhere inside the proxy.
 pub struct HttpModels {
@@ -61,6 +65,10 @@ pub struct HttpModels {
     pub base: String,
     /// The session token, when signed in.
     pub token: Option<String>,
+    /// Hook's BYOK relay, e.g. `https://byok.hookcode.io`. `None` calls a
+    /// personal endpoint directly, which only a deployment that serves the page
+    /// same-origin as the provider (or a test) ever wants.
+    pub byok_proxy: Option<String>,
 }
 
 impl Models for HttpModels {
@@ -77,16 +85,14 @@ impl Models for HttpModels {
                 .map(str::to_string)
                 .or_else(|| endpoint.models.first().cloned())
                 .ok_or_else(|| "Name the model this endpoint serves in Settings.".to_string())?;
-            let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
-            if !endpoint.key.trim().is_empty() {
-                headers.push((
-                    "Authorization".to_string(),
-                    format!("Bearer {}", endpoint.key.trim()),
-                ));
-            }
+            let (url, headers) = endpoint_request(
+                self.byok_proxy.as_deref(),
+                &chat_url(&endpoint.base_url),
+                &endpoint.key,
+            );
             return Ok(Arc::new(WebModel {
                 transport: self.transport.clone(),
-                url: chat_url(&endpoint.base_url),
+                url,
                 model,
                 headers,
                 echo: hook_engine::ReasoningEcho::Auto,
@@ -132,6 +138,42 @@ impl Models for HttpModels {
 /// answers `/api` (`chat.hookcode.io`), so the path is all it needs.
 fn account_chat_url(base: &str) -> String {
     format!("{}/api/v1/chat/completions", base.trim().trim_end_matches('/'))
+}
+
+/// Where a personal endpoint's request goes, and what it carries.
+///
+/// An `https` endpoint goes through Hook's relay when one is configured: a
+/// browser on our origin cannot read the provider's answer directly, because the
+/// provider's CORS policy does not name us, and the relay is a different origin
+/// the provider's policy has no say in. The relay holds no credential — the key
+/// is the person's own, forwarded verbatim — and it is why Settings and the
+/// picker say the key leaves the browser.
+///
+/// A plain-`http` endpoint is a local server (Ollama, a mock) the browser can
+/// call directly, and the relay refuses to call one anyway.
+fn endpoint_request(
+    proxy: Option<&str>,
+    upstream: &str,
+    key: &str,
+) -> (String, Vec<(String, String)>) {
+    let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
+    if !key.trim().is_empty() {
+        headers.push((
+            "Authorization".to_string(),
+            format!("Bearer {}", key.trim()),
+        ));
+    }
+    let proxy = proxy.map(str::trim).filter(|value| !value.is_empty());
+    if let Some(root) = proxy {
+        if upstream.trim().to_ascii_lowercase().starts_with("https://") {
+            headers.push(("x-hook-upstream".to_string(), upstream.to_string()));
+            return (
+                format!("{}/v1/chat/completions", root.trim_end_matches('/')),
+                headers,
+            );
+        }
+    }
+    (upstream.to_string(), headers)
 }
 
 /// `https://host/v1` and `https://host/v1/chat/completions` both end in one URL.
@@ -785,8 +827,9 @@ impl WebSession {
         self.save_settings_locally(settings).await?;
         // Advanced mode is account state, not this device's: a change here is a
         // change a phone and a desktop should see. Signed out it stays local —
-        // and so does the endpoint key, which never leaves the endpoint it names
-        // except for the account's encrypted copy.
+        // and so does the endpoint key, which leaves this browser only for the
+        // endpoint it names (through Hook's relay when that endpoint is https)
+        // and for the account's encrypted copy.
         if changed_advanced {
             let _ = crate::sync::Syncer {
                 backend: self.backend.as_ref(),
@@ -1385,6 +1428,7 @@ mod tests {
             transport: Arc::new(NoTransport),
             base: "https://hookcode.io".into(),
             token: None,
+            byok_proxy: None,
         };
         let error = match models.model_for(&Settings::default()) {
             Err(error) => error,
@@ -1400,6 +1444,7 @@ mod tests {
             transport: Arc::new(NoTransport),
             base: "https://hookcode.io".into(),
             token: Some("token".into()),
+            byok_proxy: Some("https://byok.hookcode.io".into()),
         };
         let settings = Settings {
             model: None,
@@ -1424,6 +1469,46 @@ mod tests {
         ) -> Result<crate::model::ByteStream, String> {
             Err("no network in a test".into())
         }
+    }
+
+    #[test]
+    fn a_personal_endpoint_is_relayed_around_the_browsers_cors_rules() {
+        // https: through the relay, which names the endpoint in its own header
+        // and forwards the person's key verbatim.
+        let (url, headers) = endpoint_request(
+            Some("https://byok.hookcode.io"),
+            "https://api.example.test/v1/chat/completions",
+            "sk-local",
+        );
+        assert_eq!(url, "https://byok.hookcode.io/v1/chat/completions");
+        assert!(headers.contains(&(
+            "x-hook-upstream".to_string(),
+            "https://api.example.test/v1/chat/completions".to_string()
+        )));
+        assert!(headers.contains(&(
+            "Authorization".to_string(),
+            "Bearer sk-local".to_string()
+        )));
+
+        // A local http endpoint is called directly: a browser can reach it, and
+        // the relay refuses to call one.
+        let (url, headers) = endpoint_request(
+            Some("https://byok.hookcode.io"),
+            "http://127.0.0.1:11434/v1/chat/completions",
+            "",
+        );
+        assert_eq!(url, "http://127.0.0.1:11434/v1/chat/completions");
+        assert!(!headers.iter().any(|(name, _)| name == "x-hook-upstream"));
+        assert!(!headers.iter().any(|(name, _)| name == "Authorization"));
+
+        // No relay configured: the direct path, unchanged.
+        let (url, headers) = endpoint_request(
+            None,
+            "https://api.example.test/v1/chat/completions",
+            "sk-local",
+        );
+        assert_eq!(url, "https://api.example.test/v1/chat/completions");
+        assert!(!headers.iter().any(|(name, _)| name == "x-hook-upstream"));
     }
 
     #[test]

@@ -58,6 +58,36 @@ export function webOrigins(env) {
 }
 
 /**
+ * The origins allowed to call the BYOK relay (`byok.mjs`).
+ *
+ * The web allowlist above, plus the Workspace tab's own subdomain: it reaches
+ * the account same-origin through its own `/api`, but the relay lives on a
+ * different host than either tab, so its calls are cross-origin.
+ */
+export function byokOrigins(env) {
+  const origins = webOrigins(env);
+  const site = normalize(env.WAITLIST_ORIGIN || "http://localhost:5173");
+  if (site) {
+    const url = new URL(site);
+    if (url.protocol === "https:") origins.add(`https://workspace.${url.hostname}`);
+  }
+  return origins;
+}
+
+/**
+ * Whether this deployment is a loopback one — a dev machine or a test.
+ *
+ * The BYOK relay allows a plain-`http` endpoint only here: everything a page
+ * on https could reach is https, and a deployed relay must never be pointed at
+ * a local address.
+ */
+export function localDeployment(env) {
+  const site = normalize(env.WAITLIST_ORIGIN || "http://localhost:5173");
+  if (!site) return false;
+  return LOCAL_HOSTS.has(new URL(site).hostname);
+}
+
+/**
  * The middleware. Mounted on `/api` before any route, so a preflight is answered
  * before express has a chance to 404 it.
  *

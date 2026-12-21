@@ -161,7 +161,7 @@ CADDY_CHANGED=0
 # bind mount would not see.
 step "Preparing $DIR/caddy"
 ssh_do "mkdir -p '$DIR/caddy'"
-for CADDY_FILE in Caddyfile hookcode.caddy preview.caddy chat.caddy workspace.caddy; do
+for CADDY_FILE in Caddyfile hookcode.caddy preview.caddy chat.caddy workspace.caddy byok.caddy; do
   step "Syncing $DIR/caddy/$CADDY_FILE"
   ssh_do "cat > '$DIR/caddy/$CADDY_FILE.new'" < "infra/$CADDY_FILE"
   if ssh_do "cmp -s '$DIR/caddy/$CADDY_FILE' '$DIR/caddy/$CADDY_FILE.new'"; then
