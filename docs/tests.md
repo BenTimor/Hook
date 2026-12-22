@@ -22,6 +22,7 @@ pnpm test:markdown                              # the document dialect: parser, 
 pnpm test:workspace                             # editor updates, tree/task ordering and board-view save races
 pnpm test:greetings                             # greeting windows, boundaries, shuffle rotation and the first-name rule
 pnpm test:usage                                # turn speed formatting and the context meter arithmetic
+pnpm test:turns                                # which reply the thread draws as running, and what continues one
 pnpm test:sandbox                               # the Worker against the same table as QuickJS
 pnpm test:mobile                                # the phone's native appearance policy
 pnpm browser:test                               # the browser tooling: pin, patch series, overlay rule

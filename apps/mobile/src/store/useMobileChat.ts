@@ -663,7 +663,14 @@ export const useMobileChat = create<MobileState>((set, get) => ({
       const turns = { ...state.turns };
       if (!turn.ownerDevice || turn.mine) delete turns[turn.chatId];
       else turns[turn.chatId] = turn;
-      return { turns };
+      // No machine holds a live lease, so no turn is running: the activity line
+      // and its note belonged to a turn that is over. A `done` that never
+      // reached this phone (it was in the background, or the machine running
+      // the reply went away) would otherwise leave the line standing for good.
+      if (turn.live) return { turns };
+      const activity = { ...state.activity };
+      delete activity[turn.chatId];
+      return { turns, activity, notes: without(state.notes, turn.chatId) };
     });
   },
 

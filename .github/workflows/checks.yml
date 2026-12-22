@@ -122,6 +122,11 @@ jobs:
       - name: Test the usage metrics
         run: pnpm test:usage
 
+      # What the thread draws as a reply in progress: another machine's
+      # checkpoint of a running turn is live, not one the person continues.
+      - name: Test the thread's turn builder
+        run: pnpm test:turns
+
       # The browser sandbox is the same contract as QuickJS, so it is held to the
       # same table (`crates/hook-code/tests/conformance.json`). It needs no Rust
       # toolchain: the wrapped source each case runs is in the table, and the

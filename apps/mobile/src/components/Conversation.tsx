@@ -25,6 +25,7 @@ export function Conversation() {
   const streams = useMobileChat((s) => s.streams);
   const activity = useMobileChat((s) => s.activity);
   const notes = useMobileChat((s) => s.notes);
+  const turns = useMobileChat((s) => s.turns);
   const preview = useMobileChat((s) => s.preview);
   const setPreviewOpen = useMobileChat((s) => s.setPreviewOpen);
   const back = useMobileChat((s) => s.back);
@@ -45,6 +46,10 @@ export function Conversation() {
   const note = activeId ? notes[activeId] : undefined;
   const activeChat = chats.find((chat) => chat.id === activeId);
   const coding = activeChat?.kind === "coding";
+  // Another of the account's machines is writing this chat's reply right now
+  // (the relay's lease says so). What this phone holds is then a checkpoint of
+  // that turn, not a reply that stopped: there is nothing to continue here.
+  const elsewhere = Boolean(activeId && turns[activeId]?.live);
   const hasPreview = Boolean(preview?.active && preview.chatId === activeId);
 
   return (
@@ -72,7 +77,8 @@ export function Conversation() {
         onReport={setReporting}
         onAnswer={(message, answers) => void answerQuestion(message.id, answers)}
         onDecline={(message) => void declineQuestion(message.id)}
-        onContinue={coding ? undefined : () => void continueTurn()}
+        onContinue={coding || elsewhere ? undefined : () => void continueTurn()}
+        runningElsewhere={elsewhere}
         renderExtras={(message) => (
           <MessageImages
             chatId={activeId}

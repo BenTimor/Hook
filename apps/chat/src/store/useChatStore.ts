@@ -650,6 +650,10 @@ export const useChatStore = create<ChatStore>((set, get) => {
         break;
       }
       case "error": {
+        const active = get().activeId === chatId;
+        const settled = active
+          ? settle(mergeMessages(get().messages, event.messages), false, event.message)
+          : null;
         set((state) => {
           const streams = { ...state.streams };
           delete streams[chatId];
@@ -666,20 +670,20 @@ export const useChatStore = create<ChatStore>((set, get) => {
                 state.chats.find((chat) => chat.id === chatId),
               ),
             ),
-            ...(state.activeId === chatId
-              ? {
-                  messages: settle(
-                    mergeMessages(state.messages, event.messages),
-                    false,
-                    event.message,
-                  ),
-                }
-              : {}),
+            ...(settled ? { messages: settled } : {}),
           };
         });
-        if (get().activeId === chatId) void refreshContext(chatId);
-        // The inline error already covers the chat the user is looking at.
-        if (get().activeId !== chatId) toast.error(event.message, { duration: 6000 });
+        if (active) void refreshContext(chatId);
+        // A reply that was streaming carries the error on its own row, in the
+        // chat the user is looking at. A turn that failed before it wrote one —
+        // a hand-off to the machine that owns the chat, a start that never ran
+        // — has nothing on screen to say it, so it is said here.
+        const inline = Boolean(
+          settled?.some(
+            (message) => message.status === "error" && message.error === event.message,
+          ),
+        );
+        if (!inline) toast.error(event.message, { duration: 6000 });
         break;
       }
     }
@@ -811,7 +815,13 @@ export const useChatStore = create<ChatStore>((set, get) => {
           // the chat goes back to the ordinary local look.
           if (!turn.ownerDevice || turn.mine) delete turns[turn.chatId];
           else turns[turn.chatId] = turn;
-          return { turns };
+          // No machine holds a live lease, so no turn is running: the activity
+          // line and its note belonged to a turn that is over. A `done` that
+          // never reached this window would otherwise leave the line standing.
+          if (turn.live) return { turns };
+          const activity = { ...state.activity };
+          delete activity[turn.chatId];
+          return { turns, activity, notes: without(state.notes, turn.chatId) };
         }),
       );
       onAgentsEvent((overview) => set({ agents: overview }));

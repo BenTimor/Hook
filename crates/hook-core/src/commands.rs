@@ -633,6 +633,7 @@ pub async fn auth_delete_account(
     crate::state::revoke_local(&state);
     state.set_chat_context("");
     state.turn_context.clear();
+    state.continues.clear();
 
     let mut cleanup = Vec::new();
     if let Err(error) = state.store.clear_all() {

@@ -31,7 +31,12 @@ It is the same code, not a second implementation:
   it, the lease is renewed over the relay, and if the phone stops renewing (the
   lock screen, a quit) the account's other hosts are offered the chat — a
   computer running Hook takes it over from the same checkpoint, and the reply
-  ends on the computer instead.
+  ends on the computer instead. A device watching a turn it does not own holds
+  that machine's checkpoint, whose in-flight reply travels marked
+  `interrupted`; while the lease is live the thread draws it as a reply still
+  running and offers no **Continue** — the phone already receives the relay's
+  `turn` frame, and a continue pressed there could only ask the owner to run
+  it, which the owner answers `busy` while its own turn is in flight.
 - **The chat surface is `packages/chat`.** `mobile.css` is the phone's re-skin of
   the same thread and composer, the way `dock.css` is the 380px re-skin. The
   composer's **+** opens a compact popover anchored above it: Camera, Photos,

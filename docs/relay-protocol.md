@@ -151,10 +151,16 @@ renderer does not learn that the run is remote.
   the reply was cut off (`interrupted`, or a leftover `streaming` row it first
   settles), otherwise answers the last unanswered message, and mirrors the turn
   back to the caller. Its copy of the chat must already have arrived through sync.
+  A host that is already running that conversation answers `busy`: the message
+  the caller pushed is in the chat its turn is reading, and that turn answers it.
 - **Watching a turn.** A chat's subscribers get a `turn` frame when they subscribe
   and whenever the holder changes, the lease is released, or it expires. No
-  window draws a line from it: which machine holds a lease is plumbing, and a
-  person reading the thread only needs the reply's own state.
+  window draws a machine's name from it: which machine holds a lease is plumbing.
+  The thread reads one thing from it — a live lease held by another device means
+  the reply on screen is being written there, so the checkpoint this device holds
+  (its in-flight reply travels as `interrupted`) is drawn as running and is not
+  offered as one to continue. A frame that says no lease is live ends the
+  activity line and note the turn it described left behind.
 - **Mirroring.** The device running a turn publishes its stream — `started`,
   reasoning, deltas, steps, `done` — to the chat's subscribers whether it is a
   host or a controller: the lease is what entitles it to, and while the lease is

@@ -45,6 +45,12 @@ export function Thread() {
   const coding = useChatStore((s) =>
     isCodingChat(s.chats.find((chat) => chat.id === s.activeId)),
   );
+  // Another of the account's machines is writing this chat's reply right now
+  // (the relay's lease says so). What this window holds is then a checkpoint of
+  // that turn, not a reply that stopped: there is nothing to continue here.
+  const elsewhere = useChatStore((s) =>
+    Boolean(s.activeId && s.turns[s.activeId]?.live),
+  );
 
   // One dialog for the conversation, not one per message.
   const [reporting, setReporting] = useState<Message | null>(null);
@@ -61,7 +67,8 @@ export function Thread() {
         showDetails={showDetails}
         finalOnly={!coding}
         onRegenerate={coding ? undefined : () => void regenerate()}
-        onContinue={coding ? undefined : () => void continueTurn()}
+        onContinue={coding || elsewhere ? undefined : () => void continueTurn()}
+        runningElsewhere={elsewhere}
         onEdit={coding ? undefined : (id, text) => void edit(id, text)}
         onReport={setReporting}
         onAnswer={(message, answers) => void answerQuestion(message.id, answers)}

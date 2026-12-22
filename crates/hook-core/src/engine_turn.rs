@@ -49,6 +49,11 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     // it, and the next message's context is its own. Taken only once the turn
     // has really begun, so a run that queues behind another leaves it waiting.
     let turn_context = state.take_turn_context(&chat_id);
+    // A continue: the person (or a controller) asked for an interrupted reply
+    // to be picked up. Its frame is written further down, by the machine that
+    // actually runs this turn — a run that stands down for another machine's
+    // lease never gets there and so leaves no frame in the conversation.
+    let continuing = state.take_continue_pending(&chat_id);
 
     let cancel = CancelToken::new();
     crate::state::lock(&state.streams).insert(chat_id.clone(), cancel.clone());
@@ -105,7 +110,10 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
         .rev()
         .find(|message| message.role == "user")
         .map(|message| message.id.clone());
-    let user_initiated = turn::user_is_waiting(&chat);
+    // A continue is the person asking for the rest of a reply, whether or not
+    // its frame is in the chat yet (it is written below, once this turn owns
+    // the chat).
+    let user_initiated = turn::user_is_waiting(&chat) || continuing;
 
     // Which of the account's own machines may run this turn. A live lease held
     // by another machine means it is answering this conversation right now:
@@ -127,6 +135,7 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
             let holder = held.owner_device.clone();
             let state_for_handoff = state.clone();
             let chat_for_handoff = chat_id.clone();
+            let name_for_handoff = name.clone();
             crate::rt::spawn(async move {
                 if let Err(error) = state_for_handoff.sync.push_chats_now().await {
                     turn::trace(&format!("handoff push failed: {error}"));
@@ -141,17 +150,49 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
                         Duration::from_secs(20),
                     )
                     .await;
-                if let Err(failure) = answer {
-                    turn::trace(&format!("handoff to the lease owner: {}", failure.message));
+                let chat_id = chat_for_handoff;
+                match answer {
+                    // The owner took the chat on: its turn runs there and its
+                    // events reach this device over the relay.
+                    Ok(_) => {}
+                    // Mid-turn on that machine already. What this device sent is
+                    // in the chat it is reading, so it answers it in its next
+                    // round: not a failure, and nothing to report as one.
+                    Err(failure) if failure.code == "busy" => {
+                        turn::trace(&format!("handoff to the lease owner: {}", failure.message));
+                    }
+                    // The hand-off did not land, so nothing is answering this
+                    // conversation. Say so, rather than leave the window
+                    // waiting for a reply that is not coming.
+                    Err(failure) => {
+                        turn::trace(&format!("handoff to the lease owner: {}", failure.message));
+                        if let Ok(chat) = state_for_handoff.store.load(&chat_id) {
+                            turn::emit(
+                                &state_for_handoff,
+                                &chat_id,
+                                StreamEvent::Error {
+                                    message: format!(
+                                        "This could not be handed to {name_for_handoff}: {}. Nothing is running this conversation — send it again.",
+                                        failure.message
+                                    ),
+                                    messages: chat.messages,
+                                    meta: chat.meta,
+                                },
+                            );
+                        }
+                        return;
+                    }
                 }
+                // Which machine is answering, on screen until that machine's own
+                // turn ends and its `done` clears the line.
+                turn::emit(
+                    &state_for_handoff,
+                    &chat_id,
+                    StreamEvent::Note {
+                        text: Some(format!("Running on {name_for_handoff}")),
+                    },
+                );
             });
-            turn::emit(
-                &state,
-                &chat_id,
-                StreamEvent::Note {
-                    text: Some(format!("Running on {name}")),
-                },
-            );
             // Let the reader see the message they sent and that another machine
             // is taking it: a settled "done" for this window without a reply.
             let shown = state.store.load(&chat_id).unwrap_or(chat);
@@ -231,6 +272,14 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     // one, and whatever arrives while the turn runs keeps its place among them.
     let mut anchor: Option<String> = None;
     let _ = turn::change_chat(&state, &chat_id, &mut chat, |stored| {
+        // The continue's frame, written here because this is the machine that
+        // runs the turn: it tells the model where the reply it is finishing
+        // stopped, and belongs to the request this turn sends. A reply that is
+        // no longer the last word (someone wrote while this turn was starting)
+        // is not continued.
+        if continuing && turn::can_continue(stored) {
+            stored.messages.push(turn::continue_frame());
+        }
         anchor = stored.messages.last().map(|message| message.id.clone());
         stored.messages.push(assistant);
         if turn::memory_on(&state.settings, &cfg) {

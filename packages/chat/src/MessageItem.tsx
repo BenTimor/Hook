@@ -24,6 +24,13 @@ export interface MessageItemProps<M extends ChatMessage> {
   steps?: WorkStep[];
   /** The turn is still running, so the work block stays open for now. */
   workLive?: boolean;
+  /**
+   * The turn this message belongs to is still running — here, or on another of
+   * the account's machines. An `interrupted` reply is then the checkpoint that
+   * machine leaves on the others, not a reply that stopped: it is not labelled
+   * and it has nothing to continue.
+   */
+  live?: boolean;
   /** The per-turn speed line under an assistant reply (advanced mode). */
   showStats?: boolean;
   /** Copy/Regenerate/Report belong to the turn's last message, not to every one. */
@@ -69,6 +76,7 @@ export function MessageItem<M extends ChatMessage>({
   streamText,
   steps,
   workLive,
+  live,
   showStats = false,
   showActions,
   isLastAssistant,
@@ -226,7 +234,7 @@ export function MessageItem<M extends ChatMessage>({
         </div>
       )}
       {message.status === "aborted" && <div className="aborted-note">Stopped</div>}
-      {message.status === "interrupted" && (
+      {message.status === "interrupted" && !live && (
         <div className="aborted-note" title={message.error ?? undefined}>
           Interrupted
           {isLastAssistant && onContinue ? (

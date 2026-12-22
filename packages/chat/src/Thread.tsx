@@ -39,6 +39,13 @@ export interface ThreadProps<M extends ChatMessage> {
    */
   note?: string;
   /**
+   * Another of the account's machines holds this chat's turn right now, so the
+   * reply on screen is being written there and arrives here as a checkpoint
+   * marked `interrupted`. It is a reply in progress: it is drawn as running
+   * and never offered as one to continue.
+   */
+  runningElsewhere?: boolean;
+  /**
    * Advanced mode: show the model's thinking and tool calls, and the coding
    * agents' work, instead of only the answers.
    */
@@ -91,6 +98,7 @@ export function Thread<M extends ChatMessage>({
   streamSteps,
   activity,
   note,
+  runningElsewhere,
   showDetails,
   finalOnly = true,
   onRegenerate,
@@ -143,6 +151,11 @@ export function Thread<M extends ChatMessage>({
   // but the turn's last message, so this is also the place that guarantees no
   // tool result or earlier message is drawn by accident. A direct coding chat
   // opts out of "last message only" because its engine was not told the rule.
+  //
+  // A turn is running for this thread when its own store says so (the labels
+  // or the note of a turn streaming here), or when the account's lease says
+  // another machine is writing this chat's reply right now.
+  const turnRunning = activity !== undefined || Boolean(runningElsewhere);
   const blocks = useMemo(
     () =>
       buildBlocks(messages, {
@@ -151,7 +164,7 @@ export function Thread<M extends ChatMessage>({
         streamText,
         streamReasoning,
         streamSteps,
-        turnRunning: activity !== undefined,
+        turnRunning,
       }),
     [
       messages,
@@ -160,7 +173,7 @@ export function Thread<M extends ChatMessage>({
       streamText,
       streamReasoning,
       streamSteps,
-      activity,
+      turnRunning,
     ],
   );
 
@@ -396,6 +409,7 @@ export function Thread<M extends ChatMessage>({
                         : undefined
                     }
                     onReport={last ? onReport : undefined}
+                    live={block.live}
                     renderExtras={renderExtras}
                   />
                 );
@@ -405,6 +419,7 @@ export function Thread<M extends ChatMessage>({
                   key={`${block.key}-status`}
                   message={message}
                   text=""
+                  live={block.live}
                   showActions={false}
                   isLastAssistant={block.key === lastAnswerKey && !block.live}
                   onRegenerate={onRegenerate}

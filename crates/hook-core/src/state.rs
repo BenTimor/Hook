@@ -99,6 +99,11 @@ pub struct AppState {
     /// dies with the message it came with. Memory only, never synced: it
     /// describes a window on this computer.
     pub turn_context: TurnContexts,
+    /// The chats whose next turn continues an interrupted reply. Set by
+    /// `turn::continue_chat`, taken by the turn that actually runs — the frame
+    /// that tells the model where it stopped is written by that machine and by
+    /// no other (see `PendingContinues`).
+    pub continues: PendingContinues,
     /// The band of the window each conversation was last reminded at, so the
     /// "you may fold this yourself" line appears once per 20% instead of on
     /// every request. Memory only: it is a reminder, and a restart that forgets
@@ -248,6 +253,45 @@ impl AppState {
     pub fn take_turn_context(&self, chat_id: &str) -> Option<String> {
         self.turn_context.take(chat_id)
     }
+
+    /// Say that this chat's next turn continues an interrupted reply.
+    pub fn set_continue_pending(&self, chat_id: &str) {
+        self.continues.set(chat_id);
+    }
+
+    /// Whether the turn starting now is the continue of an interrupted reply —
+    /// and so the one that has to write the frame. Taken, so it is used once.
+    pub fn take_continue_pending(&self, chat_id: &str) -> bool {
+        self.continues.take(chat_id)
+    }
+}
+
+/// Chats whose next turn continues an interrupted reply, one entry per chat.
+///
+/// `turn::continue_chat` only records the intention. The frame that tells the
+/// model where its reply stopped — `turn::continue_frame` — is written by the
+/// machine that runs the turn, once the turn holds the chat (a lease it was
+/// granted, or no lease at all). A machine that stands down for another
+/// machine's lease never writes it, so a continue that could not run here
+/// leaves the conversation exactly as it found it: no frame in the history, and
+/// nothing to push to the other devices.
+#[derive(Default)]
+pub struct PendingContinues {
+    chats: Mutex<HashSet<String>>,
+}
+
+impl PendingContinues {
+    pub(crate) fn set(&self, chat_id: &str) {
+        lock(&self.chats).insert(chat_id.to_string());
+    }
+
+    pub(crate) fn take(&self, chat_id: &str) -> bool {
+        lock(&self.chats).remove(chat_id)
+    }
+
+    pub fn clear(&self) {
+        lock(&self.chats).clear();
+    }
 }
 
 /// Trimmed, capped, empty-is-none: one definition for every context block,
@@ -331,5 +375,17 @@ mod tests {
         assert_eq!(turn.take("chat-a"), None);
         // And the window's own persistent slot is a separate thing entirely:
         // nothing a dock send does reaches it.
+    }
+
+    #[test]
+    fn a_pending_continue_is_taken_once_and_only_by_its_own_chat() {
+        let continues = PendingContinues::default();
+        continues.set("chat-a");
+        assert!(!continues.take("chat-b"), "another chat never sees it");
+        assert!(continues.take("chat-a"), "the turn that runs takes it");
+        assert!(!continues.take("chat-a"), "the turn after it is not a continue");
+        continues.set("chat-b");
+        continues.clear();
+        assert!(!continues.take("chat-b"), "a cleared continue is gone");
     }
 }

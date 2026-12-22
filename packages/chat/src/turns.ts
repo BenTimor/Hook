@@ -80,7 +80,10 @@ interface BuildOptions {
   streamReasoning?: string;
   /** Finished pieces of the running turn, in order, before its message exists. */
   streamSteps?: StreamStep[];
-  /** The chat has a turn running right now. */
+  /**
+   * The chat has a turn running right now: on this device, or on another of
+   * the account's machines (whose reply this one is watching over the relay).
+   */
   turnRunning: boolean;
 }
 
@@ -190,9 +193,15 @@ export function buildBlocks<M extends ChatMessage>(
     // assistant message can follow it without a new user message (a wake from
     // a coding agent), and that one belongs to its own, separate block —
     // otherwise folding the later turn would hide the earlier answer.
+    //
+    // An `interrupted` reply does not end its turn: it is a reply that stopped
+    // between two rounds and may be picked up again — by a continue, or by the
+    // machine still writing it — so what comes after it belongs to the same
+    // reply. Only a message after it (or the end of the list) closes the turn.
     if (
       message.role === "assistant" &&
       message.status !== "streaming" &&
+      message.status !== "interrupted" &&
       (message.toolCalls?.length ?? 0) === 0
     ) {
       flush(false);
@@ -215,11 +224,18 @@ function buildTurn<M extends ChatMessage>(
   const last = assistants[assistants.length - 1];
   const streaming = last.status === "streaming";
   const final = (last.toolCalls?.length ?? 0) === 0 ? last : undefined;
-  // The last turn is still going while the model narrates (streaming) or has
-  // handed over to a tool that has not produced the next model call yet. Older
-  // turns are history even when they ended on a tool call (an abandoned run).
+  // The last turn is still going while the model narrates (streaming), has
+  // handed over to a tool that has not produced the next model call yet, or is
+  // being run by another of the account's machines: that machine pushes the
+  // reply it is writing as `interrupted` (so a host could adopt it if it went
+  // away), so an interrupted last reply while a turn runs is a reply in
+  // progress, not one that stopped. Older turns are history even when they
+  // ended on a tool call (an abandoned run).
   const live =
-    streaming || (isLast && options.turnRunning && (last.toolCalls?.length ?? 0) > 0);
+    streaming ||
+    (isLast &&
+      options.turnRunning &&
+      ((last.toolCalls?.length ?? 0) > 0 || last.status === "interrupted"));
   const answerText = (message: M) => {
     const streamText =
       message.id === last.id && streaming ? options.streamText : undefined;

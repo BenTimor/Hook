@@ -64,8 +64,14 @@ pub fn can_continue(chat: &Chat) -> bool {
         .unwrap_or(false)
 }
 
-/// Continue an interrupted reply: keep every round that finished, add the
-/// hidden frame that tells the model where it stopped, and run the turn again.
+/// Continue an interrupted reply: keep every round that finished, and run the
+/// turn again from the hidden frame that tells the model where it stopped.
+///
+/// The frame is written by the turn that runs (`engine_turn::run`), not here.
+/// A continue asked for on a device that does not own the chat's turn stands
+/// down for the machine that does, and it must leave nothing behind: a frame
+/// written before that was known stayed in the conversation for good and was
+/// pushed to every other device with it.
 ///
 /// `context` is the continuing window's context, if a window on this machine
 /// asked for it; a continuation relayed from another device has none.
@@ -81,12 +87,8 @@ pub fn continue_chat(
     if !can_continue(&chat) {
         return Err("There is no interrupted reply to continue.".into());
     }
-    state.store.update(chat_id, |stored| {
-        stored.messages.push(continue_frame());
-        stored.meta.updated_at = now_ms();
-    })?;
+    state.set_continue_pending(chat_id);
     state.set_turn_context(chat_id, context);
-    state.sync.wake();
     spawn_turn(state.clone(), chat_id.to_string());
     Ok(())
 }

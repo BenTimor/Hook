@@ -250,6 +250,7 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
         workspace,
         context: Arc::new(Mutex::new(None)),
         turn_context: Default::default(),
+        continues: Default::default(),
         compact_reminded: Arc::new(Mutex::new(HashMap::new())),
         browser: Arc::new(crate::browser::BrowserTasks::new()),
         product,

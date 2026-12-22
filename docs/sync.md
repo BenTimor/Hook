@@ -25,7 +25,11 @@ Several independent mechanisms are at work:
   took the conversation on (see [the relay protocol](relay-protocol.md), turn
   leases). A copy with no lease yet loses to one that carries one. A chat that is streaming is never uploaded, and never overwritten:
   the check is on the copy **on this machine**, because the incoming copy cannot
-  show a turn that has not been uploaded yet. Before that fix, the account's
+  show a turn that has not been uploaded yet. A chat running under a turn lease
+  is the exception: its finished rounds and its in-flight placeholder travel, the
+  placeholder marked `interrupted` so another host can adopt the chat if this one
+  goes away — which is why another device holding that copy draws the reply as
+  interrupted until it hears that a turn is running. Before that fix, the account's
   older copy could land on top of a reply mid-stream, the reply would be lost,
   and the window waited forever for a message that no longer existed. Pictures travel by SHA-256 through `/api/sync/media`, so the same
   screenshot is stored once. A sub-agent's conversation is an ordinary chat and

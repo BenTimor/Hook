@@ -884,9 +884,14 @@ while the turn ran is what the chat keeps. A reply a suspended app or a quit
 stops between two rounds is therefore stored with the rounds it did finish and a
 row in the `interrupted` status — `turn::recover_streams` settles the leftover
 streaming placeholder at boot. `turn::continue_chat` (the `continue_turn`
-command) appends a hidden `continue` user frame saying the reply was interrupted
-and the finished work must not be repeated, then starts the turn again:
-`user_is_waiting` treats that frame as the user's word, so scripts that only run
+command) marks the chat as continuing and starts the turn again; the hidden
+`continue` user frame — saying the reply was interrupted and the finished work
+must not be repeated — is written by the turn that actually runs
+(`engine_turn::run`), once it holds the chat, and by no other machine. A
+continue asked for on a device that stands down for another machine's lease
+therefore leaves nothing behind: no frame in the conversation, and nothing to
+push to the other devices. `user_is_waiting` treats that frame (or the pending
+continue before it is written) as the user's word, so scripts that only run
 because the user asked for them still run. The frame is the last message of the
 request, so the prefix before it is the one the cut-off request carried and the
 provider's cache is reused. A turn with no finished round yet has nothing to
