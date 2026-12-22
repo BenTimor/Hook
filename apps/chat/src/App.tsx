@@ -6,6 +6,7 @@ import { isTauri } from "./lib/bridge";
 
 import { useChatStore } from "./store/useChatStore";
 import { UPDATE_CHECK_INTERVAL, useUpdateStore } from "./store/useUpdateStore";
+import { JobsPanel, type JobView } from "@hook/chat";
 import { AgentBoard } from "./components/AgentBoard";
 import { AgentInspector } from "./components/AgentInspector";
 import { Composer } from "./components/Composer";
@@ -19,6 +20,14 @@ import { Sidebar } from "./components/Sidebar";
 import { Thread } from "./components/Thread";
 import { WorkspaceView } from "./WorkspaceView";
 
+/**
+ * The panel's list for a chat that has no jobs yet. It is one array for the
+ * life of the window on purpose: a store selector that answers a fresh `[]`
+ * on every read is a new snapshot every time, and React re-renders until it
+ * gives up ("Maximum update depth exceeded") — a black window on startup.
+ */
+const NO_JOBS: JobView[] = [];
+
 export default function App() {
   const bootstrap = useChatStore((s) => s.bootstrap);
   const auth = useChatStore((s) => s.auth);
@@ -30,6 +39,10 @@ export default function App() {
   const streaming = useChatStore((s) =>
     s.activeId ? Boolean(s.streams[s.activeId] || s.activity[s.activeId]) : false,
   );
+  // The conversation's background scripts, live from the backend's jobs event.
+  const jobs = useChatStore((s) => (s.activeId ? s.jobs[s.activeId] : undefined)) ?? NO_JOBS;
+  const stopJob = useChatStore((s) => s.stopJob);
+  const stopAllJobs = useChatStore((s) => s.stopAllJobs);
 
   const maximized = useWindowState();
   const theme = useChatStore((s) => s.settings?.theme ?? "light");
@@ -165,6 +178,11 @@ export default function App() {
             <>
               <Thread />
               <div className="composer-dock">
+                <JobsPanel
+                  jobs={jobs}
+                  onStop={(id) => void stopJob(id)}
+                  onStopAll={() => void stopAllJobs()}
+                />
                 <AgentBoard />
                 <Composer />
               </div>

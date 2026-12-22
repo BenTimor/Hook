@@ -51,7 +51,13 @@ pub enum StopReason {
     ToolCall,
     Length,
     ContentFilter,
+    /// The stream was cut short by the engine itself: a new message arrived
+    /// while the model was answering, and the engine asked the adapter to stop
+    /// and hand back what had been said so far. The message of such a
+    /// completion is that partial text, and carries no tool calls.
+    Interrupted,
 }
+
 
 #[derive(Clone, Debug)]
 pub enum ModelError {
@@ -128,6 +134,17 @@ impl Completion {
     pub fn with_stream_ms(mut self, stream_ms: u64) -> Self {
         self.stream_ms = stream_ms;
         self
+    }
+
+    /// A round the engine interrupted because a new message arrived: what the
+    /// model had already said stands, as an ordinary assistant message.
+    pub fn interrupted(message: Message) -> Self {
+        Self {
+            message,
+            usage: Usage::default(),
+            stop: StopReason::Interrupted,
+            stream_ms: 0,
+        }
     }
 }
 

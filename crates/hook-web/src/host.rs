@@ -214,6 +214,12 @@ pub fn route(path: &str) -> Option<Answer> {
                 "Sub-agents run on a computer. Open Hook there, or use Hook's desktop app.",
             )
         }
+        // A tab runs a script inline in its Worker; there is no second place to
+        // keep one running, so a background job only exists in Hook on a
+        // computer.
+        "jobs.list" | "jobs.get" | "jobs.wait" | "jobs.stop" => Answer::Refused(
+            "Background jobs run in Hook on a computer. Run the script in the foreground here, without `background`.",
+        ),
         "browser.tabs" | "browser.read" | "browser.find" | "browser.open" | "browser.switch"
         | "browser.close" | "browser.navigate" | "browser.run" | "browser.cdp" => {
             Answer::Refused(

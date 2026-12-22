@@ -405,22 +405,30 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     if cancel.is_cancelled() {
         engine_cancel.cancel();
     }
+    // What arrives while the turn runs — the person's next message, a note
+    // from a finished background job — comes down this inbox; a Stop wakes it
+    // too, so a script that is running is noticed at once.
+    let inbox = hook_engine::Steer::new();
     // Losing the lease mid-turn cancels the engine the same way a Stop does:
     // the machine that took the chat on owns its next rounds.
     let lost_watch = {
         let engine_cancel = engine_cancel.clone();
         let mine = lease_cancel.clone();
+        let woken = inbox.clone();
         crate::rt::spawn(async move {
             mine.wait().await;
             engine_cancel.cancel();
+            woken.wake();
         })
     };
     let turn_cancel = cancel.clone();
     let watched = engine_cancel.clone();
+    let woken = inbox.clone();
     let watcher = crate::rt::spawn(async move {
         loop {
             if turn_cancel.is_cancelled() {
                 watched.cancel();
+                woken.wake();
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -481,6 +489,16 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     // the chat between its rows — a picture it showed, a question it asked.
     // They belong after the rows that had been produced by that moment.
     let mid_turn: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    // The chat's way in while this turn runs: a message pushed into the inbox
+    // is read at the next step, and its row is written after the round that was
+    // running when it arrived.
+    crate::state::lock(&state.steers).insert(
+        chat_id.clone(),
+        crate::state::TurnSteer {
+            steer: inbox.clone(),
+            mid: mid_turn.clone(),
+        },
+    );
     let sink = Arc::new(EngineSink::new(
         state.clone(),
         chat_id.clone(),
@@ -529,6 +547,7 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
                 messages: history,
                 cancel: engine_cancel,
                 reload: Some(reload),
+                steer: Some(inbox.clone()),
             },
             host,
             sink.as_ref(),
@@ -536,6 +555,9 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
         .await;
     watcher.abort();
     lost_watch.abort();
+    // The engine reads no more of its inbox: a message that arrives from here
+    // on starts a turn of its own (see `steer` below).
+    crate::state::lock(&state.steers).remove(&chat_id);
     // True when another machine took the chat on mid-turn: the rounds this
     // turn wrote after that belong to the machine that owns the chat now. The
     // lease itself is given up once the turn's last events are out: a machine
@@ -777,6 +799,12 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     // A child that finished while this turn was running gets its note answered
     // now, once the chat is no longer busy.
     crate::subagents::parent_turn_finished(&state, &chat_id);
+    crate::jobs::parent_turn_finished(&state, &chat_id);
+    // A message that landed in the inbox after the engine stopped reading it is
+    // in the chat already: answer it in a turn of its own.
+    if !inbox.take().is_empty() {
+        crate::turn::kick(state.clone(), chat_id.clone());
+    }
     result
 }
 
@@ -1066,6 +1094,79 @@ fn user_message(
     Some(EngineMessage::user(text).with_images(images))
 }
 
+/// Hand a message to the turn that is running in this chat: the person's next
+/// message, or a note from a finished background job.
+///
+/// The message's row is written into the chat where the reader saw it — after
+/// the round that was running when it arrived — and the engine reads it as the
+/// newest word at its next step, cutting the model stream or moving a running
+/// script to the background. `Ok(false)` means no turn has an inbox in this
+/// chat (it ended in the meantime): the caller starts a turn instead.
+pub(crate) fn steer(
+    state: &Arc<AppState>,
+    chat_id: &str,
+    message: StoredMessage,
+) -> Result<bool, String> {
+    let Some(handle) = crate::state::lock(&state.steers).get(chat_id).cloned() else {
+        return Ok(false);
+    };
+    let engine_message = steer_engine_message(state, chat_id, &message);
+    let id = message.id.clone();
+    state.store.update(chat_id, |chat| {
+        crate::turn::push_mid_turn(chat, message, true);
+        chat.meta.updated_at = now_ms();
+    })?;
+    handle
+        .mid
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .push(id);
+    if let Some(engine_message) = engine_message {
+        handle.steer.push(engine_message);
+    }
+    state.sync.wake();
+    Ok(true)
+}
+
+/// The same stored message as the engine reads it — the rendering the history
+/// uses, so a steered message looks to the model exactly like one that arrived
+/// between turns.
+fn steer_engine_message(
+    state: &AppState,
+    chat_id: &str,
+    message: &StoredMessage,
+) -> Option<EngineMessage> {
+    match message.role.as_str() {
+        "user" | "picture" => {
+            let vision = state.sees_images(chat_id);
+            let send_images: HashSet<String> = if vision {
+                message.attachments.iter().map(|entry| entry.id.clone()).collect()
+            } else {
+                HashSet::new()
+            };
+            let read_image = |attachment: &Attachment| -> Option<String> {
+                if !send_images.contains(&attachment.id) {
+                    return None;
+                }
+                state.store.read_image(chat_id, &attachment.id).ok()
+            };
+            user_message(
+                &message.content,
+                message.origin.as_deref(),
+                &message.paths,
+                &message.attachments,
+                vision,
+                &send_images,
+                &read_image,
+            )
+        }
+        "system" if !message.content.trim().is_empty() => {
+            Some(EngineMessage::system(message.content.clone()))
+        }
+        _ => None,
+    }
+}
+
 /// Hook's provider client behind the engine's `Model` trait.
 struct ProviderModel {
     /// The band each conversation was last reminded at. Shared with the process
@@ -1124,19 +1225,37 @@ impl Model for ProviderModel {
         }
         let tools = hook_engine::request::tool_schemas(&request.tools);
 
+        // The stream stops on the turn's Stop (self.cancel) or on the round's own
+        // cancellation — a new message arrived while the model was answering —
+        // and one token follows both.
+        let stream_cancel = CancelToken::new();
+        let linked = stream_cancel.clone();
+        let stop = self.cancel.clone();
+        let round = cancel.clone();
+        let follow = crate::rt::spawn(async move {
+            loop {
+                if stop.is_cancelled() || round.is_cancelled() {
+                    linked.cancel();
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+
         let outcome = provider::stream_chat(
             &self.cfg,
             &self.token,
             &self.context,
             &history,
             Some(&tools),
-            self.cancel.clone(),
+            stream_cancel,
             |chunk| match chunk {
                 Chunk::Text(text) => events.event(EngineEvent::TextDelta(text)),
                 Chunk::Reasoning(text) => events.event(EngineEvent::ReasoningDelta(text)),
             },
         )
         .await;
+        follow.abort();
 
         match outcome {
             Ok(Outcome::Completed(done)) => {
@@ -1174,7 +1293,30 @@ impl Model for ProviderModel {
                     stream_ms: done.stream_ms,
                 })
             }
-            Ok(Outcome::Cancelled) => Err(ModelError::Cancelled),
+            Ok(Outcome::Cancelled(partial)) => {
+                if self.cancel.is_cancelled() {
+                    // A Stop: the host keeps the partial text itself, the way
+                    // it always did, and the turn ends here.
+                    return Err(ModelError::Cancelled);
+                }
+                // A new message arrived while the model was answering: what it
+                // had already said stands as its own message, without the tool
+                // call it may have been half-way through writing.
+                let mut message = EngineMessage::assistant(partial.text);
+                message.reasoning = Some(partial.reasoning).filter(|text| !text.trim().is_empty());
+                message.reasoning_field = partial.reasoning_field;
+                let usage = partial.usage.unwrap_or_default();
+                Ok(Completion {
+                    message,
+                    usage: EngineUsage {
+                        input_tokens: usage.prompt_tokens as u64,
+                        output_tokens: usage.completion_tokens as u64,
+                        cached_input_tokens: 0,
+                    },
+                    stop: StopReason::Interrupted,
+                    stream_ms: partial.stream_ms,
+                })
+            }
             Err(error) => {
                 if self.cancel.is_cancelled() || cancel.is_cancelled() {
                     Err(ModelError::Cancelled)
@@ -1927,7 +2069,12 @@ struct EngineHost {
     /// True when this process is driving the chat the script was started for.
     /// A relayed `code.run` on another machine is not; see `subagents::finish`.
     parent_owned: bool,
+    /// The turn's own Stop token: the legacy tool dispatcher (`ask`) follows
+    /// it, and it ends the turn's model stream.
     cancel: CancelToken,
+    /// The stop signal of this execution: local calls follow it, and it is what
+    /// a job's stop cancels. A fresh one per script, made in `for_execution`.
+    stop: Cancellation,
     context: HostContext,
     images: Mutex<Vec<HostImage>>,
     deadline: Mutex<Option<Instant>>,
@@ -1960,6 +2107,7 @@ impl EngineHost {
             user_initiated,
             parent_owned,
             cancel,
+            stop: Cancellation::new(),
             context: HostContext {
                 machine,
                 platform: std::env::consts::OS.into(),
@@ -2032,11 +2180,18 @@ impl EngineHost {
             },
             cancel: hook_code::Cancellation::new(),
         };
-        let turn_cancel = self.cancel.clone();
+        // The forwarded call follows this execution's own stop, not the turn's:
+        // a script that became a background job keeps running after Stop.
+        let execution_stop = self.stop.clone();
         let stop = request.cancel.clone();
         let watcher = crate::rt::spawn(async move {
-            turn_cancel.wait().await;
-            stop.cancel();
+            loop {
+                if execution_stop.is_cancelled() {
+                    stop.cancel();
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
         });
         let (params, wait) =
             machines::code_run_params(&self.chat_id, self.user_initiated, &request);
@@ -2102,6 +2257,13 @@ impl Host for EngineHost {
                 "compacted": true,
                 "note": "The conversation is folded into your summary, and this run continues from it. What you folded is still stored: `chats.read` on this conversation returns it."
             }));
+        }
+
+        // Background jobs of this conversation are the conversation's own, not a
+        // machine's: a script running anywhere reaches its chat's jobs.
+        if path.starts_with("jobs.") {
+            return crate::jobs::call(&self.state, &self.chat_id, path, args, &self.stop)
+                .map_err(|error| error.at(path));
         }
 
         // Extension tools and API documentation are model-level functions.
@@ -2291,7 +2453,7 @@ impl Host for EngineHost {
                     &self.chat_id,
                     path,
                     args,
-                    &self.cancel,
+                    &self.stop,
                     deadline,
                 )
                 .map_err(|error| HostError::failed(error).at(path))
@@ -2531,6 +2693,47 @@ impl Host for EngineHost {
             .deadline
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(deadline);
+    }
+
+    fn supports_background(&self) -> bool {
+        true
+    }
+
+    /// A host for one script: its own stop signal, and its own pictures,
+    /// deadline and rewrite flag, so two scripts running at once (a foreground
+    /// one and a job that was moved to the background) do not share them.
+    fn for_execution(&self, stop: &Cancellation) -> Option<Arc<dyn Host>> {
+        Some(Arc::new(EngineHost {
+            state: self.state.clone(),
+            chat_id: self.chat_id.clone(),
+            user_initiated: self.user_initiated,
+            parent_owned: self.parent_owned,
+            cancel: self.cancel.clone(),
+            stop: stop.clone(),
+            context: self.context.clone(),
+            images: Mutex::new(Vec::new()),
+            deadline: Mutex::new(None),
+            rewritten: std::sync::atomic::AtomicBool::new(false),
+            sink: self.sink.clone(),
+            mid_turn: self.mid_turn.clone(),
+        }))
+    }
+
+    fn background(
+        &self,
+        spec: hook_code::BackgroundSpec,
+        run: hook_code::ExecutionFuture,
+        stop: Cancellation,
+    ) -> Result<String, HostError> {
+        let context = self.context();
+        Ok(crate::jobs::start(
+            &self.state,
+            self.chat_id.clone(),
+            spec,
+            run,
+            stop,
+            context,
+        ))
     }
 }
 
@@ -3202,6 +3405,7 @@ mod integration_tests {
                     messages: vec![EngineMessage::user("hi")],
                     cancel: Cancellation::new(),
                     reload: None,
+                    steer: None,
                 },
                 Arc::new(TestHost),
                 &NoopSink,

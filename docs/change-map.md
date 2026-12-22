@@ -409,6 +409,25 @@ Contents:
   syncs, it can be read on the phone, and deleting its parent deletes it.
   The old `ChatMeta.kind`/`remote` fields are migration input only; do not add a
   writer.
+- **Steering a running turn and background jobs:**
+  `hook-engine`'s `Steer` inbox (`steer.rs`) is in `TurnInput::steer`; the loop
+  races each model round and each script against it (`StopReason::Interrupted`
+  for a cut stream, `Host::background(spec, run, stop)` for a script still in
+  flight) → `hook-core`'s `state.steers` (`TurnSteer`, registered and removed by
+  `engine_turn::run`) → `engine_turn::steer` (writes the row with
+  `turn::push_mid_turn` and pushes the engine message) ← `commands::send_message`
+  and `session::send_chat_message` when the chat is busy → `jobs.rs`
+  (`JobBoard`, `JobHandle`, `start`/`finish`/`deliver`, `jobs::call` for the
+  `jobs.*` host functions) → `StreamEvent::Jobs` → `commands.rs`
+  (`list_jobs`/`stop_job`/`stop_all_jobs`) + `generate_handler!` →
+  `bridge.ts`/`types.ts`/`mock.ts` → `useChatStore` (`jobs`, `stopping`) →
+  `packages/chat/src/JobsPanel.tsx` (above the composer in `apps/chat/App.tsx`).
+  A host that cannot keep a script running answers `supports_background` false and
+  `host.rs` in `hook-web` refuses `jobs.*`; every universal-API path needs its
+  answer there. `schemas/jobs.rs` defines the four functions; `format_execution`
+  is exported from `hook-engine` so a job's note reads exactly like its tool
+  result would have. Stop is `commands::stop_stream`: local token first, relay
+  only in a background task.
 
 ## Credits, models and providers
 

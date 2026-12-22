@@ -594,7 +594,7 @@ pub async fn run(
         return Err("The conversation changed while it was being compacted.".into());
     }
     let summary = text.trim().to_string();
-    let cancelled = matches!(outcome, Ok(Outcome::Cancelled));
+    let cancelled = matches!(outcome, Ok(Outcome::Cancelled(_)));
     let failure = match &outcome {
         _ if cancelled => None,
         Ok(Outcome::Completed(_)) if !summary.is_empty() => None,

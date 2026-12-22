@@ -584,6 +584,9 @@ impl WebSession {
             // the one in this page, and there is no second writer to rebuild it
             // from. See `host.rs`, which refuses the path.
             reload: None,
+            // A tab has no background runner, so nothing interrupts a running
+            // step: a second message waits for the turn to end, as before.
+            steer: None,
         };
         let outcome = engine.run(input, host, &sink).await;
         *self.running.lock().expect("session poisoned") = None;

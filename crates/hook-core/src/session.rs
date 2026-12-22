@@ -23,6 +23,8 @@ use crate::store::{now_ms, Chat, Message};
 pub(crate) fn delete_local_chat(state: &Arc<AppState>, chat_id: &str) -> Result<(), String> {
     // The children are part of this conversation, not orphans in the list.
     crate::subagents::delete_for_parent(state, chat_id);
+    // Its background scripts stop with it.
+    crate::jobs::remove_chat(state, chat_id);
     state.preview.stop_chat(chat_id);
     state.store.delete(chat_id)?;
     state.sync.wake();
@@ -133,6 +135,13 @@ pub(crate) fn send_chat_message(
     let mut chat = state.store.load(chat_id)?;
     let mut message = Message::new("user", text, "complete");
     message.origin = Some(crate::devices::origin(state));
+    // A message typed while the agent works steers the running turn, the way
+    // the window's own send does.
+    if state.turns.is_busy(chat_id)
+        && crate::engine_turn::steer(state, chat_id, message.clone())?
+    {
+        return Ok(());
+    }
     commit_and_start(state, &mut chat, message, context)?;
     Ok(())
 }

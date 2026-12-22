@@ -910,10 +910,6 @@ pub async fn send_message(
         }
     }
 
-    if state.turns.is_busy(&chat.meta.id) {
-        return Err("A reply is already streaming in this chat.".into());
-    }
-
     chat.meta.updated_at = now_ms();
     let mut message = Message::new("user", &text, "complete");
     message.origin = Some(crate::devices::origin(state.inner()));
@@ -924,6 +920,28 @@ pub async fn send_message(
         .map(|(attachment, _)| attachment)
         .collect();
     message.paths = paths;
+
+    // A message typed while the agent is working steers the turn that is
+    // running: it interrupts the step in flight (a model stream is cut, a
+    // running script moves to the background) and the turn answers it next.
+    if state.turns.is_busy(&chat.meta.id) {
+        if crate::engine_turn::steer(state.inner(), &chat.meta.id, message.clone())? {
+            // Show it in the window now: it is in the chat, under the work that
+            // was running when the person wrote it.
+            if let Ok(shown) = state.store.load(&chat.meta.id) {
+                crate::turn::emit(
+                    state.inner(),
+                    &chat.meta.id,
+                    crate::turn::StreamEvent::Done {
+                        messages: shown.messages,
+                        meta: shown.meta,
+                    },
+                );
+            }
+            return Ok(chat.meta.id);
+        }
+    }
+
     // What this window is showing rides on this message's turn, and only this
     // one. The desktop chat window sets no context, so it sends none — whatever
     // the last browser dock message was looking at is not this window's view.
@@ -1107,46 +1125,85 @@ pub fn edit_message(
     Ok(())
 }
 
+/// Stop the turn of a chat. The stop is local and immediate when this machine
+/// is the one running it — the token is pulled before anything is read, so the
+/// model stream ends and a running script moves to the background at once.
+/// Only when there is no local stream is the relay asked who owns the turn, and
+/// that conversation is told off this call so the window never waits for it.
 #[tauri::command]
 pub async fn stop_stream(state: State<'_, Arc<AppState>>, chat_id: String) -> Result<(), String> {
-    let chat = state.store.load(&chat_id)?;
+    let app = state.inner().clone();
+    if crate::session::stop_chat_turn(&app, &chat_id) {
+        return Ok(());
+    }
+    let chat = app.store.load(&chat_id)?;
     if let Some(device) = chat
         .meta
         .device_id
         .as_deref()
-        .filter(|id| !id.is_empty() && *id != crate::devices::local_id(state.inner()))
+        .filter(|id| !id.is_empty() && *id != crate::devices::local_id(&app))
     {
         if chat.meta.agent.is_some() {
-            crate::session::remote_rpc(
-                state.inner(),
-                device,
-                "agent.stop",
-                serde_json::json!({ "id": chat_id }),
-                Duration::from_secs(20),
-            )
-            .await?;
+            let target = device.to_string();
+            let id = chat_id.clone();
+            crate::rt::spawn(async move {
+                let _ = crate::session::remote_rpc(
+                    &app,
+                    &target,
+                    "agent.stop",
+                    serde_json::json!({ "id": id }),
+                    Duration::from_secs(20),
+                )
+                .await;
+            });
             return Ok(());
         }
     }
-    // Another of the account's machines may be the one running this chat's
-    // turn — a message written on the phone runs there, and its stream is what
-    // this window is showing. The Stop has to reach that machine's engine.
-    let me = crate::devices::local_id(state.inner());
-    if let Some(lease) = crate::lease::current(state.inner(), &chat_id).await {
-        if lease.live && lease.owner_device != me {
-            crate::session::remote_rpc(
-                state.inner(),
-                &lease.owner_device,
-                "turn.stop",
-                serde_json::json!({ "chatId": chat_id }),
-                Duration::from_secs(10),
-            )
-            .await?;
-            return Ok(());
+    // Another of the account's machines may be the one running this chat's turn
+    // — a message written on the phone runs there, and its stream is what this
+    // window is showing. The Stop has to reach that machine's engine, and the
+    // relay may take a moment to say which one it is: off this call.
+    let me = crate::devices::local_id(&app);
+    crate::rt::spawn(async move {
+        if let Some(lease) = crate::lease::current(&app, &chat_id).await {
+            if lease.live && lease.owner_device != me {
+                let owner = lease.owner_device.clone();
+                let _ = crate::session::remote_rpc(
+                    &app,
+                    &owner,
+                    "turn.stop",
+                    serde_json::json!({ "chatId": chat_id }),
+                    Duration::from_secs(10),
+                )
+                .await;
+            }
         }
-    }
-    crate::session::stop_chat_turn(state.inner(), &chat_id);
+    });
     Ok(())
+}
+
+/// The background jobs of a chat as the panel draws them: oldest first, with
+/// what each one is and whether it is still running.
+#[tauri::command]
+pub fn list_jobs(
+    state: State<'_, Arc<AppState>>,
+    chat_id: String,
+) -> Vec<crate::jobs::JobView> {
+    state.jobs.views(&chat_id)
+}
+
+/// Stop one background job (the panel's Stop on a row). True when the job was
+/// there to be told; its status becomes stopped when the script ends.
+#[tauri::command]
+pub fn stop_job(state: State<'_, Arc<AppState>>, job_id: String) -> bool {
+    crate::jobs::stop(state.inner(), None, &job_id)
+}
+
+/// Stop every running background job of a conversation (the panel's Stop all).
+/// Returns how many were still running.
+#[tauri::command]
+pub fn stop_all_jobs(state: State<'_, Arc<AppState>>, chat_id: String) -> usize {
+    crate::jobs::stop_all(state.inner(), &chat_id)
 }
 
 /// Answer a question the agent asked. The answer releases the parked turn, so

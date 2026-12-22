@@ -69,6 +69,8 @@ pub const HOT: &[&str] = &[
     "set_title",
     "progress.note",
     "context.compact",
+    "jobs.list",
+    "jobs.wait",
 ];
 
 /// The tools whose names do not map mechanically. Everything else is a
@@ -105,6 +107,10 @@ const FIXED: &[(&str, &str)] = &[
     ("agents_send", "agents.send"),
     ("agents_wait", "agents.wait"),
     ("agents_stop", "agents.stop"),
+    ("jobs_list", "jobs.list"),
+    ("jobs_get", "jobs.get"),
+    ("jobs_wait", "jobs.wait"),
+    ("jobs_stop", "jobs.stop"),
     ("list_coding_sessions", "sessions.list"),
     ("list_tabs", "browser.tabs"),
     ("read_page", "browser.read"),
@@ -177,6 +183,9 @@ pub fn functions() -> Vec<Function> {
         add(&mut out, &mut seen, &value);
     }
     for value in schemas::subagents::definitions() {
+        add(&mut out, &mut seen, &value);
+    }
+    for value in schemas::jobs::definitions() {
         add(&mut out, &mut seen, &value);
     }
     if let Some(list) = schemas::tools::definitions().as_array() {
@@ -704,7 +713,7 @@ mod stability {
         }
         assert_eq!(
             (text.len(), format!("{hash:016x}")),
-            (22132, String::from("ec4413a0a245af3c")),
+            (23057, String::from("84b7ec81e56c0466")),
             "the declaration changed; if that is intended, update this digest"
         );
     }

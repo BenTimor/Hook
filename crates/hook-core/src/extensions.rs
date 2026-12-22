@@ -896,7 +896,7 @@ fn host_call(
         if !state.capabilities.projects {
             return Err("This machine has no project folder. Run this script on a computer.".into());
         }
-        let cancel = crate::provider::CancelToken::new();
+        let cancel = hook_code::Cancellation::new();
         return crate::local_tools::execute(state, chat_id, path, args, &cancel, None);
     }
     if path == "progress.note" {

@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use regex::RegexBuilder;
 use serde_json::{json, Value};
 
-use crate::provider::CancelToken;
+use hook_code::Cancellation;
 use crate::state::AppState;
 
 // `fs.*`, `shell.run`, `cwd.*` and `scratch.*` are the machine-local family; the
@@ -109,7 +109,7 @@ pub fn execute(
     chat_id: &str,
     path: &str,
     args: &Value,
-    cancel: &CancelToken,
+    cancel: &Cancellation,
     deadline: Option<Instant>,
 ) -> Result<Value, String> {
     match path {
@@ -571,7 +571,7 @@ fn search(
     state: &AppState,
     chat_id: &str,
     args: &Value,
-    cancel: &CancelToken,
+    cancel: &Cancellation,
 ) -> Result<Value, String> {
     let root = resolve(
         state,
@@ -583,7 +583,7 @@ fn search(
 
 /// The search itself, over one folder: it holds no state, so a test points it
 /// at a folder it made.
-fn search_tree(root: &Path, args: &Value, cancel: &CancelToken) -> Result<Value, String> {
+fn search_tree(root: &Path, args: &Value, cancel: &Cancellation) -> Result<Value, String> {
     // A regex is not trimmed: a leading or trailing space is part of what the
     // caller asked to find. Only an empty one is refused.
     let pattern = args
@@ -919,7 +919,7 @@ fn shell(
     state: &AppState,
     chat_id: &str,
     args: &Value,
-    cancel: &CancelToken,
+    cancel: &Cancellation,
     deadline: Option<Instant>,
 ) -> Result<Value, String> {
     let line = arg_str(args, "command")?;
@@ -967,7 +967,7 @@ fn run_shell(
     line: &str,
     cwd: &Path,
     limit: Instant,
-    cancel: &CancelToken,
+    cancel: &Cancellation,
 ) -> Result<ShellOutcome, String> {
     run_shell_in(kind, line, cwd, limit, cancel, &std::env::temp_dir())
 }
@@ -977,7 +977,7 @@ fn run_shell_in(
     line: &str,
     cwd: &Path,
     limit: Instant,
-    cancel: &CancelToken,
+    cancel: &Cancellation,
     temp_root: &Path,
 ) -> Result<ShellOutcome, String> {
     let temp = if kind.writes_script() {
@@ -1312,7 +1312,7 @@ mod tests {
             line,
             &std::env::temp_dir(),
             Instant::now() + Duration::from_secs(60),
-            &CancelToken::new(),
+            &Cancellation::new(),
         )
         .map(|outcome| outcome.exit_code == Some(0) && outcome.stdout.trim() == "ok")
         .unwrap_or(false)
@@ -1377,7 +1377,7 @@ mod tests {
                     echo \"a & b | c\"\r\n\
                     echo %HOOK_TEST%\r\n\
                     echo one | findstr one";
-        let outcome = run_shell(Shell::Cmd, line, &dir.0, limit(), &CancelToken::new())
+        let outcome = run_shell(Shell::Cmd, line, &dir.0, limit(), &Cancellation::new())
             .expect("a run");
         assert_eq!(outcome.exit_code, Some(0), "{:?}", outcome.stderr);
         let lines: Vec<&str> = outcome.stdout.lines().map(str::trim_end).collect();
@@ -1400,7 +1400,7 @@ mod tests {
             "echo spaced",
             &dir.0,
             limit(),
-            &CancelToken::new(),
+            &Cancellation::new(),
             &temp,
         )
         .expect("a run");
@@ -1418,7 +1418,7 @@ mod tests {
     fn powershell_reads_quotes_and_pipes_as_written() {
         let dir = TempDir::new();
         let line = "Write-Output \"a & b | c\"\nWrite-Output (1 + 1)";
-        let outcome = run_shell(Shell::PowerShell, line, &dir.0, limit(), &CancelToken::new())
+        let outcome = run_shell(Shell::PowerShell, line, &dir.0, limit(), &Cancellation::new())
             .expect("a run");
         assert_eq!(outcome.exit_code, Some(0), "{:?}", outcome.stderr);
         let lines: Vec<&str> = outcome.stdout.lines().collect();
@@ -1430,7 +1430,7 @@ mod tests {
     fn sh_reads_quotes_and_pipes_as_written() {
         let dir = TempDir::new();
         let line = "printf '%s\\n' \"a & b | c\"\necho one | tr a-z A-Z";
-        let outcome = run_shell(Shell::Sh, line, &dir.0, limit(), &CancelToken::new())
+        let outcome = run_shell(Shell::Sh, line, &dir.0, limit(), &Cancellation::new())
             .expect("a run");
         assert_eq!(outcome.exit_code, Some(0), "{:?}", outcome.stderr);
         let lines: Vec<&str> = outcome.stdout.lines().collect();
@@ -1441,7 +1441,7 @@ mod tests {
     fn every_shell_runs_in_the_folder_it_was_given() {
         let dir = TempDir::new();
         std::fs::write(dir.0.join("hello.txt"), "hello from the folder").expect("a file");
-        let cancel = CancelToken::new();
+        let cancel = Cancellation::new();
         for kind in runnable_shells() {
             let line = match kind {
                 Shell::Cmd => "type hello.txt",
@@ -1462,7 +1462,7 @@ mod tests {
     #[test]
     fn a_command_that_does_not_exist_is_a_failure_with_a_reason() {
         let dir = TempDir::new();
-        let cancel = CancelToken::new();
+        let cancel = Cancellation::new();
         for kind in runnable_shells() {
             let outcome = run_shell(
                 kind,
@@ -1484,7 +1484,7 @@ mod tests {
     #[test]
     fn a_command_that_outlives_its_timeout_comes_back_promptly() {
         let dir = TempDir::new();
-        let cancel = CancelToken::new();
+        let cancel = Cancellation::new();
         for kind in runnable_shells() {
             let line = match kind {
                 // A grandchild, which is the case that used to hold the pipes
@@ -1543,7 +1543,7 @@ mod tests {
         let dir = TempDir::new();
         searchable_tree(&dir.0);
         let answer =
-            search_tree(&dir.0, &json!({ "regex": "needle" }), &CancelToken::new()).expect("a search");
+            search_tree(&dir.0, &json!({ "regex": "needle" }), &Cancellation::new()).expect("a search");
         let paths = paths(&answer);
         assert!(paths.iter().any(|path| path.ends_with("main.rs")), "{paths:?}");
         assert!(paths.iter().any(|path| path.ends_with("lib.rs")), "{paths:?}");
@@ -1576,7 +1576,7 @@ mod tests {
         let answer = search_tree(
             &dir.0,
             &json!({ "regex": "zzz-not-here" }),
-            &CancelToken::new(),
+            &Cancellation::new(),
         )
         .expect("a search");
         assert!(paths(&answer).is_empty());
@@ -1591,7 +1591,7 @@ mod tests {
         let answer = search_tree(
             &dir.0,
             &json!({ "regex": "needle", "glob": "*.rs" }),
-            &CancelToken::new(),
+            &Cancellation::new(),
         )
         .expect("a search");
         let found = paths(&answer);
@@ -1602,7 +1602,7 @@ mod tests {
         let answer = search_tree(
             &dir.0,
             &json!({ "regex": "needle", "glob": "src/**/*.rs" }),
-            &CancelToken::new(),
+            &Cancellation::new(),
         )
         .expect("a search");
         assert_eq!(paths(&answer).len(), 2);
@@ -1615,7 +1615,7 @@ mod tests {
         let answer = search_tree(
             &dir.0,
             &json!({ "regex": "needle", "maxResults": 1 }),
-            &CancelToken::new(),
+            &Cancellation::new(),
         )
         .expect("a search");
         assert_eq!(paths(&answer).len(), 1);
@@ -1624,7 +1624,7 @@ mod tests {
         let answer = search_tree(
             &dir.0,
             &json!({ "regex": "^needle$", "ignoreCase": true }),
-            &CancelToken::new(),
+            &Cancellation::new(),
         )
         .expect("a search");
         assert_eq!(paths(&answer).len(), 3);
@@ -1639,7 +1639,7 @@ mod tests {
         )
         .expect("a file");
         let answer =
-            search_tree(&dir.0, &json!({ "regex": "needle" }), &CancelToken::new()).expect("a search");
+            search_tree(&dir.0, &json!({ "regex": "needle" }), &Cancellation::new()).expect("a search");
         let text = answer["matches"][0]["text"].as_str().unwrap_or_default();
         assert!(text.chars().count() <= SEARCH_LINE_CHARS + 1, "{}", text.len());
         assert!(text.ends_with('…'), "{text}");
@@ -1648,7 +1648,7 @@ mod tests {
     #[test]
     fn a_broken_pattern_says_so() {
         let dir = TempDir::new();
-        let error = search_tree(&dir.0, &json!({ "regex": "(" }), &CancelToken::new())
+        let error = search_tree(&dir.0, &json!({ "regex": "(" }), &Cancellation::new())
             .expect_err("a refusal");
         assert!(error.contains("not a regular expression"), "{error}");
     }

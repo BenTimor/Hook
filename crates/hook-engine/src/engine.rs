@@ -8,14 +8,16 @@ use std::fmt;
 use std::sync::Arc;
 
 use hook_code::{
-    Cancellation, Execution, Host, HostContext, HostImage, Limits, RunRequest, ScriptErrorKind,
+    BackgroundSpec, Cancellation, CodeRuntime, Execution, ExecutionFuture, Host, HostContext,
+    HostImage, Limits, RunRequest, ScriptErrorKind,
 };
 use serde_json::Value;
 
 use crate::events::{EngineEvent, EventSink};
 use crate::message::{ImagePart, Message, ToolCall};
-use crate::model::{Model, ModelError, Request, Usage};
+use crate::model::{Model, ModelError, Request, StopReason, Usage};
 use crate::runtime::RuntimeBook;
+use crate::steer::SteerHandle;
 use crate::tool::{self, ExecuteCode, ToolError};
 
 #[derive(Clone, Debug)]
@@ -82,11 +84,11 @@ impl Engine {
     /// are only the new ones, in order.
     pub async fn run(
         &self,
-        input: TurnInput,
+        mut input: TurnInput,
         host: Arc<dyn Host>,
         events: &dyn EventSink,
     ) -> Result<TurnOutcome, EngineError> {
-        let mut history = input.messages;
+        let mut history = std::mem::take(&mut input.messages);
         let mut appended = Vec::new();
         let mut usage = Usage::default();
         // Time the provider's streams were live across the turn, and how many
@@ -108,6 +110,17 @@ impl Engine {
         let mut round = 0usize;
 
         loop {
+            // Whatever arrived while the last step ran is the newest word: the
+            // person steered the turn, or a background job finished. It joins
+            // the history in the order it arrived, before the next request is
+            // built.
+            if let Some(steer) = &input.steer {
+                for message in steer.take() {
+                    history.push(message.clone());
+                    appended.push(message);
+                }
+            }
+
             if input.cancel.is_cancelled() {
                 return Ok(TurnOutcome {
                     messages: appended,
@@ -135,7 +148,35 @@ impl Engine {
                 tools: vec![tool::schema()],
             };
 
-            let completion = match self.model.complete(&request, events, &input.cancel).await {
+            // A round is cut short when a message arrives while the model is
+            // answering, or when the turn is stopped. The round has its own
+            // token so the adapter can tell the two apart: a Steer-handed cut
+            // hands back what the model had said so far (StopReason::Interrupted)
+            // instead of failing the turn.
+            let completion = match &input.steer {
+                Some(steer) => {
+                    let round_cancel = Cancellation::new();
+                    let mut answering = Box::pin(self.model.complete(
+                        &request,
+                        events,
+                        &round_cancel,
+                    ));
+                    let ready = steer.ready();
+                    futures_util::pin_mut!(ready);
+                    match futures_util::future::select(answering.as_mut(), ready).await {
+                        futures_util::future::Either::Left((result, _)) => result,
+                        futures_util::future::Either::Right(_) => {
+                            round_cancel.cancel();
+                            answering.await
+                        }
+                    }
+                }
+                // No inbox to watch: the turn's stop signal goes straight to
+                // the model, exactly as it always did.
+                None => self.model.complete(&request, events, &input.cancel).await,
+            };
+
+            let completion = match completion {
                 Ok(completion) => completion,
                 Err(ModelError::Cancelled) => {
                     return Ok(TurnOutcome {
@@ -154,6 +195,37 @@ impl Engine {
                 }
             };
 
+            if completion.stop == StopReason::Interrupted {
+                // Cut short by a new message, or by Stop.
+                if input.cancel.is_cancelled() {
+                    // A Stop: the host keeps the partial text itself, and
+                    // nothing of this round joins the history.
+                    return Ok(TurnOutcome {
+                        messages: appended,
+                        usage,
+                        context_tokens,
+                        stream_ms,
+                        stop: TurnStop::Cancelled,
+                    });
+                }
+                usage.add(completion.usage);
+                stream_ms = stream_ms.saturating_add(completion.stream_ms);
+                events.event(EngineEvent::Usage(completion.usage));
+                let message = completion.message;
+                if said_something(&message) {
+                    history.push(message.clone());
+                    appended.push(message);
+                }
+                // The host checkpoints the words that did arrive as their own
+                // row; the new message joins the history at the top of the loop
+                // and the next round reads it.
+                events.event(EngineEvent::Round {
+                    messages: appended.clone(),
+                    fresh: false,
+                });
+                continue;
+            }
+
             usage.add(completion.usage);
             stream_ms = stream_ms.saturating_add(completion.stream_ms);
             context_tokens = completion.usage.input_tokens;
@@ -161,10 +233,38 @@ impl Engine {
 
             let message = completion.message;
             let calls = message.tool_calls.clone();
+            // A message that arrived just as the model chose a script: the
+            // script was written before the model heard the person, so it does
+            // not run. What the model said stands; the next round reads the new
+            // message.
+            if !calls.is_empty() && input.steer.as_ref().is_some_and(|steer| steer.has_items()) {
+                let mut said = message;
+                said.tool_calls.clear();
+                if said_something(&said) {
+                    history.push(said.clone());
+                    appended.push(said);
+                }
+                events.event(EngineEvent::Round {
+                    messages: appended.clone(),
+                    fresh: false,
+                });
+                continue;
+            }
             history.push(message.clone());
             appended.push(message);
 
             if calls.is_empty() {
+                // An answer that arrived while a message was already waiting is
+                // not the last word of this turn: the new message is answered
+                // in the next round instead of being left for a turn nobody
+                // starts.
+                if input.steer.as_ref().is_some_and(|steer| steer.has_items()) {
+                    events.event(EngineEvent::Round {
+                        messages: appended.clone(),
+                        fresh: false,
+                    });
+                    continue;
+                }
                 return Ok(TurnOutcome {
                     messages: appended,
                     usage,
@@ -175,7 +275,21 @@ impl Engine {
             }
 
             let mut folded = false;
+            let mut steered = false;
             for call in calls {
+                if steered {
+                    // A round cut short by a new message leaves its remaining
+                    // calls unrun. Every call still owes a result to the
+                    // endpoint, so each of them says why it did not run.
+                    let result = Message::tool_result(
+                        call.id,
+                        "Skipped: a new message arrived from the user before this call ran. Answer that message instead.",
+                        true,
+                    );
+                    history.push(result.clone());
+                    appended.push(result);
+                    continue;
+                }
                 if call.name != tool::EXECUTE_CODE {
                     let result = Message::tool_result(
                         call.id,
@@ -191,9 +305,7 @@ impl Engine {
                     continue;
                 }
 
-                let executed = self
-                    .execute(&call, &host, &input.cancel, events)
-                    .await;
+                let ran = self.execute(&call, &host, &input, events).await;
 
                 // A call that rewrote the conversation ends the round: the
                 // messages before it are inside the summary now, so the history
@@ -214,26 +326,52 @@ impl Engine {
                     }
                 }
 
-                let result = Message::tool_result(call.id, executed.content, executed.is_error);
-                history.push(result.clone());
-                appended.push(result);
+                match ran {
+                    Ran::Done(executed) => {
+                        let result =
+                            Message::tool_result(call.id, executed.content, executed.is_error);
+                        history.push(result.clone());
+                        appended.push(result);
 
-                for image in &executed.images {
-                    let message = Message::user(image.caption.clone()).with_images(vec![ImagePart {
-                        data_url: image.data_url.clone(),
-                    }]);
-                    history.push(message.clone());
-                    appended.push(message);
-                }
+                        for image in &executed.images {
+                            let message =
+                                Message::user(image.caption.clone()).with_images(vec![ImagePart {
+                                    data_url: image.data_url.clone(),
+                                }]);
+                            history.push(message.clone());
+                            appended.push(message);
+                        }
 
-                if executed.cancelled || input.cancel.is_cancelled() {
-                    return Ok(TurnOutcome {
-                        messages: appended,
-                        usage,
-                        context_tokens,
-                        stream_ms,
-                        stop: TurnStop::Cancelled,
-                    });
+                        if executed.cancelled || input.cancel.is_cancelled() {
+                            return Ok(TurnOutcome {
+                                messages: appended,
+                                usage,
+                                context_tokens,
+                                stream_ms,
+                                stop: TurnStop::Cancelled,
+                            });
+                        }
+                    }
+                    Ran::Steered(executed) => {
+                        let result =
+                            Message::tool_result(call.id, executed.content, executed.is_error);
+                        history.push(result.clone());
+                        appended.push(result);
+                        steered = true;
+                    }
+                    Ran::Stopped(executed) => {
+                        let result =
+                            Message::tool_result(call.id, executed.content, executed.is_error);
+                        history.push(result.clone());
+                        appended.push(result);
+                        return Ok(TurnOutcome {
+                            messages: appended,
+                            usage,
+                            context_tokens,
+                            stream_ms,
+                            stop: TurnStop::Cancelled,
+                        });
+                    }
                 }
             }
 
@@ -262,12 +400,12 @@ impl Engine {
         &self,
         tool_call: &ToolCall,
         host: &Arc<dyn Host>,
-        cancel: &Cancellation,
+        input: &TurnInput,
         events: &dyn EventSink,
-    ) -> Executed {
+    ) -> Ran {
         let call = match ExecuteCode::parse(&tool_call.arguments) {
             Ok(call) => call,
-            Err(error) => return refused(error),
+            Err(error) => return Ran::Done(refused(error)),
         };
 
         events.event(EngineEvent::ToolStarted {
@@ -279,39 +417,198 @@ impl Engine {
         });
 
         let limits = self.resolve_limits(&call);
-        let request = RunRequest {
-            code: call.code,
-            functions: self.functions.clone(),
+        let runtime = self.runtime.runtime_for(&call.machine);
+        let spec = BackgroundSpec {
+            tool_call_id: Some(tool_call.id.clone()),
+            title: call.title.clone(),
+            machine: call.machine.clone(),
+            code: call.code.clone(),
             limits: limits.clone(),
-            cancel: cancel.clone(),
         };
 
-        let runtime = self.runtime.runtime_for(&call.machine);
-        let execution = runtime.run(request, host.clone()).await;
-        let context = execution.context.clone().unwrap_or_else(|| host.context());
-        let content = format_execution(&execution, &limits, &context);
-        events.event(EngineEvent::ToolFinished {
-            id: tool_call.id.clone(),
-            output: content.clone(),
-            ok: !execution.is_error(),
-            duration_ms: execution.duration.as_millis() as u64,
-            error: execution
-                .error
-                .as_ref()
-                .map(|error| error.message.clone()),
-        });
-
-        let cancelled = execution
-            .error
-            .as_ref()
-            .is_some_and(|error| error.kind == ScriptErrorKind::Cancelled);
-
-        Executed {
-            content,
-            is_error: execution.is_error(),
-            cancelled,
-            images: execution.images,
+        // A script asked for in the background is never awaited here: the host
+        // keeps it running off the turn and the call returns a job id at once.
+        if call.background {
+            if !host.supports_background() {
+                let content = "The call was refused: this host cannot run a script in the background.\nRun it in the foreground instead (without `background`), with the same `timeout`.\nNothing ran."
+                    .to_string();
+                events.event(EngineEvent::ToolFinished {
+                    id: tool_call.id.clone(),
+                    output: content.clone(),
+                    ok: false,
+                    duration_ms: 0,
+                    error: Some("background runs are not available here".into()),
+                });
+                return Ran::Done(Executed {
+                    content,
+                    is_error: true,
+                    cancelled: false,
+                    images: Vec::new(),
+                });
+            }
+            let stop = Cancellation::new();
+            let exec_host = host.for_execution(&stop).unwrap_or_else(|| host.clone());
+            let request = RunRequest {
+                code: call.code.clone(),
+                functions: self.functions.clone(),
+                limits: limits.clone(),
+                cancel: stop.clone(),
+            };
+            let run = run_future(runtime, request, exec_host);
+            return match host.background(spec, run, stop) {
+                Ok(job_id) => {
+                    let content = background_started(&job_id, &call.title, &call.machine);
+                    events.event(EngineEvent::ToolFinished {
+                        id: tool_call.id.clone(),
+                        output: content.clone(),
+                        ok: true,
+                        duration_ms: 0,
+                        error: None,
+                    });
+                    Ran::Done(Executed {
+                        content,
+                        is_error: false,
+                        cancelled: false,
+                        images: Vec::new(),
+                    })
+                }
+                Err(error) => {
+                    let content =
+                        format!("The call was refused: {}.\nNothing ran.", error.message);
+                    events.event(EngineEvent::ToolFinished {
+                        id: tool_call.id.clone(),
+                        output: content.clone(),
+                        ok: false,
+                        duration_ms: 0,
+                        error: Some(error.message.clone()),
+                    });
+                    Ran::Done(Executed {
+                        content,
+                        is_error: true,
+                        cancelled: false,
+                        images: Vec::new(),
+                    })
+                }
+            };
         }
+
+        // A host that can keep a script running gets a fresh stop signal for
+        // each execution: Stop and a new message move the script to the
+        // background rather than killing it, and only the job's own stop ends
+        // it. A host that cannot keeps the old rule — the turn's cancel reaches
+        // the script, and the engine waits for it to come back.
+        let detachable = host.supports_background() && input.steer.is_some();
+        let stop = if host.supports_background() {
+            Cancellation::new()
+        } else {
+            input.cancel.clone()
+        };
+        let exec_host = host.for_execution(&stop).unwrap_or_else(|| host.clone());
+        let request = RunRequest {
+            code: call.code.clone(),
+            functions: self.functions.clone(),
+            limits: limits.clone(),
+            cancel: stop.clone(),
+        };
+        let mut run = run_future(runtime, request, exec_host);
+
+        // Wait for the script, unless the turn is stopped or steered first.
+        // The script is left running either way: `run` is still pollable here.
+        let mut detached_by: Option<bool> = None; // Some(true) = Stop, Some(false) = a message
+        let mut finished: Option<Execution> = None;
+        loop {
+            if detachable {
+                if input.cancel.is_cancelled() {
+                    detached_by = Some(true);
+                    break;
+                }
+                if input.steer.as_ref().is_some_and(|steer| steer.has_items()) {
+                    detached_by = Some(false);
+                    break;
+                }
+                let steer = input.steer.as_ref().expect("detachable has an inbox");
+                let ready = steer.ready();
+                futures_util::pin_mut!(ready);
+                match futures_util::future::select(run.as_mut(), ready).await {
+                    futures_util::future::Either::Left((execution, _)) => {
+                        finished = Some(execution);
+                        break;
+                    }
+                    futures_util::future::Either::Right(_) => continue,
+                }
+            } else {
+                finished = Some(run.as_mut().await);
+                break;
+            }
+        }
+
+        let execution = match (finished, detached_by) {
+            (Some(execution), _) => execution,
+            (None, Some(by_stop)) => {
+                // The script was still running when the turn was steered or
+                // stopped. It keeps running as a background job, on its own stop
+                // signal; its result arrives as a note when it ends.
+                return match host.background(spec, run, stop.clone()) {
+                    Ok(job_id) => {
+                        let content = if by_stop {
+                            background_on_stop(&job_id, &call.title)
+                        } else {
+                            background_on_steer(&job_id, &call.title)
+                        };
+                        events.event(EngineEvent::ToolFinished {
+                            id: tool_call.id.clone(),
+                            output: content.clone(),
+                            ok: true,
+                            duration_ms: 0,
+                            error: None,
+                        });
+                        let executed = Executed {
+                            content,
+                            is_error: false,
+                            cancelled: false,
+                            images: Vec::new(),
+                        };
+                        if by_stop {
+                            Ran::Stopped(executed)
+                        } else {
+                            Ran::Steered(executed)
+                        }
+                    }
+                    Err(error) => {
+                        // The host said it could take the script and then could
+                        // not: the run was handed over and dropped, so the only
+                        // honest answer is the stop signal and the sentence
+                        // saying nothing of it is kept.
+                        stop.cancel();
+                        let content = format!(
+                            "The script was stopped: it could not be moved to the background ({}).\nNothing from it is kept.",
+                            error.message
+                        );
+                        events.event(EngineEvent::ToolFinished {
+                            id: tool_call.id.clone(),
+                            output: content.clone(),
+                            ok: false,
+                            duration_ms: 0,
+                            error: Some(error.message.clone()),
+                        });
+                        let executed = Executed {
+                            content,
+                            is_error: true,
+                            cancelled: true,
+                            images: Vec::new(),
+                        };
+                        if by_stop {
+                            Ran::Stopped(executed)
+                        } else {
+                            Ran::Steered(executed)
+                        }
+                    }
+                };
+            }
+            (None, None) => unreachable!("a script that neither finished nor detached"),
+        };
+
+        Ran::Done(finish_execution(tool_call, &execution, &limits, host, events, false))
     }
 
     fn resolve_limits(&self, call: &ExecuteCode) -> Limits {
@@ -348,6 +645,12 @@ pub struct TurnInput {
     /// a fold during a long run would only take effect at the next turn, which is
     /// exactly when it is too late to matter.
     pub reload: Option<Reload>,
+    /// Messages that arrive while the turn runs — the person's next message, a
+    /// note from a finished background job. The host pushes them here and wakes
+    /// the inbox when the turn is stopped; the engine appends them to the
+    /// history between steps. `None` on a host that cannot steer a running
+    /// turn: the message then waits for the next turn.
+    pub steer: Option<SteerHandle>,
 }
 
 /// The conversation as the stored chat now reads it.
@@ -406,6 +709,94 @@ struct Executed {
     images: Vec<HostImage>,
 }
 
+/// What one `execute_code` call did.
+enum Ran {
+    /// The script ran to its end (or failed to parse, or was refused).
+    Done(Executed),
+    /// A new message arrived while the script was running: it was moved to the
+    /// background and the round's remaining calls are skipped.
+    Steered(Executed),
+    /// Stop was pressed while the script was running: it was moved to the
+    /// background and the turn is over.
+    Stopped(Executed),
+}
+
+/// True when an assistant message says something worth keeping: text, or the
+/// thinking that produced it.
+fn said_something(message: &Message) -> bool {
+    !message.content.trim().is_empty()
+        || message
+            .reasoning
+            .as_deref()
+            .is_some_and(|text| !text.trim().is_empty())
+}
+
+/// The script's own future, owned by the host that finishes it. The runtime is
+/// held by the future so it outlives the call that started it.
+fn run_future(
+    runtime: Arc<dyn CodeRuntime>,
+    request: RunRequest,
+    host: Arc<dyn Host>,
+) -> ExecutionFuture {
+    Box::pin(async move {
+        let runtime = runtime;
+        runtime.run(request, host).await
+    })
+}
+
+/// Shape one finished execution as the tool result the model reads, and tell
+/// the window the script ended.
+fn finish_execution(
+    tool_call: &ToolCall,
+    execution: &Execution,
+    limits: &Limits,
+    host: &Arc<dyn Host>,
+    events: &dyn EventSink,
+    stopped: bool,
+) -> Executed {
+    let context = execution.context.clone().unwrap_or_else(|| host.context());
+    let content = format_execution(execution, limits, &context);
+    events.event(EngineEvent::ToolFinished {
+        id: tool_call.id.clone(),
+        output: content.clone(),
+        ok: !execution.is_error(),
+        duration_ms: execution.duration.as_millis() as u64,
+        error: execution.error.as_ref().map(|error| error.message.clone()),
+    });
+    let cancelled = stopped
+        || execution
+            .error
+            .as_ref()
+            .is_some_and(|error| error.kind == ScriptErrorKind::Cancelled);
+    Executed {
+        content,
+        is_error: execution.is_error(),
+        cancelled,
+        images: execution.images.clone(),
+    }
+}
+
+/// What the model reads when it asked for a script in the background.
+fn background_started(job_id: &str, title: &str, machine: &str) -> String {
+    format!(
+        "Started \"{title}\" on {machine} in the background as job {job_id}.\nIt keeps running on its own `timeout` after this round, and its result will arrive as a note in this conversation when it finishes. Use `jobs.wait({{ id: \"{job_id}\" }})` to wait for it now, `jobs.get({{ id }})` or `jobs.list()` to inspect it, and `jobs.stop({{ id }})` to stop it."
+    )
+}
+
+/// What the model reads when a new message moved its running script aside.
+fn background_on_steer(job_id: &str, title: &str) -> String {
+    format!(
+        "A new message from the user arrived while this script was still running (\"{title}\"), so it was moved to the background as job {job_id}. It keeps running; its result will arrive as a note when it finishes. Use `jobs.wait({{ id: \"{job_id}\" }})` if you need it before answering."
+    )
+}
+
+/// What the model reads when Stop moved its running script aside.
+fn background_on_stop(job_id: &str, title: &str) -> String {
+    format!(
+        "The turn was stopped while this script was still running (\"{title}\"), so it was moved to the background as job {job_id} instead of being killed. It keeps running; its result will arrive as a note when it finishes, and `jobs.stop({{ id: \"{job_id}\" }})` stops it."
+    )
+}
+
 /// What a rebuilt history starts with when a call folded the conversation. It is
 /// engine-only: it is not stored, so the next turn begins from the summary itself.
 const COMPACTED: &str = "Your conversation was folded into a summary at your request. The messages before it are no longer in this request; they are still stored, and `chats.read` on this conversation returns them. Carry on with the work.";
@@ -419,7 +810,10 @@ fn refused(error: ToolError) -> Executed {
     }
 }
 
-fn format_execution(execution: &Execution, limits: &Limits, context: &HostContext) -> String {
+/// Shape one execution as the text a tool result (or a finished background
+/// job's note) carries: stdout, the returned value, stderr, any error and the
+/// machine tag, clipped to the limits in force.
+pub fn format_execution(execution: &Execution, limits: &Limits, context: &HostContext) -> String {
     let mut output = String::new();
 
     if !execution.stdout.is_empty() {

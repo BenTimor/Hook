@@ -25,6 +25,9 @@ pub struct ExecuteCode {
     pub timeout: Duration,
     pub max_output_bytes: Option<usize>,
     pub max_output_lines: Option<usize>,
+    /// Run the whole script off this turn: the call returns a job id at once
+    /// and the result arrives as a note in the conversation when it finishes.
+    pub background: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -63,6 +66,11 @@ Call `progress.note` inside a script that has several parts to say what it is do
 the work; there is no maximum. A call without it is refused.\n\n\
 Output is capped at 64 KB and 2,000 lines by default. Raise `max_output_bytes` or \
 `max_output_lines` for a call that needs more.\n\n\
+`background: true` runs the whole script off this turn: the call returns at once with a job id, and \
+the result is delivered to you as a note when the script finishes. While it runs it keeps its own \
+`timeout`; `jobs.list()`, `jobs.get({ id })`, `jobs.wait({ id })` and `jobs.stop({ id })` inspect, \
+wait for and stop it. A script still running when a new message arrives or Stop is pressed is moved \
+to the background the same way instead of being lost.\n\n\
 A failed call returns an error the script may catch. A failed script returns an error to you, with \
 its line and the last host call, so you can fix it."
             .into(),
@@ -92,6 +100,10 @@ its line and the last host call, so you can fix it."
                 "max_output_lines": {
                     "type": "integer",
                     "description": "Optional. Raise the output line cap for this call."
+                },
+                "background": {
+                    "type": "boolean",
+                    "description": "Optional. Run the whole script off this turn: the call returns a job id at once and the result arrives as a note when it finishes. Use jobs.wait, jobs.get, jobs.list or jobs.stop to work with it."
                 }
             },
             "required": ["machine", "title", "code", "timeout"],
@@ -158,6 +170,11 @@ impl ExecuteCode {
 
         let max_output_bytes = optional_positive(object.get("max_output_bytes"), "max_output_bytes")?;
         let max_output_lines = optional_positive(object.get("max_output_lines"), "max_output_lines")?;
+        let background = match object.get("background") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(flag)) => *flag,
+            Some(_) => return Err(ToolError::new("`background` must be true or false")),
+        };
 
         Ok(Self {
             machine,
@@ -166,6 +183,7 @@ impl ExecuteCode {
             timeout,
             max_output_bytes,
             max_output_lines,
+            background,
         })
     }
 }
@@ -205,6 +223,25 @@ mod tests {
 
     fn parse(value: Value) -> Result<ExecuteCode, ToolError> {
         ExecuteCode::parse(&value)
+    }
+
+    #[test]
+    fn the_background_flag_defaults_to_off_and_must_be_a_bool() {
+        let call = parse(json!({
+            "machine": "m", "title": "t", "code": "x", "timeout": 1
+        }))
+        .unwrap();
+        assert!(!call.background);
+        let call = parse(json!({
+            "machine": "m", "title": "t", "code": "x", "timeout": 1, "background": true
+        }))
+        .unwrap();
+        assert!(call.background);
+        let error = parse(json!({
+            "machine": "m", "title": "t", "code": "x", "timeout": 1, "background": "yes"
+        }))
+        .unwrap_err();
+        assert!(error.message.contains("background"), "{error}");
     }
 
     #[test]

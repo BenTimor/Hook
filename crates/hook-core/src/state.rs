@@ -41,6 +41,13 @@ pub struct AppState {
     /// The sub-agents this process is running. Their conversations live in the
     /// store; this only holds the live waits and the parent wakes.
     pub subagents: Arc<SubAgentManager>,
+    /// Scripts a conversation moved to the background (jobs.rs): running on
+    /// this process, visible in the window and reachable from `jobs.*`.
+    pub jobs: Arc<crate::jobs::JobBoard>,
+    /// The steering channel of each chat whose turn is running right now: the
+    /// inbox a new message is pushed into, and the ids of the messages written
+    /// into the chat while it runs. Present only while a turn runs.
+    pub steers: Arc<Mutex<HashMap<String, TurnSteer>>>,
     pub preview: Arc<PreviewManager>,
     pub streams: Arc<Mutex<HashMap<String, CancelToken>>>,
     pub turns: TurnState,
@@ -119,6 +126,15 @@ pub struct AppState {
     pub capabilities: crate::Capabilities,
 }
 
+/// One running turn's way in: where a message that arrives mid-turn goes, and
+/// the row ids of everything written into the chat while the turn ran, so the
+/// next checkpoint puts each of them where the reader saw it.
+#[derive(Clone)]
+pub struct TurnSteer {
+    pub steer: hook_engine::SteerHandle,
+    pub mid: Arc<Mutex<Vec<String>>>,
+}
+
 /// A poisoned lock is a bug, not a reason to stop working: the state behind it
 /// is still readable, and refusing every later request would be worse.
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -130,6 +146,7 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// server-side or the user signs out.
 pub(crate) fn revoke_local(state: &AppState) {
     crate::subagents::kill_all(state);
+    crate::jobs::cancel_all(state);
     state.preview.stop();
     state.relay.disconnect();
     for token in lock(&state.streams).values() {

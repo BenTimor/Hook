@@ -202,6 +202,31 @@ pub type HostFuture<'a> =
 #[cfg(target_arch = "wasm32")]
 pub type HostFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, HostError>> + 'a>>;
 
+/// One script running in flight, owned by the host that finishes it.
+///
+/// A script that is moved to the background is handed back to the host as this
+/// future: the turn stops polling it, the host keeps driving it to its end and
+/// records what it produced.
+#[cfg(not(target_arch = "wasm32"))]
+pub type ExecutionFuture = Pin<Box<dyn Future<Output = Execution> + Send + 'static>>;
+#[cfg(target_arch = "wasm32")]
+pub type ExecutionFuture = Pin<Box<dyn Future<Output = Execution> + 'static>>;
+
+/// What a script that runs off the turn is, for the host that keeps it running.
+///
+/// The title and the machine are what the person sees in the jobs panel; the
+/// code and the limits are what the job's output is formatted with, so a
+/// finished job reads exactly as the tool result would have.
+#[derive(Clone, Debug)]
+pub struct BackgroundSpec {
+    /// The call the script came from, when it came from one.
+    pub tool_call_id: Option<String>,
+    pub title: String,
+    pub machine: String,
+    pub code: String,
+    pub limits: Limits,
+}
+
 /// Everything a script can reach.
 ///
 /// The implementation lives outside this crate: it holds the credentials, the
@@ -254,6 +279,41 @@ pub trait Host: MaybeSend {
     /// somewhere the model did not ask for.
     fn accepts(&self, _machine: &str) -> bool {
         true
+    }
+
+    /// Whether this host can take a script off the turn and finish it in the
+    /// background. A host that cannot keeps a script inline: a new message or
+    /// Stop then cancels the script as it always did, instead of moving it
+    /// aside for the person to inspect later.
+    fn supports_background(&self) -> bool {
+        false
+    }
+
+    /// The host one execution runs with, given that execution's own stop
+    /// signal. `None` means this host itself.
+    ///
+    /// A script that outlives the turn needs its own stop: the turn's Stop
+    /// must no longer end it once it is a background job of its own. A host
+    /// that keeps no per-execution state answers `None`.
+    fn for_execution(&self, _stop: &Cancellation) -> Option<Arc<dyn Host>> {
+        None
+    }
+
+    /// Take a script that is still running off the turn.
+    ///
+    /// The host records it as a job, drives `run` to its end off this call and
+    /// returns the job's id. `stop` is the script's own stop signal: the host
+    /// cancels it when the job is stopped, and never for a Stop that ends the
+    /// turn.
+    fn background(
+        &self,
+        _spec: BackgroundSpec,
+        _run: ExecutionFuture,
+        _stop: Cancellation,
+    ) -> Result<String, HostError> {
+        Err(HostError::unavailable(
+            "This host cannot run a script in the background.",
+        ))
     }
 }
 

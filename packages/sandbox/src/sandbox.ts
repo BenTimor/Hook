@@ -123,6 +123,12 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
   let stdout = new Output(0, 0);
   let stderr = new Output(0, 0);
   let pending: Array<(envelope: string) => void> = [];
+  /**
+   * Sleeps in flight. A stop or the deadline wakes each of them with the reason
+   * ("cancelled" / "timeout"), which the wrapper throws — the same answer the
+   * native runtime gives, so a stopped script stops at the line it is on.
+   */
+  let sleepers: Array<{ resolve: (why: string) => void; handle: unknown }> = [];
   let lastCall: string | null = null;
   let cancelled = false;
   let timedOut = false;
@@ -150,11 +156,25 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
     return scriptError("Timeout", `execution exceeded ${seconds(milliseconds)} seconds`);
   }
 
+  /** Wake every sleeping script with why it woke ("" when its time simply ran out). */
+  function wakeSleepers(why: string): void {
+    const waiting = sleepers;
+    sleepers = [];
+    for (const entry of waiting) {
+      clearTimer(entry.handle);
+      entry.resolve(why);
+    }
+  }
+
   function cleanup(): void {
     if (timer !== null) {
       clearTimer(timer);
       timer = null;
     }
+    for (const entry of sleepers) {
+      clearTimer(entry.handle);
+    }
+    sleepers = [];
     const scope = globalThis as Record<string, unknown>;
     for (const name of HOST_GLOBALS) {
       delete scope[name];
@@ -266,12 +286,20 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
         (stream === "stderr" ? stderr : stdout).line(line);
       };
       scope.__hook_sleep = (milliseconds: number) =>
-        new Promise<void>((resolve) => {
+        new Promise<string>((resolve) => {
           const wait =
             Number.isFinite(milliseconds) && milliseconds > 0
               ? Math.min(milliseconds, 60 * 60 * 1000)
               : 0;
-          setTimer(resolve, wait);
+          const entry: { resolve: (why: string) => void; handle: unknown } = {
+            resolve,
+            handle: null,
+          };
+          entry.handle = setTimer(() => {
+            sleepers = sleepers.filter((other) => other !== entry);
+            resolve("");
+          }, wait);
+          sleepers.push(entry);
         });
       // The one boundary. It resolves later with the envelope Rust answered with,
       // which is why the prologue awaits it — `await` on a plain string is the
@@ -293,6 +321,7 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
         timer = setTimer(() => {
           timedOut = true;
           flush({ ok: false, error: { kind: "failed", message: "the execution deadline passed", code: "timeout" } });
+          wakeSleepers("timeout");
         }, start.limits.timeout_ms);
       }
 
@@ -307,6 +336,7 @@ export function createSandbox(deps: SandboxDeps): Sandbox {
     cancel(): void {
       cancelled = true;
       flush({ ok: false, error: { kind: "cancelled", message: "the turn was stopped" } });
+      wakeSleepers("cancelled");
     },
 
     finished,

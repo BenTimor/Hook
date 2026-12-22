@@ -5,6 +5,7 @@ import {
   FileText,
   FolderClosed,
   ImagePlus,
+  Loader2,
   Plus,
   Square,
   X,
@@ -54,9 +55,12 @@ export interface ComposerProps {
   busy?: boolean;
   /**
    * While a job is running, Send still works and steers it; Stop sits beside it.
-   * A coding-agent conversation is a conversation even mid-run.
+   * Every conversation works this way: what you type while the agent works
+   * interrupts it and is answered next.
    */
   steer?: boolean;
+  /** Stop was asked for and the turn has not settled yet: the stop button spins. */
+  stopping?: boolean;
   /** The account and the chat are ready; before that the composer is inert. */
   ready?: boolean;
   images?: DraftImage[];
@@ -138,6 +142,7 @@ export function Composer({
   onStop,
   busy = false,
   steer = false,
+  stopping = false,
   ready = true,
   images = [],
   onAddImages,
@@ -523,22 +528,32 @@ export function Composer({
             <button
               className="send-btn"
               data-stop="true"
-              title="Stop the agent"
-              aria-label="Stop the agent"
+              data-stopping={stopping || undefined}
+              title={stopping ? "Stopping…" : "Stop the agent"}
+              aria-label={stopping ? "Stopping" : "Stop the agent"}
               onClick={onStop}
             >
-              <Square strokeWidth={2.4} fill="currentColor" />
+              {stopping ? (
+                <Loader2 className="send-btn-spin" strokeWidth={2.4} />
+              ) : (
+                <Square strokeWidth={2.4} fill="currentColor" />
+              )}
             </button>
           )}
           {busy && !steer ? (
             <button
               className="send-btn"
               data-stop="true"
-              title="Stop generating"
-              aria-label="Stop generating"
+              data-stopping={stopping || undefined}
+              title={stopping ? "Stopping…" : "Stop generating"}
+              aria-label={stopping ? "Stopping" : "Stop generating"}
               onClick={onStop}
             >
-              <Square strokeWidth={2.4} fill="currentColor" />
+              {stopping ? (
+                <Loader2 className="send-btn-spin" strokeWidth={2.4} />
+              ) : (
+                <Square strokeWidth={2.4} fill="currentColor" />
+              )}
             </button>
           ) : (
             <button

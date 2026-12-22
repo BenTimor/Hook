@@ -217,6 +217,12 @@ pub enum StreamEvent {
         messages: Vec<Message>,
         meta: ChatMeta,
     },
+    /// The background jobs of a conversation changed: one started, finished or
+    /// was stopped. The whole list travels, oldest first, so the window draws
+    /// the panel from the backend instead of guessing at it.
+    Jobs {
+        jobs: Vec<crate::jobs::JobView>,
+    },
 }
 
 #[derive(Clone, Serialize)]

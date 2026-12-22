@@ -63,7 +63,11 @@ pub fn wrap(request: &RunRequest) -> Result<(String, usize), ScriptError> {
          const r=JSON.parse(await __raw(name,s));if(!r.ok){const e=new Error(r.error.message);\
          e.name=r.error.kind;e.code=r.error.code||'';e.lastCall=r.error.call||name;\
          e.hook=r.error;throw e}return r.value};\
-         const sleep=async(ms)=>{await __sleep(Number(ms)||0)};",
+         const __halt=(why)=>{const stopped=why==='cancelled';\
+         const e=new Error(stopped?'the turn was stopped':'the execution deadline passed');\
+         e.name=stopped?'cancelled':'failed';e.code=stopped?'':'timeout';e.lastCall='sleep';\
+         e.hook={kind:e.name,message:e.message,code:e.code};return e};\
+         const sleep=async(ms)=>{const why=await __sleep(Number(ms)||0);if(why)throw __halt(why)};",
     );
     tree.render(&mut source);
     // The user's code sits in its own block so a `const console` in the script

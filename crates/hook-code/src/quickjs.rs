@@ -133,9 +133,12 @@ fn execute(request: RunRequest, host: Arc<dyn Host>) -> Execution {
     };
 
     if execution.error.is_none() {
-        // The interrupt handler is also the deadline: a script that ends just
-        // as the deadline passes must not be reported as a success.
+        // A script that caught the cancellation error and returned anyway is
+        // still a stopped execution, and one that ends just as the deadline
+        // passes is not a success. Its value goes with it: a stopped run has a
+        // result, not an answer.
         if request.cancel.is_cancelled() {
+            execution.value = None;
             execution.error = Some(cancelled_error(request.limits.timeout));
         } else if Instant::now() >= deadline {
             execution.error = Some(timeout_error(request.limits.timeout));
@@ -204,8 +207,12 @@ fn run_in_context(
 
         // Sleep. It checks the deadline itself, because the interpreter's
         // interrupt handler cannot fire while a native function is running.
+        // It answers why it woke early ("cancelled", "timeout") rather than
+        // returning quietly: the wrapper turns that into a thrown error, so a
+        // stopped script stops at the line it is on instead of running on to
+        // the next sleep.
         let sleep_cancel = request.cancel.clone();
-        let sleep = Function::new(ctx.clone(), move |millis: f64| {
+        let sleep = Function::new(ctx.clone(), move |millis: f64| -> &'static str {
             let millis = if millis.is_finite() && millis > 0.0 {
                 millis.min(60.0 * 60.0 * 1000.0)
             } else {
@@ -213,12 +220,15 @@ fn run_in_context(
             };
             let until = Instant::now() + Duration::from_secs_f64(millis / 1000.0);
             loop {
-                if sleep_cancel.is_cancelled() || Instant::now() >= deadline {
-                    return;
+                if sleep_cancel.is_cancelled() {
+                    return "cancelled";
+                }
+                if Instant::now() >= deadline {
+                    return "timeout";
                 }
                 let now = Instant::now();
                 if now >= until {
-                    return;
+                    return "";
                 }
                 thread::sleep((until - now).min(Duration::from_millis(25)));
             }

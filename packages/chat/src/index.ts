@@ -11,6 +11,8 @@ export { Thread } from "./Thread";
 export { WorkGroup, ReasoningStepView, ToolStepView } from "./WorkSteps";
 export { buildBlocks, toolStepFromTranscript } from "./turns";
 export { Composer, fileToDraftImage } from "./Composer";
+export { JobsPanel } from "./JobsPanel";
+export type { JobsPanelProps } from "./JobsPanel";
 export { TurnStats, ContextMeter } from "./usage-ui";
 export type { ContextMeterProps } from "./usage-ui";
 export {
@@ -153,6 +155,7 @@ export type {
   ChatUsage,
   ContextUsage,
   DraftImage,
+  JobView,
   PathKind,
   SlashCommand,
   StreamStep,

@@ -191,6 +191,61 @@ fn a_cancelled_script_stops_within_a_second() {
 }
 
 #[test]
+fn a_sleep_cut_short_by_stop_throws_and_the_script_stops_there() {
+    let cancel = Cancellation::new();
+    let handle = cancel.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(50));
+        handle.cancel();
+    });
+
+    let started = Instant::now();
+    let request = RunRequest {
+        code: "console.log('before');\nawait sleep(60000);\nconsole.log('after');".into(),
+        functions: Vec::new(),
+        limits: limits(Duration::from_secs(30)),
+        cancel,
+    };
+    let execution = futures::executor::block_on(
+        QuickJsRuntime.run(request, Arc::new(TestHost::new())),
+    );
+    let error = execution.error.expect("a cancellation");
+    assert_eq!(error.kind, ScriptErrorKind::Cancelled, "{error:?}");
+    // The sleep threw, so the line after it never ran: a stopped script stops
+    // where it was, instead of racing through the rest of its loop.
+    assert_eq!(execution.stdout, "before\n");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "took {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_script_that_catches_the_stop_still_ends_as_cancelled() {
+    let cancel = Cancellation::new();
+    let handle = cancel.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(50));
+        handle.cancel();
+    });
+
+    let request = RunRequest {
+        code: "try { await sleep(60000); } catch (e) { console.log('caught ' + e.name); return 'caught'; }\nreturn 'done';".into(),
+        functions: Vec::new(),
+        limits: limits(Duration::from_secs(30)),
+        cancel,
+    };
+    let execution = futures::executor::block_on(
+        QuickJsRuntime.run(request, Arc::new(TestHost::new())),
+    );
+    let error = execution.error.expect("a cancellation");
+    assert_eq!(error.kind, ScriptErrorKind::Cancelled, "{error:?}");
+    assert_eq!(execution.value, None, "a stopped run has no answer");
+    assert!(execution.stdout.contains("caught cancelled"), "{}", execution.stdout);
+}
+
+#[test]
 fn a_syntax_error_points_at_the_line() {
     let execution = run("const a = 1;\nconst b: = 2;", Arc::new(TestHost::new()));
     let error = execution.error.expect("a syntax error");

@@ -38,13 +38,13 @@ export interface ToolCall {
 
 // The picture shape is shared with the surface that draws it, so the strip and
 // the lightbox cannot disagree about what an attachment is.
-export type { ChatAttachment as Attachment } from "@hook/chat";
+export type { ChatAttachment as Attachment, JobView } from "@hook/chat";
 import type { ChatAttachment as Attachment } from "@hook/chat";
 // A file or folder a message points the agent at: the same shape the composer
 // stages and the thread draws.
 export type { ChatPath as MessagePath, PathKind } from "@hook/chat";
 import type { ChatPath as MessagePath } from "@hook/chat";
-import type { ChatQuestionnaire } from "@hook/chat";
+import type { ChatQuestionnaire, JobView } from "@hook/chat";
 
 /** A picture the user has staged in the composer, before sending. */
 export interface DraftImage {
@@ -691,7 +691,8 @@ export type StreamEvent =
   | { kind: "toolDone"; id: string; output: string; isError: boolean }
   | { kind: "context"; usedTokens: number; windowTokens: number; thresholdPercent: number; auto: boolean }
   | { kind: "done"; messages: Message[]; meta: ChatMeta }
-  | { kind: "error"; message: string; messages: Message[]; meta: ChatMeta };
+  | { kind: "error"; message: string; messages: Message[]; meta: ChatMeta }
+  | { kind: "jobs"; jobs: JobView[] };
 
 export interface ChatEvent {
   chatId: string;

@@ -49,6 +49,7 @@ mod git;
 mod history;
 mod imagegen;
 mod import;
+mod jobs;
 mod lease;
 
 mod local_tools;
@@ -300,6 +301,9 @@ pub fn builder(
             commands::regenerate,
             commands::edit_message,
             commands::stop_stream,
+            commands::list_jobs,
+            commands::stop_job,
+            commands::stop_all_jobs,
             commands::continue_turn,
             commands::start_turn_on,
             commands::get_settings,

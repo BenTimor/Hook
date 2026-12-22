@@ -31,6 +31,7 @@ import type {
   StreamEvent,
   SyncView,
   DevicesView,
+  JobView,
   TurnView,
 } from "../lib/types";
 import type { StreamStep } from "@hook/chat";
@@ -120,6 +121,16 @@ interface ChatStore {
   turns: Record<string, TurnView>;
   /** Why the cached copy of a remote chat could not refresh, if it could not. */
   remoteErrors: Record<string, string>;
+  /**
+   * The background jobs of each chat, oldest first, as the backend's `jobs`
+   * event sends them: the scripts running off the turn, finished or stopped.
+   */
+  jobs: Record<string, JobView[]>;
+  /**
+   * A Stop has been asked for and the turn has not settled yet: the stop
+   * button shows a spinner for that moment instead of looking dead.
+   */
+  stopping: Record<string, boolean>;
   settingsOpen: boolean;
   /** The coding agent whose transcript the inspector is showing, if any. */
   inspectAgentId: string | null;
@@ -224,6 +235,12 @@ interface ChatStore {
   restoreProject: (id: string) => Promise<void>;
   /** Stop every coding agent working in the active chat, right now. */
   stopChatAgents: () => Promise<void>;
+  /** Re-read a chat's background jobs (switching to it, after a turn). */
+  refreshJobs: (chatId: string) => Promise<void>;
+  /** Stop one running background job. */
+  stopJob: (jobId: string) => Promise<void>;
+  /** Stop every running background job of the active chat. */
+  stopAllJobs: () => Promise<void>;
 }
 
 function textOf(error: unknown): string {
@@ -336,6 +353,8 @@ export const useChatStore = create<ChatStore>((set, get) => {
       streams: {},
       activity: {},
       notes: {},
+      jobs: {},
+      stopping: {},
       draft: "",
       draftImages: [],
       draftPaths: [],
@@ -599,6 +618,14 @@ export const useChatStore = create<ChatStore>((set, get) => {
         });
         break;
       }
+      case "jobs": {
+        // The chat's background jobs changed: one started, finished or was
+        // stopped. The backend sends the whole list, oldest first.
+        set((state) => ({
+          jobs: { ...state.jobs, [chatId]: event.jobs },
+        }));
+        break;
+      }
       case "context": {
         // The live context meter of a running turn: the backend pushes the
         // estimate as the model writes, so the bar fills before the reply ends.
@@ -672,6 +699,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
               running || last?.toolCalls?.length
                 ? state.notes
                 : without(state.notes, chatId),
+            stopping: running ? state.stopping : without(state.stopping, chatId),
             chats: upsertMeta(
               state.chats,
               cachedMeta(
@@ -708,6 +736,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
             streams,
             activity,
             notes: without(state.notes, chatId),
+            stopping: without(state.stopping, chatId),
             chats: upsertMeta(
               state.chats,
               cachedMeta(
@@ -731,6 +760,16 @@ export const useChatStore = create<ChatStore>((set, get) => {
         if (!inline) toast.error(event.message, { duration: 6000 });
         break;
       }
+    }
+  };
+
+  /** Re-read a chat's background jobs (the jobs event keeps them live). */
+  const refreshJobs = async (chatId: string) => {
+    try {
+      const jobs = await api.listJobs(chatId);
+      set((state) => ({ jobs: { ...state.jobs, [chatId]: jobs } }));
+    } catch {
+      // The jobs event will bring the list when something changes.
     }
   };
 
@@ -760,6 +799,8 @@ export const useChatStore = create<ChatStore>((set, get) => {
     streams: {},
     activity: {},
     notes: {},
+    jobs: {},
+    stopping: {},
     draft: "",
     draftImages: [],
     draftPaths: [],
@@ -1057,6 +1098,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
           remoteErrors: without(get().remoteErrors, id),
         });
         void refreshContext(id);
+        void get().refreshJobs(id);
       } catch (error) {
         toast.error(textOf(error));
       }
@@ -1124,7 +1166,9 @@ export const useChatStore = create<ChatStore>((set, get) => {
       const images = coding && chat?.remote ? [] : get().draftImages;
       const paths = get().draftPaths;
       if (!trimmed && images.length === 0 && paths.length === 0) return;
-      if (activeId && get().streams[activeId] && !coding) return;
+      // A message typed while the agent works is sent too: the backend hands it
+      // to the running turn, which reads it as the newest word after cutting
+      // the step in flight short (and the composer shows the steer hint).
       set({ draft: "", draftImages: [], draftPaths: [], pendingNewChat: !activeId });
       try {
         // A turn always starts here. Handing one to another machine by hand is
@@ -1183,8 +1227,36 @@ export const useChatStore = create<ChatStore>((set, get) => {
     stop: async () => {
       const { activeId } = get();
       if (!activeId) return;
+      // The backend stops the turn at once; the flag only tells the button to
+      // show a spinner for the moment until the stream settles.
+      set((state) => ({
+        stopping: { ...state.stopping, [activeId]: true },
+      }));
       try {
         await api.stopStream(activeId);
+      } catch (error) {
+        set((state) => ({ stopping: without(state.stopping, activeId) }));
+        toast.error(textOf(error));
+      }
+    },
+
+    refreshJobs: async (chatId) => {
+      await refreshJobs(chatId);
+    },
+
+    stopJob: async (jobId) => {
+      try {
+        await api.stopJob(jobId);
+      } catch (error) {
+        toast.error(textOf(error));
+      }
+    },
+
+    stopAllJobs: async () => {
+      const { activeId } = get();
+      if (!activeId) return;
+      try {
+        await api.stopAllJobs(activeId);
       } catch (error) {
         toast.error(textOf(error));
       }
@@ -1286,6 +1358,8 @@ export const useChatStore = create<ChatStore>((set, get) => {
           activity,
           notes: without(state.notes, id),
           contexts: without(state.contexts, id),
+          jobs: without(state.jobs, id),
+          stopping: without(state.stopping, id),
           ...(wasActive ? { activeId: null, messages: [], inspectAgentId: null } : {}),
         };
       });

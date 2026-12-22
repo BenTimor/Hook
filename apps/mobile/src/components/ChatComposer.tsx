@@ -137,15 +137,21 @@ export function ChatComposer({
         onSend={() => void send()}
         onStop={() => void stop()}
         busy={busy}
-        // A coding chat accepts a message while the engine works: it steers the
-        // run instead of waiting.
-        steer={coding}
+        // A message typed while the agent works steers the running turn: the
+        // backend cuts the step in flight short and answers it next.
+        steer={busy}
         images={draftImages}
         onAddImages={pictures ? addDraftImages : undefined}
         onRemoveImage={removeDraftImage}
         onAttach={pictures ? (anchor) => { if (!pickerPending.current) setAttachAnchor(anchor); } : undefined}
         attachMenuOpen={Boolean(attachAnchor)}
-        placeholder={coding ? "Message the coding agent…" : "Ask Hook anything..."}
+        placeholder={
+          busy
+            ? "Steer the agent…"
+            : coding
+              ? "Message the coding agent…"
+              : "Ask Hook anything..."
+        }
         hint={
           catalogue && groups.length === 0 ? (
             <>Add your own provider in Settings → Models to use Hook.</>

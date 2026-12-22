@@ -153,6 +153,26 @@ test("a stopped execution is reported as stopped", async () => {
   assert.equal(execution.error?.kind, "Cancelled");
 });
 
+test("a stop wakes a sleeping script with the reason, not an answer", async () => {
+  const limits: WireLimits = { ...defaults, timeout_ms: 30000 };
+  const sandbox = createSandbox({
+    post: (message) => {
+      if (message.kind === "call") sandbox.answer({ ok: true, value: null });
+    },
+  });
+  sandbox.start({
+    source:
+      "(async()=>{ const why = await globalThis.__hook_sleep(60000); globalThis.__hook_out('stdout', 'why=' + why); return why; })()",
+    prefix_len: 0,
+    limits,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  sandbox.cancel();
+  const execution = await sandbox.finished;
+  assert.equal(execution.error?.kind, "Cancelled");
+  assert.equal(execution.stdout, "why=cancelled\n");
+});
+
 test("nothing survives an execution", async () => {
   const limits: WireLimits = {
     ...defaults,

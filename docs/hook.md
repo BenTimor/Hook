@@ -143,6 +143,24 @@ so every account may set it; nothing about the display is sold.
   The same card appears while the script is running and keeps its output when it
   ends. With Advanced off the box is hidden with the rest of the tool traffic,
   because the simple view draws only the answer.
+- **A message sent while the agent works steers it.** With a turn running the
+  composer keeps the Send button beside Stop (the hint reads "Enter to send ·
+  your message interrupts the agent and it answers it next"): what you type is
+  written under the work that was running and interrupts it — the model stream is
+  cut short and what it had already said stays as its own message, a script that
+  is still running moves to the background. Stop itself is immediate: the stop
+  button spins until the turn settles, and a Stop during a script leaves the
+  script running as a background job instead of killing it.
+- **Background jobs sit above the composer**, like the sub-agent board, and
+  only while something is running: one card per script running off the turn,
+  with its title, machine and live clock; opening a card shows the script; each
+  card has a Stop, and the header has Stop all. A job leaves the panel the
+  moment it settles (its result is already a note in the conversation), and with
+  nothing running the panel and its "Background jobs" heading are gone. The panel is `packages/chat/src/JobsPanel.tsx`,
+  shared by the products, and it draws whatever the backend's `jobs` stream
+  event last sent (`list_jobs` / `stop_job` / `stop_all_jobs` are the
+  commands behind it). See
+  [the agent engine](agent-engine.md#steering-stop-and-background-jobs).
 - **A sub-agent is not a second kind of chat.** The chat agent starts one by
   calling `agents.spawn` inside a script; it runs on the machine the script
   named, in its own working directory, and syncs like any other conversation.

@@ -36,8 +36,9 @@ mod worker;
 pub mod mock;
 
 pub use types::{
-    Cancellation, CodeRuntime, Execution, Host, HostCall, HostContext, HostError, HostErrorKind,
-    HostFuture, HostImage, Limits, MaybeSend, RunRequest, ScriptError, ScriptErrorKind,
+    BackgroundSpec, Cancellation, CodeRuntime, Execution, ExecutionFuture, Host, HostCall,
+    HostContext, HostError, HostErrorKind, HostFuture, HostImage, Limits, MaybeSend, RunRequest,
+    ScriptError, ScriptErrorKind,
 };
 pub use wire::{FromScript, HostResponse, WireExecution, WireLimits, WireStart};
 pub use wrapper::wrap;

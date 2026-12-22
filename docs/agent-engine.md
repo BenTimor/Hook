@@ -95,7 +95,7 @@ functions.
 | Capabilities | What a machine can do is data, reported by `machines.list`, not a filter on the prompt or the API. A function a machine cannot serve returns a clear error. |
 | Errors | Shaped for the model as the tool result: type, message, line, last host call. The full execution record stays in memory for the caller. The user sees the box. |
 | Output | A default cap per execution; the model may raise it per call up to a configured hard cap. |
-| Timeout | Required on every `execute_code` call, as the bash tool's `timeout` is today. No ceiling on the machine running the script: Stop, or closing the app, ends a run that will not finish. A remote call is capped at 50 seconds by one relay RPC. |
+| Timeout | Required on every `execute_code` call, as the bash tool's `timeout` is today. No ceiling on the machine running the script. A `background` script keeps its own timeout; Stop moves a running script to the background rather than killing it, and the job's own stop (the panel, `jobs.stop`) or closing the app ends it. A remote call is capped at 50 seconds by one relay RPC. |
 | Sync | Every conversation syncs. A user message records the device it was sent from, and a tool execution records the machine and directory it ran in, so a host switch is appended context and the transcript is honest about where each result came from. |
 | UI | The transcript stores the code and its output; `packages/chat` draws a card inside the turn's one work fold. Every call carries a required `title` (three to eight words, the model's own), which is the card's heading and what the status line says while it runs; `progress.note` replaces that line mid-script. The card is closed until the reader opens it, and the fold itself closes when the turn ends — nothing keeps it open because it ran code. `EngineEvent::ToolStarted` freezes the live reasoning and narration behind that script, so the next thought lands after the code card; the stored message draws the same order after the turn. |
 | Security | The boundary is respected from the first commit; hardening is a later project and is not in scope here. |
@@ -162,6 +162,60 @@ replays: assistant message with one call, tool result with its id. The
 append-only rules in `turn.rs` do not change; there are simply fewer moving
 parts (one tool name, one accumulator slot).
 
+## Steering, Stop and background jobs
+
+A turn is a chain of long awaits — a model stream, a script, another stream —
+and what the person types while it runs must not wait for the turn to end.
+Three things follow from that and they share one mechanism.
+
+- **A new message steers the running turn.** `send_message` (and the browser
+  channel's send) writes the message into the chat where the reader saw it and
+  pushes it down the turn's inbox (`state.steers`: a `hook_engine::Steer` plus
+  the ids of the messages written mid-turn). The engine races each step against
+  that inbox: a model stream is cut short through its round's own
+  `Cancellation` and the adapter hands back what had been said so far as a
+  `StopReason::Interrupted` completion (the partial answer stands as its own
+  row); a script that is still running is handed to the host as a background
+  job. The next model call carries the partial answer, the tool result saying
+  where the script went, and the new message. A host that cannot be steered
+  (Hook Web, a test with no inbox) gets `TurnInput::steer: None` and keeps the
+  old rule: a second message waits for the turn to end.
+- **Stop is immediate and local.** `stop_stream` pulls this machine's stream
+  token before it reads anything; only when there is no local stream does it ask
+  the relay who owns the turn (`turn.lease`, in a background task) or tell a
+  sub-agent's host `agent.stop`. A Stop while a script is running moves the
+  script to the background instead of killing it; only the job's own stop ends
+  it. The composer's stop button spins (`stopping`) until the turn settles.
+- **`execute_code` can run in the background.** `background: true` starts the
+  whole script as a job off the turn and the tool result is a job id at once.
+  `Host::background(spec, run, stop)` is how a script still in flight is handed
+  over: `hook-core`'s `EngineHost` records it in `jobs.rs` and drives `run`
+  to its end on the runtime. `stop` is the script's own signal, made per
+  execution by `Host::for_execution`, so neither the turn's Stop nor a new
+  message reaches a job that was already detached. A host that cannot keep a
+  script running (`supports_background` false: Hook Web) refuses `background`
+  and keeps cancelling scripts on Stop.
+- **A finished job wakes the conversation.** Its result is formatted with the
+  same `hook_engine::format_execution` the tool result would have used and
+  delivered as a hidden system note: down the running turn's inbox when the chat
+  is mid-turn (so it interrupts the stream the way a new message does), or as a
+  new turn when the chat is idle. `jobs.list`, `jobs.get`, `jobs.wait` and
+  `jobs.stop` are host functions inside `execute_code`
+  (`hook-api`'s `schemas/jobs.rs`), scoped to the conversation that started the
+  job; `jobs.wait` lets the agent wait for a script it moved to the background
+  the way it used to wait inline, bounded by its own `timeout`. `jobs.wait`
+  and `jobs.list` are in the hot set of the prompt; the rest is found through
+  `api.search`.
+- **The panel.** `StreamEvent::Jobs { jobs }` carries a conversation's whole job
+  list (oldest first) whenever it changes; the window draws it above the
+  composer with `packages/chat/src/JobsPanel.tsx` (title, machine, live clock,
+  the script in an inspector, a Stop per job and Stop all) over `list_jobs`,
+  `stop_job` and `stop_all_jobs`. The panel draws only running jobs: a job
+  leaves it the moment it settles, and with nothing running the panel and its
+  heading are not drawn at all. Jobs are in memory only — a job is a running script,
+  and a process that ended is running nothing — and they belong to the chat that
+  started them (deleting the chat stops them; signing out cancels every job).
+
 ## The sandbox
 
 The one model-facing tool is deliberately plain:
@@ -172,7 +226,8 @@ The one model-facing tool is deliberately plain:
   "code": "string, TypeScript",
   "timeout": "number, seconds, required — at least 1, no maximum",
   "max_output_bytes": "number, optional",
-  "max_output_lines": "number, optional"
+  "max_output_lines": "number, optional",
+  "background": "boolean, optional — run the whole script off the turn as a job"
 }
 ```
 
@@ -202,9 +257,15 @@ the machine that answered.
    instructions repeat the rule once, the way the bash guideline does today.
    Output bytes and lines have a default and a per-call override; memory and the
    host-call count are fixed caps.
-6. **Cancellation.** Stop sets the turn's token. The interrupt handler stops the
-   current execution; every host call checks the token before and after work.
-   A cancelled execution returns `Cancelled`, not a half-written answer.
+6. **Cancellation.** Each execution has its own stop signal. The interrupt
+   handler stops the current execution; every host call checks the token before
+   and after work, and `sleep` throws when the stop (or the deadline) arrives —
+   so a stopped script stops at the line it is on instead of racing through the
+   rest of its loop. A script that catches that error still ends as `Cancelled`
+   with no value: a stopped run has a result, not an answer. On a host that can
+   keep a script running, Stop or a new message moves a running script to the
+   background instead (see **Steering, Stop and background jobs**), and only the
+   job's own stop cancels it.
 7. **Result.** `{ value, stdout, stderr, error }`. `console.log` and the returned
    value are what the model sees; nothing else is. That is how intermediate data
    stays out of the context window.

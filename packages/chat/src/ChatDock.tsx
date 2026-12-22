@@ -604,7 +604,9 @@ export function ChatDock({
     const text = draft.trim();
     const images = transport.readImage ? draftImages : [];
     const paths = draftPaths;
-    if ((!text && !images.length && !paths.length) || busy || sending.current || modelWrite.current || chatLoading) return;
+    // A message typed while the agent works steers the running turn: the
+    // backend cuts the step in flight short and answers it next.
+    if ((!text && !images.length && !paths.length) || sending.current || modelWrite.current || chatLoading) return;
     sending.current = true;
     const request = openingChat.current;
     const targetChatId = activeRef.current;
@@ -917,6 +919,7 @@ export function ChatDock({
               if (activeId) void transport.stop(activeId);
             }}
             busy={busy}
+            steer={busy}
             ready={!choosingModel && !choosingThinking && !chatLoading}
             layout={models && transport.chooseModel ? "stacked" : "inline"}
             modelControl={models && transport.chooseModel ? <>

@@ -12,6 +12,7 @@
 
 pub mod docs;
 pub mod history;
+pub mod jobs;
 pub mod local;
 pub mod memory;
 pub mod pictures;

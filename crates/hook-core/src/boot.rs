@@ -232,6 +232,8 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
         projects,
         memory,
         subagents: Arc::new(crate::subagents::SubAgentManager::default()),
+        jobs: Arc::new(crate::jobs::JobBoard::default()),
+        steers: Arc::new(Mutex::new(HashMap::new())),
         preview: Arc::new(crate::preview::PreviewManager::new(preview_emit)),
         streams: Arc::new(Mutex::new(HashMap::new())),
         turns: crate::turn::TurnState::default(),

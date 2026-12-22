@@ -22,6 +22,7 @@ import type {
   DevicesView,
   ImportPreview,
   ImportSummary,
+  JobView,
   MemoryEntry,
   MemoryView,
   AgentTranscript,
@@ -985,6 +986,21 @@ export const mock = {
 
   async stopStream(chatId: string) {
     cancelled.add(chatId);
+  },
+
+  // The mock backend never runs a script in the background, so there is no job
+  // to list or stop; the shape is here so the panel and the store compile
+  // against the same API in a plain browser.
+  async listJobs(_chatId: string): Promise<JobView[]> {
+    return [];
+  },
+
+  async stopJob(_jobId: string): Promise<boolean> {
+    return false;
+  },
+
+  async stopAllJobs(_chatId: string): Promise<number> {
+    return 0;
   },
 
   async stream(

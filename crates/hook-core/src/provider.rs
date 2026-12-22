@@ -101,7 +101,11 @@ pub struct Completion {
 
 pub enum Outcome {
     Completed(Completion),
-    Cancelled,
+    /// The stream was cancelled (Stop, or the round's cancellation when a new
+    /// message arrived). The completion carries what had been said so far, so a
+    /// steered turn keeps the words the person already saw; tool calls that were
+    /// half-streamed are not part of it.
+    Cancelled(Completion),
 }
 
 /// Accumulates streamed `tool_calls` fragments by index.
@@ -343,7 +347,14 @@ where
 
     'outer: loop {
         let next = tokio::select! {
-            _ = cancel.wait() => return Ok(Outcome::Cancelled),
+            _ = cancel.wait() => return Ok(Outcome::Cancelled(Completion {
+                text,
+                reasoning,
+                reasoning_field,
+                tool_calls: Vec::new(),
+                usage,
+                stream_ms: streaming_since.elapsed().as_millis().min(u64::MAX as u128) as u64,
+            })),
             next = stream.next() => next,
         };
 
@@ -410,7 +421,14 @@ where
         }
 
         if cancel.is_cancelled() {
-            return Ok(Outcome::Cancelled);
+            return Ok(Outcome::Cancelled(Completion {
+                text,
+                reasoning,
+                reasoning_field,
+                tool_calls: Vec::new(),
+                usage,
+                stream_ms: streaming_since.elapsed().as_millis().min(u64::MAX as u128) as u64,
+            }));
         }
     }
 
@@ -1950,7 +1968,7 @@ mod tests {
                 assert!(done.tool_calls.is_empty());
                 assert!(done.usage.map(|u| u.completion_tokens > 0).unwrap_or(false));
             }
-            Outcome::Cancelled => panic!("unexpected cancel"),
+            Outcome::Cancelled(_) => panic!("unexpected cancel"),
         }
     }
 
@@ -1975,7 +1993,7 @@ mod tests {
         )
         .await
         .expect("stream failed");
-        assert!(matches!(outcome, Outcome::Cancelled));
+        assert!(matches!(outcome, Outcome::Cancelled(_)));
     }
 }
 

@@ -120,6 +120,29 @@ export interface ChatQuestionnaire {
   answers?: ChatQuestionAnswers;
 }
 
+/**
+ * One background job of a conversation: a script that keeps running after the
+ * round that started it — asked for with `background: true`, moved aside when
+ * a new message arrived, or left running by Stop. `status` is `running`,
+ * `done`, `failed` or `stopped`; `output` is there once it settled.
+ */
+export interface JobView {
+  id: string;
+  chatId: string;
+  title: string;
+  /** The machine the script runs on, as `machines.list()` named it. */
+  machine: string;
+  status: string;
+  startedAt: number;
+  finishedAt?: number;
+  durationMs?: number;
+  ok: boolean;
+  /** The script as it was run, for the inspector. */
+  code?: string;
+  output?: string;
+  error?: string;
+}
+
 /** The bits of an attachment this surface reads; a product has the rest. */
 export interface ChatAttachmentLike {
   id: string;

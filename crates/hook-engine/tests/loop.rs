@@ -6,9 +6,11 @@ use hook_code::{
     Cancellation, CodeRuntime, Execution, Host, HostContext, HostError, RunRequest,
     ScriptErrorKind,
 };
+use hook_code::{BackgroundSpec, ExecutionFuture};
 use hook_engine::{
     Completion, Engine, EngineConfig, EngineError, EngineEvent, EventSink, FixedRuntime, Message,
-    NoopSink, ScriptedModel, TurnInput, TurnStop, Usage,
+    Model, ModelError, NoopSink, Request, ScriptedModel, Steer, SteerHandle, StopReason, TurnInput,
+    TurnStop, Usage,
 };
 use serde_json::{json, Value};
 
@@ -68,6 +70,16 @@ fn input() -> TurnInput {
         messages: vec![Message::user("do the thing")],
         cancel: Cancellation::new(),
         reload: None,
+        steer: None,
+    }
+}
+
+fn steered_input(steer: SteerHandle) -> TurnInput {
+    TurnInput {
+        messages: vec![Message::user("do the thing")],
+        cancel: Cancellation::new(),
+        reload: None,
+        steer: Some(steer),
     }
 }
 
@@ -251,6 +263,7 @@ fn a_script_stopped_mid_run_keeps_what_happened() {
         messages: vec![Message::user("go")],
         cancel,
         reload: None,
+        steer: None,
     };
     let outcome = futures::executor::block_on(engine.run(input, host(), &NoopSink)).unwrap();
 
@@ -565,4 +578,285 @@ fn each_finished_round_is_reported_as_a_checkpoint() {
     // Two script rounds, and nothing for the answer round: there is no next
     // model call to resume, so the turn's own end is the end of it.
     assert_eq!(checkpoints, vec![2, 4]);
+}
+
+/// A model whose first answer is interrupted by a message the person typed.
+struct SteeringModel {
+    steer: SteerHandle,
+    steps: Mutex<std::collections::VecDeque<Completion>>,
+    requests: Mutex<Vec<Request>>,
+}
+
+#[async_trait]
+impl Model for SteeringModel {
+    async fn complete(
+        &self,
+        request: &Request,
+        _events: &dyn EventSink,
+        cancel: &Cancellation,
+    ) -> Result<Completion, ModelError> {
+        let first = {
+            let mut requests = self.requests.lock().unwrap();
+            requests.push(request.clone());
+            requests.len() == 1
+        };
+        if first {
+            // The person typed while the model was answering. A real adapter
+            // hands back what it had said so far when its round is cancelled.
+            self.steer.push(Message::user("actually do the other thing"));
+            std::future::poll_fn(|cx| {
+                if cancel.is_cancelled() {
+                    std::task::Poll::Ready(())
+                } else {
+                    cx.waker().wake_by_ref();
+                    std::task::Poll::Pending
+                }
+            })
+            .await;
+            let mut message = Message::assistant("Let me check");
+            message.reasoning = Some("a thought".into());
+            return Ok(Completion {
+                message,
+                usage: Usage::default(),
+                stop: StopReason::Interrupted,
+                stream_ms: 0,
+            });
+        }
+        self.steps
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or_else(|| ModelError::Failed("the steering model ran out of steps".into()))
+    }
+}
+
+#[test]
+fn a_message_that_arrives_while_the_model_streams_cuts_the_round_and_is_answered() {
+    let steer = Steer::new();
+    let model = Arc::new(SteeringModel {
+        steer: steer.clone(),
+        steps: Mutex::new(
+            vec![Completion::text("Done with the new thing.")].into(),
+        ),
+        requests: Mutex::new(Vec::new()),
+    });
+    let runtime = Arc::new(MockRuntime::new(Vec::new()));
+    let engine = Engine::new(
+        model.clone(),
+        Arc::new(FixedRuntime(runtime)),
+        EngineConfig::default(),
+        "SYSTEM".into(),
+        vec![],
+    );
+    let events = Events::default();
+
+    let outcome = futures::executor::block_on(engine.run(steered_input(steer), host(), &events)).unwrap();
+
+    assert_eq!(outcome.stop, TurnStop::End);
+    // The partial answer stands as a row, then the new message is answered.
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let second = &requests[1].messages;
+    assert_eq!(second.len(), 3, "{second:?}");
+    assert_eq!(second[1].content, "Let me check");
+    assert_eq!(second[1].role, hook_engine::Role::Assistant);
+    assert_eq!(second[2].content, "actually do the other thing");
+    assert_eq!(second[2].role, hook_engine::Role::User);
+    assert_eq!(outcome.messages.last().unwrap().content, "Done with the new thing.");
+    // The interrupted round was checkpointed so the words stay on screen.
+    let rounds: Vec<usize> = events
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::Round { messages, fresh: false } => Some(messages.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rounds.first(), Some(&1));
+}
+
+/// A runtime that is stuck waiting forever, and steers the turn while it is.
+struct SteeringRuntime {
+    steer: SteerHandle,
+    /// Cancel the turn and wake its inbox, the way a Stop does.
+    stop: Option<Cancellation>,
+}
+
+#[async_trait]
+impl CodeRuntime for SteeringRuntime {
+    async fn run(&self, _request: RunRequest, _host: Arc<dyn Host>) -> Execution {
+        self.steer.push(Message::user("stop, do this instead"));
+        if let Some(stop) = &self.stop {
+            stop.cancel();
+            self.steer.wake();
+        }
+        futures_util::future::pending::<Execution>().await
+    }
+}
+
+/// A host that can take a running script off the turn, and records what it got.
+struct BackgroundHost {
+    context: HostContext,
+    taken: Mutex<Vec<BackgroundSpec>>,
+}
+
+impl BackgroundHost {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            context: HostContext {
+                machine: "Ben's laptop".into(),
+                platform: "windows".into(),
+                directory: Some("C:\\Hook".into()),
+            },
+            taken: Mutex::new(Vec::new()),
+        })
+    }
+}
+
+impl Host for BackgroundHost {
+    fn call(&self, _name: &str, _args: &Value) -> Result<Value, HostError> {
+        Ok(Value::Null)
+    }
+
+    fn context(&self) -> HostContext {
+        self.context.clone()
+    }
+
+    fn accepts(&self, _machine: &str) -> bool {
+        true
+    }
+
+    fn supports_background(&self) -> bool {
+        true
+    }
+
+    fn background(
+        &self,
+        spec: BackgroundSpec,
+        _run: ExecutionFuture,
+        _stop: Cancellation,
+    ) -> Result<String, HostError> {
+        self.taken.lock().unwrap().push(spec);
+        Ok(format!("job_{}", self.taken.lock().unwrap().len()))
+    }
+}
+
+#[test]
+fn a_message_that_arrives_while_a_script_runs_moves_it_to_the_background() {
+    let steer = Steer::new();
+    let model = Arc::new(ScriptedModel::new(vec![
+        call("call-1", "while (true) {}"),
+        Completion::text("Answered the new message."),
+    ]));
+    let runtime = Arc::new(SteeringRuntime {
+        steer: steer.clone(),
+        stop: None,
+    });
+    let engine = engine(model.clone(), runtime);
+    let host = BackgroundHost::new();
+
+    let outcome = futures::executor::block_on(
+        engine.run(steered_input(steer), host.clone(), &Events::default()),
+    )
+    .unwrap();
+
+    assert_eq!(outcome.stop, TurnStop::End);
+    let taken = host.taken.lock().unwrap();
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0].title, "Checking the thing");
+    assert_eq!(taken[0].machine, "Ben's laptop");
+    assert_eq!(taken[0].code, "while (true) {}");
+
+    // The tool result says where the script went, and the next request carries
+    // both that and the message the person typed.
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    let second = &requests[1].messages;
+    let tool = second
+        .iter()
+        .find(|message| message.role == hook_engine::Role::Tool)
+        .expect("a tool result");
+    assert!(tool.content.contains("job_1"), "{}", tool.content);
+    assert!(tool.content.contains("background"), "{}", tool.content);
+    assert!(second.iter().any(|message| message.content == "stop, do this instead"));
+    assert_eq!(outcome.messages.last().unwrap().content, "Answered the new message.");
+}
+
+#[test]
+fn stop_while_a_script_runs_moves_it_to_the_background_and_ends_the_turn() {
+    let steer = Steer::new();
+    let cancel = Cancellation::new();
+    let model = Arc::new(ScriptedModel::new(vec![call("call-1", "while (true) {}")]));
+    let runtime = Arc::new(SteeringRuntime {
+        steer: steer.clone(),
+        stop: Some(cancel.clone()),
+    });
+    let engine = engine(model, runtime);
+    let host = BackgroundHost::new();
+
+    let mut input = steered_input(steer);
+    input.cancel = cancel;
+    let outcome = futures::executor::block_on(engine.run(input, host.clone(), &Events::default())).unwrap();
+
+    assert_eq!(outcome.stop, TurnStop::Cancelled);
+    assert_eq!(host.taken.lock().unwrap().len(), 1);
+    let tool = outcome
+        .messages
+        .iter()
+        .find(|message| message.role == hook_engine::Role::Tool)
+        .expect("a tool result");
+    assert!(tool.content.contains("job_1"), "{}", tool.content);
+}
+
+#[test]
+fn a_background_call_returns_a_job_id_without_running_here() {
+    let model = Arc::new(ScriptedModel::new(vec![
+        Completion::call(
+            "",
+            "call-1",
+            json!({
+                "machine": "Ben's laptop",
+                "title": "Checking the thing",
+                "code": "return 1",
+                "timeout": 30,
+                "background": true
+            }),
+        ),
+        Completion::text("Carrying on."),
+    ]));
+    let runtime = Arc::new(MockRuntime::new(Vec::new()));
+    let engine = engine(model, runtime.clone());
+    let host = BackgroundHost::new();
+    let steer = Steer::new();
+
+    let outcome =
+        futures::executor::block_on(engine.run(steered_input(steer), host.clone(), &NoopSink)).unwrap();
+
+    assert_eq!(outcome.stop, TurnStop::End);
+    assert!(runtime.requests().is_empty(), "the script did not run on this thread");
+    let taken = host.taken.lock().unwrap();
+    assert_eq!(taken.len(), 1);
+    let result = outcome.messages[1].tool_result.as_ref().expect("a tool result");
+    assert!(!result.is_error);
+    assert!(result.content.contains("job_1"), "{}", result.content);
+    assert!(result.content.contains("background"), "{}", result.content);
+}
+
+#[test]
+fn a_host_without_background_keeps_the_old_cancel_rule_even_when_steered() {
+    // A host that cannot run a script in the background (the browser tab) must
+    // not detach: the turn's own cancel still reaches the script, and the
+    // engine waits for it to come back.
+    let steer = Steer::new();
+    let cancel = Cancellation::new();
+    let model = Arc::new(ScriptedModel::new(vec![call("call-1", "while (true) {}")]));
+    let runtime = Arc::new(CancellingRuntime { cancel: cancel.clone() });
+    let engine = engine(model, runtime);
+    let mut input = steered_input(steer);
+    input.cancel = cancel;
+    let outcome = futures::executor::block_on(engine.run(input, host(), &NoopSink)).unwrap();
+    assert_eq!(outcome.stop, TurnStop::Cancelled);
+    assert!(outcome.messages[1].tool_result.as_ref().unwrap().is_error);
 }

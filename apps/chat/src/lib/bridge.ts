@@ -19,6 +19,7 @@ import type {
   ImportPreview,
   ImportProgress,
   ImportSummary,
+  JobView,
   MemoryView,
   MessagePath,
   PreviewEvent,
@@ -443,6 +444,24 @@ export const api = {
     isTauri()
       ? invoke<void>("stop_stream", { chatId })
       : mock.stopStream(chatId),
+
+  /** The background jobs of a chat, oldest first. */
+  listJobs: (chatId: string): Promise<JobView[]> =>
+    isTauri()
+      ? invoke<JobView[]>("list_jobs", { chatId })
+      : mock.listJobs(chatId),
+
+  /** Stop one running background job. True when it was there to be stopped. */
+  stopJob: (jobId: string): Promise<boolean> =>
+    isTauri()
+      ? invoke<boolean>("stop_job", { jobId })
+      : mock.stopJob(jobId),
+
+  /** Stop every running background job of a chat; returns how many there were. */
+  stopAllJobs: (chatId: string): Promise<number> =>
+    isTauri()
+      ? invoke<number>("stop_all_jobs", { chatId })
+      : mock.stopAllJobs(chatId),
 
   getSettings: (): Promise<SettingsView> =>
     isTauri() ? invoke<SettingsView>("get_settings") : mock.getSettings(),

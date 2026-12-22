@@ -29,6 +29,9 @@ export function Composer() {
   const ready = useChatStore((s) => s.ready);
   const send = useChatStore((s) => s.send);
   const stop = useChatStore((s) => s.stop);
+  const stopping = useChatStore((s) =>
+    s.activeId ? Boolean(s.stopping[s.activeId]) : false,
+  );
   const focusToken = useChatStore((s) => s.focusToken);
   const commands = useChatStore((s) => s.commands);
   // The context meter under the box is part of advanced mode: it is the same
@@ -96,9 +99,11 @@ export function Composer() {
       onSend={() => void send(draft.trim())}
       onStop={() => void stop()}
       busy={streaming}
-      // A coding-agent chat is a conversation even while it works: what you
-      // type steers the run, and Stop stays beside Send.
-      steer={coding}
+      // Every conversation is a conversation while the agent works: what you
+      // type interrupts the turn and is answered next, and Stop stays beside
+      // Send.
+      steer={streaming}
+      stopping={stopping}
       ready={ready}
       images={pictures ? draftImages : []}
       onAddImages={pictures ? addDraftImages : undefined}
@@ -107,13 +112,13 @@ export function Composer() {
       onRemovePath={removeDraftPath}
       onPickPath={pickPaths}
       placeholder={
-        coding
-          ? streaming
-            ? "Steer the agent…"
-            : "Tell the agent what to do…"
-          : steering
-            ? "Steer the agent…"
-            : "Ask anything…"
+        streaming
+          ? "Steer the agent…"
+          : coding
+            ? "Tell the agent what to do…"
+            : steering
+              ? "Steer the agent…"
+              : "Ask anything…"
       }
       context={advanced ? chatContext : null}
       hint={
@@ -122,6 +127,8 @@ export function Composer() {
             Add your own provider in Settings → Models to use Hook. Hook's own
             models are paid for from credits, and this balance is empty.
           </>
+        ) : streaming ? (
+          <>Enter to send · your message interrupts the agent and it answers it next</>
         ) : steering ? (
           <>Enter to send · your message steers the working agent</>
         ) : undefined
