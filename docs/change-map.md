@@ -806,6 +806,16 @@ Contents:
   token is a credential:
   never log it, never send it to a page, and keep the routes read-and-send only —
   a channel that can rename or delete is a second window into the account. The
+  one setting the channel writes is the model the dock's picker chooses
+  (`GET /models`, `POST /chats/<id>/model`, `POST /model`): Hook Browser has no
+  Settings sheet, so the dock is where its own `settings.json` model is chosen,
+  and the write is `session::save_chat_model` — the same function the chat
+  window's picker calls, which is why it lives in `session.rs` and not in the
+  Tauri-gated `commands.rs` (hook-host links hook-core with
+  `default-features = false`, so `commands` does not exist there). The channel
+  is also the dock's model source: `ChatSummary` carries the conversation's
+  `model`, and each product's host answers `GET /models` from its own
+  `Settings` plus the account's catalogue and credits. The
   descriptor sits beside the account file and is named per product
   (`browser-channel.<slug>.json`, from `Product::slug()`), because two hosts
   running at once is normal: `hook_paths::ChannelDescriptorFiles()` lists what the
@@ -817,12 +827,17 @@ Contents:
   `chrome://` renderer cannot make these requests itself (Chromium kills it for
   "Incorrect scheme"), so the call stays in the browser process, and the
   descriptor (`channel/hook_descriptor.{h,cc}`) is read on a thread pool because
-  the page asks during startup, where blocking work is a DCHECK. `Check` probes
-  **every** descriptor in preference order and uses the first that answers, not the
-  first that exists: a host killed while the app runs leaves a dead file in front
-  of a live one, and "the first file wins" then reports "Hook is not answering"
-  with a working channel one line below it. That is also why `--host` refuses to
-  run while *any* channel answers.
+  the page asks during startup, where blocking work is a DCHECK. The browser's
+  **own** descriptor is the one it wants: when it is missing or does not answer,
+  `HookChannel` runs `host::EnsureRunning` and waits for the new descriptor, even
+  if another product's channel answers — the dock used to adopt the chat app's
+  host and so had that product's chats and no browser tools. Every candidate is
+  probed with `/health` (a killed host leaves a dead file in front of a live
+  one), a port that refused is remembered (`refused_`) so a request skips it,
+  and another product's descriptor is only tried when the own host cannot be
+  started at all. `--host` therefore runs its launch check even with a Hook app
+  running (it logs the other host answering and proves its own anyway); only its
+  "sandbox" check is skipped when the own host is already answering.
 - **Browser host launch change:** `browser/overlay/src/hook/browser/host/hook_host.{h,cc}`
   (which switch turns it off, how long it waits, what it kills on exit) → the
   `hook_host_path` GN arg in `browser/overlay/src/hook/browser/BUILD.gn` and how

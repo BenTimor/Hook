@@ -216,13 +216,14 @@ async fn run_browser(env: &ToolEnv<'_>, name: &str, args: &Value) -> Result<Valu
 
     // Local means this process is the one hosting the browser, which is what
     // `Capabilities::browser` says. A Hook app on the same computer is not: it
-    // reaches the browser's host over the relay, like any other machine.
+    // reaches the browser's host over the relay, like any other machine — and
+    // the relay knows which socket that is (the browser's, not this host's).
     if target.is_self && state.capabilities.browser {
         return crate::browser::perform(state, op, &params).await;
     }
     if !target.can_read_pages {
         return Err(format!(
-            "{} has no Hook Browser running. Any machine with one can answer; list_machines marks them.",
+            "Hook Browser is not answering on {}, so there are no tabs to read. Open Hook Browser there, then try again; list_machines marks the machines that can read pages.",
             target.name
         ));
     }
@@ -249,6 +250,24 @@ enum Need {
     Browser,
 }
 
+/// Whether a page can be read on this computer right now. This process hosts
+/// the browser when `Capabilities::browser` is on; another product on the same
+/// machine (the Hook app, Workspace) is not the browser's host and reaches it
+/// over the relay like any other machine. Its live connection is the device
+/// row's `browser_online`: products share one row, and the relay reads the
+/// sockets, not the last-stored capabilities.
+fn self_can_read_pages(
+    local_browser: bool,
+    devices: &[hook_engine::machines::DeviceView],
+    self_id: &str,
+) -> bool {
+    local_browser
+        || (!self_id.trim().is_empty()
+            && devices
+                .iter()
+                .any(|device| device.id == self_id && device.browser_online))
+}
+
 fn resolve_machine(
     env: &ToolEnv<'_>,
     requested: Option<&str>,
@@ -273,12 +292,13 @@ fn resolve_machine(
             requested.to_ascii_lowercase().as_str(),
             "this computer" | "this machine" | "this pc" | "local"
         );
+    let self_id = if view.self_id.trim().is_empty() {
+        crate::devices::local_id(state)
+    } else {
+        view.self_id.clone()
+    };
     let mine = TargetMachine {
-        id: if view.self_id.trim().is_empty() {
-            crate::devices::local_id(state)
-        } else {
-            view.self_id.clone()
-        },
+        id: self_id.clone(),
         name: if view.self_name.trim().is_empty() {
             local_name
         } else {
@@ -289,7 +309,7 @@ fn resolve_machine(
         // tool, not by a capability that used to trim the API.
         local: true,
         is_self: true,
-        can_read_pages: state.capabilities.browser,
+        can_read_pages: self_can_read_pages(state.capabilities.browser, &view.devices, &self_id),
     };
     if this_computer {
         if need == Need::Browser {
@@ -299,8 +319,8 @@ fn resolve_machine(
                 Err("This device has no browser. Run the script on a computer that does: name it on execute_code.".into())
             } else {
                 Err(format!(
-                    "{} is not running Hook Browser, so it has no tabs to read. Name the machine that is.",
-                    mine.name
+                    "Hook Browser is not answering on {}: it is not running there, or not installed. Open Hook Browser on {}, then try again — or name a machine whose machines.list row says can_read_pages: true.",
+                    mine.name, mine.name
                 ))
             };
         }
@@ -332,8 +352,8 @@ fn resolve_machine(
     if need == Need::Browser {
         if !has_browser {
             return Err(format!(
-                "{} has no Hook Browser, so there is nothing to read there.",
-                one.name
+                "Hook Browser is not answering on {}: it is not running there, or not installed. Open Hook Browser on {}, then try again; list_machines marks the machines that can read pages.",
+                one.name, one.name
             ));
         }
         if !one.online {
@@ -839,4 +859,34 @@ mod tests {
         assert!(std::path::Path::new(&real.path).join("index.html").exists());
     }
 
+    #[test]
+    fn this_computer_reads_pages_wherever_hook_browser_is_answering() {
+        let row = |id: &str, browser_online: bool| -> hook_engine::machines::DeviceView {
+            serde_json::from_value(json!({
+                "id": id,
+                "name": "BMO",
+                "kind": "desktop",
+                "online": true,
+                "canHost": true,
+                "hostOnline": true,
+                "browserOnline": browser_online,
+                "role": "host",
+                "remoteAllowed": true,
+            }))
+            .unwrap()
+        };
+        // The browser's own host reads locally: nothing to look up.
+        assert!(self_can_read_pages(true, &[], "dev_bmo"));
+        // The chat app on the same computer: no browser of its own, but Hook
+        // Browser's host is on the relay under the same device id.
+        let devices = vec![row("dev_bmo", true), row("dev_other", true)];
+        assert!(self_can_read_pages(false, &devices, "dev_bmo"));
+        // Another machine's browser, or a row for this computer with no browser
+        // answering, must not make this computer look readable.
+        assert!(!self_can_read_pages(false, &devices, "dev_ghost"));
+        let quiet = vec![row("dev_bmo", false)];
+        assert!(!self_can_read_pages(false, &quiet, "dev_bmo"));
+        // Signed out: no relay row and no self id to match.
+        assert!(!self_can_read_pages(false, &[], ""));
+    }
 }

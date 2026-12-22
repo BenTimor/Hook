@@ -78,13 +78,13 @@ std::vector<base::FilePath> ChannelDescriptorFiles() {
   if (dir.empty()) {
     return files;
   }
-  // The browser's own host first: it is the one this browser launched, in its own
-  // folder, and it is the only descriptor whose pid can match the child the
-  // launcher started. The chat app is the useful fallback (it hosted this channel
-  // before the browser had a host), Workspace is the other desktop product, and a
-  // phone has no folder on this machine. The bare name is what every build before
-  // the per-product split wrote, so a host that has not been rebuilt is still
-  // found.
+  // The browser's own host first: it is the one this browser launches, in its
+  // own folder, it owns the tabs, and it is the only descriptor whose pid can
+  // match the child the launcher started. The other products are the fallback
+  // for when it cannot be started (the chat app hosted this channel before the
+  // browser had a host, Workspace is the other desktop product, and a phone has
+  // no folder on this machine). The bare name is what every build before the
+  // per-product split wrote, so a host that has not been rebuilt is still found.
   for (const char* name :
        {"browser-channel.browser.json", "browser-channel.chat.json",
         "browser-channel.workspace.json", "browser-channel.json"}) {

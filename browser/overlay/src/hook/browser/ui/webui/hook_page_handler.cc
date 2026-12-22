@@ -70,6 +70,9 @@ mojom::ChatSummaryPtr ToSummary(const base::DictValue& row) {
   }
   summary->busy = row.FindBool("busy").value_or(false);
   summary->unsynced = row.FindBool("unsynced").value_or(false);
+  if (const std::string* model = row.FindString("model")) {
+    summary->model = *model;
+  }
   return summary;
 }
 
@@ -277,6 +280,69 @@ void HookPageHandler::GetSettings(GetSettingsCallback callback) {
                           body && body->FindBool("advancedMode").value_or(false));
                     },
                     std::move(callback)));
+}
+
+void HookPageHandler::GetModels(GetModelsCallback callback) {
+  HookChannel* channel = Channel();
+  if (!channel) {
+    std::move(callback).Run(std::string(), "This page has no browser context.");
+    return;
+  }
+  channel->Get("/models",
+               base::BindOnce(
+                   [](GetModelsCallback done,
+                      std::optional<base::DictValue> body,
+                      const std::string& error) {
+                     if (!body) {
+                       // An older host has no such route: no picker, and the
+                       // message is not an error worth a banner.
+                       std::move(done).Run(std::string(), std::string());
+                       return;
+                     }
+                     const base::DictValue* models = body->FindDict("models");
+                     if (!models) {
+                       std::move(done).Run(std::string(), error);
+                       return;
+                     }
+                     std::string json;
+                     if (!base::JSONWriter::Write(*models, &json)) {
+                       std::move(done).Run(
+                           std::string(),
+                           "Hook sent a model list the page could not read.");
+                       return;
+                     }
+                     std::move(done).Run(std::move(json), std::string());
+                   },
+                   std::move(callback)));
+}
+
+void HookPageHandler::ChooseModel(const std::string& id,
+                                  const std::string& model,
+                                  ChooseModelCallback callback) {
+  HookChannel* channel = Channel();
+  if (!channel) {
+    std::move(callback).Run(false, "This page has no browser context.");
+    return;
+  }
+  base::DictValue body;
+  if (model.empty()) {
+    body.Set("model", base::Value());
+  } else {
+    body.Set("model", model);
+  }
+  const std::string path =
+      id.empty() ? std::string("/model")
+                 : base::StringPrintf("/chats/%s/model", id.c_str());
+  channel->Post(
+      path, body,
+      base::BindOnce(
+          [](ChooseModelCallback done, std::optional<base::DictValue> /*reply*/,
+             const std::string& error) {
+            // A refusal arrives as an error sentence with no body
+            // (`HookChannel::SendRequest`), which is what the dock shows.
+            std::move(done).Run(error.empty(), error);
+          },
+          std::move(callback)));
 }
 
 void HookPageHandler::ListChats(ListChatsCallback callback) {

@@ -20,8 +20,11 @@
 //!   route but `/health`;
 //! * nothing is served while signed out, so a signed-out machine has no window
 //!   into a previous account's chats;
-//! * the channel is read-and-send only. It never renames, deletes, syncs or
-//!   changes a setting — those stay in the window, with the user.
+//! * the channel never renames, deletes or syncs a conversation — those stay in
+//!   the window, with the user. The one setting it writes is the model the dock's
+//!   picker chooses: Hook Browser has no other window, and the choice is this
+//!   product's own (`Settings::model`), the same write the chat window's picker
+//!   makes on its own product.
 
 use std::future::Future;
 use std::io::ErrorKind;
@@ -68,6 +71,21 @@ pub trait ChannelBackend: Send + Sync {
     /// meter rather than a made-up figure.
     fn chat_context(&self, _id: &str) -> Result<Option<Value>, String> {
         Ok(None)
+    }
+    /// The models the dock's picker offers on this host: this product's own
+    /// endpoints, Hook's catalogue and what the account can spend, and the model
+    /// this computer starts chats with. `None` for a host that does not know the
+    /// route, and the page draws no picker.
+    fn models(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Value>, String>> + Send + '_>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// The model a conversation answers with — or, with no id, the one the next
+    /// conversation starts with. `None` is the default. The same write the chat
+    /// window's picker makes: the chat's own choice and this product's default.
+    fn choose_model(&self, _id: Option<&str>, _model: Option<&str>) -> Result<(), String> {
+        Err("This host cannot change the model.".into())
     }
     /// Start an empty conversation and return its id: the dock sends its first
     /// message into a chat it has not created yet.
@@ -165,6 +183,9 @@ fn meta_json(meta: &crate::store::ChatMeta, busy: bool, unsynced: bool) -> Value
         "updatedAt": meta.updated_at,
         "busy": busy,
         "unsynced": unsynced,
+        // The model this conversation answers with (`provider/model`), or null
+        // for this product's own choice: the dock's picker shows which is in force.
+        "model": meta.model,
     })
 }
 
@@ -233,6 +254,62 @@ impl ChannelBackend for LiveBackend {
             "thresholdPercent": (rules.at * 100.0).round().clamp(0.0, 100.0) as u64,
             "auto": rules.enabled,
         })))
+    }
+
+    fn models(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Value>, String>> + Send + '_>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            // This product's own endpoints, as the Settings sheet names them.
+            // Never the key: the page only needs to name them in a picker.
+            let providers: Vec<Value> = state
+                .settings
+                .providers()
+                .into_iter()
+                .map(|provider| {
+                    json!({
+                        "id": provider.slug(),
+                        "name": provider.label(),
+                        "model": provider.model,
+                        "models": provider.models,
+                    })
+                })
+                .collect();
+            // Hook's catalogue and the credit balance are the account's, read
+            // the way the chat window reads them. Either failing leaves that
+            // group out rather than failing the list: the personal endpoints
+            // alone are still worth picking from.
+            let (catalogue, credits) = tokio::join!(
+                crate::session::account_get(&state, "/api/providers"),
+                crate::session::account_get(&state, "/api/credits"),
+            );
+            Ok(Some(json!({
+                "model": state.settings.model(),
+                "thinking": state.settings.thinking(),
+                "providers": providers,
+                "catalogue": catalogue.unwrap_or(Value::Null),
+                "credits": credits.unwrap_or(Value::Null),
+            })))
+        })
+    }
+
+    fn choose_model(&self, id: Option<&str>, model: Option<&str>) -> Result<(), String> {
+        let chosen = model
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        match id {
+            // The same write the chat window's picker makes: the
+            // conversation's own choice and this product's default for the next.
+            Some(id) => {
+                crate::session::save_chat_model(&self.state, id, chosen)?;
+            }
+            None => {
+                self.state.settings.set_model(chosen.as_deref())?;
+            }
+        }
+        Ok(())
     }
 
     fn send(&self, id: &str, text: &str, context: &str) -> Result<(), String> {
@@ -479,6 +556,13 @@ struct SendBody {
     text: String,
     #[serde(default)]
     context: String,
+}
+
+/// The model the dock's picker chose. Absent or null is "the default".
+#[derive(Deserialize)]
+struct ModelBody {
+    #[serde(default)]
+    model: Option<String>,
 }
 
 async fn read_request(stream: &mut tokio::net::TcpStream) -> std::io::Result<Option<Request>> {
@@ -900,6 +984,46 @@ async fn handle(
             )
             .await
         }
+        // The dock's model picker: the same list the chat window's picker has,
+        // because Hook Browser has no Settings sheet of its own. A host that
+        // predates the route answers no such route, and the page draws no picker.
+        ("GET", ["models"]) => match backend.models().await {
+            Ok(Some(models)) => {
+                respond(&mut stream, 200, &json!({ "ok": true, "models": models })).await
+            }
+            Ok(None) => {
+                respond(
+                    &mut stream,
+                    404,
+                    &json!({ "ok": false, "error": "No such route." }),
+                )
+                .await
+            }
+            Err(error) => {
+                respond(&mut stream, 500, &json!({ "ok": false, "error": error })).await
+            }
+        },
+        // The model the next conversation starts with, when the dock has no
+        // conversation open yet to carry the choice on.
+        ("POST", ["model"]) => {
+            let body: ModelBody = match serde_json::from_slice(&request.body) {
+                Ok(body) => body,
+                Err(error) => {
+                    return respond(
+                        &mut stream,
+                        400,
+                        &json!({ "ok": false, "error": format!("Bad body: {error}") }),
+                    )
+                    .await;
+                }
+            };
+            match backend.choose_model(None, body.model.as_deref()) {
+                Ok(()) => respond(&mut stream, 200, &json!({ "ok": true })).await,
+                Err(error) => {
+                    respond(&mut stream, 400, &json!({ "ok": false, "error": error })).await
+                }
+            }
+        }
         ("GET", ["chats"]) => match backend.chats() {
             Ok(chats) => respond(&mut stream, 200, &json!({ "ok": true, "chats": chats })).await,
             Err(error) => respond(&mut stream, 500, &json!({ "ok": false, "error": error })).await,
@@ -928,6 +1052,27 @@ async fn handle(
             .await,
             Err(error) => respond(&mut stream, 500, &json!({ "ok": false, "error": error })).await,
         },
+        // The model this conversation answers with, and this product's default
+        // for the next one — one pick, as the chat window's picker does.
+        ("POST", ["chats", id, "model"]) => {
+            let body: ModelBody = match serde_json::from_slice(&request.body) {
+                Ok(body) => body,
+                Err(error) => {
+                    return respond(
+                        &mut stream,
+                        400,
+                        &json!({ "ok": false, "error": format!("Bad body: {error}") }),
+                    )
+                    .await;
+                }
+            };
+            match backend.choose_model(Some(id), body.model.as_deref()) {
+                Ok(()) => respond(&mut stream, 200, &json!({ "ok": true })).await,
+                Err(error) => {
+                    respond(&mut stream, 400, &json!({ "ok": false, "error": error })).await
+                }
+            }
+        }
         ("POST", ["chats"]) => match backend.create() {
             Ok(id) => respond(&mut stream, 202, &json!({ "ok": true, "chatId": id })).await,
             Err(error) => respond(&mut stream, 500, &json!({ "ok": false, "error": error })).await,
@@ -1027,6 +1172,8 @@ mod tests {
         /// more letter of it per read, and stays busy until the last.
         growing: AtomicBool,
         turns: AtomicUsize,
+        /// The last model pick the dock made: (chat id, model).
+        chosen_model: Mutex<Option<(Option<String>, Option<String>)>>,
     }
 
     impl Fake {
@@ -1035,6 +1182,7 @@ mod tests {
                 signed_in: AtomicBool::new(true),
                 growing: AtomicBool::new(false),
                 turns: AtomicUsize::new(0),
+                chosen_model: Mutex::new(None),
             })
         }
 
@@ -1090,6 +1238,39 @@ mod tests {
                 "messages": [ { "id": "m1", "role": "user", "content": "hello", "status": "complete", "hidden": false, "error": null } ],
             })))
         }
+        fn models(
+            &self,
+        ) -> Pin<Box<dyn Future<Output = Result<Option<Value>, String>> + Send + '_>>
+        {
+            Box::pin(async {
+                Ok(Some(json!({
+                    "model": null,
+                    "thinking": null,
+                    "providers": [
+                        { "id": "groq", "name": "Groq", "model": "llama", "models": ["llama", "mixtral"] }
+                    ],
+                    "catalogue": null,
+                    "credits": null,
+                })))
+            })
+        }
+
+        fn choose_model(&self, id: Option<&str>, model: Option<&str>) -> Result<(), String> {
+            // The real checks live in `save_chat_model` and `Settings::set_model`;
+            // the fake keeps the same shape rule so a malformed ref is refused
+            // here the way the live host refuses it.
+            if let Some(value) = model {
+                if !value.contains('/') {
+                    return Err("A model is named `provider/model`.".into());
+                }
+            }
+            *self.chosen_model.lock().unwrap() = Some((
+                id.map(str::to_string),
+                model.map(str::to_string),
+            ));
+            Ok(())
+        }
+
         fn create(&self) -> Result<String, String> {
             Ok("c2".into())
         }
@@ -1399,6 +1580,63 @@ mod tests {
         let (status, body) = get(port, "/settings", Some(&token)).await;
         assert_eq!(status, 200);
         assert_eq!(body["advancedMode"], true);
+    }
+
+    #[tokio::test]
+    async fn the_dock_lists_the_models_and_saves_the_one_it_picks() {
+        let fake = Fake::new();
+        let (port, token) = serve(fake.clone());
+
+        // The list is the host's, behind the same token as every other route.
+        let (status, _) = get(port, "/models", None).await;
+        assert_eq!(status, 403);
+        let (status, body) = get(port, "/models", Some(&token)).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["models"]["providers"][0]["id"], "groq");
+        assert_eq!(body["models"]["model"], Value::Null);
+
+        // A pick on an open conversation, and the product's own choice for the
+        // next one: two routes, one write each.
+        let (status, body) = call(
+            port,
+            "POST",
+            "/chats/c1/model",
+            Some(&token),
+            Some(r#"{"model":"groq/llama"}"#),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            *fake.chosen_model.lock().unwrap(),
+            Some((Some("c1".into()), Some("groq/llama".into())))
+        );
+
+        let (status, _) = call(
+            port,
+            "POST",
+            "/model",
+            Some(&token),
+            Some(r#"{"model":null}"#),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            *fake.chosen_model.lock().unwrap(),
+            Some((None, None)),
+            "null is the default, not a model called null"
+        );
+
+        // A refusal is a 400 with the host's sentence, which the dock shows.
+        let (status, body) = call(
+            port,
+            "POST",
+            "/chats/c1/model",
+            Some(&token),
+            Some(r#"{"model":"nolama"}"#),
+        )
+        .await;
+        assert_eq!(status, 400);
+        assert_eq!(body["error"], "A model is named `provider/model`.");
     }
 
     #[tokio::test]

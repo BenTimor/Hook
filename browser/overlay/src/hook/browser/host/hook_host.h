@@ -1,10 +1,12 @@
 // Hook Browser: starting the Hook host this browser talks to.
 //
 // `docs/browser-host.md`, "Starting it". The channel behind the dock and the
-// sign-in card belongs to a *running* Hook process; when no channel answers, the
-// browser starts one itself — once per browser run, from a path fixed at build
-// time, and only after the descriptor it writes names our child. Nothing a page,
-// a preference or an environment variable says can name an executable here.
+// sign-in card belongs to a *running* Hook process; when the browser's own host
+// does not answer, the browser starts one itself — even if another product's
+// host does, because only this one owns the tabs — once per browser run, from a
+// path fixed at build time, and only after the descriptor it writes names our
+// child. Nothing a page, a preference or an environment variable says can name
+// an executable here.
 //
 // The process it starts is `hook-host` (`crates/hook-host`): the backend with no
 // window, no tray, no IPC surface and no Tauri, in the browser's own data folder

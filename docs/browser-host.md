@@ -3,10 +3,12 @@
 > **Status: steps 1–4 are in.** The host is `crates/hook-host`, a plain Rust
 > binary with no Tauri at all; it is `Product::Browser` with its own folder
 > (`%APPDATA%\app.hook.browser`) and its own descriptor
-> (`browser-channel.browser.json`), and the browser starts it when no channel
-> answers (`browser/overlay/src/hook/browser/host/hook_host.cc` — one launch per
-> run, a build-time path, a pid that must be the child's, `--hook-no-host` to turn
-> it off). What that means in practice: Hook Browser needs no other product
+> (`browser-channel.browser.json`), and the browser starts it whenever its own
+> channel is not answering — a Hook app in the tray no longer stands in for it
+> (`browser/overlay/src/hook/browser/host/hook_host.cc` — one launch per run, a
+> build-time path, a pid that must be the child's, `--hook-no-host` to turn it
+> off). Another product's channel is only a fallback for when the browser's own
+> host cannot be started at all (not installed, or would not start). What that means in practice: Hook Browser needs no other product
 > installed, running, or even built. Steps 1–4 are verified by running them, not
 > just by compiling: `node browser/tools/smoke.mjs --host` launches the host from
 > the browser, reads the child's own `browser-channel.browser.json`, gets
@@ -33,13 +35,22 @@ is not obvious, because the channel is started in `hook-core`'s shared `setup()`
   Workspace host would serve *Workspace's* chats, not the chat app's. Only the
   account (`%USERPROFILE%\.hook\account.json` on Windows,
   `~/Library/Application Support/app.hook/account.json` on macOS) is shared.
-- **The browser ignores which one answered.** `/health` reports `"product"`, and
-  nothing in `browser/channel/` reads it.
+- **The browser used to ignore which one answered.** `/health` reports
+  `"product"`, and nothing in `browser/channel/` read it — so with Hook open the
+  dock got the chat product's backend. It reads it now (see the next paragraph).
 
-So the honest statement today is: the browser needs *a* Hook process, and since
-step 1 it starts one itself when none answers — but the content still depends on
-which product's binary it started, and that is a coincidence of where the channel
-was put, not a design.
+So the honest statement for steps 1–4 was: the browser needed *a* Hook process,
+and it started one itself only when none answered — so with Hook open in the tray
+the dock was served by the chat product's backend: its folder, its chats, no
+browser tools and no browser socket on the relay. That is settled the way this
+document always said it should be: **Hook Browser always runs its own host.**
+`HookChannel` adopts its own descriptor when it answers and starts
+`hook-host` when it does not — even when another product's channel is answering
+— and falls back to another product only when its own host cannot be started.
+The chat app on the same computer then reaches the browser the way any other
+machine does: over the relay to the browser's socket (`docs/machines.md`,
+`list_machines` marks this computer `can_read_pages: true` while its browser
+socket is online, and `browser.*` is routed there).
 
 The preferred shape, and the one this document specifies, is:
 
@@ -51,7 +62,7 @@ The preferred shape, and the one this document specifies, is:
 
 | | Browser spawns a host process | Link the backend into the browser |
 | --- | --- | --- |
-| How | `base::LaunchProcess` on a small `hook-host` binary when no channel answers | Build `hook-core` as a Rust static lib with a C ABI and call it from the browser process |
+| How | `base::LaunchProcess` on a small `hook-host` binary when its own channel is not answering | Build `hook-core` as a Rust static lib with a C ABI and call it from the browser process |
 | Where the token lives | In the host; the page and the browser process only read a descriptor | In the browser process |
 | Build system | A second Rust binary, copied next to `chrome.exe` | A Rust toolchain inside GN, a C ABI, an async runtime inside Chromium |
 | Failure surface | A process that fails to start (a sentence on the card) | A crash in `chrome.dll`, and a licence/security story to redo |
@@ -181,16 +192,22 @@ lists them in the order the browser reads them: its own, then the chat app (whic
 hosted this channel before the split), then Workspace, then the bare
 `browser-channel.json` of a host that has not been rebuilt.
 
-The browser reads **all** of them and uses the first that answers, not the first
-that exists. A descriptor outlives the process that wrote it — a browser whose own
-host was killed while the app sits in the tray must still reach the app's channel,
-and taking the first file that exists would leave it with a dead port and the
-sentence "Hook is not answering on this computer". So `HookChannel::Check` probes
-each candidate's `/health` and moves to the next on a miss; only when every one is
-silent does it report a sentence, preferring the one the first candidate carried
-(a corrupt file says so rather than "not running"). An older Hook that writes only
-the bare name is the last candidate, which is why an installed 0.6.1 app still
-serves a browser built from this tree.
+The browser reads **all** of them, its own first, and its own is the one it
+wants: when that descriptor is missing or does not answer, it starts its own host
+and waits for the new descriptor rather than settling for the app's channel — a
+browser whose dock talked to the chat product's backend had that product's chats
+and no browser tools (`browser/tools/smoke.mjs` still calls the `--host` launch
+check "the sandbox" for that reason: only the browser's own host can show it).
+The other products' descriptors are a fallback, tried only when the browser's own
+host cannot be started at all (not installed, or the launcher refused). A
+descriptor outlives the process that wrote it, so every candidate is probed with
+`/health` rather than trusted for existing — a killed host's file is skipped, a
+port that refused a request is remembered (`refused_`) so a request does not
+keep going to it while a live host sits next in the list, and only when nothing
+answers does the browser report a sentence (its own host's failure first, because
+that is the one it can do something about). An older Hook that writes only the
+bare name is the last candidate, which is why an installed 0.6.1 app still
+answers a browser built from this tree when its own host is missing.
 
 ## Reading a page
 
@@ -228,6 +245,9 @@ The routes are on the same channel and the same token:
 | `POST /browser/tasks/<id>` | the answer: the tab list, a page's text and headings, one protocol command's `result`, or a script's execution |
 | `POST /browser/runtime/<id>/call` | a script running in the page calling an API function. Answered by the host that queued the run, in the same `{ok, value \| error}` envelope the native sandbox builds, so a `try`/`catch` behaves the same in a Worker as in QuickJS. The route's own `ok` says the request was served; the script's envelope is inside `answer` — a top-level `{"ok":false}` means "refused request" to the channel's client, and a refused `fs.read` is an answer, not a broken route |
 | `GET /settings` | the dock asking how to draw a turn (`{ advancedMode }`). Append-only: a host that does not know the route is an older Hook, and the panel keeps the simple view instead of failing to draw |
+| `GET /models` | the dock's model picker: this product's own endpoints (never their keys), Hook's catalogue (`/api/providers`), the credit balance (`/api/credits`) and the model this computer starts chats with. Hook Browser has no Settings sheet, so the dock is the only place its own `settings.json` model can be chosen; the account routes failing leaves that group out rather than failing the list, and a host without the route leaves the dock with no picker |
+| `POST /chats/<id>/model` | one model pick: the conversation's own model and this product's default for the next chat — the same write the chat window's picker makes (`session::save_chat_model`). Body `{ model: "provider/model" \| null }`; null is the default. `POST /model` is the same write for a new chat with no id yet. This is the one setting the channel is allowed to change: it is this product's own, not an account setting, and the dock has no other window |
+| `ChatSummary.model` | each conversation in `/chats` and `/chats/<id>` carries the model it answers with (`provider/model`, or null for the product's default), so the picker's label names the model the next request will use |
 
 A script's sandbox is a Worker, and a Worker needs a document, so the browser
 process is only the wire: `hook/browser/service/hook_service.cc` finds the page
@@ -261,7 +281,11 @@ that poll is also why a script's `location.href = …` is the wrong way to move 
 page.
 
 - **This computer**, in the dock's own conversation: the host is the browser's
-  host, so the task never leaves the process (`Capabilities::browser`).
+  host, so the task never leaves the process (`Capabilities::browser`). From
+  Hook's chat app on the same computer, `list_machines` marks this computer
+  `can_read_pages: true` while the browser's socket is online on the relay, and a
+  `browser.*` call for it goes over the relay to that socket — the chat product's
+  own host has no browser, but the machine has one.
 - **Any other device**: the relay carries `browser.tabs` / `browser.read` /
   `browser.find` / `browser.eval` / `browser.cdp` / `browser.open` /
   `browser.close` / `browser.focus` / `browser.navigate` (`remote.rs`), and the
@@ -363,9 +387,10 @@ process, so they are worth knowing before touching either half.
   channel removed: it starts `release/browser/hook-host.exe` (the process path
   was checked, not only the pid), `/health` says `product: "browser"`, the dock
   draws, and the host exits when the browser closes —
-  `node browser/tools/smoke.mjs --chrome "<folder>\chrome.exe" --host`. With a
-  Hook app already running that check is *skipped*, because a channel that
-  answers means the browser launches nothing.
+  `node browser/tools/smoke.mjs --chrome "<folder>\chrome.exe" --host`. The
+  check runs even with a Hook app already running: another product's channel does
+  not skip the launch, because the browser must start its own host anyway (the
+  smoke logs that the other host answers and goes on to prove its own).
 
 **The installer, the version and the release entry are in too.**
 
@@ -414,10 +439,16 @@ process, so they are worth knowing before touching either half.
   privacy stance and the sync switch already exists per account. As built, it
   follows the account: the account-wide switch turns sync off for every product
   at once, and a window with no account never reaches the network.
-- ~~**What does the browser do when a chat host is also running?**~~ Step 1's
-  answer: it uses whichever channel answers and launches nothing, so an app in
-  the tray serves the browser until it quits. The browser's own host and the
-  per-product descriptor (step 4) replace that coincidence.
+- ~~**What does the browser do when a chat host is also running?**~~ Decided
+  (option 1): the browser is its own host completely. Hook Browser always starts
+  and talks to `hook-host` — its own folder, its own chats, the browser tools and
+  the relay's browser socket — even while the app sits in the tray, and the app's
+  chat reaches the browser over the relay like any other machine. Another
+  product's channel is only a fallback when the browser's own host cannot be
+  started. A new browser also picks its model in the dock (the picker's
+  `/models` route), because its `settings.json` starts without one: the
+  provider's default model was refused by the endpoint until a model was chosen,
+  the same choice the chat app's picker had already made.
 - ~~**Version coupling.**~~ Decided: the host is versioned with the browser
   (`pnpm version:bump --product browser` moves both; the gate refuses a drift),
   because one installer ships them together and `/health` reports the browser's

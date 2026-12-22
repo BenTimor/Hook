@@ -37,6 +37,9 @@ struct ChatSummary {
   bool busy;
   // The account's cloud sync is off, so this chat is only on this computer.
   bool unsynced;
+  // The model this conversation answers with (`provider/model`), or empty for
+  // this product's own choice. The picker's label reads it.
+  string model;
 };
 
 // How much context one compaction took away, so advanced mode can say where the
@@ -178,6 +181,18 @@ interface PageHandler {
   // that does not know the route is an older Hook, and the page says false
   // rather than failing to draw.
   GetSettings() => (bool advanced_mode);
+
+  // The models the dock's picker offers: this product's own endpoints, Hook's
+  // catalogue, the credit balance and the model this computer starts chats
+  // with — the same list the chat window's picker has, because Hook Browser has
+  // no Settings sheet of its own. `json` is that object as JSON text; empty
+  // (with or without an `error`) from a host that does not know the route, and
+  // the page then draws no picker.
+  GetModels() => (string json, string error);
+  // The model a conversation answers with (`id`; empty means the next
+  // conversation) — the same write the chat window's picker makes. An empty
+  // `model` is the default.
+  ChooseModel(string id, string model) => (bool ok, string error);
 
   // The dock's history and one conversation, read from that channel.
   ListChats() => (array<ChatSummary> chats, string error);

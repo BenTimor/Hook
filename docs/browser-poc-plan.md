@@ -33,11 +33,14 @@
 > a tool asked for crosses the relay. A script runs with the page helpers
 > installed, so an agent can read a page and act in it (`docs/machines.md`).
 >
-> **The browser starts its own host.** When no channel answers it launches
-> `hook-host` (`crates/hook-host`: the backend with no window and no Tauri, in
-> `%APPDATA%\app.hook.browser`) once per run, from a path fixed at build time, and
-> only accepts a descriptor naming its own child
-> (`browser/host/hook_host.cc`; `docs/browser-host.md`, steps 1–4).
+> **The browser starts its own host.** It launches `hook-host`
+> (`crates/hook-host`: the backend with no window and no Tauri, in
+> `%APPDATA%\app.hook.browser`) once per run, from a path fixed at build time,
+> whenever its own channel is not already answering — another product's channel
+> no longer stands in for it, and is only a fallback for when its own host cannot
+> be started (`browser/host/hook_host.cc`; `docs/browser-host.md`, steps 1–4).
+> The dock picks its model from that host too (`GET /models`,
+> `POST /chats/<id>/model`), since the browser has no Settings sheet of its own.
 > `--hook-no-host` turns that off and every other smoke flag passes it, so no
 > check leaves a process behind. `browser/ui/transport.ts` did not change for any
 > of it: the routes were the contract, exactly as the document required.
@@ -290,8 +293,8 @@ rebuild; three of the four items are now closed:
 
 1. ~~**Finish Step 1.**~~ Done: the tab list over mojom, the binder line, and the
    throttle that turns a signed-out navigation into the sign-in card.
-2. ~~**The channel (Step 3).**~~ Done as the cheap proof, and the browser now
-   starts its own host when nothing answers (`browser/host/hook_host.cc`;
+2. ~~**The channel (Step 3).**~~ Done as the cheap proof, and the browser always
+   starts and talks to its own host (`browser/host/hook_host.cc`;
    `docs/browser-host.md`, steps 1–4). Left: packaging the host beside
    `chrome.exe` (step 5), so a public download needs no other product installed.
 3. ~~**The surfaces (Step 2).**~~ Done: the dock (twice), the shared sign-in card,

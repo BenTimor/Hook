@@ -30,6 +30,7 @@ const summary = (busy: boolean): ChatSummary => ({
   updatedAt: 1,
   busy,
   unsynced: false,
+  model: "",
 });
 
 const message = (id: string, role: string, content: string, status: string): ChatMessage => ({
@@ -54,6 +55,8 @@ function fakeHandler(): HookPageHandler {
     showUI: () => {},
     getChannel: async () => ({ available: true, reason: "" }),
     getSettings: async () => ({ advancedMode: false }),
+    getModels: async () => ({ json: "", error: "" }),
+    chooseModel: async () => ({ ok: true, error: "" }),
     listChats: async () => ({ chats: [summary(false)], error: "" }),
     createChat: async () => ({ id: "c1", error: "" }),
     sendMessage: async () => ({ ok: true, error: "" }),
@@ -151,6 +154,48 @@ export async function runTransportTest(): Promise<TransportTestResult> {
   }
   const started = events.indexOf("started");
   if (started === -1) failures.push("no started event");
+
+  // The model picker: the host's JSON becomes the picker's groups, and a pick
+  // travels back as the two strings the page handler takes (empty for "none").
+  const calls: { picked?: [string, string] } = {};
+  const modelTransport = channelTransport({
+    ...fakeHandler(),
+    getModels: async () => ({
+      json: JSON.stringify({
+        model: null,
+        thinking: null,
+        providers: [
+          { id: "groq", name: "Groq", model: "llama", models: ["llama", "mixtral"] },
+        ],
+        catalogue: null,
+        credits: null,
+      }),
+      error: "",
+    }),
+    chooseModel: async (id, model) => {
+      calls.picked = [id, model];
+      return { ok: true, error: "" };
+    },
+  });
+  const listed = await modelTransport.models?.();
+  if (!listed) {
+    failures.push("the transport offered no models");
+  } else {
+    if (listed.groups.length !== 1 || listed.groups[0].models.length !== 2) {
+      failures.push("the provider's models did not become one group of two");
+    }
+    if (listed.groups[0]?.models[0]?.ref !== "groq/llama") {
+      failures.push("a model ref is not provider/model");
+    }
+  }
+  await modelTransport.chooseModel?.("c1", "groq/mixtral");
+  if (calls.picked?.[0] !== "c1" || calls.picked?.[1] !== "groq/mixtral") {
+    failures.push(`choosing a model for a chat sent ${JSON.stringify(calls.picked)}`);
+  }
+  await modelTransport.chooseModel?.(null, null);
+  if (calls.picked?.[0] !== "" || calls.picked?.[1] !== "") {
+    failures.push(`choosing the default for a new chat sent ${JSON.stringify(calls.picked)}`);
+  }
 
   return {
     ok: failures.length === 0,

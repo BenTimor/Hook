@@ -575,7 +575,10 @@ The packages every product builds its surface from.
   if sending fails. Retry on the latest reply calls `regenerate` in place.
   `ChatTransport.models` / `chooseModel` enable the shared `ModelPicker` in
   Workspace's dock: personal providers and Hook's priced catalogue, with the
-  same `set_chat_model` / `set_model` commands as the chat app. The conversation
+  same `set_chat_model` / `set_model` commands as the chat app. Hook Browser's dock
+  supplies them too, from its own host over the channel (`GET /models`,
+  `POST /chats/<id>/model`, `POST /model`; `session::save_chat_model`), since the
+  browser has no Settings sheet of its own. The conversation
   retains its model and new chats use the device default; a change during a
   reply applies to the next turn. The dock keeps the draft above the controls
   so a long model name cannot squeeze the input at its narrowest width.

@@ -174,29 +174,39 @@ test("the matrix runs both sign-in states, the sandbox and both halves of the ch
   for (const flag of ["--side-panel", "--newtab", "--codecs", "--no-google"]) {
     assert.ok(surfaces.argv.includes(flag), `${flag} is in the shared launch`);
   }
-  // The sandbox check publishes its own descriptor, so another product's host
-  // answering does not stand in its way; only a browser host owns that file.
+  // The sandbox check publishes the browser's own descriptor, so another
+  // product's host answering does not stand in its way; only Hook Browser's own
+  // host owns that file.
   const sandbox = (plan) => plan.find((check) => check.name === "the sandbox");
   assert.equal(sandbox(quiet).skip, null);
   assert.ok(sandbox(quiet).argv.includes("--code"));
   assert.equal(sandbox(matrixPlan({ channelAlive: true, channelProduct: "chat" })).skip, null);
   assert.match(
-    sandbox(matrixPlan({ channelAlive: true, channelProduct: "browser" })).skip,
+    sandbox(matrixPlan({ channelAlive: true, channelProduct: "chat", ownHost: true })).skip,
     /publishes that descriptor/,
   );
 });
 
-test("an answering channel skips the launch check and runs the channel check, never both", () => {
+test("another product answering does not skip the launch check, and only the own host answers it", () => {
   const quiet = matrixPlan({ channelAlive: false });
-  const busy = matrixPlan({ channelAlive: true });
+  const app = matrixPlan({ channelAlive: true, channelProduct: "chat" });
+  const own = matrixPlan({ channelAlive: true, channelProduct: "chat", ownHost: true });
   const host = (plan) => plan.find((check) => check.name === "its own host");
   const channel = (plan) => plan.find((check) => check.name === "the channel");
   assert.equal(host(quiet).skip, null);
-  assert.match(host(busy).skip, /already answering/);
+  // The whole point of the rule: the chat app answers /health, the browser must
+  // still launch its own host — that one owns the tabs.
+  assert.equal(
+    host(app).skip,
+    null,
+    "a chat app answering must not skip the launch check",
+  );
+  assert.match(host(own).skip, /already answering/);
+  assert.equal(channel(app).skip, null);
   assert.match(channel(quiet).skip, /start the Hook app/);
-  assert.equal(channel(busy).skip, null);
+  assert.match(channel(matrixPlan({ channelAlive: false, ownHost: true })).skip, /own host/);
   // Every check either runs or explains itself: a silent skip reads as a pass.
-  for (const check of [...quiet, ...busy]) {
+  for (const check of [...quiet, ...app, ...own]) {
     assert.ok(check.skip !== undefined, `${check.name} has a skip answer`);
     if (check.skip === null) assert.ok(check.argv.length >= 0);
   }

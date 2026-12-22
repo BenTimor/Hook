@@ -18,7 +18,15 @@
  * the observer: the events it emits are the same either way, so the dock never
  * learns which one it is on.
  */
-import type { ChatTransport, DockChat, DockEvent, DockMessage } from "@hook/chat";
+import type {
+  ChatTransport,
+  DockChat,
+  DockEvent,
+  DockMessage,
+  DockModels,
+} from "@hook/chat";
+
+import { modelGroupsFrom, modelPrice } from "../../packages/chat/src/ModelPicker";
 
 import { streamChat } from "./mojom";
 import type { ChatMessage, ChatSummary, HookPageHandler } from "./mojom";
@@ -63,6 +71,7 @@ function toChat(summary: ChatSummary): DockChat {
     title: summary.title,
     updatedAt: summary.updatedAt,
     unsynced: summary.unsynced,
+    model: summary.model || null,
   };
 }
 
@@ -235,7 +244,7 @@ export function channelTransport(handler: HookPageHandler): ChatTransport {
       return chats.map(toChat);
     },
 
-    async getChat(id: string): Promise<{ messages: DockMessage[] }> {
+    async getChat(id: string): Promise<{ messages: DockMessage[]; model?: string | null }> {
       const { chat, error } = await handler.getChat(id);
       if (error) throw new Error(error);
       const messages = (chat?.messages ?? []).map(toMessage);
@@ -245,7 +254,58 @@ export function channelTransport(handler: HookPageHandler): ChatTransport {
         const answer = lastAnswer(messages);
         watch(id, answer?.id ?? null, (answer?.content ?? "").length);
       }
-      return { messages };
+      return { messages, model: chat?.chat.model || null };
+    },
+
+    /**
+     * The model picker's list, from the host: this product's own endpoints and
+     * Hook's catalogue, folded into groups by the shared `ModelPicker` — the
+     * same fold the chat window does. A host too old to know the route leaves
+     * the list empty, never an error banner over the conversation.
+     */
+    async models(): Promise<DockModels> {
+      const { json, error } = await handler.getModels();
+      let raw: {
+        model?: string | null;
+        thinking?: string | null;
+        providers?: { id: string; name: string; model: string; models: string[] }[];
+        // Hook's catalogue carries the ref it answers when nothing is named;
+        // `modelGroupsFrom` itself never reads it, so it is added here.
+        catalogue?: (NonNullable<Parameters<typeof modelGroupsFrom>[0]["catalogue"]> & {
+          default?: string | null;
+        }) | null;
+        credits?: { balance?: number; enforced?: boolean } | null;
+      } | null = null;
+      try {
+        raw = !error && json ? JSON.parse(json) : null;
+      } catch {
+        raw = null;
+      }
+      if (!raw) {
+        return { groups: [], model: null, defaultModel: null, thinking: null, credits: null };
+      }
+      return {
+        groups: modelGroupsFrom({
+          catalogue: raw.catalogue ?? null,
+          providers: raw.providers ?? [],
+          price: modelPrice,
+        }),
+        model: raw.model ?? null,
+        defaultModel: raw.catalogue?.default ?? null,
+        thinking: raw.thinking ?? null,
+        credits: raw.credits
+          ? { balance: raw.credits.balance ?? 0, enforced: Boolean(raw.credits.enforced) }
+          : null,
+      };
+    },
+
+    /**
+     * Save a pick. `chatId` is the open conversation (the host also makes it
+     * this product's default for the next one); `null` is a new conversation.
+     */
+    async chooseModel(chatId: string | null, model: string | null): Promise<void> {
+      const reply = await handler.chooseModel(chatId ?? "", model ?? "");
+      if (!reply.ok) throw new Error(reply.error || "The model could not be saved.");
     },
 
     async send(chatId: string | null, text: string): Promise<string> {

@@ -72,25 +72,27 @@ HookChannel::HookChannel(Profile* profile) : profile_(profile) {}
 HookChannel::~HookChannel() = default;
 
 void HookChannel::Check(AvailableCallback done) {
-  WithDescriptor(base::BindOnce(
-      &HookChannel::Probe, weak_factory_.GetWeakPtr(),
-      base::BindOnce(&HookChannel::OnProbed, weak_factory_.GetWeakPtr(),
-                     std::move(done))));
+  WithDescriptor(base::BindOnce(&HookChannel::Probe,
+                                weak_factory_.GetWeakPtr(), std::move(done),
+                                /*own_tried=*/false),
+                 /*own_tried=*/false);
 }
 
-void HookChannel::Probe(AvailableCallback done) {
+void HookChannel::Probe(AvailableCallback done, bool own_tried) {
   if (port_.empty()) {
-    std::move(done).Run(false, error_);
+    std::move(done).Run(false, NoChannelReason());
     return;
   }
   // The descriptor can outlive the app that wrote it (a killed process never
   // removes it), so ask before saying yes.
   SendRequest("GET", "/health", std::string(),
               base::BindOnce(&HookChannel::OnHealthReply,
-                             weak_factory_.GetWeakPtr(), std::move(done)));
+                             weak_factory_.GetWeakPtr(), std::move(done),
+                             own_tried));
 }
 
 void HookChannel::OnHealthReply(AvailableCallback done,
+                                bool own_tried,
                                 std::optional<base::DictValue> reply,
                                 const std::string& error) {
   if (reply) {
@@ -98,52 +100,56 @@ void HookChannel::OnHealthReply(AvailableCallback done,
     std::move(done).Run(true, error);
     return;
   }
+  // The browser's own host left a descriptor that does not answer (killed
+  // hard, or restarted on another port): start it again before falling back to
+  // another product's channel, which answers /health but does not own the tabs.
+  if (!own_tried && host::LaunchingAllowed() &&
+      candidate_ < descriptors_.size() && descriptors_[candidate_].own) {
+    host::EnsureRunning(base::BindOnce(&HookChannel::OnOwnHostStartedForCheck,
+                                       weak_factory_.GetWeakPtr(),
+                                       std::move(done)));
+    return;
+  }
   // Nothing answered here. Every product writes its own descriptor beside the
   // account, and a browser whose own host was killed while the app is in the tray
   // has to read the app's — the first file that *exists* is not the one to use.
+  ProbeNext(std::move(done), own_tried);
+}
+
+void HookChannel::ProbeNext(AvailableCallback done, bool own_tried) {
   while (++candidate_ < descriptors_.size()) {
     if (AdoptCandidate()) {
-      Probe(std::move(done));
+      Probe(std::move(done), own_tried);
       return;
     }
   }
-  std::move(done).Run(false, error_);
+  std::move(done).Run(false, NoChannelReason());
 }
 
-void HookChannel::OnProbed(AvailableCallback done,
-                           bool available,
-                           const std::string& reason) {
-  if (available || !host::LaunchingAllowed()) {
-    std::move(done).Run(available, reason);
-    return;
-  }
-  // Nothing answers: start the host this browser is meant to talk to
-  // (docs/browser-host.md, "Starting it"). The launcher is process-wide and
-  // remembers its attempt, so two pages asking at once share one child and no
-  // launch loop is possible.
-  host::EnsureRunning(base::BindOnce(&HookChannel::OnHostStarted,
-                                     weak_factory_.GetWeakPtr(),
-                                     std::move(done), reason));
-}
-
-void HookChannel::OnHostStarted(AvailableCallback done,
-                                const std::string& reason,
-                                bool started,
-                                const std::string& host_reason) {
+void HookChannel::OnOwnHostStartedForCheck(AvailableCallback done,
+                                           bool started,
+                                           const std::string& host_reason) {
   if (!started) {
-    std::move(done).Run(false, host_reason.empty() ? reason : host_reason);
+    own_failure_ = host_reason;
+    // The own host is not installed, or would not start: whatever other
+    // product is answering is better than nothing.
+    ProbeNext(std::move(done), /*own_tried=*/true);
     return;
   }
+  own_failure_.clear();
+  refused_.clear();
   // The descriptor is new, so the cached read predates it by definition.
   read_at_ = base::TimeTicks();
   WithDescriptor(base::BindOnce(&HookChannel::Probe,
-                                weak_factory_.GetWeakPtr(), std::move(done)));
+                                weak_factory_.GetWeakPtr(), std::move(done),
+                                /*own_tried=*/true),
+                 /*own_tried=*/true);
 }
 
-void HookChannel::WithDescriptor(base::OnceClosure ready) {
+void HookChannel::WithDescriptor(base::OnceClosure ready, bool own_tried) {
   const base::TimeTicks now = base::TimeTicks::Now();
   if (!read_at_.is_null() && now - read_at_ < kDescriptorLifetime) {
-    std::move(ready).Run();
+    EnsureOwnHost(std::move(ready), own_tried);
     return;
   }
   read_at_ = now;
@@ -152,11 +158,12 @@ void HookChannel::WithDescriptor(base::OnceClosure ready) {
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
       base::BindOnce(&ReadChannelDescriptors),
       base::BindOnce(&HookChannel::OnDescriptorsRead,
-                     weak_factory_.GetWeakPtr(), std::move(ready)));
+                     weak_factory_.GetWeakPtr(), std::move(ready), own_tried));
 }
 
 void HookChannel::OnDescriptorsRead(
     base::OnceClosure ready,
+    bool own_tried,
     std::vector<ChannelDescriptor> descriptors) {
   descriptors_ = std::move(descriptors);
   candidate_ = 0;
@@ -164,14 +171,87 @@ void HookChannel::OnDescriptorsRead(
     port_.clear();
     token_.clear();
     error_ = "No Hook is running on this computer.";
-  } else if (!AdoptCandidate() && !refused_.empty()) {
-    // Every file we know about refused once. That is a stale memory, not a dead
-    // machine: forget it and let the probe decide afresh.
-    refused_.clear();
+  } else if (!AdoptCandidate()) {
+    // Everything adoptable is a port that refused a request once. For another
+    // product that is a stale memory, not a dead machine — a host can come back
+    // on the same port — so it is forgotten and tried again. The browser's own
+    // refusal is kept: EnsureOwnHost below answers it by starting the host
+    // again, not by sending another request to a dead port.
+    const bool own_refused = OwnRefused();
+    for (const ChannelDescriptor& descriptor : descriptors_) {
+      if (!descriptor.own && descriptor.usable()) {
+        refused_.erase(descriptor.port);
+      }
+    }
     candidate_ = 0;
-    AdoptCandidate();
+    if (!AdoptCandidate() && error_.empty() && own_refused) {
+      error_ = "Hook's host is not answering on this computer.";
+    }
   }
-  std::move(ready).Run();
+  EnsureOwnHost(std::move(ready), own_tried);
+}
+
+void HookChannel::EnsureOwnHost(base::OnceClosure ready, bool own_tried) {
+  if (own_tried || !host::LaunchingAllowed() || OwnAdoptable()) {
+    std::move(ready).Run();
+    return;
+  }
+  // The browser's own host is the one this browser talks to: it owns the tabs
+  // (Capabilities::browser), its chats are the browser's own folder, and its
+  // relay socket is what lets the rest of the account read this machine's
+  // pages. Another product's channel answers /health too, which is exactly why
+  // "something answers" must not stop this launch. The launcher is process-wide
+  // and remembers the answer: two pages asking at once share one child, and a
+  // binary that is not installed costs one failed stat.
+  host::EnsureRunning(base::BindOnce(&HookChannel::OnOwnHostEnsured,
+                                     weak_factory_.GetWeakPtr(),
+                                     std::move(ready)));
+}
+
+void HookChannel::OnOwnHostEnsured(base::OnceClosure ready,
+                                   bool started,
+                                   const std::string& reason) {
+  if (!started) {
+    own_failure_ = reason;
+    std::move(ready).Run();
+    return;
+  }
+  own_failure_.clear();
+  // Whatever refused us belonged to a host that is gone, and the descriptor is
+  // new: forget both so the next read adopts the child's channel.
+  refused_.clear();
+  read_at_ = base::TimeTicks();
+  WithDescriptor(std::move(ready), /*own_tried=*/true);
+}
+
+bool HookChannel::OwnAdoptable() const {
+  for (const ChannelDescriptor& descriptor : descriptors_) {
+    if (descriptor.own && descriptor.usable() &&
+        refused_.find(descriptor.port) == refused_.end()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool HookChannel::OwnRefused() const {
+  for (const ChannelDescriptor& descriptor : descriptors_) {
+    if (descriptor.own && descriptor.usable() &&
+        refused_.find(descriptor.port) != refused_.end()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::string HookChannel::NoChannelReason() const {
+  if (!own_failure_.empty()) {
+    return own_failure_;
+  }
+  if (!error_.empty()) {
+    return error_;
+  }
+  return "No Hook is running on this computer.";
 }
 
 bool HookChannel::AdoptCandidate() {
@@ -200,15 +280,18 @@ bool HookChannel::AdoptCandidate() {
 void HookChannel::Get(const std::string& path, ChannelReply done) {
   WithDescriptor(base::BindOnce(&HookChannel::SendRequest,
                                 weak_factory_.GetWeakPtr(), "GET", path,
-                                std::string(), std::move(done)));
+                                std::string(), std::move(done)),
+                 /*own_tried=*/false);
 }
 
 void HookChannel::Post(const std::string& path,
                        const base::DictValue& body,
                        ChannelReply done) {
   WithDescriptor(base::BindOnce(
-      &HookChannel::SendRequest, weak_factory_.GetWeakPtr(), "POST", path,
-      base::WriteJson(body).value_or("{}"), std::move(done)));
+                     &HookChannel::SendRequest, weak_factory_.GetWeakPtr(),
+                     "POST", path, base::WriteJson(body).value_or("{}"),
+                     std::move(done)),
+                 /*own_tried=*/false);
 }
 
 void HookChannel::SendRequest(const std::string& method,
@@ -216,7 +299,7 @@ void HookChannel::SendRequest(const std::string& method,
                               const std::string& payload,
                               ChannelReply done) {
   if (port_.empty()) {
-    std::move(done).Run(std::nullopt, error_);
+    std::move(done).Run(std::nullopt, NoChannelReason());
     return;
   }
 
@@ -382,22 +465,27 @@ std::unique_ptr<HookStream> HookChannel::Open(const std::string& path,
       std::make_unique<ChannelStream>(std::move(frame), std::move(end));
   base::WeakPtr<ChannelStream> weak = stream->AsWeakPtr();
   WithDescriptor(base::BindOnce(
-      [](base::WeakPtr<HookChannel> self, base::WeakPtr<ChannelStream> weak,
-         const std::string& path) {
-        // The page dropped the observer while the descriptor was being read.
-        if (!weak) {
-          return;
-        }
-        if (!self || self->port_.empty()) {
-          weak->Fail(self ? self->error_ : std::string("No Hook is running."));
-          return;
-        }
-        weak->Start(self->profile_->GetURLLoaderFactory(),
-                    base::StringPrintf("http://127.0.0.1:%s%s",
-                                       self->port_.c_str(), path.c_str()),
-                    self->token_);
-      },
-      weak_factory_.GetWeakPtr(), weak, path));
+                     [](base::WeakPtr<HookChannel> self,
+                        base::WeakPtr<ChannelStream> weak,
+                        const std::string& path) {
+                       // The page dropped the observer while the descriptor was
+                       // being read.
+                       if (!weak) {
+                         return;
+                       }
+                       if (!self || self->port_.empty()) {
+                         weak->Fail(self ? self->NoChannelReason()
+                                         : std::string("No Hook is running."));
+                         return;
+                       }
+                       weak->Start(self->profile_->GetURLLoaderFactory(),
+                                   base::StringPrintf("http://127.0.0.1:%s%s",
+                                                      self->port_.c_str(),
+                                                      path.c_str()),
+                                   self->token_);
+                     },
+                     weak_factory_.GetWeakPtr(), weak, path),
+                 /*own_tried=*/false);
   return stream;
 }
 

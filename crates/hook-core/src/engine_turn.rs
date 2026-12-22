@@ -387,21 +387,25 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
         cancel: cancel.clone(),
     });
     let view = state.relay.view();
+    let local = local_machine_name(&state);
     let mut remote = HashMap::new();
-    for device in &view.devices {
-        if device.id == view.self_id || !device.can_host || !device.host_online {
-            continue;
-        }
+    for (name, id) in remote_hosts(&view, state.product, &local) {
         remote.insert(
-            device.name.to_ascii_lowercase(),
+            name,
             RemoteCodeRuntime::new(
                 Arc::new(StateRelay(state.clone())),
-                device.id.clone(),
+                id,
                 chat_id.clone(),
                 user_initiated,
             ),
         );
     }
+    // Hook Browser's host has no shell and no project folder of its own
+    // (`Capabilities::browser`). When Hook is running on the same computer, that
+    // app is the machine's host: a script named for this computer goes to it
+    // over the relay, the same way a script named for another computer does.
+    let remote_owns_local =
+        state.product == crate::Product::Browser && remote.contains_key(&local.to_ascii_lowercase());
     // On Hook Browser's host the sandbox that runs a script is the browser's own
     // page (`browser_run.rs`): the same `@hook/sandbox` Hook Web runs, with every
     // API call answered back here. A browser with no page open falls back to the
@@ -415,9 +419,10 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
         Arc::new(hook_code::QuickJsRuntime)
     };
     let runtime: Arc<dyn RuntimeBook> = Arc::new(MachineBook {
-        local: local_machine_name(&state),
+        local,
         local_runtime,
         remote,
+        remote_owns_local,
     });
     // A relayed turn runs with the reading's context: a session the user
     // started from another device has no window on this machine to say what is
@@ -2609,21 +2614,66 @@ fn local_machine_name(state: &AppState) -> String {
     crate::subagents::local_machine_name(state)
 }
 
+/// The hosts a script can be sent to over the relay, as (lowercased machine
+/// name, device id).
+///
+/// Every other machine that is online and accepts work — and, for Hook Browser's
+/// host, this computer's own Hook app when Hook is running here. The browser's
+/// host keeps no project folder and no shell (`Capabilities::browser`), so the
+/// shell a dock conversation asks for is the app's, on the same computer.
+/// Products share one device id, and the relay tells the browser's socket from
+/// the app's by role, so "send it to this device" lands on the app's host
+/// socket. With no app running there is nothing to send to, and the script runs
+/// in the browser's own sandbox as before.
+fn remote_hosts(
+    view: &crate::relay::RelayView,
+    product: crate::Product,
+    local_name: &str,
+) -> Vec<(String, String)> {
+    let mut hosts = Vec::new();
+    for device in &view.devices {
+        if !device.can_host || !device.host_online {
+            continue;
+        }
+        let here = device.id == view.self_id;
+        if here && product != crate::Product::Browser {
+            continue;
+        }
+        // The engine names this machine `local_machine_name`; another machine
+        // by the name its row carries.
+        let name = if here && !local_name.trim().is_empty() {
+            local_name.to_ascii_lowercase()
+        } else {
+            device.name.to_ascii_lowercase()
+        };
+        hosts.push((name, device.id.clone()));
+    }
+    hosts
+}
+
 /// The name on `execute_code` chooses the sandbox. The local one is here; a
 /// named host is reached over the relay; anything else says so.
 struct MachineBook {
     local: String,
     local_runtime: Arc<dyn CodeRuntime>,
     remote: HashMap<String, RemoteCodeRuntime>,
+    /// True when `remote` holds this computer's own Hook app — Hook Browser's
+    /// host on a computer where Hook is running. The script named for this
+    /// machine then goes to that app: this process has no shell of its own, and
+    /// the app on the same computer is the host the relay names for it.
+    remote_owns_local: bool,
 }
 
 impl RuntimeBook for MachineBook {
     fn runtime_for(&self, machine: &str) -> Arc<dyn CodeRuntime> {
-        if machine.eq_ignore_ascii_case(&self.local) {
+        if !self.remote_owns_local && machine.eq_ignore_ascii_case(&self.local) {
             return self.local_runtime.clone();
         }
         if let Some(runtime) = self.remote.get(&machine.to_ascii_lowercase()) {
             return Arc::new(runtime.clone());
+        }
+        if machine.eq_ignore_ascii_case(&self.local) {
+            return self.local_runtime.clone();
         }
         Arc::new(UnavailableRuntime::new(machines::unavailable_message(machine)))
     }
@@ -2860,5 +2910,128 @@ mod integration_tests {
         assert!(outcome.messages[1].content.contains("hello"));
         assert_eq!(outcome.messages[2].content, "Done.");
         assert_eq!(outcome.usage.input_tokens, 0);
+    }
+
+    #[test]
+    fn the_browser_host_sends_this_computers_scripts_to_the_app_on_it() {
+        let device = |id: &str, name: &str, host_online: bool| -> hook_engine::machines::DeviceView {
+            serde_json::from_value(json!({
+                "id": id,
+                "name": name,
+                "kind": "desktop",
+                "online": true,
+                "canHost": true,
+                "hostOnline": host_online,
+                "browserOnline": false,
+                "role": if host_online { "host" } else { "controller" },
+                "remoteAllowed": true,
+            }))
+            .unwrap()
+        };
+        let view = crate::relay::RelayView {
+            state: "online".into(),
+            message: None,
+            error: None,
+            self_id: "dev_bmo".into(),
+            self_name: "BMO".into(),
+            devices: vec![
+                device("dev_bmo", "BMO", true),
+                device("dev_mac", "Mac", true),
+                device("dev_off", "Off", false),
+            ],
+        };
+        // Any other product: this computer is its own local runtime, so only
+        // the other machines are reached over the relay.
+        assert_eq!(
+            remote_hosts(&view, crate::Product::Chat, "BMO"),
+            vec![("mac".to_string(), "dev_mac".to_string())]
+        );
+        assert_eq!(
+            remote_hosts(&view, crate::Product::Workspace, "BMO"),
+            vec![("mac".to_string(), "dev_mac".to_string())]
+        );
+        // Hook Browser's host: the app on this computer too, under the name the
+        // engine gives this machine, with this device's id — the relay tells
+        // the app's host socket from the browser's socket by role.
+        let browser = remote_hosts(&view, crate::Product::Browser, "BMO");
+        assert!(
+            browser.contains(&("bmo".to_string(), "dev_bmo".to_string())),
+            "{browser:?}"
+        );
+        assert!(
+            browser.contains(&("mac".to_string(), "dev_mac".to_string())),
+            "{browser:?}"
+        );
+        // With Hook closed here there is no host to send to: the script stays in
+        // the browser's own sandbox.
+        let mut closed = view.clone();
+        closed.devices[0] = device("dev_bmo", "BMO", false);
+        assert_eq!(
+            remote_hosts(&closed, crate::Product::Browser, "BMO"),
+            vec![("mac".to_string(), "dev_mac".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_browser_host_prefers_the_app_on_its_machine_to_its_own_sandbox() {
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a test runtime");
+        let book = |remote_owns_local: bool| MachineBook {
+            local: "BMO".into(),
+            local_runtime: Arc::new(UnavailableRuntime::new("local sandbox")),
+            remote: HashMap::from([(
+                "bmo".to_string(),
+                RemoteCodeRuntime::new(Arc::new(NoRelay), "dev_bmo", "chat_1", true),
+            )]),
+            remote_owns_local,
+        };
+        let run = |book: &MachineBook, machine: &str| {
+            executor.block_on(book.runtime_for(machine).run(
+                RunRequest {
+                    code: "return 1".into(),
+                    functions: vec![],
+                    limits: hook_code::Limits::default(),
+                    cancel: hook_code::Cancellation::new(),
+                },
+                Arc::new(TestHost),
+            ))
+        };
+        // Hook Browser's host: "BMO" is the app's host over the relay.
+        let on_app = run(&book(true), "BMO");
+        assert!(on_app.error.is_none(), "{:?}", on_app.error);
+        assert_eq!(on_app.stdout, "ran on the host");
+        // An unknown name is not quietly sent to this process's own sandbox.
+        let unknown = run(&book(true), "Atlantis");
+        assert!(unknown.error.is_some());
+        // Every other product keeps its local runtime under its own name.
+        assert_eq!(
+            run(&book(false), "BMO").error.map(|error| error.message).as_deref(),
+            Some("local sandbox")
+        );
+    }
+
+    struct NoRelay;
+
+    #[async_trait]
+    impl Relay for NoRelay {
+        async fn rpc(
+            &self,
+            _host_id: &str,
+            _method: &str,
+            _params: Value,
+            _wait: Duration,
+        ) -> Result<Value, RelayFailure> {
+            serde_json::to_value(hook_code::Execution::ok(
+                None,
+                "ran on the host".into(),
+                String::new(),
+            ))
+            .map_err(|error| RelayFailure {
+                code: "internal".into(),
+                message: error.to_string(),
+            })
+        }
     }
 }

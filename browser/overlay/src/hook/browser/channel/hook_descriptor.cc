@@ -52,11 +52,14 @@ std::vector<ChannelDescriptor> ReadChannelDescriptors() {
   if (files.empty()) {
     return descriptors;
   }
-  for (const base::FilePath& path : files) {
+  // `ChannelDescriptorFiles()` lists the browser's own host first.
+  for (size_t index = 0; index < files.size(); ++index) {
+    const base::FilePath& path = files[index];
     if (!base::PathExists(path)) {
       continue;
     }
     ChannelDescriptor descriptor;
+    descriptor.own = index == 0;
     // `ReadOne` fills in the sentence when the file is there and unusable; the
     // entry is kept so the caller can say why nothing answered.
     ReadOne(path, descriptor);

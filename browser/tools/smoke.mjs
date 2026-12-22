@@ -15,7 +15,7 @@
  *   node browser/tools/smoke.mjs --newtab              # the new tab page, and that
  *                                                    # a new tab is ours at all
  *   node browser/tools/smoke.mjs --host                # the browser starts its own
- *                                                    # Hook host when none answers
+ *                                                    # Hook host when it is not answering
  *   node browser/tools/smoke.mjs --no-google          # nothing but the updater
  *                                                    # may talk to Google
  *   node browser/tools/smoke.mjs --shot hook.png       # screenshots too
@@ -721,20 +721,24 @@ export async function main(argv) {
   }
 
   const profile = mkdtempSync(join(tmpdir(), "hook-smoke-"));
-  // A host that is already answering is not the one this run means to prove, so
-  // the launch check needs an empty channel: it says so instead of pretending.
-  // Any answering channel, from any product, means the browser will not launch
-  // one — `--host` proves a launch, so a run with a live channel says so instead.
+  // Only Hook Browser's own host already answering is a reason this run cannot
+  // prove a launch. Another product answering (the chat app in the tray) is the
+  // case the rule exists for: the browser must still start its own host, because
+  // only that one owns the tabs and publishes the browser's socket on the relay.
   let existingDescriptor = null;
   let existing = null;
   if (hostCheck) {
     for (const descriptor of readDescriptors()) {
       const health = await descriptorAlive(descriptor);
-      if (health) {
+      if (!health) continue;
+      if (health.product === "browser") {
         existingDescriptor = descriptor;
         existing = health;
         break;
       }
+      console.log(
+        `    another host is answering (${health.product}, pid ${descriptor.pid}); the browser must still start its own`,
+      );
     }
   }
   let hostPid = 0;
@@ -988,17 +992,18 @@ export async function main(argv) {
     // ---- the browser starting its own host -----------------------------------
     //
     // `docs/browser-host.md`, steps 1 and 3. The page asks for the channel as it
-    // loads; nothing answered, so the browser process launches `hook-host.exe`
-    // (`host/hook_host.cc`) and only accepts the descriptor that names its child.
-    // The pid is the assertion: a descriptor that was already there is not this
-    // run's, and one that survives the browser is not "kill on exit". The product
-    // is the other half of step 3: the host is the browser's own, not a chat app
-    // borrowed for the occasion.
+    // loads; the browser's own host is not answering (nothing is, or only another
+    // product's host is, which answers /health but owns no tabs), so the browser
+    // process launches `hook-host.exe` (`host/hook_host.cc`) and only accepts the
+    // descriptor that names its child. The pid is the assertion: a descriptor that
+    // was already there is not this run's, and one that survives the browser is
+    // not "kill on exit". The product is the other half of step 3: the host is
+    // the browser's own, not a chat app borrowed for the occasion.
     if (hostCheck) {
       if (existing) {
         console.error(warn(
-          `a Hook channel is already answering (${existing.product}, pid ${existingDescriptor?.pid}, ${existingDescriptor?.file}): ` +
-            `--host proves a launch, so close it and run again to check this`,
+          `Hook Browser's own host is already answering (${existing.product}, pid ${existingDescriptor?.pid}, ${existingDescriptor?.file}): ` +
+            `--host proves a launch, so close Hook Browser and run again to check this`,
         ));
       } else {
         const deadline = Date.now() + 30000;
@@ -1467,18 +1472,20 @@ window.__play = async (ms) => {
 /**
  * What `--all` runs, and in what order.
  *
- * Six checks, five launches: the plain baseline on its own, the two sign-in
- * states and `--host` each on their own (a launch flag cannot be changed once the
- * browser is up), and the four surface checks sharing one, because by then the
- * browser is open anyway.
+ * Seven checks: the plain baseline on its own, the two sign-in states and
+ * `--host` each on their own (a launch flag cannot be changed once the browser
+ * is up), and the four surface checks sharing one, because by then the browser
+ * is open anyway.
  *
- * `--host` and `--channel` are each other's precondition. The host check proves
- * the browser launches its own, so it needs no channel answering; the channel
- * check proves a running Hook app's data, so it needs one. Whichever way it
+ * `ownHost` is Hook Browser's own host answering right now: it is what makes
+ * `--host` (which proves a launch) and `--code` (which publishes that very
+ * descriptor) unable to run. `channelAlive` is a Hook app — any other product —
+ * answering: `--host` still runs then (the browser must launch its own host even
+ * when the app answers), and `--channel` proves that app's data. Whichever way it
  * falls, the skipped check stays in the list and says why: a check that vanishes
  * from a summary reads as one that passed.
  */
-export function matrixPlan({ channelAlive, channelProduct = null }) {
+export function matrixPlan({ channelAlive, channelProduct = null, ownHost = false }) {
   return [
     { name: "a plain launch", why: "the seam page, the dock, the composer", argv: [], skip: null },
     {
@@ -1503,24 +1510,30 @@ export function matrixPlan({ channelAlive, channelProduct = null }) {
       name: "the sandbox",
       why: "a script the host asked for runs in the page's Worker",
       argv: ["--code"],
-      // Another product's host is fine (this check publishes its own descriptor,
-      // and the browser prefers it); a browser host owns that file.
+      // Another product's host is fine (this check publishes the browser's own
+      // descriptor, which the browser prefers); a browser host owns that file.
       skip:
-        channelProduct === "browser"
+        ownHost || channelProduct === "browser"
           ? "Hook Browser's own host is answering, and this check publishes that descriptor"
           : null,
     },
     {
       name: "its own host",
-      why: "the browser starts hook-host and kills it on exit",
+      why: "the browser starts its own hook-host and kills it on exit",
       argv: ["--host"],
-      skip: channelAlive ? "a channel is already answering, and this check proves a launch" : null,
+      // Another product answering does not skip it: that is the case in which
+      // the browser must still launch its own host, which owns the tabs.
+      skip: ownHost ? "Hook Browser's own host is already answering — this check proves a launch" : null,
     },
     {
       name: "the channel",
       why: "a running Hook app's conversations through the seam",
       argv: ["--channel"],
-      skip: channelAlive ? null : "nothing is answering — start the Hook app (or `hook --headless`)",
+      skip: channelAlive
+        ? null
+        : ownHost
+          ? "only Hook Browser's own host is answering — start the Hook app (or `hook --headless`)"
+          : "nothing is answering — start the Hook app (or `hook --headless`)",
     },
   ];
 }
@@ -1540,21 +1553,33 @@ async function runMatrix(argv) {
   }
 
   // Answering, not existing: a descriptor is left behind by a host that crashed,
-  // and `--host` would then be skipped over a corpse.
+  // and `--host` would then be skipped over a corpse. Every descriptor is asked:
+  // Hook Browser's own host and the chat app can answer at the same time, and
+  // they decide different checks.
   let answering = null;
+  let ownHost = null;
   for (const descriptor of readDescriptors()) {
-    answering = await descriptorAlive(descriptor);
-    if (answering) break;
+    const health = await descriptorAlive(descriptor);
+    if (!health) continue;
+    if (health.product === "browser") {
+      ownHost ??= health;
+    } else {
+      answering ??= health;
+    }
   }
 
   const plan = matrixPlan({
     channelAlive: Boolean(answering),
     channelProduct: answering?.product ?? null,
+    ownHost: Boolean(ownHost),
   });
   const runnable = plan.filter((check) => !check.skip).length;
   step(`the whole check matrix: ${runnable} launches, ${plan.length - runnable} skipped`);
   if (answering) {
-    console.log(`    a channel is answering (${answering.product})`);
+    console.log(`    a Hook app is answering (${answering.product})`);
+  }
+  if (ownHost) {
+    console.log(`    Hook Browser's own host is answering (${ownHost.product})`);
   }
 
   const results = [];

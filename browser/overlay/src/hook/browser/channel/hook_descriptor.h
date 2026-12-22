@@ -24,6 +24,12 @@ struct ChannelDescriptor {
   std::string token;
   // The host process that wrote it; 0 when the file carries no pid.
   int pid = 0;
+  // True for the browser's own host (`browser-channel.browser.json`), the one
+  // process that owns this machine's tabs. Its descriptor is not just the first
+  // preference: when it is missing or refuses, the browser starts the host again
+  // instead of settling for another product's channel, which answers /health
+  // but has `Capabilities::browser` off and no tabs to read.
+  bool own = false;
 
   // Nothing at all was published: no host has started here, or the one that did
   // has quit and cleaned up.
@@ -38,10 +44,10 @@ struct ChannelDescriptor {
 // Blocking. Never call this on the UI thread.
 //
 // Every descriptor that exists, in the order the browser prefers them: its own
-// first, then the other products, then the single name every build before the
-// split wrote. Empty when none exists. A host that was killed leaves its file
-// behind and a *dead* one must not shadow a live one, so the caller tries them in
-// order rather than taking the first that exists.
+// first (marked `own`), then the other products, then the single name every
+// build before the split wrote. Empty when none exists. A host that was killed
+// leaves its file behind and a *dead* one must not shadow a live one, so the
+// caller tries them in order rather than taking the first that exists.
 std::vector<ChannelDescriptor> ReadChannelDescriptors();
 
 // The first of those, for the host launcher's pid poll — it only cares whether the

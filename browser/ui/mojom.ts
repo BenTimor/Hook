@@ -25,6 +25,8 @@ export interface ChatSummary {
   updatedAt: number;
   busy: boolean;
   unsynced: boolean;
+  /** `provider/model`, or empty for this product's own choice. */
+  model: string;
 }
 
 export interface ChatToolCall {
@@ -132,6 +134,19 @@ export interface HookPageHandler {
   getChannel(): Promise<{ available: boolean; reason: string }>;
   /** Advanced mode, from the running host. False when the host is too old. */
   getSettings(): Promise<{ advancedMode: boolean }>;
+  /**
+   * The models the picker offers: this product's endpoints, Hook's catalogue
+   * and the credit balance, as JSON text. Empty when the host cannot answer.
+   */
+  getModels(): Promise<{ json: string; error: string }>;
+  /**
+   * Save the model a conversation answers with (`id` empty: the next
+   * conversation). `model` empty is the default.
+   */
+  chooseModel(
+    id: string,
+    model: string,
+  ): Promise<{ ok: boolean; error: string }>;
   listChats(): Promise<{ chats: ChatSummary[]; error: string }>;
   getChat(id: string): Promise<{ chat: ChatView | null; error: string }>;
   /** How full the conversation's context window is; absent on an older host. */

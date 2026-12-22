@@ -155,3 +155,88 @@ pub(crate) async fn remote_rpc(
         .await
         .map_err(|failure| failure.message)
 }
+
+/// A sub-agent conversation whose engine lives on another machine is read-only
+/// here: its turn, its folder and its files belong to the host. The window can
+/// open its synced copy and read it, but a local edit would start a second
+/// engine on a stale copy and then be overwritten by the next sync.
+pub(crate) fn owned_elsewhere(state: &AppState, chat: &Chat) -> Option<String> {
+    if chat.meta.agent.is_none() {
+        return None;
+    }
+    let device = chat.meta.device_id.as_deref()?.trim();
+    if device.is_empty() || device == crate::devices::local_id(state) {
+        return None;
+    }
+    Some(
+        chat.meta
+            .device_name
+            .clone()
+            .unwrap_or_else(|| "another machine".into()),
+    )
+}
+
+/// The model one conversation answers with, and this product's default for the
+/// next one. The chat window's picker and Hook Browser's dock both write it
+/// through here, so the two surfaces cannot disagree about what a pick means.
+pub(crate) fn save_chat_model(
+    state: &AppState,
+    chat_id: &str,
+    model: Option<String>,
+) -> Result<crate::store::ChatMeta, String> {
+    let chosen = model
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if let Some(ref value) = chosen {
+        if value.len() > 200 || !value.contains('/') {
+            return Err("A model is named `provider/model`.".into());
+        }
+    }
+    let loaded = state.store.load(chat_id)?;
+    if let Some(name) = owned_elsewhere(state, &loaded) {
+        return Err(format!(
+            "This sub-agent runs on {name}. Change its model on that machine."
+        ));
+    }
+    let chat = state.store.update(chat_id, |chat| {
+        chat.meta.model = chosen.clone();
+    })?;
+    // The next chat, and every sub-agent, starts from the same choice: the
+    // picker is one control, not a per-conversation puzzle.
+    state.settings.set_model(chosen.as_deref())?;
+    crate::analytics::track(state, "model_chosen");
+    Ok(chat.meta)
+}
+
+/// GET one account route with this product's token.
+///
+/// Reads of account data with no side effect (the model catalogue, the credit
+/// balance): the chat window's picker and Hook Browser's dock both read them
+/// here rather than through the sync engine.
+pub(crate) async fn account_get(
+    state: &AppState,
+    path: &str,
+) -> Result<serde_json::Value, String> {
+    let token = state.auth.token().ok_or("Sign in to Hook first.")?;
+    let base = state.auth.base_url().trim_end_matches('/').to_string();
+    let response = state
+        .auth
+        .http()
+        .get(format!("{base}{path}"))
+        .bearer_auth(token)
+        .header("x-hook-device", state.auth.device_id())
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|error| format!("Could not reach Hook: {error}"))?;
+    let status = response.status();
+    let body: serde_json::Value = response.json().await.unwrap_or_else(|_| serde_json::json!({}));
+    if !status.is_success() {
+        let message = body
+            .pointer("/error/message")
+            .and_then(|value| value.as_str())
+            .unwrap_or("Hook's service did not answer.");
+        return Err(message.to_string());
+    }
+    Ok(body)
+}

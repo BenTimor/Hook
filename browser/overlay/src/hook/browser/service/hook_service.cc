@@ -145,8 +145,10 @@ void BrowserService::Poll() {
   polling_ = true;
   // A URLRequest that never calls back (a host that stopped answering mid
   // request, a socket that hangs) would otherwise leave `polling_` true for the
-  // rest of the session, and the queue would silently stop being served.
-  watchdog_.Start(FROM_HERE, base::Seconds(40),
+  // rest of the session, and the queue would silently stop being served. The
+  // budget covers a poll that first waits for the browser's own host to start
+  // (up to 20 s) and then the request's own timeout (30 s).
+  watchdog_.Start(FROM_HERE, base::Seconds(60),
                   base::BindOnce(&BrowserService::Unstick,
                                  weak_factory_.GetWeakPtr()));
   // The route holds the request open for a few seconds when there is no work,
