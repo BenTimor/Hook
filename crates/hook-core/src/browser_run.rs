@@ -506,4 +506,37 @@ mod tests {
         assert_eq!(execution.value, Some(json!(3)));
     }
 
+    /// A host like `EngineHost`, whose synchronous `call` blocks on this
+    /// runtime while it waits for its own tool (a browser read waits for this
+    /// browser to poll for the task, a shell call for the machine). It has to
+    /// run off the runtime's thread: answered inline, the wait it starts cannot
+    /// progress and the call panics with "cannot block the current thread from
+    /// within a runtime".
+    struct BlockingHost;
+
+    impl Host for BlockingHost {
+        fn call(&self, _name: &str, _args: &Value) -> Result<Value, HostError> {
+            crate::rt::handle().block_on(async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                Ok(json!("ran"))
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_host_that_waits_on_this_runtime_is_answered_on_a_blocking_thread() {
+        let tasks = Arc::new(BrowserTasks::new());
+        let (id, _receiver) = tasks.leave(json!({ "op": "run" }));
+        let _ticket = tasks.park(
+            &id,
+            Arc::new(BlockingHost),
+            &Limits::default(),
+            Cancellation::new(),
+        );
+
+        let answer = tasks.call_future(&id, "browser.tabs", &json!({})).await;
+
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(answer["value"], "ran");
+    }
 }

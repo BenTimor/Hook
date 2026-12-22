@@ -338,7 +338,22 @@ impl BrowserTasks {
         };
 
         let asked = Instant::now();
-        let outcome = desk.host.call_future(name, args).await;
+        // The host's `call` is synchronous and may wait on this same runtime:
+        // `EngineHost::call` blocks on the tool it runs (a browser read waits
+        // for this browser to poll for the task; a shell call for the machine).
+        // Awaiting that inline on a runtime thread deadlocks or panics, so it
+        // runs on a blocking thread — the `Host` contract's own shape: "a host
+        // on a thread of its own blocks inside call".
+        let host = desk.host.clone();
+        let called = name.to_string();
+        let given = args.clone();
+        let outcome = crate::rt::spawn_blocking(move || host.call(&called, &given))
+            .await
+            .unwrap_or_else(|error| {
+                Err(HostError::failed(format!(
+                    "the host call did not finish: {error}"
+                )))
+            });
         let elapsed = asked.elapsed().as_millis() as u64;
 
         let response = match outcome {

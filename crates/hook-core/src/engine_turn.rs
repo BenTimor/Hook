@@ -389,7 +389,7 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     let view = state.relay.view();
     let local = local_machine_name(&state);
     let mut remote = HashMap::new();
-    for (name, id) in remote_hosts(&view, state.product, &local) {
+    for (name, id) in remote_hosts(&view) {
         remote.insert(
             name,
             RemoteCodeRuntime::new(
@@ -400,12 +400,6 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
             ),
         );
     }
-    // Hook Browser's host has no shell and no project folder of its own
-    // (`Capabilities::browser`). When Hook is running on the same computer, that
-    // app is the machine's host: a script named for this computer goes to it
-    // over the relay, the same way a script named for another computer does.
-    let remote_owns_local =
-        state.product == crate::Product::Browser && remote.contains_key(&local.to_ascii_lowercase());
     // On Hook Browser's host the sandbox that runs a script is the browser's own
     // page (`browser_run.rs`): the same `@hook/sandbox` Hook Web runs, with every
     // API call answered back here. A browser with no page open falls back to the
@@ -422,7 +416,6 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
         local,
         local_runtime,
         remote,
-        remote_owns_local,
     });
     // A relayed turn runs with the reading's context: a session the user
     // started from another device has no window on this machine to say what is
@@ -1802,6 +1795,76 @@ impl EngineHost {
             mid_turn,
         }
     }
+
+    /// Runs one filesystem, shell or cwd call on the Hook app on this computer.
+    ///
+    /// Hook Browser's host keeps no project folder of its own
+    /// (`Capabilities::browser`), so `fs`, `shell` and `cwd` belong to the Hook
+    /// app on the same machine. Only the one call is sent there — as a one-line
+    /// script over the relay's `code.run`, the transport a script for another
+    /// machine already takes, which an older Hook app on this computer answers
+    /// too. The script itself stays here: its chat-level calls (`set_title`,
+    /// `progress.note`) and the browser's tools are this process's, and the
+    /// conversation this turn is answering exists in this process's store. With
+    /// no app running the call is refused the way it always was.
+    fn forward_local_tool(&self, path: &str, args: &Value) -> Result<Value, HostError> {
+        let no_folder = || {
+            HostError::unavailable(
+                "This machine has no project folder. Run this script on a computer.",
+            )
+            .at(path)
+        };
+        let view = self.state.relay.view();
+        let host_online = view.devices.iter().any(|device| {
+            device.id == view.self_id
+                && device.can_host
+                && device.host_online
+                && device.remote_allowed
+        });
+        if !host_online {
+            return Err(no_folder());
+        }
+        if let Some(label) = crate::local_tools::activity(path, args) {
+            turn::emit(
+                &self.state,
+                &self.chat_id,
+                StreamEvent::Activity {
+                    label: Some(label),
+                },
+            );
+        }
+        let request = RunRequest {
+            code: forward_script(path, args),
+            functions: crate::api::paths(),
+            limits: hook_code::Limits {
+                // The relay's RPC budget, not the model's timeout: this is one
+                // call inside a script that still has the rest of its time.
+                timeout: Duration::from_millis(50_000),
+                max_output_bytes: self.state.cfg.engine.max_output_bytes,
+                max_output_lines: self.state.cfg.engine.max_output_lines,
+                memory_bytes: self.state.cfg.engine.memory_bytes,
+                stack_bytes: self.state.cfg.engine.stack_bytes,
+                max_host_calls: 8,
+            },
+            cancel: hook_code::Cancellation::new(),
+        };
+        let turn_cancel = self.cancel.clone();
+        let stop = request.cancel.clone();
+        let watcher = crate::rt::spawn(async move {
+            turn_cancel.wait().await;
+            stop.cancel();
+        });
+        let (params, wait) =
+            machines::code_run_params(&self.chat_id, self.user_initiated, &request);
+        let answer = crate::rt::handle()
+            .block_on(self.state.relay.rpc(&view.self_id, "code.run", params, wait))
+            .map_err(|failure| RelayFailure {
+                code: failure.code,
+                message: failure.message,
+            });
+        watcher.abort();
+        forward_reply(path, machines::execution_from_reply(answer))
+    }
 }
 
 impl Host for EngineHost {
@@ -2025,34 +2088,35 @@ impl Host for EngineHost {
         // machine's. They are checked before the tool dispatcher because they
         // have no entry in it: the code runtime is what replaced it.
         if crate::local_tools::handles(path) {
-            if !self.state.capabilities.projects {
-                return Err(HostError::unavailable(
-                    "This machine has no project folder. Run this script on a computer.",
-                )
-                .at(path));
-            }
-            if let Some(label) = crate::local_tools::activity(path, args) {
-                turn::emit(
+            let result = if self.state.capabilities.projects {
+                if let Some(label) = crate::local_tools::activity(path, args) {
+                    turn::emit(
+                        &self.state,
+                        &self.chat_id,
+                        StreamEvent::Activity {
+                            label: Some(label),
+                        },
+                    );
+                }
+                let deadline = *self
+                    .deadline
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                crate::local_tools::execute(
                     &self.state,
                     &self.chat_id,
-                    StreamEvent::Activity {
-                        label: Some(label),
-                    },
-                );
-            }
-            let deadline = *self
-                .deadline
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            let result = crate::local_tools::execute(
-                &self.state,
-                &self.chat_id,
-                path,
-                args,
-                &self.cancel,
-                deadline,
-            )
-            .map_err(|error| HostError::failed(error).at(path));
+                    path,
+                    args,
+                    &self.cancel,
+                    deadline,
+                )
+                .map_err(|error| HostError::failed(error).at(path))
+            } else {
+                // Hook Browser's host has no project folder of its own: the
+                // call goes to the Hook app on the same computer, one call at a
+                // time, and is refused when no app is running there.
+                self.forward_local_tool(path, args)
+            };
             let after = self.state.extensions.run_tool_after(
                 path,
                 args,
@@ -2615,40 +2679,87 @@ fn local_machine_name(state: &AppState) -> String {
 }
 
 /// The hosts a script can be sent to over the relay, as (lowercased machine
-/// name, device id).
+/// name, device id): every other machine that is online and accepts work.
 ///
-/// Every other machine that is online and accepts work — and, for Hook Browser's
-/// host, this computer's own Hook app when Hook is running here. The browser's
-/// host keeps no project folder and no shell (`Capabilities::browser`), so the
-/// shell a dock conversation asks for is the app's, on the same computer.
-/// Products share one device id, and the relay tells the browser's socket from
-/// the app's by role, so "send it to this device" lands on the app's host
-/// socket. With no app running there is nothing to send to, and the script runs
-/// in the browser's own sandbox as before.
-fn remote_hosts(
-    view: &crate::relay::RelayView,
-    product: crate::Product,
-    local_name: &str,
-) -> Vec<(String, String)> {
+/// This computer is never in the list, whatever the product: a script named for
+/// it runs here, in this process's own runtime, where the conversation's store
+/// and the browser's tools are. Hook Browser's host once sent this computer's
+/// scripts to the Hook app beside it — and so ran the dock's browser tools on
+/// the app's build and looked `set_title` up in the app's store. What the app
+/// has that the browser's host does not (its files and its shell) is reached a
+/// call at a time instead, by `EngineHost::forward_local_tool`.
+fn remote_hosts(view: &crate::relay::RelayView) -> Vec<(String, String)> {
     let mut hosts = Vec::new();
     for device in &view.devices {
-        if !device.can_host || !device.host_online {
+        if device.id == view.self_id || !device.can_host || !device.host_online {
             continue;
         }
-        let here = device.id == view.self_id;
-        if here && product != crate::Product::Browser {
-            continue;
-        }
-        // The engine names this machine `local_machine_name`; another machine
-        // by the name its row carries.
-        let name = if here && !local_name.trim().is_empty() {
-            local_name.to_ascii_lowercase()
-        } else {
-            device.name.to_ascii_lowercase()
-        };
-        hosts.push((name, device.id.clone()));
+        hosts.push((device.name.to_ascii_lowercase(), device.id.clone()));
     }
     hosts
+}
+
+/// The one-call script a forwarded filesystem or shell call becomes: it calls
+/// the same API function on the host that runs it and returns the envelope the
+/// host-call boundary reads. JSON in, JSON out — the host's own error, kind
+/// included, travels back intact.
+fn forward_script(path: &str, args: &Value) -> String {
+    let arg_text = serde_json::to_string(args).unwrap_or_else(|_| "{}".into());
+    // The arguments travel as a JSON string literal, so no character in them can
+    // become script source.
+    let quoted = serde_json::to_string(&arg_text).unwrap_or_else(|_| "\"{}\"".into());
+    format!(
+        "try {{\n  const __args = JSON.parse({quoted});\n  const __value = await {path}(__args);\n  return JSON.stringify({{ ok: true, value: __value === undefined ? null : __value }});\n}} catch (error) {{\n  const __host = error && error.hook ? error.hook : {{ kind: 'failed', message: error && error.message ? error.message : String(error) }};\n  return JSON.stringify({{ ok: false, error: __host }});\n}}"
+    )
+}
+
+/// What a forwarded call's execution means back at the host-call boundary: the
+/// API call's value, or the same error the call would have raised here.
+fn forward_reply(path: &str, execution: hook_code::Execution) -> Result<Value, HostError> {
+    if let Some(error) = execution.error {
+        // The wrapper script itself failed — stopped, timed out at the relay, or
+        // the sandbox broke. The API call's own refusal is the envelope below.
+        return Err(match error.kind {
+            hook_code::ScriptErrorKind::Cancelled => {
+                HostError::new(hook_code::HostErrorKind::Cancelled, "the turn was stopped").at(path)
+            }
+            _ => HostError::unavailable(format!(
+                "Hook on this computer did not finish the call: {}",
+                error.message
+            ))
+            .at(path),
+        });
+    }
+    let Some(text) = execution.value.as_ref().and_then(Value::as_str) else {
+        return Err(HostError::failed("Hook on this computer sent no answer for the call.").at(path));
+    };
+    let Ok(envelope) = serde_json::from_str::<Value>(text) else {
+        return Err(HostError::failed(
+            "Hook on this computer sent an answer the call could not read.",
+        )
+        .at(path));
+    };
+    if envelope.get("ok").and_then(Value::as_bool) == Some(true) {
+        return Ok(envelope.get("value").cloned().unwrap_or(Value::Null));
+    }
+    let error = envelope.get("error").cloned().unwrap_or(Value::Null);
+    let kind = match error.get("kind").and_then(Value::as_str) {
+        Some("invalid") => hook_code::HostErrorKind::Invalid,
+        Some("denied") => hook_code::HostErrorKind::Denied,
+        Some("unavailable") => hook_code::HostErrorKind::Unavailable,
+        Some("cancelled") => hook_code::HostErrorKind::Cancelled,
+        _ => hook_code::HostErrorKind::Failed,
+    };
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("Hook on this computer refused the call.")
+        .to_string();
+    let mut out = HostError::new(kind, message).at(path);
+    if let Some(code) = error.get("code").and_then(Value::as_str).filter(|code| !code.is_empty()) {
+        out = out.with_code(code);
+    }
+    Err(out)
 }
 
 /// The name on `execute_code` chooses the sandbox. The local one is here; a
@@ -2657,23 +2768,15 @@ struct MachineBook {
     local: String,
     local_runtime: Arc<dyn CodeRuntime>,
     remote: HashMap<String, RemoteCodeRuntime>,
-    /// True when `remote` holds this computer's own Hook app — Hook Browser's
-    /// host on a computer where Hook is running. The script named for this
-    /// machine then goes to that app: this process has no shell of its own, and
-    /// the app on the same computer is the host the relay names for it.
-    remote_owns_local: bool,
 }
 
 impl RuntimeBook for MachineBook {
     fn runtime_for(&self, machine: &str) -> Arc<dyn CodeRuntime> {
-        if !self.remote_owns_local && machine.eq_ignore_ascii_case(&self.local) {
+        if machine.eq_ignore_ascii_case(&self.local) {
             return self.local_runtime.clone();
         }
         if let Some(runtime) = self.remote.get(&machine.to_ascii_lowercase()) {
             return Arc::new(runtime.clone());
-        }
-        if machine.eq_ignore_ascii_case(&self.local) {
-            return self.local_runtime.clone();
         }
         Arc::new(UnavailableRuntime::new(machines::unavailable_message(machine)))
     }
@@ -2913,7 +3016,7 @@ mod integration_tests {
     }
 
     #[test]
-    fn the_browser_host_sends_this_computers_scripts_to_the_app_on_it() {
+    fn only_other_machines_are_reached_over_the_relay() {
         let device = |id: &str, name: &str, host_online: bool| -> hook_engine::machines::DeviceView {
             serde_json::from_value(json!({
                 "id": id,
@@ -2940,98 +3043,61 @@ mod integration_tests {
                 device("dev_off", "Off", false),
             ],
         };
-        // Any other product: this computer is its own local runtime, so only
-        // the other machines are reached over the relay.
+        // This computer is the local runtime, whatever product is asking: a
+        // script named for it must find the conversation in this store and the
+        // browser's tools in this process — Hook Browser's host used to send it
+        // to the Hook app beside it, whose build and store are its own.
         assert_eq!(
-            remote_hosts(&view, crate::Product::Chat, "BMO"),
-            vec![("mac".to_string(), "dev_mac".to_string())]
-        );
-        assert_eq!(
-            remote_hosts(&view, crate::Product::Workspace, "BMO"),
-            vec![("mac".to_string(), "dev_mac".to_string())]
-        );
-        // Hook Browser's host: the app on this computer too, under the name the
-        // engine gives this machine, with this device's id — the relay tells
-        // the app's host socket from the browser's socket by role.
-        let browser = remote_hosts(&view, crate::Product::Browser, "BMO");
-        assert!(
-            browser.contains(&("bmo".to_string(), "dev_bmo".to_string())),
-            "{browser:?}"
-        );
-        assert!(
-            browser.contains(&("mac".to_string(), "dev_mac".to_string())),
-            "{browser:?}"
-        );
-        // With Hook closed here there is no host to send to: the script stays in
-        // the browser's own sandbox.
-        let mut closed = view.clone();
-        closed.devices[0] = device("dev_bmo", "BMO", false);
-        assert_eq!(
-            remote_hosts(&closed, crate::Product::Browser, "BMO"),
+            remote_hosts(&view),
             vec![("mac".to_string(), "dev_mac".to_string())]
         );
     }
 
     #[test]
-    fn a_browser_host_prefers_the_app_on_its_machine_to_its_own_sandbox() {
-        let executor = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("a test runtime");
-        let book = |remote_owns_local: bool| MachineBook {
-            local: "BMO".into(),
-            local_runtime: Arc::new(UnavailableRuntime::new("local sandbox")),
-            remote: HashMap::from([(
-                "bmo".to_string(),
-                RemoteCodeRuntime::new(Arc::new(NoRelay), "dev_bmo", "chat_1", true),
-            )]),
-            remote_owns_local,
-        };
-        let run = |book: &MachineBook, machine: &str| {
-            executor.block_on(book.runtime_for(machine).run(
-                RunRequest {
-                    code: "return 1".into(),
-                    functions: vec![],
-                    limits: hook_code::Limits::default(),
-                    cancel: hook_code::Cancellation::new(),
-                },
-                Arc::new(TestHost),
-            ))
-        };
-        // Hook Browser's host: "BMO" is the app's host over the relay.
-        let on_app = run(&book(true), "BMO");
-        assert!(on_app.error.is_none(), "{:?}", on_app.error);
-        assert_eq!(on_app.stdout, "ran on the host");
-        // An unknown name is not quietly sent to this process's own sandbox.
-        let unknown = run(&book(true), "Atlantis");
-        assert!(unknown.error.is_some());
-        // Every other product keeps its local runtime under its own name.
-        assert_eq!(
-            run(&book(false), "BMO").error.map(|error| error.message).as_deref(),
-            Some("local sandbox")
+    fn a_forwarded_call_is_one_api_call_and_its_answer_comes_back_whole() {
+        // The script is the one call, with the arguments as data: nothing a
+        // model or a file name holds can become script source.
+        let script = forward_script("shell.run", &json!({ "command": "hostname" }));
+        assert!(script.contains("await shell.run(__args)"), "{script}");
+        assert!(script.contains("hostname"), "{script}");
+        assert!(script.contains("ok: true"), "{script}");
+        let odd = forward_script("fs.read", &json!({ "path": "a\"); ' quit() //.txt" }));
+        assert!(odd.contains("await fs.read(__args)"), "{odd}");
+
+        // The API call's answer is the host's value, verbatim.
+        let ok = hook_code::Execution::ok(
+            Some(Value::String(
+                r#"{"ok":true,"value":{"ok":true,"stdout":"bmo\r\n"}}"#.into(),
+            )),
+            String::new(),
+            String::new(),
         );
-    }
+        assert_eq!(
+            forward_reply("shell.run", ok).unwrap()["stdout"],
+            "bmo\r\n"
+        );
 
-    struct NoRelay;
+        // Its refusal keeps its kind, its code and the call it names.
+        let refused = hook_code::Execution::ok(
+            Some(Value::String(
+                r#"{"ok":false,"error":{"kind":"denied","message":"not this folder","code":"outside","call":"fs.read"}}"#.into(),
+            )),
+            String::new(),
+            String::new(),
+        );
+        let error = forward_reply("fs.read", refused).unwrap_err();
+        assert_eq!(error.kind, hook_code::HostErrorKind::Denied);
+        assert_eq!(error.message, "not this folder");
+        assert_eq!(error.code.as_deref(), Some("outside"));
+        assert_eq!(error.call.as_deref(), Some("fs.read"));
 
-    #[async_trait]
-    impl Relay for NoRelay {
-        async fn rpc(
-            &self,
-            _host_id: &str,
-            _method: &str,
-            _params: Value,
-            _wait: Duration,
-        ) -> Result<Value, RelayFailure> {
-            serde_json::to_value(hook_code::Execution::ok(
-                None,
-                "ran on the host".into(),
-                String::new(),
-            ))
-            .map_err(|error| RelayFailure {
-                code: "internal".into(),
-                message: error.to_string(),
-            })
-        }
+        // A script that never came back is the machine's refusal, not the call's.
+        let failed = hook_code::Execution::failed(
+            hook_code::ScriptErrorKind::Unavailable,
+            "The machine is not running Hook right now.",
+        );
+        let error = forward_reply("fs.read", failed).unwrap_err();
+        assert_eq!(error.kind, hook_code::HostErrorKind::Unavailable);
+        assert!(error.message.contains("not running Hook"));
     }
 }

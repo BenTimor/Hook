@@ -257,6 +257,27 @@ falls back to its own sandbox for that run (`crates/hook-core/src/browser_run.rs
 — a closed panel is not a broken machine. `pnpm browser:check --code` is what
 holds all of this to the conformance table's answers.
 
+**Scripts belong to the host that runs the turn.** A script `execute_code` names
+for this computer runs here — in the page's Worker while a Hook page is open,
+the local QuickJS sandbox otherwise — and its host calls are answered by this
+process too: `browser.*` through this machine's queue, `set_title` and the other
+conversation calls against the store that holds the conversation. It has to be
+so: the dock's conversation lives in the browser's own folder, and a script run
+anywhere else finds neither the chat nor the browser's tools. (At one point
+`MachineBook` sent this computer's scripts to the Hook app beside it: an older
+app answered `browser.tabs` with its own refusal and looked `set_title` up in
+its own store — "Chat not found".)
+
+What the browser's host has no copy of is a project folder, so `fs.*`,
+`shell.run` and `cwd.*` are forwarded one call at a time to the Hook app on the
+same computer over the relay's `code.run` (`EngineHost::forward_local_tool` in
+`crates/hook-core/src/engine_turn.rs`) — the route a script for any other
+machine already takes, and one an installed app answers without an update. With
+no Hook app running on the machine the call is refused as before ("This machine
+has no project folder…"). A host call from the page runs on a blocking thread
+(`BrowserTasks::call_future`), because the host may wait on this very runtime —
+a tab read waits for this browser's next poll.
+
 The poller is `hook/browser/service/hook_service.cc`, one per profile, started by
 `hook/browser/startup/hook_extra_parts.cc` at browser startup (one line in
 patch `0021-start-page-queue.patch`) rather than by a page. That is deliberate: a
