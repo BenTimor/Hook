@@ -458,17 +458,22 @@ export const useChatStore = create<ChatStore>((set, get) => {
               ? state.activity
               : { ...state.activity, [chatId]: [] },
             notes: state.activity[chatId] ? state.notes : without(state.notes, chatId),
-            streams: streaming
-              ? {
-                  ...state.streams,
-                  [chatId]: {
-                    messageId: streaming.id,
-                    text: "",
-                    reasoning: "",
-                    steps: [],
-                  },
-                }
-              : state.streams,
+            // A started event can announce a rewrite of the same running
+            // turn (the agent folded its own context): the placeholder it
+            // names is the one already streaming into, so what it has
+            // streamed so far stays instead of starting the live block over.
+            streams:
+              streaming && state.streams[chatId]?.messageId !== streaming.id
+                ? {
+                    ...state.streams,
+                    [chatId]: {
+                      messageId: streaming.id,
+                      text: "",
+                      reasoning: "",
+                      steps: [],
+                    },
+                  }
+                : state.streams,
             ...(shows
               ? {
                   activeId: chatId,

@@ -353,6 +353,39 @@ pub fn plan(chat: &Chat, keep_turns: usize) -> Option<Plan> {
     })
 }
 
+/// The cut for a fold the agent makes from inside a turn (`context.compact`).
+///
+/// The summary the agent wrote describes everything that had happened when it
+/// called: older turns and the rounds this turn has already written. So the
+/// marker goes right after the row the round that asked for the fold was cut
+/// into (`after`), before anything that arrived while it ran and before the
+/// placeholder the next round streams into. Nothing before the marker is kept
+/// verbatim — the summary replaces it — and nothing of it is removed from the
+/// store: it stays in the conversation as the history the summary folded.
+///
+/// Without `after` (a host with no sink to cut the round), the marker goes
+/// before the live placeholder, or at the end of a chat with no reply running.
+pub fn plan_self(chat: &Chat, after: Option<&str>) -> Option<Plan> {
+    let start = context_start(chat);
+    let cut = after
+        .and_then(|id| chat.messages.iter().position(|message| message.id == id))
+        .map(|index| index + 1)
+        .or_else(|| {
+            chat.messages
+                .iter()
+                .rposition(|message| message.role == "assistant" && message.status == "streaming")
+        })
+        .unwrap_or(chat.messages.len());
+    if cut <= start {
+        return None;
+    }
+    Some(Plan {
+        cut,
+        messages: cut - start,
+        tokens_before: estimate(chat),
+    })
+}
+
 /// Whether this turn should compact before it asks the model, and what it would
 /// fold. `None` when the chat is small enough, has nothing to fold, or the build
 /// or the person turned compaction off.
@@ -651,6 +684,12 @@ pub async fn run(
 /// same line, sync merges it the same way, and [`context_start`] finds it from
 /// then on. `by: agent` is the only difference the reader sees.
 ///
+/// The cut is [`plan_self`]: everything that happened before the call — older
+/// turns and the rounds this turn has already written — is what the summary
+/// replaces, and those rows stay in the chat as the history it folded.
+/// `after` is the row the round that asked for the fold was cut into, when the
+/// host cut it first; the marker goes right after it.
+///
 /// A refusal leaves the chat untouched: a summary that is empty, or that would
 /// fold nothing, is a mistake in the call, not a reason to lose the conversation
 /// the call was trying to keep.
@@ -658,7 +697,7 @@ pub fn apply(
     state: &Arc<AppState>,
     chat_id: &str,
     summary: &str,
-    rules: &Rules,
+    after: Option<&str>,
 ) -> Result<Chat, String> {
     let summary = summary.trim();
     if summary.is_empty() {
@@ -668,7 +707,7 @@ pub fn apply(
         .store
         .load(chat_id)
         .map_err(|_| "This chat could not be read.".to_string())?;
-    let plan = plan(&chat, rules.keep_turns)
+    let plan = plan_self(&chat, after)
         .ok_or("There is nothing to fold yet: this conversation is one exchange.")?;
 
     let mut marker = Message::compaction(summary);
@@ -680,14 +719,14 @@ pub fn apply(
         by: Some("agent".into()),
     });
     let head = marker.clone();
-    // The marker goes in where the plan said to cut, on the chat as it is now:
-    // the turn that asked for this has written nothing since the plan was made.
+    // The marker goes in where the plan said to cut, on the chat as it is now.
     let cut = plan.cut;
     let chat = state.store.update(chat_id, |stored| {
         let cut = cut.min(stored.messages.len());
         stored.messages.insert(cut, marker);
-        // The counts describe the chat as it now stands: this one's own messages
-        // are appended after it when the turn ends, so they are not folded.
+        // The counts describe the chat as it now stands: what is after the
+        // marker (the next round's placeholder, anything that arrived since)
+        // is what the rebuilt context starts from.
         let mut tokens_after = estimate_message(&head);
         for message in &stored.messages[cut + 1..] {
             tokens_after += estimate_message(message);
@@ -860,6 +899,54 @@ mod tests {
         // A conversation with nothing before the cut has nothing to fold.
         let tiny = chat(&[("user", "one"), ("assistant", "answer")]);
         assert!(plan(&tiny, 2).is_none());
+    }
+
+    /// The agent's own fold covers everything that happened before it called:
+    /// older turns and the rounds the running turn already wrote. The marker
+    /// lands after the row the asking round was cut into, before what arrived
+    /// while it ran and before the live placeholder — never at the newest user
+    /// message, which would leave the whole long turn unfolded.
+    #[test]
+    fn a_self_fold_cuts_after_the_row_that_asked_and_before_the_placeholder() {
+        let mut chat = chat(&[
+            ("user", "first turn"),
+            ("assistant", "done"),
+            ("user", "the long task"),
+            ("assistant", "round one"),
+            ("tool", "a result"),
+            ("assistant", "round two"),
+        ]);
+        // The round that called context.compact was cut into its own row, with
+        // a fresh placeholder after it; a picture arrived after the call.
+        let mut asked = Message::new("assistant", "wanting to compact", "complete");
+        asked.id = "asked".into();
+        chat.messages.push(asked);
+        let mut picture = Message::new("picture", "", "complete");
+        picture.id = "picture".into();
+        chat.messages.push(picture);
+        let mut placeholder = Message::new("assistant", "", "streaming");
+        placeholder.id = "placeholder".into();
+        chat.messages.push(placeholder);
+
+        let folded = plan_self(&chat, Some("asked")).expect("something to fold");
+        assert_eq!(folded.cut, 7, "right after the row that asked");
+        assert_eq!(folded.messages, 7, "both turns and the earlier rounds");
+        assert_eq!(chat.messages[folded.cut].id, "picture");
+
+        // Any user turn and the rounds after it are inside the fold: the cut
+        // is not the newest user message the between-turns rule would pick.
+        assert_eq!(plan(&chat, 3).map(|plan| plan.cut), Some(2));
+
+        // Without a cut row the marker goes before the live placeholder.
+        let fallback = plan_self(&chat, None).expect("something to fold");
+        assert_eq!(chat.messages[fallback.cut].id, "placeholder");
+
+        // A chat with only the placeholder left has nothing to fold.
+        let mut fresh = Chat::new();
+        let mut placeholder = Message::new("assistant", "", "streaming");
+        placeholder.id = "placeholder".into();
+        fresh.messages.push(placeholder);
+        assert!(plan_self(&fresh, None).is_none());
     }
 
     #[test]

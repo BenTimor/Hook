@@ -827,11 +827,23 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         // This chat is on screen, or it is the one being created right now.
         const adopt =
           state.activeId === chatId || (state.sending && state.activeId === null);
+        // A started event in the middle of a running turn is the agent folding
+        // its own context: the reply is still going, so the activity line and
+        // the note it carries stay. The streamed text starts over for the fresh
+        // placeholder the next round streams into.
+        const midTurn =
+          state.activeId === chatId &&
+          state.messages.some(
+            (message) => message.role === "assistant" && message.status === "streaming",
+          ) &&
+          event.messages.some(
+            (message) => message.role === "assistant" && message.status === "streaming",
+          );
         set({
           chats,
           streams: { ...state.streams, [chatId]: { text: "", reasoning: "" } },
-          activity: { ...state.activity, [chatId]: [] },
-          notes: without(state.notes, chatId),
+          activity: midTurn ? state.activity : { ...state.activity, [chatId]: [] },
+          notes: midTurn ? state.notes : without(state.notes, chatId),
           ...(adopt
             ? {
                 activeId: chatId,
@@ -949,6 +961,20 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         );
         const streams = { ...state.streams };
         if (!running) delete streams[chatId];
+        else if (state.activeId === chatId) {
+          // A round's rows are written mid-turn and the reply goes on streaming
+          // into a fresh placeholder after them: what streams next belongs to
+          // that placeholder, not to the one whose rows were just written.
+          const previous = [...state.messages]
+            .reverse()
+            .find((message) => message.role === "assistant" && message.status === "streaming");
+          const placeholder = [...event.messages]
+            .reverse()
+            .find((message) => message.role === "assistant" && message.status === "streaming");
+          if (placeholder && previous && placeholder.id !== previous.id) {
+            streams[chatId] = { text: "", reasoning: "" };
+          }
+        }
         // A reply that ended in a tool call hands the turn to the next model
         // call, so the activity line keeps what it has — otherwise the fold
         // collapses and reopens on every tool round. Anything else is the end

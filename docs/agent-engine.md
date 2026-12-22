@@ -465,12 +465,23 @@ window with no way out.
 
 The way out is one new thing in the host contract: `Host::take_rewrite`, read by
 the engine after every execution. When the agent calls `context.compact`, the
-host writes the same hidden `role: "compaction"` marker a turn-boundary fold
-writes — with the summary the agent wrote, marked `by: agent` — and raises that
-flag. Compaction is allowed at any point: the cut is the newest `keep_turns` user
-turns, a conversation with fewer than that keeps what it has to spare, and a
-single long turn folds its own older rounds, so the call is never refused for
-coming early. The loop then
+host first cuts the round that asked into its own row (`EngineSink::cut_round`),
+so the thought that decided to fold and the scripts before it become rows in the
+thread, then writes the same hidden `role: "compaction"` marker a turn-boundary
+fold writes — with the summary the agent wrote, marked `by: agent` — right after
+that row, and raises that flag. The flag is shared with the per-execution host
+the script's calls run through; a flag of its own there would let the marker
+land while the engine went on holding the context it replaced.
+
+The cut is everything that happened before the call: older turns and the rounds
+this turn has already written. (The `keep_turns` cut belongs to the
+between-turns fold and `/compact`; an agent folding itself mid-run summarizes
+the whole run so far.) Every row stays in the store as the history the summary
+replaced — `chats.read` returns it, and deleting it here would only let the
+account's merge of the two copies bring it back out of order. The next round
+streams into the fresh placeholder after the marker, which the fold keeps as it
+is rather than replacing it a second time. The call is never refused for coming
+early. The loop then
 
 1. asks its caller for the conversation again (`TurnInput::reload`),
 2. drops the rounds it had accumulated for this turn, which are now inside the
