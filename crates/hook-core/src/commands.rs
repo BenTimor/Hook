@@ -55,11 +55,24 @@ pub async fn ws_request(
     Ok(serde_json::json!({ "status": status, "body": body }))
 }
 
-/// The product's window says what the user is looking at (project, board,
-/// open document, selected text). The next chat request carries it as context.
+/// The product's window says what the user is looking at (Hook Workspace's
+/// project, board, open document, selected text). It is kept as the window's
+/// context and captured onto each turn the window sends or starts. Only a
+/// window sets this; a message from Hook Browser's dock brings its own context
+/// and never touches this slot, so it cannot leak into a desktop turn.
 #[tauri::command]
 pub fn set_chat_context(state: State<'_, Arc<AppState>>, context: String) {
     state.set_chat_context(&context);
+}
+
+/// Captures the window's persistent context onto the next turn of one chat.
+/// Used by the window's own actions that start a turn without a new message
+/// (Regenerate, Edit, Continue, Run here): that turn stands in for the window's
+/// view exactly as a send does. A desktop window never sets a context, so this
+/// records none, clearing anything that might have been waiting for the chat.
+fn capture_window_context(state: &AppState, chat_id: &str) {
+    let context = state.chat_context();
+    state.set_turn_context(chat_id, context.as_deref());
 }
 
 #[tauri::command]
@@ -619,6 +632,7 @@ pub async fn auth_delete_account(
     leave_local_only(&state);
     crate::state::revoke_local(&state);
     state.set_chat_context("");
+    state.turn_context.clear();
 
     let mut cleanup = Vec::new();
     if let Err(error) = state.store.clear_all() {
@@ -909,11 +923,15 @@ pub async fn send_message(
         .map(|(attachment, _)| attachment)
         .collect();
     message.paths = paths;
+    // What this window is showing rides on this message's turn, and only this
+    // one. The desktop chat window sets no context, so it sends none — whatever
+    // the last browser dock message was looking at is not this window's view.
+    let context = state.chat_context();
     // A message a person writes always starts its turn here. A conversation is
     // still taken over automatically when the machine holding it goes away mid-
     // turn (the relay's `leaseExpired`, see `start_turn_on`); what is gone is the
     // choice to send this message somewhere else by hand.
-    crate::session::commit_and_start(state.inner(), &mut chat, message)
+    crate::session::commit_and_start(state.inner(), &mut chat, message, context.as_deref())
 }
 
 /// Append `message` to `chat`, save it, and start the turn. The window and the
@@ -976,6 +994,7 @@ pub fn regenerate(state: State<'_, Arc<AppState>>, chat_id: String) -> Result<()
     }
     state.sync.wake();
 
+    capture_window_context(state.inner(), &chat_id);
     turn::kick(state.inner().clone(), chat_id);
     Ok(())
 }
@@ -992,6 +1011,7 @@ pub async fn start_turn_on(
 ) -> Result<(), String> {
     let _ = state.store.load(&chat_id)?;
     if device_id.trim().is_empty() || device_id == crate::devices::local_id(state.inner()) {
+        capture_window_context(state.inner(), &chat_id);
         turn::kick(state.inner().clone(), chat_id);
         return Ok(());
     }
@@ -1025,7 +1045,8 @@ pub fn continue_turn(state: State<'_, Arc<AppState>>, chat_id: String) -> Result
             "This sub-agent runs on {name}. Continue it on that machine."
         ));
     }
-    turn::continue_chat(state.inner(), &chat_id)
+    let context = state.chat_context();
+    turn::continue_chat(state.inner(), &chat_id, context.as_deref())
 }
 
 #[tauri::command]
@@ -1080,6 +1101,7 @@ pub fn edit_message(
     }
     state.sync.wake();
 
+    capture_window_context(state.inner(), &chat_id);
     turn::kick(state.inner().clone(), chat_id);
     Ok(())
 }

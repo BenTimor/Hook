@@ -205,11 +205,16 @@ WebUI talks to the browser process over mojom bindings, which replaces the
 `invoke` surface the Tauri products use. The browser process talks to `hook-core`
 over the bridge.
 
-What the user is looking at already has a channel: `set_chat_context`
-(`commands.rs`) is read by `context_frame` (`turn.rs`) and appended as one
-trailing message, which is the append-only-safe place for per-request state. The
-browser reports the active tab's title, index, domain and highlight through the
-same command; nothing about the prompt changes, and no browser tool is involved.
+What the user is looking at travels with each request and is appended as one
+trailing message by `context_frame` (`turn.rs`), the append-only-safe place for
+per-request state. The dock sends the active tab's title, index, URL and
+highlight with its message (`POST /chats/<id>/send`); the host records it for
+that message's turn only (`TurnContexts` in `state.rs`, taken by the turn when
+it starts), so it can never outlive the message. `set_chat_context`
+(`commands.rs`) remains the product window's own slot on the computer (Hook
+Workspace's board, an open document), captured onto the turns that window
+starts — never written by the browser channel. Nothing about the prompt changes,
+and no browser tool is involved.
 
 ## Reuse
 

@@ -66,7 +66,14 @@ pub fn can_continue(chat: &Chat) -> bool {
 
 /// Continue an interrupted reply: keep every round that finished, add the
 /// hidden frame that tells the model where it stopped, and run the turn again.
-pub fn continue_chat(state: &Arc<AppState>, chat_id: &str) -> Result<(), String> {
+///
+/// `context` is the continuing window's context, if a window on this machine
+/// asked for it; a continuation relayed from another device has none.
+pub fn continue_chat(
+    state: &Arc<AppState>,
+    chat_id: &str,
+    context: Option<&str>,
+) -> Result<(), String> {
     let chat = state.store.load(chat_id)?;
     if state.turns.is_busy(chat_id) {
         return Err("A reply is already streaming in this chat.".into());
@@ -78,6 +85,7 @@ pub fn continue_chat(state: &Arc<AppState>, chat_id: &str) -> Result<(), String>
         stored.messages.push(continue_frame());
         stored.meta.updated_at = now_ms();
     })?;
+    state.set_turn_context(chat_id, context);
     state.sync.wake();
     spawn_turn(state.clone(), chat_id.to_string());
     Ok(())
@@ -808,7 +816,7 @@ pub(crate) fn system_message(cfg: &config::HarnessConfig) -> String {
 /// What changed since the last request, as one trailing message: the sub-agents
 /// that are working and what the window is showing. It sits at the very end, so
 /// changing it costs one small message instead of the whole prefix.
-pub(crate) fn context_frame(state: &AppState, chat: &Chat) -> Option<String> {
+pub(crate) fn context_frame(state: &AppState, chat: &Chat, context: Option<&str>) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     // Who is asking, before anything about what they are looking at. It is
     // account state rather than something to be worked out from the tasks on
@@ -827,14 +835,28 @@ pub(crate) fn context_frame(state: &AppState, chat: &Chat) -> Option<String> {
     if let Some(hint) = title_hint(chat) {
         parts.push(hint);
     }
-    // What the user is looking at, from the product's window. It is here for
-    // this request only: "this board" has to mean the board on screen.
-    if let Some(context) = state.chat_context() {
-        parts.push(format!(
-            "## What the user is looking at right now\n{context}\nUse it when the message is about \"this\" or \"that\"; do not recite it back."
-        ));
+    // What the user is looking at, for this request only: "this board" has to
+    // mean the board on screen when this message was written — never a screen
+    // some earlier message came from.
+    if let Some(frame) = looking_at(context) {
+        parts.push(frame);
     }
     hook_engine::machines::context_frame(parts)
+}
+
+/// The "what the user is looking at" part of the trailing frame for the
+/// context a request was sent with. `None` when the message carried none (a
+/// desktop window that set no context, a continue or a takeover with no window
+/// of its own) or only whitespace: the frame is simply absent, never inherited
+/// from an earlier message or another product.
+pub(crate) fn looking_at(context: Option<&str>) -> Option<String> {
+    let context = context?.trim();
+    if context.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "## What the user is looking at right now\n{context}\nUse it when the message is about \"this\" or \"that\"; do not recite it back."
+    ))
 }
 
 /// The signed-in person, as the account service reports them: the one answer
@@ -3865,4 +3887,28 @@ name = "test-model"
         assert!(!text.contains("pulls the latest version first"));
     }
 
+}
+
+#[cfg(test)]
+mod context_frame_tests {
+    use super::*;
+
+    const BROWSER: &str = "Browser: Hook Browser\nTab: 1 of 1\nTitle: hookcode.io\nURL: https://hookcode.io/";
+
+    #[test]
+    fn a_message_with_no_context_carries_no_looking_at_frame() {
+        assert_eq!(looking_at(None), None);
+        assert_eq!(looking_at(Some("")), None);
+        assert_eq!(looking_at(Some("  \n  ")), None);
+    }
+
+    #[test]
+    fn a_context_is_the_looking_at_frame_of_its_own_request() {
+        let frame = looking_at(Some(BROWSER)).expect("a frame");
+        assert!(frame.starts_with("## What the user is looking at right now\n"), "{frame}");
+        assert!(frame.contains(BROWSER), "{frame}");
+        // Trimmed before it is sent: surrounding blank lines never reach the frame.
+        let trimmed = looking_at(Some("  the Pricing board  ")).expect("a frame");
+        assert!(trimmed.contains("\nthe Pricing board\n"), "{trimmed}");
+    }
 }

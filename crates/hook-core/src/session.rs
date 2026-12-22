@@ -69,6 +69,12 @@ pub(crate) async fn begin_browser_sign_in(state: &Arc<AppState>) -> Result<AuthV
 /// browser channel and a remote controller all end here, so a message from any
 /// of them looks the same in the store and in the sync queue.
 ///
+/// `context` is what the sender's window was showing when this message was
+/// written. It is recorded for this chat's next turn only — the turn takes it
+/// when it starts — so it can never outlive the message that came with it. A
+/// send with no context (`None`) clears anything an earlier message left
+/// waiting for this chat.
+///
 /// The append is one `Store::update`, not a load-and-save by the caller: a
 /// rename or a tool result can be written between the caller's load and this
 /// save, and the copy it holds would have put that change back.
@@ -76,6 +82,7 @@ pub(crate) fn commit_and_start(
     state: &Arc<AppState>,
     chat: &mut Chat,
     message: Message,
+    context: Option<&str>,
 ) -> Result<String, String> {
     let id = chat.meta.id.clone();
     if state.store.load(&id).is_ok() {
@@ -90,6 +97,7 @@ pub(crate) fn commit_and_start(
         chat.meta.updated_at = now_ms();
         state.store.create(chat)?;
     }
+    state.set_turn_context(&id, context);
     crate::turn::trace("send_message saved");
     state.sync.wake();
     crate::turn::trace("sync woken");
@@ -109,11 +117,14 @@ pub(crate) fn commit_and_start(
 }
 
 /// A message typed in Hook Browser's dock: text only, an ordinary chat, and the
-/// same code path the window uses.
+/// same code path the window uses. The dock's context (the tab it is showing)
+/// rides on this message's turn only; it is never written into the process's
+/// window context, which belongs to the product window on this computer.
 pub(crate) fn send_chat_message(
     state: &Arc<AppState>,
     chat_id: &str,
     text: &str,
+    context: Option<&str>,
 ) -> Result<(), String> {
     let text = text.trim();
     if text.is_empty() {
@@ -122,7 +133,7 @@ pub(crate) fn send_chat_message(
     let mut chat = state.store.load(chat_id)?;
     let mut message = Message::new("user", text, "complete");
     message.origin = Some(crate::devices::origin(state));
-    commit_and_start(state, &mut chat, message)?;
+    commit_and_start(state, &mut chat, message, context)?;
     Ok(())
 }
 

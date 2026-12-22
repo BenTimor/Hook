@@ -44,6 +44,11 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
         state.turns.queue(&chat_id);
         return TurnResult::done(String::new());
     }
+    // What this message was sent with (Hook Browser's active tab, a window's
+    // board), taken now so it belongs to this one turn: nothing else can read
+    // it, and the next message's context is its own. Taken only once the turn
+    // has really begun, so a run that queues behind another leaves it waiting.
+    let turn_context = state.take_turn_context(&chat_id);
 
     let cancel = CancelToken::new();
     crate::state::lock(&state.streams).insert(chat_id.clone(), cancel.clone());
@@ -269,7 +274,7 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     // moves. The same code runs after a fold, which is why it is a closure rather
     // than a block: `reload` below rebuilds the whole request, frame included.
     let add_context = |history: &mut Vec<EngineMessage>, chat: &Chat| {
-        let Some(context) = turn::context_frame(&state, chat) else {
+        let Some(context) = turn::context_frame(&state, chat, turn_context.as_deref()) else {
             return;
         };
         let configured = cfg.memory.context_role();
@@ -311,6 +316,7 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
         let exclude = assistant_id.clone();
         let images = send_images.clone();
         let owned = owned_rows.clone();
+        let turn_context = turn_context.clone();
         Arc::new(move || {
             let Ok(mut chat) = state.store.load(&chat_id) else {
                 return Vec::new();
@@ -330,7 +336,7 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
             // The frame is part of the request, not of the chat: rebuild it, or
             // the request after a fold would quietly lose who is signed in and
             // what the window is showing.
-            if let Some(fragment) = turn::context_frame(&state, &chat) {
+            if let Some(fragment) = turn::context_frame(&state, &chat, turn_context.as_deref()) {
                 let role = turn::trailing_role(&state, &state.cfg);
                 history.push(if role == "user" {
                     EngineMessage::user(fragment)

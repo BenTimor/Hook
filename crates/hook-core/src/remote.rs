@@ -342,7 +342,8 @@ async fn turn_start(state: &Arc<AppState>, params: TurnStartParams) -> Result<Va
     if crate::turn::can_continue(&chat) {
         // A reply that was cut off on the other machine: continue from its
         // last finished round.
-        crate::turn::continue_chat(state, &chat_id).map_err(|error| fail("start_failed", error))?;
+        crate::turn::continue_chat(state, &chat_id, None)
+            .map_err(|error| fail("start_failed", error))?;
         return Ok(json!({ "chatId": chat_id, "started": true }));
     }
     let settled = state
@@ -361,7 +362,8 @@ async fn turn_start(state: &Arc<AppState>, params: TurnStartParams) -> Result<Va
         })
         .map_err(|error| fail("start_failed", error))?;
     if crate::turn::can_continue(&settled) {
-        crate::turn::continue_chat(state, &chat_id).map_err(|error| fail("start_failed", error))?;
+        crate::turn::continue_chat(state, &chat_id, None)
+            .map_err(|error| fail("start_failed", error))?;
         return Ok(json!({ "chatId": chat_id, "started": true }));
     }
     // The conversation needs a fresh turn: the controller's message was pushed
@@ -373,6 +375,11 @@ async fn turn_start(state: &Arc<AppState>, params: TurnStartParams) -> Result<Va
             "There is no unanswered message in that conversation.",
         ));
     }
+    // A turn a controller asked this machine to run answers the controller's
+    // message: no window on this computer is showing anything for it, so it
+    // carries no context (and any context left from an earlier local message
+    // must not attach here).
+    state.set_turn_context(&chat_id, None);
     crate::turn::kick(state.clone(), chat_id.clone());
     Ok(json!({ "chatId": chat_id, "started": true }))
 }

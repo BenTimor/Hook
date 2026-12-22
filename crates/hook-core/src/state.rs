@@ -85,9 +85,20 @@ pub struct AppState {
     /// Hook Workspace's data, reached over the account API. Shared with the
     /// chat agent's tools, which work without Workspace installed.
     pub workspace: Arc<crate::workspace::WorkspaceClient>,
-    /// What the user is looking at, written by the product's window. Ephemeral:
-    /// it rides on the next request only, and is never stored in a chat.
+    /// What the user is looking at, as the product's own window last said
+    /// through the `set_chat_context` command (Workspace's board, an open
+    /// document). Ephemeral: it rides on the next request sent from that window,
+    /// and is never stored in a chat. Only a window writes it — the browser's
+    /// dock sends its context with the message instead (`turn_context`), so a
+    /// dock send can never leave its frame behind in this window's turns.
     pub context: Arc<Mutex<Option<String>>>,
+    /// The context that belongs to the next turn of each chat, put there by the
+    /// send that asked for that turn (Hook Browser's dock: the active tab; a
+    /// window sending with its own context: the same text as `context`). Taken
+    /// by the turn when it starts, so it lives for exactly one request and
+    /// dies with the message it came with. Memory only, never synced: it
+    /// describes a window on this computer.
+    pub turn_context: TurnContexts,
     /// The band of the window each conversation was last reminded at, so the
     /// "you may fold this yourself" line appears once per 20% instead of on
     /// every request. Memory only: it is a reminder, and a restart that forgets
@@ -214,21 +225,111 @@ impl AppState {
             .unwrap_or(false)
     }
 
-    /// The live context block, if the product set one.
+    /// The live context block the product's window set, if any.
     pub fn chat_context(&self) -> Option<String> {
         lock(&self.context).clone()
     }
 
-    /// Sets the trailing context frame (the browser's active tab, Workspace's
-    /// board). Trimmed and capped: it is appended to every turn, so it must not
-    /// be able to eat the prompt.
+    /// Sets the window's context block (Workspace's board, an open document).
+    /// Trimmed and capped: it is appended to the turns sent from this window,
+    /// so it must not be able to eat the prompt. The browser channel never
+    /// calls this: a dock message carries its own context to its own turn.
     pub fn set_chat_context(&self, context: &str) {
-        let trimmed = context.trim();
-        let value = if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.chars().take(4000).collect::<String>())
-        };
-        *lock(&self.context) = value;
+        *lock(&self.context) = normalize_context(context);
+    }
+
+    /// Records (or, for `None`, clears) the context for the next turn of one
+    /// chat: what the message that asked for it was sent with.
+    pub fn set_turn_context(&self, chat_id: &str, context: Option<&str>) {
+        self.turn_context.set(chat_id, context);
+    }
+
+    /// The context recorded for the next turn of this chat, if one was.
+    pub fn take_turn_context(&self, chat_id: &str) -> Option<String> {
+        self.turn_context.take(chat_id)
+    }
+}
+
+/// Trimmed, capped, empty-is-none: one definition for every context block,
+/// whether it is a window's or a message's.
+fn normalize_context(context: &str) -> Option<String> {
+    let trimmed = context.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.chars().take(4000).collect::<String>())
+    }
+}
+
+/// Context waiting for the turn of each chat, one entry per chat, from the send
+/// that requested that turn until the turn reads it.
+///
+/// A single process-wide slot used to hold this, and the browser dock wrote it
+/// through the same setter as a product window: after a dock send the frame
+/// stayed set, so every later message from the desktop window carried a stale
+/// "Browser: Hook Browser" tab it had never looked at. A context now belongs to
+/// a chat's next turn and is taken when that turn starts; a send without a
+/// context clears whatever was waiting for that chat.
+#[derive(Default)]
+pub struct TurnContexts {
+    by_chat: Mutex<HashMap<String, String>>,
+}
+
+impl TurnContexts {
+    pub(crate) fn set(&self, chat_id: &str, context: Option<&str>) {
+        let value = context.and_then(normalize_context);
+        let mut by_chat = lock(&self.by_chat);
+        match value {
+            Some(value) => {
+                by_chat.insert(chat_id.to_string(), value);
+            }
+            None => {
+                by_chat.remove(chat_id);
+            }
+        }
+    }
+
+    pub(crate) fn take(&self, chat_id: &str) -> Option<String> {
+        lock(&self.by_chat).remove(chat_id)
+    }
+
+    pub fn clear(&self) {
+        lock(&self.by_chat).clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BROWSER: &str = "Browser: Hook Browser\nTab: 1 of 1\nTitle: hookcode.io";
+
+    #[test]
+    fn a_context_is_trimmed_capped_and_empty_is_none() {
+        assert_eq!(normalize_context("  "), None);
+        assert_eq!(normalize_context("  the board  ").as_deref(), Some("the board"));
+        assert_eq!(normalize_context(&"x".repeat(5000)).unwrap().chars().count(), 4000);
+    }
+
+    #[test]
+    fn a_turn_context_is_used_once_and_only_by_its_own_chat() {
+        let turn = TurnContexts::default();
+        turn.set("chat-a", Some(BROWSER));
+        assert_eq!(turn.take("chat-b"), None, "another chat never sees it");
+        assert_eq!(turn.take("chat-a").as_deref(), Some(BROWSER));
+        assert_eq!(turn.take("chat-a"), None, "the next turn has none of it");
+    }
+
+    #[test]
+    fn a_desktop_send_leaves_no_browser_frame_behind() {
+        let turn = TurnContexts::default();
+        // The dock sends with the browser frame: it rides on that message's turn.
+        turn.set("chat-a", Some(BROWSER));
+        // The desktop window sends with no context (it never set one): the send
+        // clears whatever an earlier message left for this chat.
+        turn.set("chat-a", None);
+        assert_eq!(turn.take("chat-a"), None);
+        // And the window's own persistent slot is a separate thing entirely:
+        // nothing a dock send does reaches it.
     }
 }

@@ -93,6 +93,11 @@ pub trait ChannelBackend: Send + Sync {
     /// Append the user's message and start the turn. Returns immediately: the
     /// browser watches the turn through `GET /chats/<id>/events` while it runs
     /// (`stream_chat`), so this call has nothing to keep alive.
+    ///
+    /// `context` is what the browser is showing (active tab, title, URL,
+    /// highlight). It belongs to this message's turn only: it rides along with
+    /// the message and is never kept in the process's window context, which is
+    /// the product window on this computer answering for itself.
     fn send(&self, id: &str, text: &str, context: &str) -> Result<(), String>;
     fn stop(&self, id: &str) -> Result<(), String>;
     /// The next page task for this machine's browser, held open until there is
@@ -313,8 +318,11 @@ impl ChannelBackend for LiveBackend {
     }
 
     fn send(&self, id: &str, text: &str, context: &str) -> Result<(), String> {
-        self.state.set_chat_context(context);
-        crate::session::send_chat_message(&self.state, id, text)
+        // The dock's context travels with this message's turn. It must not be
+        // written into the window context: that slot outlives the message, and
+        // the desktop window's next turn would carry the browser's tab as if it
+        // had been looking at it (bug #4789).
+        crate::session::send_chat_message(&self.state, id, text, Some(context))
     }
 
     fn stop(&self, id: &str) -> Result<(), String> {
