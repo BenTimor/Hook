@@ -1663,7 +1663,7 @@ dependencies = [
 
 [[package]]
 name = "hook"
-version = "0.6.9"
+version = "0.6.10"
 dependencies = [
  "hook-core",
  "tauri",
