@@ -37,7 +37,7 @@ crates/hook-core/src/          the backend every product links
   question.rs   `ask_user_question`, the parked turn and its answer
   pictures.rs   one computed id per picture, its bytes, and the `pictures` tool
   compact.rs    folding a long conversation into a summary: the rules from the
-                account, the cut, the agent's own fold, the 20% countdown
+                account, the cut, the agent's own fold, the turn-start hint
   history.rs    `chats.list`/`find`/`read` — the conversations, searchable, and
                 the way back into what a fold hid
   slash.rs      the composer's commands (a registry, the parser, the runner)

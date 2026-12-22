@@ -323,24 +323,34 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     // moves. The same code runs after a fold, which is why it is a closure rather
     // than a block: `reload` below rebuilds the whole request, frame included.
     let add_context = |history: &mut Vec<EngineMessage>, chat: &Chat| {
-        let Some(context) = turn::context_frame(&state, chat, turn_context.as_deref()) else {
-            return;
-        };
-        let configured = cfg.memory.context_role();
-        let role = if state
-            .context_role_off
-            .load(std::sync::atomic::Ordering::Relaxed)
-            && configured == "system"
-        {
-            "user"
-        } else {
-            configured
-        };
-        if !role.is_empty() {
-            history.push(if role == "user" {
-                EngineMessage::user(context)
+        if let Some(context) = turn::context_frame(&state, chat, turn_context.as_deref()) {
+            let configured = cfg.memory.context_role();
+            let role = if state
+                .context_role_off
+                .load(std::sync::atomic::Ordering::Relaxed)
+                && configured == "system"
+            {
+                "user"
             } else {
-                EngineMessage::system(context)
+                configured
+            };
+            if !role.is_empty() {
+                history.push(if role == "user" {
+                    EngineMessage::user(context)
+                } else {
+                    EngineMessage::system(context)
+                });
+            }
+        }
+        // The turn opens with how full the conversation is once it is past the
+        // first third: the agent may consider folding itself before it goes
+        // on. It is the agent's call, so the line suggests and never forces.
+        if let Some(hint) = crate::compact::consider_hint(chat, &rules) {
+            let role = turn::trailing_role(&state, &cfg);
+            history.push(if role == "user" {
+                EngineMessage::user(hint)
+            } else {
+                EngineMessage::system(hint)
             });
         }
     };
@@ -393,6 +403,14 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
                     EngineMessage::system(fragment)
                 });
             }
+            if let Some(hint) = crate::compact::consider_hint(&chat, &rules) {
+                let role = turn::trailing_role(&state, &state.cfg);
+                history.push(if role == "user" {
+                    EngineMessage::user(hint)
+                } else {
+                    EngineMessage::system(hint)
+                });
+            }
             history
         })
     };
@@ -436,10 +454,6 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     });
 
     let model = Arc::new(ProviderModel {
-        reminded: state.compact_reminded.clone(),
-        chat_id: chat_id.clone(),
-        rules,
-        context_role: turn::trailing_role(&state, &cfg),
         cfg: cfg.clone(),
         token: provider_token,
         context: provider::RequestContext::chat(chat_id.clone())
@@ -1169,16 +1183,6 @@ fn steer_engine_message(
 
 /// Hook's provider client behind the engine's `Model` trait.
 struct ProviderModel {
-    /// The band each conversation was last reminded at. Shared with the process
-    /// so a long chat is reminded once per 20% rather than once per turn.
-    reminded: Arc<Mutex<HashMap<String, u8>>>,
-    chat_id: String,
-    /// The compaction rules this turn obeys, resolved once: the automatic share,
-    /// whether the agent may fold itself, and the window both are measured
-    /// against.
-    rules: crate::compact::Rules,
-    /// `system`, or `user` for an endpoint that refused a trailing system frame.
-    context_role: &'static str,
     cfg: HarnessConfig,
     token: String,
     context: provider::RequestContext,
@@ -1199,30 +1203,7 @@ impl Model for ProviderModel {
             return Err(ModelError::Cancelled);
         }
 
-        let mut history = provider_history(&request.system, &request.messages, &self.echo, self.require_reasoning);
-        // How much room is left, once per 20% band, as the last message of the
-        // request. It is a trailing frame like the live context — the cached
-        // prefix is everything before it — and it is the only thing that tells a
-        // long turn it may fold itself: `wanted` runs between turns, so a run
-        // that fills the window has no other warning.
-        if self.rules.self_compact {
-            let tokens = crate::compact::estimate_request(&history);
-            let last = crate::state::lock(&self.reminded)
-                .get(&self.chat_id)
-                .copied()
-                .unwrap_or(0);
-            let (remind, band) = crate::compact::reminder_of(tokens, &self.rules, last);
-            if band != last {
-                crate::state::lock(&self.reminded).insert(self.chat_id.clone(), band);
-            }
-            if remind {
-                let percent = crate::compact::percent_of(tokens, &self.rules);
-                history.push(json!({
-                    "role": self.context_role,
-                    "content": crate::compact::reminder_text(&self.rules, percent),
-                }));
-            }
-        }
+        let history = provider_history(&request.system, &request.messages, &self.echo, self.require_reasoning);
         let tools = hook_engine::request::tool_schemas(&request.tools);
 
         // The stream stops on the turn's Stop (self.cancel) or on the round's own
@@ -3496,18 +3477,6 @@ mod integration_tests {
     fn the_provider_adapter_runs_a_real_engine_round_trip() {
         let base = serve(vec![tool_response(), text_response("Done.")]);
         let model = Arc::new(ProviderModel {
-            reminded: Arc::new(Mutex::new(HashMap::new())),
-            chat_id: "chat".into(),
-            // The provider adapter is what this test is about; compaction is
-            // turned off so the request is exactly the three messages.
-            rules: crate::compact::Rules {
-                enabled: false,
-                at: 0.70,
-                keep_turns: 3,
-                self_compact: false,
-                window: 131_072,
-            },
-            context_role: "system",
             cfg: config(&base),
             token: "test-token".into(),
             context: provider::RequestContext::chat("chat".to_string()),

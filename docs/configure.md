@@ -147,7 +147,7 @@ advanced mode, so the phone and every computer agree; `enabled = false` here is
 a build that never folds on its own whatever the account says, and `at` is what
 an account that has never chosen a share gets. The resolved values reach a turn
 through `compact::Rules::resolve`, which is the only place they are decided —
-`/compact`, the automatic fold, the agent's `context.compact` and the countdown
+`/compact`, the automatic fold, the agent's `context.compact` and the turn-start hint
 sent to the model all read the same rules.
 
 The share is an estimate of the window, and a model can be smaller than the

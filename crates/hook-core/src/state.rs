@@ -111,11 +111,6 @@ pub struct AppState {
     /// that tells the model where it stopped is written by that machine and by
     /// no other (see `PendingContinues`).
     pub continues: PendingContinues,
-    /// The band of the window each conversation was last reminded at, so the
-    /// "you may fold this yourself" line appears once per 20% instead of on
-    /// every request. Memory only: it is a reminder, and a restart that forgets
-    /// it costs one extra line.
-    pub compact_reminded: Arc<Mutex<HashMap<String, u8>>>,
     /// The queue this machine's Hook Browser polls for page work
     /// (`browser.rs`). A task is a tool waiting on a tab; the answer is the
     /// page's text. Empty on a product with no browser.

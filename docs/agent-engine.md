@@ -501,17 +501,20 @@ rewritten the conversation, and nothing about compaction, models or summaries.
 A host that cannot rebuild (the browser tab, today) passes `reload: None` and
 refuses `context.compact`.
 
-### The countdown
+### The turn-start hint
 
-During a run the request ends with one frame saying how full the conversation
-is, once per 20% band (the band is remembered per chat, in memory). It is a
-trailing frame, never the prefix, so it is cache-safe and switching the feature
-off changes no cached byte. It exists because the automatic fold only runs
-between turns: without it, the agent has no way of knowing a run is near the end
-of its window until the endpoint refuses the request. When it refuses anyway, the
-turn ends with that answer and Hook folds the conversation once it is over — not
-a silent retry, because the script the failed request carried may already have
-run.
+A new turn whose conversation is over 30% of the window opens with one trailing
+frame saying how full it is and suggesting the agent consider folding itself
+before it continues. It is the agent's decision: the line never forces a fold,
+and it is added once when the turn's history is built (and rebuilt after the
+agent folds itself), not on every round. Nothing is remembered between turns —
+the next turn that starts above 30% carries it again. It is a trailing frame,
+never the prefix, so it is cache-safe and switching the feature off changes no
+cached byte. It exists because the automatic fold only runs between turns and a
+long run would otherwise not know it is filling the window until the endpoint
+refuses the request. When it refuses anyway, the turn ends with that answer and
+Hook folds the conversation once it is over — not a silent retry, because the
+script the failed request carried may already have run.
 
 There is no "attach a folder" event in Hook and there will not be one. The
 device either has a filesystem or it does not; where it is working is the

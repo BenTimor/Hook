@@ -76,7 +76,7 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "context.compact",
-                "description": "Fold this conversation into a summary you write, so the run can continue with a small context. Call it as the only statement in the script, when you reach a natural stopping point: after a finished step, never between a script and its result and never in the middle of an edit. Write everything that must survive: what the person wants and their requirements, decisions and why, facts, paths and identifiers, what failed, and what is next. What you fold is not lost: chats.read on this conversation returns it. A reminder in your instructions tells you when the context is getting full.",
+                "description": "Fold this conversation into a summary you write, so the run can continue with a small context. Call it as the only statement in the script, when you reach a natural stopping point: after a finished step, never between a script and its result and never in the middle of an edit. Write everything that must survive: what the person wants and their requirements, decisions and why, facts, paths and identifiers, what failed, and what is next. What you fold is not lost: chats.read on this conversation returns it. When the context is getting full, a line at the start of the turn says how full it is.",
                 "parameters": {
                     "type": "object",
                     "properties": {

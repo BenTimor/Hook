@@ -175,7 +175,8 @@ Contents:
   default), the share-of-window test,
   the cut (a user turn, or an assistant round when the conversation is one long
   turn, so no call is separated from its result and nothing is ever refused for
-  being early), the 20% bands the agent is reminded at, the summary request, and
+  being early), the turn-start hint above 30% suggesting the agent consider
+  folding itself, the summary request, and
   the hidden `role: "compaction"` message both folds write — Hook's own in
   `run`, the agent's in `apply`, which marks it `by: agent` (a /compact the
   person asked for is `by: user`). `looks_like_overflow` names the

@@ -21,7 +21,7 @@
 
 use std::sync::Arc;
 
-use serde_json::{json, Value};
+use serde_json::json;
 
 use crate::state::AppState;
 use crate::config::HarnessConfig;
@@ -45,10 +45,10 @@ const MAX_MESSAGE_CHARS: usize = 6_000;
 /// advertises less than a small chat cannot have any use for compaction.
 const MIN_WINDOW: u64 = 8_192;
 
-/// The step the agent is reminded at. Twenty points of the window is often
-/// enough to notice a conversation filling up and rarely enough to stay out of
-/// the way: a long turn gets a handful of lines, not one per round.
-pub const BAND_PERCENT: u64 = 20;
+/// The share of the window above which a new turn opens with a line telling
+/// the agent how full the conversation is and suggesting it consider folding
+/// itself. A turn below it starts quietly; the decision stays the agent's.
+pub const CONSIDER_PERCENT: u8 = 30;
 
 /// What the Settings slider offers. A narrower range is not a preference, and a
 /// wider one would let a chat compact itself into uselessness (or never).
@@ -242,63 +242,6 @@ fn estimate_message(message: &Message) -> u64 {
     chars / CHARS_PER_TOKEN + 4
 }
 
-/// The same estimate, over the request body the provider is about to receive.
-///
-/// The reminder is asked for once per round, after the engine has built the
-/// messages, so what it measures is what is actually being sent — including the
-/// pictures and the tool results the stored chat only names.
-pub fn estimate_request(messages: &[Value]) -> u64 {
-    messages.iter().map(estimate_entry).sum()
-}
-
-fn estimate_entry(entry: &Value) -> u64 {
-    let mut chars = text_chars(entry.get("content"));
-    if let Some(reasoning) = entry
-        .get("reasoning_content")
-        .or_else(|| entry.get("reasoning"))
-    {
-        chars += text_chars(Some(reasoning));
-    }
-    if let Some(calls) = entry.get("tool_calls").and_then(Value::as_array) {
-        for call in calls {
-            let function = call.get("function");
-            chars += function
-                .and_then(|f| f.get("name"))
-                .and_then(Value::as_str)
-                .map(|name| name.chars().count())
-                .unwrap_or(0) as u64;
-            chars += function
-                .and_then(|f| f.get("arguments"))
-                .and_then(Value::as_str)
-                .map(|arguments| arguments.chars().count())
-                .unwrap_or(0) as u64
-                + 12;
-        }
-    }
-    chars / CHARS_PER_TOKEN + 4
-}
-
-/// The characters of a `content`, which a provider accepts either as a string or
-/// as a list of parts. A picture part is not text: it is billed in tiles.
-fn text_chars(content: Option<&Value>) -> u64 {
-    match content {
-        Some(Value::String(text)) => text.chars().count() as u64,
-        Some(Value::Array(parts)) => {
-            let text: u64 = parts
-                .iter()
-                .filter_map(|part| part.get("text").and_then(Value::as_str))
-                .map(|text| text.chars().count() as u64)
-                .sum();
-            let images = parts
-                .iter()
-                .filter(|part| part.get("image_url").is_some())
-                .count() as u64;
-            text + images * IMAGE_CHARS
-        }
-        _ => 0,
-    }
-}
-
 /// What a compaction would fold: everything before the cut, which always lands
 /// where a request can start — on a user turn, or on an assistant round — so
 /// the cut never separates a tool call from its result.
@@ -408,57 +351,31 @@ pub fn percent(chat: &Chat, rules: &Rules) -> u8 {
     percent_of(estimate(chat), rules)
 }
 
-/// The band the agent is reminded at, `0` below the first one. The reminder
-/// fires once per band, so a conversation that sits at 46% is told once rather
-/// than on every request.
-pub fn band_of(tokens: u64, rules: &Rules) -> u8 {
-    if !rules.self_compact {
-        return 0;
-    }
-    (percent_of(tokens, rules) as u64 / BAND_PERCENT) as u8
-}
-
-pub fn band(chat: &Chat, rules: &Rules) -> u8 {
-    band_of(estimate(chat), rules)
-}
-
-/// Whether this request carries the "you may fold this yourself" line, given the
-/// band the last one was reminded in. Also answers the band to remember: it
-/// follows the conversation down as well as up, so a chat that was folded and
-/// then filled up again is reminded again instead of staying silent.
-pub fn reminder_of(tokens: u64, rules: &Rules, last_band: u8) -> (bool, u8) {
-    let band = band_of(tokens, rules);
-    (band > last_band && band > 0, band)
-}
-
-pub fn reminder(chat: &Chat, rules: &Rules, last_band: u8) -> (bool, u8) {
-    reminder_of(estimate(chat), rules, last_band)
-}
-
-/// The trailing frame that tells the agent how full it is.
+/// The trailing line a new turn opens with when the conversation is above
+/// [`CONSIDER_PERCENT`]: how full it is, and that the agent may consider
+/// folding itself before it carries on. `None` below it or when the person
+/// turned self-compaction off, so a small conversation pays nothing for it.
 ///
 /// It is a frame rather than a rule in the instructions on purpose: it changes
-/// with the conversation, and the instructions are the cached prefix. Off (or
-/// below the first band) it is simply not there, so a window that never fills up
-/// never sees it.
-pub fn reminder_text(rules: &Rules, percent: u8) -> String {
+/// with the conversation, and the instructions are the cached prefix. It is
+/// added once at the start of the turn, not on every round: the agent decides
+/// whether to fold, and nothing forces it.
+pub fn consider_hint(chat: &Chat, rules: &Rules) -> Option<String> {
+    if !rules.self_compact {
+        return None;
+    }
+    let percent = percent(chat, rules);
+    (percent > CONSIDER_PERCENT).then(|| consider_text(rules, percent))
+}
+
+/// The trailing frame that tells the agent how full it is and what it may do.
+pub fn consider_text(rules: &Rules, percent: u8) -> String {
     let used = (rules.window as u128 * percent as u128 / 100) as u64;
-    let mut text = format!(
-        "## Room left in this conversation\nThis request carries about {percent}% of the window (~{} of {} tokens).",
+    format!(
+        "## Room left in this conversation\nThis request carries about {percent}% of the window (~{} of {} tokens). If a good moment comes — after a finished step, never between a script and the result it is waiting for — consider calling `context.compact` with a summary of this conversation before you continue. It is your call and nothing forces a fold; everything you fold is still stored, and `chats.read` on this conversation gets it back.",
         thousands(used),
         thousands(rules.window)
-    );
-    if percent >= 75 {
-        text.push_str(
-            "\nFold now if you can: finish the step you are in, then call `context.compact` with a summary of this conversation. What you fold is still stored — `chats.read` on this conversation gets it back — but a run that reaches the end of the window fails where it stands.",
-        );
-    } else {
-        text.push_str(&format!(
-            "\nHook folds this conversation automatically at {}%, but only between turns: during a long run nothing will. When you reach a natural stopping point — after a finished step, never between a script and the result it is waiting for — call `context.compact` with a summary. What you fold is still stored, and `chats.read` on this conversation gets it back.",
-            (rules.at * 100.0).round() as u64
-        ));
-    }
-    text
+    )
 }
 
 fn thousands(value: u64) -> String {
@@ -1138,11 +1055,10 @@ mod tests {
         assert!(!Rules::resolve(&cfg, Preference::default(), None).enabled);
     }
 
-    /// The reminder follows the conversation up and down: one line per band, so a
-    /// long chat is not nagged on every request, and a chat that was folded and
-    /// then filled up again is reminded again.
+    /// A new turn above 30% carries the line; a small conversation is quiet,
+    /// and the person's self-compaction switch silences it.
     #[test]
-    fn the_reminder_fires_once_per_band() {
+    fn the_consider_hint_starts_above_thirty_percent() {
         let mut cfg = cfg();
         cfg.compact.at = 0.70;
         cfg.coding.context_window = 10_000;
@@ -1150,43 +1066,40 @@ mod tests {
         // 10 000 tokens of window, and each message estimates at four characters
         // per token: 400 characters is one point of it.
         let mut chat = chat(&[("user", "one"), ("assistant", &"x".repeat(1_600))]);
-        let (remind, band) = reminder(&chat, &rules, 0);
-        // ~400 tokens is 4%: below the first band.
-        assert!(!remind);
-        assert_eq!(band, 0);
+        // ~400 tokens is 4%: below the hint.
+        assert_eq!(percent(&chat, &rules), 4);
+        assert!(consider_hint(&chat, &rules).is_none());
 
-        chat.messages[1].content = "x".repeat(26_000);
-        // ~6 500 tokens is 65%: the third band, so it fires and is remembered.
-        assert_eq!(percent(&chat, &rules), 65);
-        let (remind, band) = reminder(&chat, &rules, 0);
-        assert!(remind);
-        assert_eq!(band, 3);
-        assert!(!reminder(&chat, &rules, band).0, "the same band is quiet");
+        chat.messages[1].content = "x".repeat(12_000);
+        // ~3 000 tokens is 30%: not above it yet.
+        assert_eq!(percent(&chat, &rules), 30);
+        assert!(consider_hint(&chat, &rules).is_none());
 
-        // Folded and filled up again: the band came down and the next one fires.
-        chat.messages[1].content = "x".repeat(1_600);
-        let (remind, lower) = reminder(&chat, &rules, band);
-        assert!(!remind);
-        assert!(lower < band);
-        chat.messages[1].content = "x".repeat(26_000);
-        assert!(reminder(&chat, &rules, lower).0);
+        chat.messages[1].content = "x".repeat(14_000);
+        // ~3 500 tokens is 35%: a new turn suggests folding.
+        assert_eq!(percent(&chat, &rules), 35);
+        assert!(consider_hint(&chat, &rules).is_some());
+
+        let off = Rules {
+            self_compact: false,
+            ..rules
+        };
+        assert!(consider_hint(&chat, &off).is_none());
     }
 
     #[test]
-    fn the_reminder_says_how_full_it_is_and_what_to_do() {
+    fn the_consider_hint_says_how_full_it_is_and_what_to_do() {
         let mut cfg = cfg();
         cfg.compact.at = 0.70;
         cfg.coding.context_window = 100_000;
         let rules = Rules::resolve(&cfg, Preference::default(), None);
-        let quiet = reminder_text(&rules, 40);
-        assert!(quiet.contains("40%"), "{quiet}");
-        assert!(quiet.contains("70%"));
-        assert!(quiet.contains("context.compact"));
-        assert!(quiet.contains("chats.read"));
-        let urgent = reminder_text(&rules, 80);
-        assert!(urgent.contains("Fold now"), "{urgent}");
+        let hint = consider_text(&rules, 40);
+        assert!(hint.contains("40%"), "{hint}");
+        assert!(hint.contains("context.compact"));
+        assert!(hint.contains("chats.read"));
+        assert!(hint.contains("consider"));
         // The numbers are readable, not a wall of digits.
-        assert!(quiet.contains("100 000"), "{quiet}");
+        assert!(hint.contains("100 000"), "{hint}");
     }
 
     fn rules() -> Rules {

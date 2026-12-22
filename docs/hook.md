@@ -116,9 +116,9 @@ so every account may set it; nothing about the display is sold.
   conversations automatically, the share of the window that triggers it (a
   40–95% slider, 70% by default), and whether the agent may fold its own context
   during a run. They are account state like Advanced mode, so the phone folds a
-  conversation the way the computer did. With the agent's switch on, the model is
-  told once per 20% how full the request is, and may answer with
-  `context.compact`; see
+  conversation the way the computer did. With the agent's switch on, a turn that starts above 30% of the
+  window tells the model how full the conversation is and suggests it consider
+  folding with `context.compact`; see
   [the agent engine](agent-engine.md#compacting-from-inside-a-turn).
 - **Commands.** With Advanced on, typing `/` in the composer opens a menu of
   commands; the same registry (`crates/hook-core/src/slash.rs`) decides what the
