@@ -602,3 +602,239 @@
   .site[data-home] .site-header .wordmark span { display: none; }
   .home-footer { gap: 8px; }
 }
+
+/* ---------- Motion ---------- */
+
+/* The hero arrives in the order it is read: the headline, the buttons, then the
+   composer you can type into, with the model rail last. */
+@keyframes home-rise {
+  from { opacity: 0; translate: 0 18px; }
+  to { opacity: 1; translate: 0 0; }
+}
+@keyframes home-stage {
+  from { opacity: 0; translate: 0 26px; scale: .985; }
+  to { opacity: 1; translate: 0 0; scale: 1; }
+}
+@keyframes home-glow {
+  from { opacity: .45; scale: .9; }
+  to { opacity: .92; scale: 1.12; }
+}
+@keyframes home-progress {
+  0% { scale: 0 1; opacity: 0; }
+  3% { opacity: 1; }
+  100% { scale: 1 1; opacity: 1; }
+}
+@keyframes headline-sheen {
+  0%, 10% { background-position: 100% 50%; }
+  70%, 100% { background-position: 0% 50%; }
+}
+@keyframes soon-pulse {
+  50% { border-color: #75937f; color: #2b4435; }
+}
+@keyframes copy-pop {
+  0% { scale: .5; opacity: .3; }
+  60% { scale: 1.2; }
+  100% { scale: 1; opacity: 1; }
+}
+
+/* A soft pool of light behind the headline, so the room breathes. */
+.home-hero::after {
+  position: absolute;
+  z-index: -1;
+  top: 4%;
+  left: 50%;
+  width: min(1180px, 118%);
+  aspect-ratio: 1.5;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, #56836a66, transparent 72%);
+  content: "";
+  filter: blur(24px);
+  translate: -50% 0;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .site[data-home] .home-hero-copy > * { animation: home-rise .95s var(--ease) both; }
+  .site[data-home] .home-hero-copy > :nth-child(1) { animation-delay: .04s; }
+  .site[data-home] .home-hero-copy > :nth-child(2) { animation-delay: .13s; }
+  .site[data-home] .home-hero-copy > :nth-child(3) { animation-delay: .22s; }
+  .site[data-home] .home-hero-copy > :nth-child(4) { animation-delay: .3s; }
+  .site[data-home] .home-chat-stage { animation: home-stage 1.05s var(--ease) .1s both; }
+  .site[data-home] .home-hero .model-rail { animation: home-rise .9s var(--ease) .45s both; }
+  .site[data-home] .home-hero::after { animation: home-glow 15s ease-in-out infinite alternate; }
+  .site[data-home] .home-soon { animation: soon-pulse 3.6s ease-in-out infinite; }
+  .site[data-home] .landing-chat-controls button { transition: background .2s, transform .18s var(--ease); }
+  .site[data-home] .landing-chat-controls button:not(:disabled):hover { transform: scale(1.06); }
+  .site[data-home] .landing-chat-controls button:not(:disabled):active { transform: scale(.94); }
+  .site[data-home] .landing-chat-examples button { transition: background .2s, border-color .2s, transform .2s var(--ease); }
+  .site[data-home] .landing-chat-examples button:not(:disabled):hover {
+    border-color: #9bb3a1;
+    transform: translateY(-1px);
+  }
+  .site[data-home] .landing-chat-examples button:not(:disabled):active { transform: translateY(0); }
+  .install-command-copy[data-copied] svg { animation: copy-pop .36s var(--ease) both; }
+
+  /* Each product section is revealed by the scroll itself, without a script. */
+  @supports (animation-timeline: view()) {
+    .home-product .landing-intro > * {
+      animation: home-rise linear both;
+      animation-timeline: view();
+      animation-range: entry 8% entry 62%;
+    }
+    .home-mobile .sync-scene,
+    .home-workspace .workspace-gallery,
+    .home-browser .browser-teaser {
+      animation: home-stage linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 72%;
+    }
+  }
+}
+
+/* A slow sheen crosses the second line of the headline. */
+@supports (background-clip: text) or (-webkit-background-clip: text) {
+  @media (prefers-reduced-motion: no-preference) {
+    .home-hero h1 span {
+      background-image: linear-gradient(100deg, #cfdfcc 0%, #cfdfcc 42%, #f1faed 50%, #cfdfcc 58%, #cfdfcc 100%);
+      background-position: 100% 50%;
+      background-size: 250% 100%;
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+      animation: headline-sheen 11s ease-in-out infinite;
+    }
+  }
+}
+
+/* The header's own scroll indicator, drawn on the rule under it. */
+.site[data-home] .site-header::after {
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  border-radius: 0 2px 2px 0;
+  background: linear-gradient(90deg, #2f5a3f, #86ab90);
+  content: "";
+  opacity: 0;
+  scale: 0 1;
+  transform-origin: left center;
+  pointer-events: none;
+}
+@supports (animation-timeline: scroll()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .site[data-home] .site-header::after {
+      animation: home-progress linear both;
+      animation-timeline: scroll(root block);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :is(html, body):has(.site[data-home]) { scroll-behavior: smooth; }
+}
+
+/* The copy button confirms itself in the site's green, for everyone. */
+.install-command-copy[data-copied] {
+  border-color: #86b89666;
+  background: #6f9a8233;
+}
+
+/* Buttons answer the pointer. */
+.home-hero-actions a {
+  transition: background .25s var(--ease), border-color .25s var(--ease), transform .25s var(--ease), box-shadow .25s var(--ease);
+}
+.home-hero-actions a:hover { transform: translateY(-2px); }
+.home-hero-actions a:active { transform: translateY(0); }
+.home-open-chat:hover { box-shadow: 0 14px 26px -16px #06120b; }
+.home-open-chat svg { transition: transform .25s var(--ease); }
+.home-open-chat:hover svg { transform: translate(2px, -2px); }
+.home-source:hover { background: #f3f8f01f; }
+
+/* The header links draw their own underline. */
+.site[data-home] .product-link { position: relative; }
+.site[data-home] .product-link::after {
+  position: absolute;
+  inset: auto 12px 8px;
+  height: 1.5px;
+  border-radius: 2px;
+  background: currentColor;
+  content: "";
+  opacity: .45;
+  scale: 0 1;
+  transform-origin: left center;
+  transition: scale .3s var(--ease);
+}
+.site[data-home] .product-link:hover::after,
+.site[data-home] .product-link[aria-current="page"]::after { scale: 1 1; }
+
+@media (max-width: 540px) {
+  .site[data-home] .product-link::after { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-hero-actions a,
+  .home-open-chat svg,
+  .site[data-home] .landing-chat-controls button,
+  .site[data-home] .landing-chat-examples button,
+  .site[data-home] .product-link::after { transition: none; }
+  .home-hero-actions a:hover, .home-hero-actions a:hover svg { transform: none; }
+  .site[data-home] .landing-chat-controls button:not(:disabled):hover,
+  .site[data-home] .landing-chat-controls button:not(:disabled):active { transform: none; }
+  .site[data-home] .landing-chat-examples button:not(:disabled):hover,
+  .site[data-home] .landing-chat-examples button:not(:disabled):active { transform: none; }
+}
+
+@media print {
+  .site[data-home] .home-hero-copy > *,
+  .site[data-home] .home-chat-stage,
+  .site[data-home] .home-hero .model-rail,
+  .home-product .landing-intro > *,
+  .home-mobile .sync-scene,
+  .home-workspace .workspace-gallery,
+  .home-browser .browser-teaser { animation: none; }
+}
+
+/* ---------- The composer ---------- */
+
+.landing-chat form {
+  position: relative;
+  transition: border-color .25s var(--ease), box-shadow .25s var(--ease);
+}
+
+/* A pool of light behind the card, so it looks lit rather than pasted on. */
+.home-chat-stage { position: relative; }
+.home-chat-stage::before {
+  position: absolute;
+  z-index: -1;
+  inset: -4px -4px -16px;
+  border-radius: 24px;
+  background: radial-gradient(62% 70% at 50% 42%, #7dab8f66, transparent 74%);
+  content: "";
+  filter: blur(20px);
+  pointer-events: none;
+}
+
+@keyframes chat-halo {
+  from { opacity: .32; scale: .98; }
+  to { opacity: .78; scale: 1.03; }
+}
+@keyframes chat-send-ready {
+  0% { box-shadow: 0 0 0 0 #17281f5c; }
+  70%, 100% { box-shadow: 0 0 0 10px #17281f00; }
+}
+@keyframes chat-chip-in {
+  from { opacity: 0; translate: 0 9px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .home-chat-stage::before { animation: chat-halo 9s ease-in-out infinite alternate; }
+  .landing-chat-controls button:not(:disabled) { animation: chat-send-ready 2.4s ease-out infinite; }
+  .landing-chat-examples button { animation: chat-chip-in .75s var(--ease) both; }
+  .landing-chat-examples button:nth-child(1) { animation-delay: .62s; }
+  .landing-chat-examples button:nth-child(2) { animation-delay: .7s; }
+  .landing-chat-examples button:nth-child(3) { animation-delay: .78s; }
+}
+
+@media print {
+  .home-chat-stage::before { display: none; }
+}

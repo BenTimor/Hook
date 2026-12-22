@@ -46,6 +46,7 @@ export function InstallCommand({ command, hint = "Windows · paste into PowerShe
         <button
           type="button"
           className="install-command-copy"
+          data-copied={copied || undefined}
           onClick={() => void copy()}
           aria-label={copied ? "Install command copied" : "Copy the install command"}
         >
