@@ -2,9 +2,10 @@
  *
  * The frame — `.shell`, `.sidebar`, `.pane`, the hero, the rows — is
  * `@hook/chat/window.css`, the same file the desktop window loads, so this file
- * has nothing to say about layout. What is left is the handful of things a tab
- * has that a window does not: the sign-in card, the settings page that replaces
- * the thread, and a few words of help.
+ * has nothing to say about layout. Settings draws the shared
+ * `packages/chat/src/settings/` sections with their own stylesheet. What is left
+ * is the handful of things a tab has that a window does not: the sign-in pill,
+ * the settings pane that replaces the thread, and a few words of help.
  */
 
 /* `.shell` is as tall as its parent, and the page is the window here. */
@@ -19,25 +20,6 @@ body,
 .pane-body > .settings-layout {
   flex: 1;
   min-height: 0;
-}
-
-/* One block of a settings page: a heading, a sentence, a control. */
-.settings-block {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.settings-block .provider-field {
-  max-width: 420px;
-}
-
-.settings-toggle-copy small {
-  display: block;
-  margin-top: 2px;
-  font-size: 11.5px;
-  line-height: 1.45;
-  color: var(--ink-3);
 }
 
 /* The way to the desktop app, at the very bottom of the rail, under the quiet
@@ -92,31 +74,6 @@ body,
   margin-bottom: 4px;
   color: var(--ink-2);
   line-height: 1.45;
-}
-
-/* The sign-in code: read off this screen and typed somewhere else, so it is set
- * like something to copy rather than like a sentence. */
-.hook-web-code {
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 1.6rem;
-  letter-spacing: 0.12em;
-  text-align: center;
-  padding: 0.6rem 0;
-  margin: 0.2rem 0;
-  border: 1px dashed var(--line, rgba(120, 100, 70, 0.35));
-  border-radius: 8px;
-  user-select: all;
-}
-
-.hook-web-account {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.hook-web-account a {
-  color: var(--accent, #2f6b46);
 }
 
 /* The page could not start at all: no engine, so no chrome to draw. */

@@ -248,6 +248,17 @@ pub struct Settings {
     /// nobody has asked yet, which is not the same as "off".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud_sync: Option<bool>,
+    /// The account's compaction preferences. Absent on a device that has never
+    /// had one; an account with no answer leaves the defaults here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_auto: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_at_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_self: Option<bool>,
+    /// Whether memory is used in this tab's chats. Absent means on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_enabled: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -71,6 +71,42 @@ export type {
 export { ChatDock } from "./ChatDock";
 export { MachinesSection } from "./MachinesSection";
 export type { Machine, MachinesSectionProps } from "./MachinesSection";
+export {
+  AboutSection,
+  AccountSection,
+  CloudSyncSettings,
+  CompactionSection,
+  CreditsSection,
+  ExtensionsSettingsSection,
+  GeneralSettings,
+  ImportHistorySection,
+  MachinesSettingsSection,
+  MemorySettingsSection,
+  ProjectsFolderSection,
+  UpdatesSection,
+  providerDescription,
+} from "./settings/sections";
+export { SETTINGS_PAGE_IDS, settingsPages } from "./settings/pages";
+export type { SettingsPageId } from "./settings/pages";
+export type {
+  CreditBalanceInfo,
+  DevicesViewInfo,
+  ExtensionsApi,
+  ImportApi,
+  ImportPreviewInfo,
+  ImportProgressInfo,
+  ImportSummaryInfo,
+  InstalledExtensionInfo,
+  MemoryApi,
+  MemoryEntryInfo,
+  MemoryViewInfo,
+  SettingsAccountInfo,
+  SettingsExtensionCommand,
+  SettingsExtensionTool,
+  SettingsProjectInfo,
+  SettingsTrashedProjectInfo,
+  UpdateInfoLike,
+} from "./settings/types";
 export { greeting } from "./greeting";
 export type { MessageItemProps } from "./MessageItem";
 export type { ThreadProps } from "./Thread";

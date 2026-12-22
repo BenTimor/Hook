@@ -1,21 +1,21 @@
-//! One conversation in a tab: the turn, the storage and the model, wired up.
+﻿//! One conversation in a tab: the turn, the storage and the model, wired up.
 //!
 //! This is the piece a page calls. It owns three decisions that a browser cannot
 //! get wrong without being a different product:
 //!
 //! 1. **What the model sees.** The system message and the API are `hook-api`'s,
 //!    the history is `hook_engine`'s serializer, and memory arrives as one hidden
-//!    frame at the top of the conversation rather than in the instructions — the
+//!    frame at the top of the conversation rather than in the instructions ג€” the
 //!    same append-only rule the desktop follows, so a chat can move between the
 //!    two without throwing away a cached prefix.
 //! 2. **Where the work happens.** A script runs through `hook-code`'s runtime,
-//!    with [`crate::host::WebHost`] answering the API — in the tab for `Hook Web`,
+//!    with [`crate::host::WebHost`] answering the API ג€” in the tab for `Hook Web`,
 //!    or in another of the account's machines over the relay (`machine_book`).
 //!    That is the same sandbox every product uses.
 //! 3. **Whether it works signed out.** A tab with no account still runs turns:
 //!    the chat, its messages and its memory are all local, and the model is the
 //!    endpoint the person typed in. Signing in adds the account's Workspace, the
-//!    other machines and Hook's own catalogue — never a requirement to talk.
+//!    other machines and Hook's own catalogue ג€” never a requirement to talk.
 //!
 //! The transport and the storage are traits, so every rule above is tested in
 //! plain Rust ([`tests`]) without a browser.
@@ -62,8 +62,8 @@ pub struct TurnRef<'a> {
 /// How a tab gets a model for a turn.
 ///
 /// The page supplies [`HttpModels`] (one request over `fetch`); a test supplies
-/// one that answers from a script. Everything else — the history, the tools, the
-/// loop — is the same code either way.
+/// one that answers from a script. Everything else ג€” the history, the tools, the
+/// loop ג€” is the same code either way.
 pub trait Models: hook_code::MaybeSend {
     fn model_for(&self, settings: &Settings, turn: &TurnRef<'_>) -> Result<Arc<dyn Model>, String>;
 }
@@ -72,7 +72,7 @@ pub trait Models: hook_code::MaybeSend {
 ///
 /// 1. **Their own endpoint**, if they set one. Signed out, that is the only way
 ///    a tab answers at all. A browser cannot read most providers' answers
-///    directly — their CORS policy refuses this origin — so an `https` endpoint
+///    directly ג€” their CORS policy refuses this origin ג€” so an `https` endpoint
 ///    is called through Hook's relay on another origin (`byok.hookcode.io`, see
 ///    `server/byok.mjs`), which forwards the request with the key the person
 ///    typed. Either way the key leaves this browser for that endpoint; the
@@ -90,14 +90,14 @@ pub struct HttpModels {
     /// same-origin as the provider (or a test) ever wants.
     pub byok_proxy: Option<String>,
     /// The page's own version, sent as `X-Hook-App-Version` when the request
-    /// goes to Hook's proxy — the tab's number beside the desktop's.
+    /// goes to Hook's proxy ג€” the tab's number beside the desktop's.
     pub version: String,
 }
 
 impl HttpModels {
     /// The headers a request carries, from the one rule every product shares
     /// (`hook_engine::request::request_headers`): Hook's attribution for its own
-    /// proxy, and what the provider itself demands — OpenCode's conversation
+    /// proxy, and what the provider itself demands ג€” OpenCode's conversation
     /// session.
     ///
     /// `upstream` is the endpoint the request is *for*, which is what decides
@@ -192,7 +192,7 @@ impl Models for HttpModels {
 /// `/api` is part of the path, not of the base: the proxy is mounted under `/api`
 /// with every other account route (`server/platform.mjs`, and Caddy proxies
 /// `/api/*` to the container), while `base` is a service *root*. Getting this
-/// wrong is invisible until a signed-in tab tries to answer — it asks
+/// wrong is invisible until a signed-in tab tries to answer ג€” it asks
 /// `https://hookcode.io/v1/chat/completions` and the site's own 404 comes back as
 /// the model's failure.
 ///
@@ -207,8 +207,8 @@ fn account_chat_url(base: &str) -> String {
 /// An `https` endpoint goes through Hook's relay when one is configured: a
 /// browser on our origin cannot read the provider's answer directly, because the
 /// provider's CORS policy does not name us, and the relay is a different origin
-/// the provider's policy has no say in. The relay holds no credential — the key
-/// is the person's own, forwarded verbatim — and it is why Settings and the
+/// the provider's policy has no say in. The relay holds no credential ג€” the key
+/// is the person's own, forwarded verbatim ג€” and it is why Settings and the
 /// picker say the key leaves the browser.
 ///
 /// A plain-`http` endpoint is a local server (Ollama, a mock) the browser can
@@ -312,8 +312,8 @@ impl WebSession {
         self
     }
 
-    /// The trailing frame of one request: who is asking, and — on the first
-    /// reply of an untitled conversation — the reminder to name it. The frame
+    /// The trailing frame of one request: who is asking, and ג€” on the first
+    /// reply of an untitled conversation ג€” the reminder to name it. The frame
     /// itself is shared with the desktop (`hook_engine::machines`).
     fn context_frame(
         &self,
@@ -345,7 +345,7 @@ impl WebSession {
 
     /// Which sandbox runs a script: the tab's own Worker, or another machine of
     /// the account reached over the relay. The tab is a controller like a phone
-    /// is — every name it lists must resolve, and one that cannot run work says
+    /// is ג€” every name it lists must resolve, and one that cannot run work says
     /// why instead of pretending it does not exist.
     async fn machine_book(&self, chat_id: &str) -> WebMachineBook {
         let relay: Arc<dyn machines::Relay> = Arc::new(BackendRelay(self.backend.clone()));
@@ -392,6 +392,7 @@ impl WebSession {
 
         let settings = self.settings().await?;
         let memory = self.memory().await?;
+        let memory_enabled = settings.memory_enabled.unwrap_or(true);
         let backend = self.backend.as_ref();
         // The index alone, then this one conversation: sending to a chat never
         // reads any other chat's messages.
@@ -411,8 +412,11 @@ impl WebSession {
         // The frame goes in before the message that caused the turn, which is
         // the only place it can go without rewriting what a provider cached.
         let frame = memory.marker_frame();
-        if memory.live().next().is_none() || chat.messages.iter().any(is_memory_frame) {
-            // Nothing remembered, or this chat already has its frame.
+        if !memory_enabled
+            || memory.live().next().is_none()
+            || chat.messages.iter().any(is_memory_frame)
+        {
+            // Memory is off, nothing is remembered, or this chat already has its frame.
         } else {
             let mut message = StoredMessage::hidden("system", frame);
             message.kind = Some("memory".into());
@@ -444,7 +448,7 @@ impl WebSession {
                 message_id: Some(&message_id),
             },
         )?;
-        // The chat as it now stands — memory frame and the new message in —
+        // The chat as it now stands ג€” memory frame and the new message in ג€”
         // is saved before the engine is asked anything, so a tab that closes
         // mid-turn still has what the person sent.
         chats::save(backend, &chat).await?;
@@ -456,7 +460,7 @@ impl WebSession {
         self.run_turn(chat, model, events).await
     }
 
-    /// Continue a reply that was cut off before it finished — the last round it
+    /// Continue a reply that was cut off before it finished ג€” the last round it
     /// completed is in the conversation already, so this appends the hidden
     /// frame that tells the model where it stopped and runs the turn again.
     pub async fn continue_turn(
@@ -569,7 +573,7 @@ impl WebSession {
         // The trailing frame: who is asking and, on the first reply of an
         // untitled conversation, the reminder to name it. It sits at the very
         // end, where changing it costs one small message instead of the cached
-        // prefix — the desktop's rule.
+        // prefix ג€” the desktop's rule.
         if let Some(frame) = self.context_frame(&chat.meta, &before) {
             messages.push(Message::system(frame));
         }
@@ -778,7 +782,7 @@ impl WebSession {
     }
 
     /// Every conversation with its messages. For the whole-store questions
-    /// only — searching, the footprint; opening one chat reads that chat's own
+    /// only ג€” searching, the footprint; opening one chat reads that chat's own
     /// document (`chats::load`) and never the rest.
     pub async fn chats(&self) -> Result<Vec<Chat>, String> {
         chats::all(self.backend.as_ref()).await
@@ -795,7 +799,7 @@ impl WebSession {
     ///
     /// The same search the desktop sidebar runs, from `store::search_chats`: it
     /// answers as the tool does (`{ matches: [...] }`) and this reshapes each row
-    /// into what a row in the list draws — the conversation, and the line that
+    /// into what a row in the list draws ג€” the conversation, and the line that
     /// matched.
     pub async fn search_chats(&self, query: &str) -> Result<serde_json::Value, String> {
         let chats = self.chats().await?;
@@ -863,7 +867,7 @@ impl WebSession {
                 .filter(|value| *value > 0)
                 .unwrap_or_else(|| {
                     // A document saved before `contextTokens` existed carries
-                    // only the turn's spend, summed over its rounds — a long
+                    // only the turn's spend, summed over its rounds ג€” a long
                     // turn reads as tens of millions against a one-million
                     // window. A request never carried more than the
                     // conversation before that answer, so that estimate bounds
@@ -941,7 +945,7 @@ impl WebSession {
     }
 
     /// Pin or unpin: the one list action the tab shares with the desktop's
-    /// sidebar. Pinned is account data — it rides on `meta`, so it syncs.
+    /// sidebar. Pinned is account data ג€” it rides on `meta`, so it syncs.
     pub async fn set_pinned(&self, chat_id: &str, pinned: bool) -> Result<(), String> {
         let backend = self.backend.as_ref();
         let Some(mut chat) = chats::load(backend, chat_id).await? else {
@@ -983,25 +987,47 @@ impl WebSession {
     }
 
     pub async fn save_settings(&self, settings: &Settings) -> Result<(), String> {
-        // A save that did not touch advanced mode must not tell the account about
+        // A save that did not touch a preference must not tell the account about
         // it: a tab holding an older copy of the account's answer would otherwise
         // flip it back every time somebody changed the theme.
-        let changed_advanced = self
-            .settings()
-            .await
-            .map(|before| before.advanced != settings.advanced)
-            .unwrap_or(false);
+        let before = self.settings().await.unwrap_or_default();
+        let mut preferences = serde_json::Map::new();
+        if before.advanced != settings.advanced {
+            preferences.insert("advancedMode".into(), serde_json::json!(settings.advanced));
+        }
+        if before.compact_auto != settings.compact_auto
+            || before.compact_at_percent != settings.compact_at_percent
+            || before.compact_self != settings.compact_self
+        {
+            preferences.insert(
+                "compactAuto".into(),
+                serde_json::json!(settings.compact_auto.unwrap_or(true)),
+            );
+            preferences.insert(
+                "compactAt".into(),
+                serde_json::json!(settings.compact_at_percent.unwrap_or(70)),
+            );
+            preferences.insert(
+                "compactSelf".into(),
+                serde_json::json!(settings.compact_self.unwrap_or(true)),
+            );
+        }
+        if before.cloud_sync != settings.cloud_sync {
+            if let Some(cloud_sync) = settings.cloud_sync {
+                preferences.insert("cloudSync".into(), serde_json::json!(cloud_sync));
+            }
+        }
         self.save_settings_locally(settings).await?;
-        // Advanced mode is account state, not this device's: a change here is a
-        // change a phone and a desktop should see. Signed out it stays local —
-        // and so does the endpoint key, which leaves this browser only for the
-        // endpoint it names (through Hook's relay when that endpoint is https)
-        // and for the account's encrypted copy.
-        if changed_advanced {
+        // Advanced mode, cloud sync and compaction are account state, not this
+        // device's: a change here is a change a phone and a desktop should see.
+        // Signed out they stay local - and so does the endpoint key, which leaves
+        // this browser only for the endpoint it names (through Hook's relay when
+        // that endpoint is https) and for the account's encrypted copy.
+        if !preferences.is_empty() {
             let _ = crate::sync::Syncer {
                 backend: self.backend.as_ref(),
             }
-            .set_advanced(settings.advanced)
+            .set_preferences(serde_json::Value::Object(preferences))
             .await;
         }
         Ok(())
@@ -1018,6 +1044,183 @@ impl WebSession {
         Ok(stored
             .and_then(|value| serde_json::from_value(value).ok())
             .unwrap_or_default())
+    }
+
+    async fn save_memory(&self, memory: &Memory) -> Result<(), String> {
+        let document = serde_json::to_value(memory).map_err(|error| error.to_string())?;
+        self.backend.save(memory::KEY, &document).await
+    }
+
+    async fn note_memory(&self, id: &str, stamp: i64) -> Result<(), String> {
+        if !self.signed_in() {
+            return Ok(());
+        }
+        let mut state = self.sync_state().await?;
+        state.memory.insert(id.to_string(), stamp);
+        self.save_sync_state(&state).await
+    }
+
+    /// What Settings › Memory draws: live entries and the two caps.
+    pub async fn memory_view(&self) -> Result<serde_json::Value, String> {
+        let settings = self.settings().await?;
+        let memory = self.memory().await?;
+        Ok(memory::view(
+            &memory,
+            settings.memory_enabled.unwrap_or(true),
+            crate::now_ms(),
+        ))
+    }
+
+    pub async fn memory_save(&self, text: &str, pinned: bool) -> Result<serde_json::Value, String> {
+        let mut memory = self.memory().await?;
+        let entry = memory::add_entry(&mut memory, text, pinned)?;
+        self.save_memory(&memory).await?;
+        self.note_memory(&entry.id, entry.updated_at.max(entry.created_at))
+            .await?;
+        self.memory_view().await
+    }
+
+    pub async fn memory_update(
+        &self,
+        id: &str,
+        text: Option<&str>,
+        pinned: Option<bool>,
+    ) -> Result<serde_json::Value, String> {
+        let mut memory = self.memory().await?;
+        let entry = memory::update_entry(&mut memory, id, text, pinned)?;
+        self.save_memory(&memory).await?;
+        self.note_memory(&entry.id, entry.updated_at.max(entry.created_at))
+            .await?;
+        self.memory_view().await
+    }
+
+    pub async fn memory_delete(&self, id: &str) -> Result<serde_json::Value, String> {
+        let mut memory = self.memory().await?;
+        memory::delete_entry(&mut memory, id)?;
+        self.save_memory(&memory).await?;
+        self.note_memory(id, crate::now_ms()).await?;
+        self.memory_view().await
+    }
+
+    pub async fn memory_clear(&self) -> Result<serde_json::Value, String> {
+        let mut memory = self.memory().await?;
+        let removed = memory::clear_entries(&mut memory);
+        self.save_memory(&memory).await?;
+        let stamp = crate::now_ms();
+        for entry in removed {
+            self.note_memory(&entry.id, stamp).await?;
+        }
+        self.memory_view().await
+    }
+
+    pub async fn memory_set_enabled(
+        &self,
+        enabled: bool,
+    ) -> Result<serde_json::Value, String> {
+        let mut settings = self.settings().await?;
+        settings.memory_enabled = Some(enabled);
+        self.save_settings(&settings).await?;
+        self.memory_view().await
+    }
+
+    /// Push this browser's personal endpoint to the account's encrypted copy.
+    /// A clear is a tombstone, so a stale copy cannot bring the key back. The id
+    /// is the account's own row id when the endpoint came from another device,
+    /// so removing it here removes that row rather than leaving it to be
+    /// adopted again on the next sync.
+    pub async fn share_endpoint(&self, before: Option<&Endpoint>) -> Result<(), String> {
+        if !self.signed_in() {
+            return Ok(());
+        }
+        let settings = self.settings().await?;
+        let stamp = crate::now_ms();
+        let wanted_url = match settings.endpoint.as_ref().or(before) {
+            Some(endpoint) => endpoint.base_url.clone(),
+            None => String::new(),
+        };
+        let account_id = match self
+            .backend
+            .http(crate::host::HttpCall {
+                method: "GET",
+                path: "/api/provider".into(),
+                body: None,
+            })
+            .await
+        {
+            Ok(answer) => answer
+                .get("providers")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|providers| {
+                    providers
+                        .iter()
+                        .find(|entry| {
+                            entry
+                                .get("baseUrl")
+                                .and_then(serde_json::Value::as_str)
+                                .is_some_and(|base| base == wanted_url)
+                        })
+                        .and_then(|entry| entry.get("id"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| "custom".into()),
+            Err(_) => "custom".into(),
+        };
+        let body = match settings.endpoint.as_ref() {
+            Some(endpoint) => {
+                let host = endpoint
+                    .base_url
+                    .split("://")
+                    .nth(1)
+                    .unwrap_or(&endpoint.base_url)
+                    .split('/')
+                    .next()
+                    .unwrap_or("Your endpoint");
+                let model = endpoint.models.first().cloned().unwrap_or_default();
+                serde_json::json!({
+                    "id": account_id,
+                    "updatedAt": stamp,
+                    "provider": {
+                        "name": host,
+                        "baseUrl": endpoint.base_url,
+                        "model": model,
+                        "models": endpoint.models,
+                        "apiKey": endpoint.key,
+                    },
+                })
+            }
+            None => serde_json::json!({
+                "id": account_id,
+                "updatedAt": stamp,
+                "provider": serde_json::Value::Null,
+            }),
+        };
+        self.backend
+            .http(crate::host::HttpCall {
+                method: "PUT",
+                path: "/api/provider".into(),
+                body: Some(body),
+            })
+            .await
+            .map(|_| ())
+    }
+
+    /// What the account can spend on Hook's own models, in USD.
+    pub async fn credits(&self) -> Result<serde_json::Value, String> {        if !self.signed_in() {
+            return Ok(serde_json::json!({
+                "currency": "USD",
+                "balance": 0,
+                "balanceMicros": 0,
+                "enforced": false,
+            }));
+        }
+        self.backend
+            .http(crate::host::HttpCall {
+                method: "GET",
+                path: "/api/credits".into(),
+                body: None,
+            })
+            .await
     }
 
     /// Everything this tab would send to the account service, as a person can
@@ -1152,8 +1355,8 @@ fn assign_row(book: &mut RowBook, position: usize) -> String {
     id
 }
 
-/// The finished rows of one engine message list — assistant messages and tool
-/// results, nothing else — under the turn's own row ids.
+/// The finished rows of one engine message list ג€” assistant messages and tool
+/// results, nothing else ג€” under the turn's own row ids.
 fn finished_rows(messages: &[Message], book: &mut RowBook) -> Vec<StoredMessage> {
     let mut out = Vec::new();
     let mut position = 0usize;
@@ -1269,7 +1472,7 @@ impl EventSink for RoundSink<'_> {
 /// model again.
 ///
 /// A finished round is the assistant message that asked for scripts and the
-/// results those scripts returned — everything a continued turn must not
+/// results those scripts returned ג€” everything a continued turn must not
 /// repeat. The chat is saved as those finished rows followed by a fresh
 /// streaming placeholder (the reply still to come). A tab closed, reloaded or
 /// suspended between two rounds thus opens on a transcript that stops between
@@ -1489,7 +1692,7 @@ mod tests {
     }
 
     /// A model that checks the page already has the chat's row when the turn
-    /// asks for its first answer — the sidebar shows it while the turn runs.
+    /// asks for its first answer ג€” the sidebar shows it while the turn runs.
     struct Watching {
         inner: Arc<ScriptedModel>,
         backend: Arc<MapBackend>,
@@ -1986,8 +2189,8 @@ mod tests {
         session.context_used(&first.chat_id).await.unwrap();
         session.chat_list().await.unwrap();
         let loads = backend.loads.lock().unwrap().clone();
-        // One document per call that opens the chat — never another
-        // conversation — and the index for the sidebar list.
+        // One document per call that opens the chat ג€” never another
+        // conversation ג€” and the index for the sidebar list.
         assert_eq!(
             loads,
             vec![
@@ -2115,8 +2318,8 @@ mod tests {
     #[test]
     fn a_personal_opencode_endpoint_carries_one_session_per_conversation() {
         // The desktop's rule, read from the shared wire module: OpenCode is
-        // recognised by the endpoint's own host — the relay's address decides
-        // nothing — and the session is derived from the conversation.
+        // recognised by the endpoint's own host ג€” the relay's address decides
+        // nothing ג€” and the session is derived from the conversation.
         let models = HttpModels {
             transport: Arc::new(NoTransport),
             base: "https://hookcode.io".into(),
@@ -2188,8 +2391,8 @@ mod tests {
 
     #[test]
     fn hook_s_own_models_carry_the_conversations_attribution() {
-        // Signed in, a turn names its conversation to Hook's proxy — the same
-        // headers the desktop sends — so usage is attributed to the chat and a
+        // Signed in, a turn names its conversation to Hook's proxy ג€” the same
+        // headers the desktop sends ג€” so usage is attributed to the chat and a
         // provider that routes by session sees this conversation's id.
         let models = HttpModels {
             transport: Arc::new(NoTransport),

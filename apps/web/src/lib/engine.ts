@@ -155,6 +155,10 @@ export interface Settings {
   theme?: string | null;
   advanced?: boolean;
   cloud_sync?: boolean | null;
+  compact_auto?: boolean | null;
+  compact_at_percent?: number | null;
+  compact_self?: boolean | null;
+  memory_enabled?: boolean | null;
 }
 
 /** The generated module, as much of it as this app uses. */
@@ -178,7 +182,13 @@ interface EngineModule {
   settings: () => Promise<string>;
   saveSettings: (json: string) => Promise<void>;
   setEndpoint: (json: string) => Promise<void>;
-  memoryEntries: () => Promise<string>;
+  credits: () => Promise<string>;
+  memoryList: () => Promise<string>;
+  memorySave: (text: string, pinned: boolean) => Promise<string>;
+  memoryUpdate: (id: string, text: string | null, pinned: boolean | null) => Promise<string>;
+  memoryDelete: (id: string) => Promise<string>;
+  memoryClear: () => Promise<string>;
+  memorySetEnabled: (enabled: boolean) => Promise<string>;
   setDraft: (chatId: string, text: string) => Promise<void>;
   draft: (chatId: string) => Promise<string>;
   footprint: () => Promise<string>;

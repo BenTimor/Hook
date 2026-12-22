@@ -285,6 +285,141 @@ pub fn forget(memory: &mut Memory, args: &Value) -> Result<Value, String> {
     Ok(json!({ "forgotten": target, "youKnow": memory.live().count() }))
 }
 
+/// The view Settings draws: live entries, pinned first then newest.
+pub fn view(memory: &Memory, enabled: bool, now: i64) -> Value {
+    let mut rows: Vec<&Entry> = memory.live().collect();
+    rows.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
+    let pinned = memory.pinned().len();
+    json!({
+        "enabled": enabled,
+        "available": true,
+        "entries": rows
+            .iter()
+            .map(|entry| json!({
+                "id": entry.id,
+                "text": entry.text,
+                "kind": entry.kind,
+                "pinned": entry.pinned,
+                "chatId": entry.chat_id,
+                "createdAt": entry.created_at,
+                "updatedAt": entry.updated_at,
+                "age": age(entry.updated_at, now),
+            }))
+            .collect::<Vec<_>>(),
+        "pinned": pinned,
+        "maxPinned": MAX_PINNED,
+        "maxEntries": MAX_ENTRIES,
+    })
+}
+
+fn normalise_text(raw: &str) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_TEXT_CHARS)
+        .collect()
+}
+
+/// A fact the person typed in Settings (or a one-line memory entry).
+pub fn add_entry(memory: &mut Memory, text: &str, pinned: bool) -> Result<Entry, String> {
+    let text = normalise_text(text);
+    if text.chars().count() < 3 {
+        return Err("That is too short to remember.".into());
+    }
+    let now = crate::now_ms();
+    let pinned_now = memory.pinned().len();
+    if let Some(existing) = memory
+        .entries
+        .iter_mut()
+        .find(|entry| entry.text.eq_ignore_ascii_case(&text))
+    {
+        if pinned && !existing.pinned && pinned_now >= MAX_PINNED {
+            return Err(format!(
+                "Pinned memory is full ({MAX_PINNED} facts). Unpin one, or merge two into one."
+            ));
+        }
+        existing.pinned = pinned;
+        existing.updated_at = now;
+        memory.rev += 1;
+        return Ok(existing.clone());
+    }
+    if memory.live().count() >= MAX_ENTRIES {
+        return Err(format!(
+            "Memory is full ({MAX_ENTRIES} facts). Forget something first."
+        ));
+    }
+    if pinned && memory.pinned().len() >= MAX_PINNED {
+        return Err(format!(
+            "Pinned memory is full ({MAX_PINNED} facts). Unpin one, or merge two into one."
+        ));
+    }
+    let entry = Entry {
+        id: crate::next_id("mem"),
+        text,
+        kind: "user".into(),
+        pinned,
+        chat_id: None,
+        created_at: now,
+        updated_at: now,
+        extra: serde_json::Map::new(),
+    };
+    memory.entries.push(entry.clone());
+    memory.rev += 1;
+    Ok(entry)
+}
+
+pub fn update_entry(
+    memory: &mut Memory,
+    id: &str,
+    text: Option<&str>,
+    pinned: Option<bool>,
+) -> Result<Entry, String> {
+    let pinned_now = memory.pinned().len();
+    let Some(entry) = memory.entries.iter_mut().find(|entry| entry.id == id) else {
+        return Err("That memory no longer exists.".into());
+    };
+    if let Some(raw) = text {
+        let text = normalise_text(raw);
+        if text.chars().count() < 3 {
+            return Err("A memory needs a few words.".into());
+        }
+        entry.text = text;
+    }
+    if let Some(next) = pinned {
+        if next && !entry.pinned && pinned_now >= MAX_PINNED {
+            return Err(format!(
+                "Pinned memory is full ({MAX_PINNED} facts). Unpin something else first."
+            ));
+        }
+        entry.pinned = next;
+    }
+    entry.updated_at = crate::now_ms();
+    memory.rev += 1;
+    Ok(entry.clone())
+}
+
+pub fn delete_entry(memory: &mut Memory, id: &str) -> Result<Entry, String> {
+    let Some(index) = memory.entries.iter().position(|entry| entry.id == id) else {
+        return Err("That memory no longer exists.".into());
+    };
+    let entry = memory.entries.remove(index);
+    memory.rev += 1;
+    Ok(entry)
+}
+
+pub fn clear_entries(memory: &mut Memory) -> Vec<Entry> {
+    let removed = std::mem::take(&mut memory.entries);
+    if !removed.is_empty() {
+        memory.rev += 1;
+    }
+    removed
+}
+
 /// `memory.search` — the same answer as a desktop's.
 pub fn search(memory: &Memory, args: &Value) -> Value {
     let query = args

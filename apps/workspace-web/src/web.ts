@@ -31,6 +31,11 @@ import {
   type AccountUser,
 } from "@hook/account";
 import { applyTheme, cachedTheme } from "@hook/ui";
+import type {
+  DevicesViewInfo,
+  MemoryEntryInfo,
+  MemoryViewInfo,
+} from "@hook/chat";
 import { version as productVersion } from "../../workspace/package.json";
 
 import {
@@ -47,6 +52,7 @@ import {
 /** One endpoint as the account keeps it: metadata, plus the key on the secret route. */
 interface ProviderEntry {
   id: string;
+  name?: string;
   baseUrl: string;
   model: string;
   models?: string[];
@@ -98,59 +104,118 @@ async function authLogout(): Promise<AuthView> {
   return signedOut();
 }
 
-/** The account's first endpoint, key and all — `null` when it has none. */
-async function providerEntry(): Promise<ProviderEntry | null> {
+/** The account's endpoints, key and all — empty when it has none. */
+async function providerEntries(): Promise<ProviderEntry[]> {
   try {
     const answer = (await request("GET", "/api/provider/secret", null, {
       allowError: true,
     })) as { body: { providers?: ProviderEntry[] } | null };
-    const entry = answer.body?.providers?.[0];
-    return entry && entry.baseUrl ? entry : null;
+    return (answer.body?.providers ?? []).filter((entry) => entry.baseUrl);
   } catch {
     // A deployment without HOOK_PROVIDER_SECRET stores nothing; that is not an
     // error a person has to see in Settings.
-    return null;
+    return [];
   }
 }
 
-async function customProvider(): Promise<CustomProvider | null> {
-  const entry = await providerEntry();
-  if (!entry) return null;
-  return { baseUrl: entry.baseUrl, model: entry.model, hasKey: Boolean(entry.apiKey) };
+async function providerEntry(): Promise<ProviderEntry | null> {
+  return (await providerEntries())[0] ?? null;
 }
 
 async function settings(): Promise<SettingsView> {
   const user = await account();
+  const entries = user ? await providerEntries() : [];
+  const providers: CustomProvider[] = entries.map((entry) => ({
+    id: entry.id,
+    name: entry.name ?? "Your endpoint",
+    baseUrl: entry.baseUrl,
+    model: entry.model,
+    hasKey: Boolean(entry.apiKey),
+    models: entry.models?.length ? entry.models : entry.model ? [entry.model] : [],
+  }));
+  const provider = providers[0] ?? null;
   return {
     projectsDir: "",
+    projects: [],
+    trashed: [],
     advancedMode: Boolean(user?.advancedMode),
+    compactAuto: user?.compactAuto ?? true,
+    compactAtPercent: user?.compactAt ?? 70,
+    compactSelf: user?.compactSelf ?? true,
     theme: cachedTheme(),
     plan: user?.plan ?? null,
     cloudSync: user ? user.cloudSync !== false : false,
+    localOnly: false,
     // No session, no endpoint to read: asking would be a 401 in the console for
     // a page that is showing the sign-in card.
-    customProvider: user ? await customProvider() : null,
+    customProvider: provider,
+    providers,
+    model: provider?.model ?? null,
+    thinking: null,
+    extensions: [],
   };
 }
 
 /**
- * The endpoint list is one per account, encrypted, and the page carries the key
- * only on its way to the service. `id` and `updatedAt` are what make a write an
- * edit of the endpoint already there rather than a second one.
+ * Push one endpoint (or a clear) to the account. The server keeps the key
+ * encrypted and answers only metadata; re-saving with a blank key keeps the
+ * stored secret, which is what lets the form edit a connection without it.
  */
-async function saveProvider(
-  endpoint: { baseUrl: string; apiKey?: string; model: string } | null,
+async function putProvider(
+  input: {
+    id?: string | null;
+    name: string;
+    baseUrl: string;
+    apiKey?: string;
+    model: string;
+    models?: string[];
+  } | null,
 ): Promise<SettingsView> {
-  const current = await providerEntry();
-  if (!endpoint && !current) return settings();
-  const id = current?.id ?? `provider_${Date.now().toString(36)}`;
+  const entries = await providerEntries();
+  if (!input && !entries.length) return settings();
+  const id = input?.id || `provider_${Date.now().toString(36)}`;
   await request(
     "PUT",
     "/api/provider/",
     JSON.stringify({
       id,
       updatedAt: Date.now(),
-      provider: endpoint ? { ...endpoint, models: [endpoint.model] } : null,
+      provider: input
+        ? {
+            name: input.name || undefined,
+            baseUrl: input.baseUrl,
+            model: input.model,
+            models: input.models?.length ? input.models : [input.model],
+            ...(input.apiKey?.trim() ? { apiKey: input.apiKey.trim() } : {}),
+          }
+        : null,
+    }),
+  );
+  return settings();
+}
+
+/** The endpoints as `Settings › Models` draws them. */
+async function saveProvider(
+  input: {
+    id?: string | null;
+    name: string;
+    baseUrl: string;
+    apiKey?: string;
+    model: string;
+    models?: string[];
+  },
+): Promise<SettingsView> {
+  return putProvider(input);
+}
+
+async function deleteProvider(id: string): Promise<SettingsView> {
+  await request(
+    "PUT",
+    "/api/provider/",
+    JSON.stringify({
+      id,
+      updatedAt: Date.now(),
+      provider: null,
     }),
   );
   return settings();
@@ -184,6 +249,285 @@ function syncView(cloud: boolean): SyncView {
   };
 }
 
+// ── Memory, over the account's sync document ──────────────────────────────
+
+const MEMORY_ENABLED_KEY = "hook.workspace.web.memory.enabled";
+
+function memoryEnabled(): boolean {
+  try {
+    return localStorage.getItem(MEMORY_ENABLED_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+function memoryAge(when: number): string {
+  const seconds = Math.max(0, Math.floor((Date.now() - when) / 1000));
+  if (seconds < 60) return "just now";
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} h ago`;
+  return `${Math.floor(seconds / 86400)} d ago`;
+}
+
+interface RawMemoryEntry {
+  id?: string;
+  text?: string;
+  kind?: string;
+  pinned?: boolean;
+  chatId?: string | null;
+  createdAt?: number;
+  updatedAt?: number;
+  deleted?: boolean;
+}
+
+function asMemoryEntry(raw: RawMemoryEntry): MemoryEntryInfo | null {
+  if (!raw?.id) return null;
+  const updatedAt = Number(raw.updatedAt ?? raw.createdAt ?? Date.now());
+  return {
+    id: raw.id,
+    text: String(raw.text ?? ""),
+    kind: String(raw.kind ?? "user"),
+    pinned: Boolean(raw.pinned),
+    chatId: raw.chatId ?? null,
+    createdAt: Number(raw.createdAt ?? updatedAt),
+    updatedAt,
+    age: memoryAge(updatedAt),
+  };
+}
+
+async function fetchMemoryEntries(): Promise<MemoryEntryInfo[]> {
+  const entries = new Map<string, MemoryEntryInfo>();
+  let since = 0;
+  for (let page = 0; page < 50; page += 1) {
+    const answer = await request(
+      "GET",
+      `/api/sync/changes?since=${since}&limit=200`,
+      null,
+      { allowError: true },
+    );
+    if (answer.status >= 400) break;
+    const body = answer.body as {
+      cursor?: number;
+      hasMore?: boolean;
+      changes?: Array<{
+        kind?: string;
+        id?: string;
+        deleted?: boolean;
+        entry?: RawMemoryEntry;
+      }>;
+    } | null;
+    for (const change of body?.changes ?? []) {
+      if (change.kind !== "memory" || !change.id) continue;
+      if (change.deleted || change.entry?.deleted) {
+        entries.delete(change.id);
+        continue;
+      }
+      const entry = asMemoryEntry(change.entry ?? { id: change.id });
+      if (entry) entries.set(entry.id, entry);
+    }
+    if (!body?.hasMore || !body.cursor || body.cursor === since) break;
+    since = body.cursor;
+  }
+  return [...entries.values()];
+}
+
+function memoryView(entries: MemoryEntryInfo[]): MemoryViewInfo {
+  const sorted = [...entries].sort(
+    (left, right) =>
+      Number(right.pinned) - Number(left.pinned) || right.updatedAt - left.updatedAt,
+  );
+  return {
+    enabled: memoryEnabled(),
+    available: true,
+    entries: sorted,
+    pinned: sorted.filter((entry) => entry.pinned).length,
+    maxPinned: 40,
+    maxEntries: 400,
+  };
+}
+
+async function memoryList(): Promise<MemoryViewInfo> {
+  return memoryView(await fetchMemoryEntries());
+}
+
+async function postMemoryEntries(entries: Record<string, unknown>[]): Promise<void> {
+  await request(
+    "POST",
+    "/api/sync/memory",
+    JSON.stringify({ entries }),
+  );
+}
+
+function newMemoryId(): string {
+  return `mem_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+async function memorySave(text: string, pinned: boolean): Promise<MemoryViewInfo> {
+  const trimmed = text.trim();
+  if (!trimmed) throw new Error("Write what to remember first.");
+  const now = Date.now();
+  await postMemoryEntries([
+    {
+      id: newMemoryId(),
+      text: trimmed,
+      kind: "user",
+      pinned,
+      chatId: null,
+      createdAt: now,
+      updatedAt: now,
+    },
+  ]);
+  return memoryList();
+}
+
+async function memoryUpdate(
+  id: string,
+  text: string | null,
+  pinned: boolean | null,
+): Promise<MemoryViewInfo> {
+  const entries = await fetchMemoryEntries();
+  const current = entries.find((entry) => entry.id === id);
+  if (!current) throw new Error("That memory no longer exists.");
+  const next = {
+    ...current,
+    text: text === null ? current.text : text.trim() || current.text,
+    pinned: pinned === null ? current.pinned : pinned,
+    updatedAt: Date.now(),
+  };
+  await postMemoryEntries([
+    {
+      id: next.id,
+      text: next.text,
+      kind: next.kind,
+      pinned: next.pinned,
+      chatId: next.chatId,
+      createdAt: next.createdAt,
+      updatedAt: next.updatedAt,
+    },
+  ]);
+  return memoryList();
+}
+
+async function memoryDelete(id: string): Promise<MemoryViewInfo> {
+  const entries = await fetchMemoryEntries();
+  const current = entries.find((entry) => entry.id === id);
+  const now = Date.now();
+  await postMemoryEntries([
+    {
+      id,
+      text: "",
+      kind: current?.kind ?? "user",
+      pinned: false,
+      chatId: current?.chatId ?? null,
+      createdAt: current?.createdAt ?? now,
+      updatedAt: now,
+      deleted: true,
+    },
+  ]);
+  return memoryList();
+}
+
+async function memoryClear(): Promise<MemoryViewInfo> {
+  const entries = await fetchMemoryEntries();
+  if (entries.length) {
+    const now = Date.now();
+    await postMemoryEntries(
+      entries.map((entry) => ({
+        id: entry.id,
+        text: "",
+        kind: entry.kind,
+        pinned: false,
+        chatId: entry.chatId,
+        createdAt: entry.createdAt,
+        updatedAt: now,
+        deleted: true,
+      })),
+    );
+  }
+  return memoryList();
+}
+
+async function memorySetEnabled(enabled: boolean): Promise<MemoryViewInfo> {
+  try {
+    if (enabled) localStorage.removeItem(MEMORY_ENABLED_KEY);
+    else localStorage.setItem(MEMORY_ENABLED_KEY, "off");
+  } catch {
+    // A private window still works; only the switch forgets.
+  }
+  return memoryList();
+}
+
+// ── The account's machines, read/written through the devices API ─────────
+
+function deviceFailure(body: unknown): string {
+  const shape = body as { error?: { message?: string } | string } | null;
+  if (typeof shape?.error === "string") return shape.error;
+  return shape?.error?.message ?? "The account service refused that.";
+}
+
+async function devicesList(): Promise<DevicesViewInfo> {
+  const user = await account();
+  if (!user) {
+    return { state: "signedOut", message: null, selfId: "", selfName: "", devices: [] };
+  }
+  const answer = await request("GET", "/api/devices", null, { allowError: true });
+  if (answer.status >= 400) {
+    return {
+      state: answer.status === 403 ? "refused" : "offline",
+      message: deviceFailure(answer.body),
+      selfId: "",
+      selfName: "",
+      devices: [],
+    };
+  }
+  const body = answer.body as { devices?: Array<Record<string, unknown>> } | null;
+  return {
+    state: "online",
+    message: null,
+    selfId: "",
+    selfName: "",
+    devices: (body?.devices ?? []).map((device) => ({
+      id: String(device.id ?? ""),
+      name: String(device.name ?? "Unknown device"),
+      kind: String(device.kind ?? "desktop"),
+      platform: typeof device.platform === "string" ? device.platform : null,
+      arch: typeof device.arch === "string" ? device.arch : null,
+      appVersion: typeof device.appVersion === "string" ? device.appVersion : null,
+      product: typeof device.product === "string" ? device.product : null,
+      canHost: Boolean(device.canHost),
+      online: Boolean(device.online),
+      hostOnline: Boolean(device.hostOnline),
+      role: typeof device.role === "string" ? device.role : undefined,
+      remoteAllowed: Boolean(device.remoteAllowed),
+      lastSeen: typeof device.lastSeen === "string" ? device.lastSeen : null,
+      capabilities:
+        device.capabilities && typeof device.capabilities === "object"
+          ? (device.capabilities as Record<string, unknown>)
+          : null,
+      specs:
+        device.specs && typeof device.specs === "object"
+          ? (device.specs as { cpuCores?: number; projects?: number })
+          : null,
+    })),
+  };
+}
+
+async function patchDevice(
+  id: string,
+  patch: { name?: string; remoteAllowed?: boolean },
+): Promise<unknown> {
+  const answer = await request(
+    "PATCH",
+    `/api/devices/${encodeURIComponent(id)}`,
+    JSON.stringify(patch),
+  );
+  return (answer.body as { device?: unknown } | null)?.device ?? null;
+}
+
+async function removeDevice(id: string): Promise<void> {
+  await request("DELETE", `/api/devices/${encodeURIComponent(id)}`, null);
+}
+
 /**
  * Discover a model endpoint's models from the page.
  *
@@ -193,15 +537,23 @@ function syncView(cloud: boolean): SyncView {
  * page can call directly. The failure is said out loud rather than swallowed: an
  * Add that silently does nothing reads like a bug.
  */
-async function customModels(baseUrl: string, apiKey: string): Promise<string[]> {
-  const root = baseUrl.trim().replace(/\/+$/, "");
+async function customModels(
+  baseUrl: string,
+  apiKey: string,
+  providerId?: string | null,
+): Promise<string[]> {
+  const saved = providerId
+    ? (await providerEntries()).find((entry) => entry.id === providerId) ?? null
+    : null;
+  const root = (baseUrl.trim() || saved?.baseUrl || "").replace(/\/+$/, "");
   if (!root) throw new Error("Enter the endpoint's address first.");
+  const key = apiKey.trim() || saved?.apiKey || "";
   const relayed = /^https:\/\//i.test(root);
   let response: Response;
   try {
     response = await fetch(relayed ? `${byokRoot()}/v1/models` : `${root}/models`, {
       headers: {
-        ...(apiKey.trim() ? { Authorization: `Bearer ${apiKey.trim()}` } : {}),
+        ...(key ? { Authorization: `Bearer ${key}` } : {}),
         ...(relayed ? { "x-hook-upstream": root } : {}),
       },
       credentials: "omit",
@@ -330,18 +682,97 @@ export function installWebWorkspace(): void {
       applyTheme(theme);
       return settings();
     },
+    async setAdvancedMode(enabled) {
+      await request(
+        "POST",
+        "/api/auth/preferences",
+        JSON.stringify({ advancedMode: enabled }),
+      );
+      return settings();
+    },
+    async setCompaction(auto, atPercent, selfCompact) {
+      await request(
+        "POST",
+        "/api/auth/preferences",
+        JSON.stringify({
+          compactAuto: auto,
+          compactAt: atPercent,
+          compactSelf: selfCompact,
+        }),
+      );
+      return settings();
+    },
     async setCloudSync(enabled) {
       // POST, not PATCH: `server/auth.mjs` takes the preference body on POST.
       await request("POST", "/api/auth/preferences", JSON.stringify({ cloudSync: enabled }));
       return settings();
     },
-    setCustomProvider: (baseUrl, apiKey, model) => saveProvider({ baseUrl, apiKey, model }),
-    clearCustomProvider: () => saveProvider(null),
+    saveProvider: (input) => saveProvider(input),
+    deleteProvider: (id) => deleteProvider(id),
+    setCustomProvider: async (baseUrl, apiKey, model) => {
+      const current = await providerEntry();
+      return saveProvider({
+        id: current?.id ?? "custom",
+        name: current?.name ?? "Your endpoint",
+        baseUrl,
+        apiKey,
+        model,
+        models: [model],
+      });
+    },
+    clearCustomProvider: async () => {
+      const current = await providerEntry();
+      return deleteProvider(current?.id ?? "custom");
+    },
     customModels,
 
     async syncStatus() {
       const user = await account();
       return syncView(user ? user.cloudSync !== false : false);
     },
+    syncNow: async () => {},
+    memoryList,
+    memorySave,
+    memoryUpdate,
+    memoryDelete,
+    memoryClear,
+    memorySetEnabled,
+
+    devicesList,
+    renameDevice: (deviceId, name) => patchDevice(deviceId, { name }),
+    setDeviceRemote: (deviceId, allowed) =>
+      patchDevice(deviceId, { remoteAllowed: allowed }),
+    removeDevice,
+
+    setProjectsDir: settings,
+    deleteSettingsProject: settings,
+    restoreSettingsProject: settings,
+    openPath: async () => {},
+    pickFolder: async () => null,
+    pickImportFile: async () => null,
+    importScan: async () => {
+      throw new Error("Importing history runs in Hook on a computer.");
+    },
+    importApply: async () => {
+      throw new Error("Importing history runs in Hook on a computer.");
+    },
+    pickExtensionSource: async () => null,
+    installExtension: async () => {
+      throw new Error("Extensions are installed in Hook on a computer.");
+    },
+    setExtensionEnabled: settings,
+    removeExtension: settings,
+    setExtensionSetting: settings,
+    async checkUpdate() {
+      return {
+        current: productVersion,
+        latest: productVersion,
+        minimum: "0.0.0",
+        channel: "manual",
+        available: false,
+      };
+    },
+    installUpdate: async () => {},
+    openStoreUpdate: async () => {},
   });
 }

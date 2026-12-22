@@ -171,6 +171,10 @@ export interface AccountUser {
   advancedMode?: boolean | null;
   /** The account-wide switch: conversations leave this device. */
   cloudSync?: boolean | null;
+  /** How a long conversation is folded, shared by every Hook product. */
+  compactAuto?: boolean | null;
+  compactAt?: number | null;
+  compactSelf?: boolean | null;
   revoked?: boolean;
 }
 

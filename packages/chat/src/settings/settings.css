@@ -1,0 +1,784 @@
+﻿/* Shared Settings content styles, drawn by the chat window, Hook Web and
+   Hook Workspace. Imported by the shared settings components so every product
+   paints the same section instead of a namespaced copy. */
+
+.sheet-section {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.sheet-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.005em;
+  color: var(--ink);
+}
+
+.sheet-label .status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.sheet-label .status svg {
+  width: 12px;
+  height: 12px;
+}
+
+.sheet-label .status.ok {
+  color: var(--ok);
+}
+
+.sheet-label .status.bad {
+  color: var(--danger);
+}
+
+.sheet-help {
+  margin: 0;
+  max-width: 56ch;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+.sheet-help code,
+.sheet-foot code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(var(--ink-rgb), 0.05);
+}
+
+/* About. The license has to be reachable from inside a running build, and the
+   dock is only 380px wide, so the links wrap instead of shrinking. `.btn` is a
+   fixed 34px pill with `nowrap`; these are quieter and allowed to fold. */
+.about-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.about-links .btn {
+  height: auto;
+  padding: 6px 11px;
+  font-size: 12px;
+  white-space: normal;
+}
+
+.about-inline-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.about-inline-link:hover {
+  color: var(--ink-2);
+}
+
+.path-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.project-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.project-list li {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(var(--paper-rgb), 0.6);
+  border: 1px solid var(--line-soft);
+}
+
+.project-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.project-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.project-remove {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  color: var(--ink-4);
+  opacity: 0;
+  transition: opacity 0.12s, background 0.12s, color 0.12s;
+}
+
+.project-list li:hover .project-remove,
+.project-remove:focus-visible {
+  opacity: 1;
+}
+
+.project-remove:hover {
+  color: var(--danger);
+  background: rgba(192, 57, 43, 0.09);
+}
+
+.project-remove svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* The one confirmation before a project leaves the account. It says what
+   happens to the folder, because that is the part a person cannot undo. */
+.project-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 11px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 11px;
+  background: var(--panel);
+}
+
+.project-confirm p {
+  margin: 0;
+  font-size: 12.2px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.project-confirm code {
+  font-family: var(--font-mono);
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(var(--ink-rgb), 0.05);
+  font-size: 11.5px;
+}
+
+.project-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.project-error {
+  color: var(--danger) !important;
+}
+
+/* Recently deleted: the same rows, quieter, with the day the copy goes. */
+.project-trash {
+  margin-top: 12px;
+}
+
+.project-trash .sheet-help {
+  margin: 0 0 6px;
+}
+
+.project-trashed {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  opacity: 0.82;
+}
+
+.project-restore {
+  flex: none;
+  padding: 4px 10px;
+  font-size: 11.5px;
+}
+
+.project-name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--ink);
+}
+
+.project-desc {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-3);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(var(--ink-rgb), 0.05);
+  color: var(--ink-3);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.badge svg {
+  width: 10px;
+  height: 10px;
+}
+
+/* Memory: the list of what the chat keeps, and the pin that decides whether it
+   rides on every request or only comes up when it is looked for. */
+.memory-compose {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.memory-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line-soft);
+  background: rgba(var(--paper-rgb), 0.75);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.memory-input:focus {
+  outline: none;
+  border-color: rgba(var(--ink-rgb), 0.28);
+  background: var(--ivory);
+}
+
+.memory-note {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--ink-3);
+  cursor: pointer;
+  user-select: none;
+}
+
+.memory-note input {
+  width: 13px;
+  height: 13px;
+  accent-color: var(--ink);
+}
+
+.memory-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.memory-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+}
+
+.memory-list li:hover {
+  background: rgba(var(--paper-rgb), 0.6);
+  border-color: var(--line-soft);
+}
+
+.memory-list li.is-pinned {
+  background: rgba(var(--paper-rgb), 0.6);
+  border-color: var(--line-soft);
+}
+
+.memory-pin,
+.memory-forget {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-top: 1px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.memory-pin svg,
+.memory-forget svg {
+  width: 13px;
+  height: 13px;
+}
+
+.memory-pin {
+  opacity: 0.35;
+}
+
+.memory-pin.on {
+  opacity: 1;
+  color: var(--ink);
+}
+
+.memory-pin:hover,
+.memory-forget:hover {
+  background: rgba(var(--ink-rgb), 0.06);
+  color: var(--ink);
+}
+
+.memory-pin:disabled,
+.memory-forget:disabled {
+  cursor: default;
+}
+
+.memory-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.45;
+  cursor: text;
+}
+
+.memory-meta {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.memory-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.memory-foot .memory-note {
+  margin-top: 0;
+}
+
+.sheet-help.bad {
+  color: var(--danger);
+}
+
+/* Signed-in account row and credits. */
+
+.account-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.account-badge {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.account-badge svg {
+  width: 17px;
+  height: 17px;
+}
+
+.account-identity {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.account-identity strong {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 560;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-identity span {
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-row .btn {
+  flex: none;
+}
+
+.credits-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: rgba(var(--paper-rgb), 0.55);
+}
+
+.credits-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.credits-card-head .status {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.credits-amount {
+  margin-top: 10px;
+  font-size: 30px;
+  font-weight: 620;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.credits-caption {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.credits-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.inline-link {
+  padding: 0;
+  color: var(--accent);
+  font-size: inherit;
+  text-decoration: underline;
+  text-decoration-color: rgba(var(--accent-rgb), 0.3);
+  text-underline-offset: 2px;
+}
+
+.inline-link:hover {
+  text-decoration-color: currentColor;
+}
+
+/* Updates, import and settings rows. */
+
+.update-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.update-progress-track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(var(--ink-rgb), 0.09);
+}
+
+.update-progress-track span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 200ms var(--ease);
+}
+
+.update-progress-track span[data-indeterminate="true"] {
+  animation: update-shimmer 1.3s var(--ease) infinite;
+}
+
+@keyframes update-shimmer {
+  0% {
+    transform: translateX(-30%);
+  }
+  100% {
+    transform: translateX(330%);
+  }
+}
+
+.update-progress-label {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+/* Import from another assistant: two vendor rows, one confirmation. */
+.import-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.import-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.import-card-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.import-card-head strong {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--ink);
+}
+
+.import-help {
+  margin: 0;
+  font-size: 12.2px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+.import-mark {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  color: var(--ink-3);
+}
+
+.import-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.import-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px solid rgba(var(--accent-rgb), 0.22);
+  border-radius: 12px;
+  background: rgba(var(--accent-rgb), 0.045);
+}
+
+.import-confirm-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.import-confirm-head strong {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--ink);
+}
+
+.import-confirm-head span {
+  max-width: 45%;
+  flex: none;
+  overflow: hidden;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.import-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: 12.4px;
+  color: var(--ink-2);
+}
+
+.import-counts b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.import-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+.import-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-3);
+}
+
+.import-warning svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  margin-top: 1px;
+  color: var(--danger);
+}
+
+.import-row {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.import-done {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-top: 10px;
+  font-size: 12.4px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.import-done svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--accent);
+}
+
+.import-done .inline-link {
+  font-size: 12.4px;
+}
+
+.update-error {
+  margin: 0;
+  font-size: 12.4px;
+  color: var(--danger);
+}
+
+.update-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.update-settings-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.update-settings-copy strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.update-settings-copy span {
+  font-size: 12.2px;
+  color: var(--ink-3);
+}
+
+/* A muted help sentence in the shared sections. */
+.sheet-help.muted {
+  color: var(--ink-4);
+}
+
+
+/* Status labels in a section header. */
+.sheet-label .status[data-on="true"] {
+  color: var(--ok);
+}
+
+.sheet-label .status[data-on="false"] {
+  color: var(--ink-3);
+}
+
+/* A Settings dialog too narrow for two panes becomes a strip above the page.
+   This is the chat window's own breakpoint, shared so Workspace and the chat
+   window collapse at the same width. */
+@media (max-width: 640px) {
+  .settings-dialog .settings-layout { flex-direction: column; min-width: 0; }
+  .settings-dialog .settings-nav { width: 100%; flex-direction: row; gap: 6px; padding: 10px; overflow-x: auto; overflow-y: hidden; border-inline-end: 0; border-bottom: 1px solid var(--line-soft); }
+  .settings-dialog .settings-nav-group { display: contents; }
+  .settings-dialog .settings-nav-group-label { display: none; }
+  .settings-dialog .settings-nav-button { width: auto; flex: none; white-space: nowrap; }
+  .settings-dialog .settings-content { min-height: 0; padding: 20px; gap: 22px; }
+}
+
+/* A checking/installing spinner inside a settings row. */
+@keyframes settings-spin {
+  to { transform: rotate(360deg); }
+}
+.sheet-section .spin {
+  animation: settings-spin 780ms linear infinite;
+}

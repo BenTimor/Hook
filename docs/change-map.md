@@ -28,6 +28,10 @@ Contents:
   The product's bridge calls the shared `credits_balance` IPC command used by
   Hook Chat, with a browser-preview balance. Sign-out is passed back to
   `Workspace` so standalone and embedded products update their auth state.
+  The page directory and sections are `packages/chat/src/settings/` — the same
+  components Hook Chat and Hook Web render; Workspace only supplies the
+  `bridge.ts` adapters (and `apps/workspace-web/src/web.ts` answers them over
+  the account's HTTP routes).
 
 - **Project overview:** `apps/workspace/src/components/ProjectHome.tsx` is the
   complete searchable library for all five item types. `lib/projectOverview.ts`

@@ -1,28 +1,44 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Cloud,
-  CloudOff,
-  Cpu,
-  Info,
-  KeyRound,
-  LogOut,
-  RefreshCw,
-  SlidersHorizontal,
-  UserRound,
-} from "lucide-react";
-
+  AboutSection,
+  AccountSection,
+  CloudSyncSettings,
+  CompactionSection,
+  CreditsSection,
+  ExtensionsSettingsSection,
+  GeneralSettings,
+  ImportHistorySection,
+  MachinesSettingsSection,
+  MemorySettingsSection,
+  ModelProviders,
+  ProjectsFolderSection,
+  UpdatesSection,
+  providerDescription,
+  settingsPages,
+  type CreditBalanceInfo,
+  type DevicesViewInfo,
+  type ImportApi,
+  type InstalledExtensionInfo,
+  type MemoryApi,
+  type UpdateInfoLike,
+} from "@hook/chat";
 import {
   Dialog,
-  ModelFallbackDialog,
   SettingsLayout,
-  Switch,
-  ThemeChoice,
   applyTheme,
-  type SettingsPage,
+  isTauri,
   type Theme,
 } from "@hook/ui";
 
-import { api, openExternal, type AuthView, type CreditBalance, type SettingsView, type SyncView } from "../lib/bridge";
+import {
+  api,
+  onDevicesEvent,
+  onImportEvent,
+  openExternal,
+  type AuthView,
+  type SettingsView,
+  type SyncView,
+} from "../lib/bridge";
 
 function textOf(error: unknown): string {
   if (typeof error === "string") return error;
@@ -30,46 +46,12 @@ function textOf(error: unknown): string {
   return "Something went wrong.";
 }
 
-function WorkspaceCredits() {
-  const [credits, setCredits] = useState<CreditBalance | null>(null);
-  const [refresh, setRefresh] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    setLoading(true);
-    setError(null);
-    void api.creditsBalance()
-      .then((balance) => { if (alive) setCredits(balance); })
-      .catch((caught) => { if (alive) setError(textOf(caught)); })
-      .finally(() => { if (alive) setLoading(false); });
-    return () => { alive = false; };
-  }, [refresh]);
-
-  return <section className="ws-settings-block ws-credits-card" aria-label="Credits" aria-busy={loading}>
-    <div className="ws-settings-label"><span>Credits</span><span className="ws-settings-tag">{credits ? credits.enforced ? "Prepaid balance" : "Metering off" : loading ? "Loading…" : "Unavailable"}</span></div>
-    <strong className="ws-credits-amount" aria-live="polite">{credits ? `$${credits.balance.toFixed(2)}` : "—"}</strong>
-    <span className="ws-credits-caption">For Hook's own models</span>
-    {credits?.enforced && credits.balance <= 0 ? <p className="ws-settings-help bad">The balance is empty, so Hook's models refuse requests.</p> : null}
-    {error ? <p className="ws-settings-help bad" role="alert">Could not refresh your balance. {error}</p> : null}
-    <div className="ws-settings-actions">
-      <button type="button" className="btn btn-primary" onClick={() => void openExternal("https://hookcode.io/")} title="Where credits are bought">Add credits</button>
-      <button type="button" className="btn btn-ghost" disabled={loading} onClick={() => setRefresh((value) => value + 1)}><RefreshCw strokeWidth={1.9} />{loading ? "Refreshing…" : "Refresh balance"}</button>
-    </div>
-  </section>;
-}
-
-const SOURCE_URL = "https://github.com/BenTimor/Hook";
-const LICENSE_URL = `${SOURCE_URL}/blob/main/LICENSE`;
-const NOTICES_URL = `${SOURCE_URL}/blob/main/THIRD_PARTY_NOTICES.md`;
-
 /**
  * Hook Workspace's settings.
  *
- * The account, credit balance and cloud-sync switch are shared with Hook; the model
- * endpoint belongs to this product on this computer. The layout is the same
- * one Hook uses, with the pages this product actually has.
+ * The same pages, order, controls and shared sections Hook's chat window uses;
+ * the backend is the same `hook-core` too, so what a page changes here is what
+ * Hook on this computer shows.
  */
 export function WorkspaceSettings({
   open,
@@ -83,27 +65,51 @@ export function WorkspaceSettings({
   const [settings, setSettings] = useState<SettingsView | null>(null);
   const [auth, setAuth] = useState<AuthView | null>(null);
   const [sync, setSync] = useState<SyncView | null>(null);
+  const [devices, setDevices] = useState<DevicesViewInfo | null>(null);
   const [version, setVersion] = useState("");
-  const [baseUrl, setBaseUrl] = useState("");
-  const [apiKey, setApiKey] = useState("");
-  const [model, setModel] = useState("");
-  const [models, setModels] = useState<string[]>([]);
-  const [manualModel, setManualModel] = useState(false);
-  const [fallbackOpen, setFallbackOpen] = useState(false);
-  const [busy, setBusy] = useState<
-    "load" | "save" | "remove" | "sync" | "theme" | "logout" | null
-  >(null);
+  const [update, setUpdate] = useState<UpdateInfoLike | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const [credits, setCredits] = useState<CreditBalanceInfo | null>(null);
+  const [creditsLoading, setCreditsLoading] = useState(false);
+  const [creditsError, setCreditsError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<"logout" | "theme" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [themeError, setThemeError] = useState<string | null>(null);
+
+  const loadCredits = useCallback(() => {
+    setCreditsLoading(true);
+    setCreditsError(null);
+    void api
+      .creditsBalance()
+      .then((balance) => setCredits(balance))
+      .catch((caught) => setCreditsError(textOf(caught)))
+      .finally(() => setCreditsLoading(false));
+  }, []);
+
+  const refreshDevices = useCallback(() => {
+    void api
+      .devicesList()
+      .then(setDevices)
+      .catch(() => {});
+  }, []);
+
+  const refreshSync = useCallback(() => {
+    void api
+      .syncStatus()
+      .then(setSync)
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!open) return;
     let alive = true;
     setError(null);
-    setNotice(null);
-    setApiKey("");
-    setModels([]);
-    setFallbackOpen(false);
+    setThemeError(null);
+    setUpdate(null);
+    setCredits(null);
+    setCreditsError(null);
     void Promise.all([
       api.getSettings(),
       api.authRefresh(),
@@ -117,22 +123,31 @@ export function WorkspaceSettings({
         setAuth(nextAuth);
         setSync(nextSync);
         setVersion(info.version);
-        setBaseUrl(nextSettings.customProvider?.baseUrl ?? "");
-        setModel(nextSettings.customProvider?.model ?? "");
-        setManualModel(Boolean(nextSettings.customProvider?.model));
       })
       .catch((caught) => {
         if (alive) setError(textOf(caught));
       });
+    loadCredits();
+    refreshDevices();
     return () => {
       alive = false;
     };
+  }, [open, loadCredits, refreshDevices]);
+
+  useEffect(() => {
+    if (!open) return;
+    return onDevicesEvent(setDevices);
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const timer = window.setInterval(refreshSync, 5000);
+    return () => window.clearInterval(timer);
+  }, [open, refreshSync]);
 
   const signOut = async () => {
     setBusy("logout");
     setError(null);
-    setNotice(null);
     try {
       await onSignOut();
       onClose();
@@ -143,13 +158,16 @@ export function WorkspaceSettings({
     }
   };
 
+  const signIn = () => {
+    void api.authLogin().then(setAuth).catch((caught) => setError(textOf(caught)));
+  };
+
   const changeTheme = async (theme: Theme) => {
     const previous = settings;
     applyTheme(theme);
     setSettings(previous ? { ...previous, theme } : previous);
     setBusy("theme");
-    setError(null);
-    setNotice(null);
+    setThemeError(null);
     try {
       const next = await api.setTheme(theme);
       setSettings(next);
@@ -157,389 +175,301 @@ export function WorkspaceSettings({
     } catch (caught) {
       applyTheme(previous?.theme ?? "light");
       setSettings(previous);
-      setError(textOf(caught));
+      setThemeError(textOf(caught));
     } finally {
       setBusy(null);
     }
   };
 
-  const saveProvider = async () => {
-    setBusy("save");
-    setError(null);
-    setNotice(null);
-    try {
-      const next = await api.setCustomProvider(baseUrl, apiKey, model);
-      setSettings(next);
-      setApiKey("");
-      setNotice("Saved on this computer. The next message uses it.");
-    } catch (caught) {
-      setError(textOf(caught));
-    } finally {
-      setBusy(null);
-    }
+  const setAdvanced = (enabled: boolean) => {
+    void api
+      .setAdvancedMode(enabled)
+      .then(setSettings)
+      .catch((caught) => setError(textOf(caught)));
   };
 
-  const loadModels = async () => {
-    setBusy("load");
-    setError(null);
-    setNotice(null);
-    try {
-      const list = await api.customModels(baseUrl, apiKey);
-      setModels(list);
-      if (list.length) {
-        setManualModel(false);
-        setNotice(
-          `${list.length} model${list.length === 1 ? "" : "s"} found. Choose one.`,
-        );
-      } else {
-        setManualModel(true);
-        setFallbackOpen(true);
-      }
-    } catch (caught) {
-      setManualModel(true);
-      setFallbackOpen(true);
-      setError(textOf(caught));
-    } finally {
-      setBusy(null);
-    }
+  const setCompaction = (auto: boolean, atPercent: number, self: boolean) => {
+    void api
+      .setCompaction(auto, atPercent, self)
+      .then(setSettings)
+      .catch((caught) => setError(textOf(caught)));
   };
 
-  const modelOptions =
-    model && !models.includes(model) ? [model, ...models] : models;
-  const syncOff = settings?.cloudSync === false;
-  const theme: Theme = settings?.theme ?? "light";
+  const memoryApi = useMemo<MemoryApi>(
+    () => ({
+      list: () => api.memoryList(),
+      save: (text, pinned) => api.memorySave(text, pinned),
+      update: (id, text, pinned) => api.memoryUpdate(id, text, pinned),
+      delete: (id) => api.memoryDelete(id),
+      clear: () => api.memoryClear(),
+      setEnabled: (enabled) => api.memorySetEnabled(enabled),
+    }),
+    [],
+  );
 
-  const pages: SettingsPage[] = [
-    {
-      id: "general",
-      label: "General",
-      description: "The palette this product uses on this computer.",
-      group: "Personal",
-      icon: <SlidersHorizontal strokeWidth={1.8} />,
-      content: (
-        <section className="ws-settings-block">
-          <div className="ws-settings-label">
-            <span>Appearance</span>
-            <span className="ws-settings-tag">
-              {theme === "dark" ? "Dark" : "Light"}
-            </span>
-          </div>
-          <ThemeChoice
-            value={theme}
-            onChange={(next) => void changeTheme(next)}
-            disabled={busy !== null}
+  const importApi = useMemo<ImportApi>(
+    () => ({
+      pick: (vendor) => api.pickImportFile(vendor),
+      scan: (path) => api.importScan(path),
+      apply: (path) => api.importApply(path),
+      subscribe: (listener) => onImportEvent(listener),
+    }),
+    [],
+  );
+
+  const extensionApi = useMemo(
+    () => ({
+      pickSource: (kind: "folder" | "archive") => api.pickExtensionSource(kind),
+      install: async (path: string) => {
+        const next = await api.installExtension(path);
+        setSettings(next);
+        return (next.extensions ?? []) as InstalledExtensionInfo[];
+      },
+      setEnabled: async (id: string, enabled: boolean) => {
+        const next = await api.setExtensionEnabled(id, enabled);
+        setSettings(next);
+        return (next.extensions ?? []) as InstalledExtensionInfo[];
+      },
+      remove: async (id: string) => {
+        const next = await api.removeExtension(id);
+        setSettings(next);
+        return (next.extensions ?? []) as InstalledExtensionInfo[];
+      },
+      setSetting: async (id: string, key: string, value: unknown) => {
+        const next = await api.setExtensionSetting(id, key, value);
+        setSettings(next);
+        return (next.extensions ?? []) as InstalledExtensionInfo[];
+      },
+    }),
+    [],
+  );
+
+  const providers = (settings?.providers ?? []).map((provider) => ({
+    id: provider.id ?? provider.baseUrl,
+    name: provider.name ?? "Your provider",
+    baseUrl: provider.baseUrl,
+    model: provider.model,
+    models: provider.models ?? [provider.model],
+    hasKey: provider.hasKey,
+  }));
+
+  const signedIn = Boolean(auth?.signedIn);
+  const desktop = isTauri();
+
+  const checkUpdate = () => {
+    setChecking(true);
+    void api
+      .checkUpdate()
+      .then(setUpdate)
+      .catch((caught) => setError(textOf(caught)))
+      .finally(() => setChecking(false));
+  };
+
+  const installUpdate = () => {
+    if (update?.channel === "store") {
+      setClosing(true);
+      void api
+        .openStoreUpdate()
+        .catch((caught) => setError(textOf(caught)))
+        .finally(() => setClosing(false));
+      return;
+    }
+    setInstalling(true);
+    void api
+      .installUpdate()
+      .catch((caught) => setError(textOf(caught)))
+      .finally(() => setInstalling(false));
+  };
+
+  const pages = settingsPages({
+    general: (
+      <GeneralSettings
+        theme={settings?.theme ?? "light"}
+        onTheme={(next) => void changeTheme(next)}
+        themeBusy={busy === "theme"}
+        themeError={themeError}
+        appearanceHelp="Dark mode paints this window and the Workspace view inside it. It does not change what a document exports or prints: paper stays white."
+        advancedMode={Boolean(settings?.advancedMode)}
+        onAdvanced={setAdvanced}
+      />
+    ),
+    conversations: (
+      <CompactionSection
+        auto={settings?.compactAuto ?? true}
+        atPercent={settings?.compactAtPercent ?? 70}
+        self={settings?.compactSelf ?? true}
+        onChange={setCompaction}
+      />
+    ),
+    account: (
+      <>
+        <AccountSection
+          account={{
+            signedIn,
+            name: auth?.name,
+            email: auth?.email,
+            local: auth?.local,
+          }}
+          busy={busy === "logout"}
+          error={error}
+          onSignIn={signIn}
+          onSignOut={() => void signOut()}
+          onOpenUrl={(url) => void openExternal(url)}
+        />
+        {signedIn && (
+          <CreditsSection
+            credits={credits}
+            loading={creditsLoading}
+            error={creditsError}
+            onRefresh={loadCredits}
+            refreshDisabled={creditsLoading}
           />
-          <p className="ws-settings-help">
-            The palette belongs to this product on this computer. A document
-            still exports and prints on white paper.
-          </p>
-        </section>
-      ),
-    },
-    {
-      id: "account",
-      label: "Account & Credits",
-      description: "Your account and prepaid balance.",
-      group: "Personal",
-      icon: <UserRound strokeWidth={1.8} />,
-      content: (
-        <>
-          <section className="ws-settings-block">
-            <div className="ws-settings-label">
-              <span>Account</span>
-            </div>
-            <div className="ws-account-row">
-              <span className="ws-account-badge" aria-hidden="true">
-                <UserRound strokeWidth={1.8} />
-              </span>
-              <span className="ws-account-identity">
-                <strong>{auth?.name || "Signed in"}</strong>
-                <span>{auth?.email ?? "This product's account"}</span>
-              </span>
-              <button
-                type="button"
-                className="btn btn-ghost"
-                onClick={() => void signOut()}
-                disabled={busy !== null}
-              >
-                <LogOut strokeWidth={1.9} />
-                {busy === "logout" ? "Signing out…" : "Sign out"}
-              </button>
-            </div>
-            <p className="ws-settings-help">
-              Hook Workspace shares the account, conversations and cloud-sync
-              switch with Hook.{" "}
-              <button
-                className="inline-link"
-                onClick={() => void openExternal("https://hookcode.io/")}
-              >
-                Manage access on hookcode.io
-              </button>
-              .
-            </p>
-            {error ? <p className="ws-settings-help bad" role="alert">{error}</p> : null}
-          </section>
-          <WorkspaceCredits />
-        </>
-      ),
-    },
-    {
-      id: "models",
-      label: "Models",
-      description: "Hook's models, or an OpenAI-compatible endpoint you provide.",
-      group: "Personal",
-      icon: <Cpu strokeWidth={1.8} />,
-      content: (
-        <section className="ws-settings-block">
-          <div className="ws-settings-label">
-            <span>Model access</span>
-            <span className="ws-settings-tag">
-              {settings?.customProvider ? "Your provider" : "Hook's models"}
-            </span>
-          </div>
-          <p className="ws-settings-help">
-            Use your own OpenAI-compatible endpoint instead of Hook's models; it
-            must speak the chat-completions API including tool calling. The key is
-            saved in this product's folder on this computer, sent only to the
-            endpoint you enter, and never uploaded or synced. Hook and HookChat
-            keep their own. A provider is also what lets you use Hook with no
-            credits: nothing goes through Hook's own models.
-          </p>
-          <label className="ws-settings-field">
-            <span>Endpoint</span>
-            <input
-              className="text-input"
-              spellCheck={false}
-              autoComplete="off"
-              placeholder="https://api.openai.com/v1"
-              value={baseUrl}
-              onChange={(event) => setBaseUrl(event.target.value)}
-            />
-          </label>
-          <label className="ws-settings-field">
-            <span>API key</span>
-            <input
-              className="text-input"
-              type="password"
-              spellCheck={false}
-              autoComplete="off"
-              placeholder={
-                settings?.customProvider?.hasKey
-                  ? "Saved - leave blank to keep it"
-                  : "sk-..."
-              }
-              value={apiKey}
-              onChange={(event) => setApiKey(event.target.value)}
-            />
-          </label>
-          {modelOptions.length > 0 && !manualModel ? (
-            <label className="ws-settings-field">
-              <span>Model</span>
-              <select
-                className="text-input ws-provider-select"
-                value={model}
-                onChange={(event) => setModel(event.target.value)}
-              >
-                <option value="">Choose a model</option>
-                {modelOptions.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                className="inline-link"
-                onClick={() => setManualModel(true)}
-              >
-                Enter a model name instead
-              </button>
-            </label>
-          ) : manualModel || model ? (
-            <label className="ws-settings-field">
-              <span>
-                Model{" "}
-                {manualModel && modelOptions.length === 0 ? (
-                  <em className="ws-provider-optional">(Optional)</em>
-                ) : null}
-              </span>
-              <input
-                className="text-input"
-                spellCheck={false}
-                autoComplete="off"
-                placeholder="gpt-4o-mini"
-                value={model}
-                onChange={(event) => setModel(event.target.value)}
-              />
-              {modelOptions.length > 0 ? (
-                <button
-                  type="button"
-                  className="inline-link"
-                  onClick={() => setManualModel(false)}
-                >
-                  Use the model list
-                </button>
-              ) : null}
-            </label>
-          ) : (
-            <p className="ws-settings-help">
-              Find the endpoint's models after filling in the connection, or{" "}
-              <button
-                type="button"
-                className="inline-link"
-                onClick={() => setManualModel(true)}
-              >
-                enter a model name manually
-              </button>
-              .
-            </p>
-          )}
-          <div className="ws-settings-actions">
-            <button
-              className="btn"
-              disabled={busy !== null || !baseUrl.trim()}
-              onClick={() => void loadModels()}
-            >
-              {busy === "load"
-                ? "Finding models..."
-                : modelOptions.length
-                  ? "Refresh models"
-                  : "Find models"}
-            </button>
-            <button
-              className="btn btn-primary"
-              disabled={busy !== null || !baseUrl.trim() || !model.trim()}
-              onClick={() => void saveProvider()}
-            >
-              <KeyRound strokeWidth={1.9} />
-              {busy === "save" ? "Saving..." : "Save"}
-            </button>
-            {settings?.customProvider ? (
-              <button
-                className="btn btn-ghost"
-                disabled={busy !== null}
-                onClick={() => {
-                  setBusy("remove");
-                  setError(null);
-                  setNotice(null);
-                  void api
-                    .clearCustomProvider()
-                    .then((next) => {
-                      setSettings(next);
-                      setNotice("Removed. Hook's own models are used again.");
-                    })
-                    .catch((caught) => setError(textOf(caught)))
-                    .finally(() => setBusy(null));
-                }}
-              >
-                Remove
-              </button>
-            ) : null}
-          </div>
-          {error ? <p className="ws-settings-help bad">{error}</p> : null}
-          {notice ? <p className="ws-settings-help">{notice}</p> : null}
-
-          <ModelFallbackDialog
-            open={fallbackOpen}
-            provider={baseUrl.trim()}
-            onClose={() => setFallbackOpen(false)}
-            onConfirm={(nextModel) => {
-              setError(null);
-              setModel(nextModel);
-              setManualModel(true);
-              setFallbackOpen(false);
+        )}
+      </>
+    ),
+    models: (
+      <ModelProviders
+        providers={providers}
+        saveProvider={async (input) => {
+          setSettings(await api.saveProvider(input));
+        }}
+        deleteProvider={async (id) => {
+          setSettings(await api.deleteProvider(id));
+        }}
+        discoverModels={api.customModels}
+        description={providerDescription(settings?.cloudSync !== false)}
+      />
+    ),
+    memory: <MemorySettingsSection api={memoryApi} />,
+    data: (
+      <>
+        <CloudSyncSettings
+          signedIn={signedIn}
+          enabled={settings?.cloudSync !== false}
+          local={auth?.local}
+          available={sync?.available ?? true}
+          state={sync?.state ?? "idle"}
+          pending={sync?.pending ?? 0}
+          message={sync?.message}
+          onToggle={(enabled) => {
+            void api
+              .setCloudSync(enabled)
+              .then((next) => {
+                setSettings(next);
+                refreshSync();
+              })
+              .catch((caught) => setError(textOf(caught)));
+          }}
+          onSyncNow={() => {
+            void api.syncNow().then(refreshSync);
+          }}
+        />
+        <ImportHistorySection
+          api={desktop ? importApi : undefined}
+          unavailable={
+            desktop
+              ? undefined
+              : "Importing a ChatGPT or Claude export runs in Hook on a computer, not in this browser tab."
+          }
+          onOpenUrl={(url) => void openExternal(url)}
+        />
+      </>
+    ),
+    devices: (
+      <>
+        <MachinesSettingsSection
+          signedIn={signedIn}
+          devices={devices}
+          onRename={async (id, name) => {
+            await api.renameDevice(id, name);
+            refreshDevices();
+          }}
+          onSetRemote={async (id, allowed) => {
+            await api.setDeviceRemote(id, allowed);
+            refreshDevices();
+          }}
+          onRemove={async (id) => {
+            await api.removeDevice(id);
+            refreshDevices();
+          }}
+        />
+        {desktop ? (
+          <ProjectsFolderSection
+            projectsDir={settings?.projectsDir ?? "..."}
+            projects={settings?.projects ?? []}
+            trashed={settings?.trashed ?? []}
+            onChooseDir={() => {
+              void api.pickFolder().then((path) => {
+                if (!path) return;
+                return api.setProjectsDir(path).then(setSettings);
+              });
+            }}
+            onOpenDir={() => {
+              if (settings?.projectsDir) void api.openPath(settings.projectsDir);
+            }}
+            onDeleteProject={async (id) => {
+              setSettings(await api.deleteSettingsProject(id));
+            }}
+            onRestoreProject={async (id) => {
+              setSettings(await api.restoreSettingsProject(id));
             }}
           />
-        </section>
-      ),
-    },
-    {
-      id: "data",
-      label: "Data & Sync",
-      description: "Keep conversations on this computer, or in the account.",
-      group: "Your data",
-      icon: <Cloud strokeWidth={1.8} />,
-      content: (
-        <section className="ws-settings-block">
-          <div className="ws-settings-label">
-            <span>Cloud sync</span>
-            {!sync?.enabled ? (
-              <CloudOff strokeWidth={1.8} />
-            ) : (
-              <Cloud strokeWidth={1.8} />
-            )}
-          </div>
-          <label className="settings-toggle-row">
-            <span className="settings-toggle-copy">
-              Sync my chats to the cloud
-            </span>
-            <Switch
-              label="Sync my chats to the cloud"
-              checked={!syncOff}
-              disabled={busy !== null}
-              onChange={(enabled) => {
-                setBusy("sync");
-                setError(null);
-                void api
-                  .setCloudSync(enabled)
-                  .then(async (next) => {
-                    setSettings(next);
-                    setSync(await api.syncStatus());
-                  })
-                  .catch((caught) => setError(textOf(caught)))
-                  .finally(() => setBusy(null));
-              }}
-            />
-          </label>
-          <p className="ws-settings-help">
-            The switch belongs to the account, so it applies to Hook and
-            HookChat too. When it is off, new conversations stay on this
-            computer.
-            {sync?.state === "syncing" ? " Saving your latest changes..." : ""}
-          </p>
-        </section>
-      ),
-    },
-    {
-      id: "about",
-      label: "About",
-      description: "Version and the terms Hook Workspace is offered under.",
-      group: "Hook",
-      icon: <Info strokeWidth={1.8} />,
-      content: (
-        <section className="ws-settings-block">
-          <div className="ws-settings-label">
-            <span>Hook Workspace</span>
-            <span className="ws-settings-tag">{version || "..."}</span>
-          </div>
-          <p className="ws-settings-help">
-            Free software under the GNU Affero General Public License v3.0.
-            Copyright © 2026 Ben Timor.
-          </p>
-          <div className="ws-settings-actions">
-            <button className="btn" onClick={() => void openExternal(SOURCE_URL)}>
-              Source code
-            </button>
-            <button className="btn" onClick={() => void openExternal(LICENSE_URL)}>
-              License
-            </button>
-            <button className="btn" onClick={() => void openExternal(NOTICES_URL)}>
-              Third-party notices
-            </button>
-          </div>
-        </section>
-      ),
-    },
-  ];
+        ) : (
+          <section className="sheet-section">
+            <div className="sheet-label">
+              <span>Projects folder</span>
+            </div>
+            <p className="sheet-help">
+              A browser tab has no folder on this computer. Hook Workspace on a
+              computer keeps projects there and hands them to the agent.
+            </p>
+          </section>
+        )}
+      </>
+    ),
+    extensions: (
+      <ExtensionsSettingsSection
+        extensions={(settings?.extensions ?? []) as InstalledExtensionInfo[]}
+        api={desktop ? extensionApi : undefined}
+        unavailable={
+          desktop
+            ? undefined
+            : "Extensions are installed in Hook on a computer. A browser tab cannot run them."
+        }
+      />
+    ),
+    about: (
+      <>
+        <UpdatesSection
+          version={version}
+          update={update}
+          checking={checking}
+          installing={installing}
+          closing={closing}
+          onCheck={checkUpdate}
+          onInstall={installUpdate}
+          note={
+            desktop
+              ? undefined
+              : "Hook Workspace Web updates when this page is reloaded. Your projects stay on your account."
+          }
+        />
+        <AboutSection
+          version={update?.current ?? version}
+          onOpenUrl={(url) => void openExternal(url)}
+        />
+      </>
+    ),
+  });
 
   return (
     <Dialog
       open={open}
       title="Settings"
-      description={auth?.email ?? "Signed in to Hook"}
+      description={auth?.email ?? (signedIn ? "Signed in" : "This computer only")}
       onClose={onClose}
       width={920}
-      className="settings-dialog ws-settings-dialog"
+      className="settings-dialog"
       bodyClassName="settings-dialog-body"
     >
       <SettingsLayout

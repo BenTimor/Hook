@@ -1,6 +1,17 @@
-import { invoke } from "@tauri-apps/api/core";
+﻿import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { cachedTheme, isTauri } from "@hook/ui";
+import type {
+  DevicesViewInfo,
+  ImportPreviewInfo,
+  ImportProgressInfo,
+  ImportSummaryInfo,
+  InstalledExtensionInfo,
+  MemoryViewInfo,
+  SettingsProjectInfo,
+  SettingsTrashedProjectInfo,
+  UpdateInfoLike,
+} from "@hook/chat";
 // The demo answers with the app's own version, not a typed copy: the footer of
 // a browser preview is what a Store screenshot shows.
 import { version as appVersion } from "../../package.json";
@@ -50,18 +61,31 @@ export interface AuthView {
 
 /** A model endpoint the user brought themselves, for this product only. */
 export interface CustomProvider {
+  id?: string;
+  name?: string;
   baseUrl: string;
   model: string;
   hasKey: boolean;
+  models?: string[];
 }
 
 export interface SettingsView {
   projectsDir: string;
+  projects: SettingsProjectInfo[];
+  trashed: SettingsTrashedProjectInfo[];
   advancedMode: boolean;
+  compactAuto: boolean;
+  compactAtPercent: number;
+  compactSelf: boolean;
   theme: "light" | "dark";
   plan: string | null;
   cloudSync: boolean;
+  localOnly?: boolean;
   customProvider: CustomProvider | null;
+  providers?: CustomProvider[];
+  model?: string | null;
+  thinking?: string | null;
+  extensions?: InstalledExtensionInfo[];
 }
 
 export interface SyncView {
@@ -87,8 +111,54 @@ export interface CreditBalance {
 let demoCloudSync = true;
 let demoTheme: "light" | "dark" = cachedTheme();
 let demoProvider: CustomProvider | null = null;
+let demoAdvancedMode = false;
+let demoCompactAuto = true;
+let demoCompactAt = 70;
+let demoCompactSelf = true;
 let demoWeekStart: WeekStart = "auto";
 const demoBoardPrefs = new Map<string, { state: BoardPrefs; rev: number }>();
+const demoMemory: MemoryViewInfo = {
+  enabled: true,
+  available: true,
+  entries: [],
+  pinned: 0,
+  maxPinned: 24,
+  maxEntries: 200,
+};
+
+function demoProviders(): CustomProvider[] {
+  return demoProvider
+    ? [
+        {
+          ...demoProvider,
+          id: demoProvider.id ?? "example",
+          name: demoProvider.name ?? "Example",
+          models: demoProvider.models ?? [demoProvider.model],
+        },
+      ]
+    : [];
+}
+
+function demoSettingsView(): SettingsView {
+  return {
+    projectsDir: "",
+    projects: [],
+    trashed: [],
+    advancedMode: demoAdvancedMode,
+    compactAuto: demoCompactAuto,
+    compactAtPercent: demoCompactAt,
+    compactSelf: demoCompactSelf,
+    theme: demoTheme,
+    plan: "pro",
+    cloudSync: demoCloudSync,
+    localOnly: false,
+    customProvider: demoProvider,
+    providers: demoProviders(),
+    model: null,
+    thinking: null,
+    extensions: [],
+  };
+}
 
 export interface AppInfo {
   version: string;
@@ -190,8 +260,8 @@ function demoTask(
 }
 
 /**
- * The demo document. It uses the whole dialect on purpose — a page size, a
- * callout, colour, keys, a formula, a checklist and a chart — because the
+ * The demo document. It uses the whole dialect on purpose ג€” a page size, a
+ * callout, colour, keys, a formula, a checklist and a chart ג€” because the
  * browser preview is what the documentation and the Store screenshots show.
  */
 const DEMO_DOCUMENT = `::meta{pages=a4}
@@ -216,7 +286,7 @@ Press :kbd[Ctrl+K] to reach anything from anywhere.
 
 ## The opening line
 
-The area of a circle is $\\pi r^2$, so a full-bleed circle at 320px holds about 80,000 px².
+The area of a circle is $\\pi r^2$, so a full-bleed circle at 320px holds about 80,000 pxֲ².
 
 > Make room for another idea.
 
@@ -1140,29 +1210,35 @@ const desktopApi = {
         }),
 
   getSettings: (): Promise<SettingsView> =>
-    isTauri()
-      ? invoke<SettingsView>("get_settings")
-      : Promise.resolve({
-          projectsDir: "",
-          advancedMode: false,
-          theme: demoTheme,
-          plan: "pro",
-          cloudSync: demoCloudSync,
-          customProvider: demoProvider,
-        }),
+    isTauri() ? invoke<SettingsView>("get_settings") : Promise.resolve(demoSettingsView()),
 
   setTheme: (theme: "light" | "dark"): Promise<SettingsView> => {
     if (!isTauri()) demoTheme = theme;
     return isTauri()
       ? invoke<SettingsView>("set_theme", { theme })
-      : Promise.resolve({
-          projectsDir: "",
-          advancedMode: false,
-          theme: demoTheme,
-          plan: "pro",
-          cloudSync: demoCloudSync,
-          customProvider: demoProvider,
-        });
+      : Promise.resolve(demoSettingsView());
+  },
+
+  setAdvancedMode: (enabled: boolean): Promise<SettingsView> => {
+    if (!isTauri()) demoAdvancedMode = enabled;
+    return isTauri()
+      ? invoke<SettingsView>("set_advanced_mode", { enabled })
+      : Promise.resolve(demoSettingsView());
+  },
+
+  setCompaction: (
+    auto: boolean,
+    atPercent: number,
+    selfCompact: boolean,
+  ): Promise<SettingsView> => {
+    if (!isTauri()) {
+      demoCompactAuto = auto;
+      demoCompactAt = atPercent;
+      demoCompactSelf = selfCompact;
+    }
+    return isTauri()
+      ? invoke<SettingsView>("set_compaction", { auto, atPercent, selfCompact })
+      : Promise.resolve(demoSettingsView());
   },
 
   /** The account-wide switch: turning it off here turns it off in Hook too. */
@@ -1170,14 +1246,44 @@ const desktopApi = {
     if (!isTauri()) demoCloudSync = enabled;
     return isTauri()
       ? invoke<SettingsView>("set_cloud_sync", { enabled })
-      : {
-          projectsDir: "",
-          advancedMode: false,
-          theme: demoTheme,
-          plan: "pro",
-          cloudSync: demoCloudSync,
-          customProvider: demoProvider,
-        };
+      : demoSettingsView();
+  },
+
+  async saveProvider(input: {
+    id?: string | null;
+    name: string;
+    baseUrl: string;
+    apiKey?: string;
+    model: string;
+    models?: string[];
+  }): Promise<SettingsView> {
+    if (!isTauri()) {
+      demoProvider = {
+        id: input.id ?? "example",
+        name: input.name,
+        baseUrl: input.baseUrl,
+        model: input.model,
+        hasKey: true,
+        models: input.models ?? [input.model],
+      };
+      return demoSettingsView();
+    }
+    return invoke<SettingsView>("save_provider", {
+      id: input.id ?? null,
+      name: input.name,
+      baseUrl: input.baseUrl,
+      apiKey: input.apiKey ?? null,
+      model: input.model,
+      models: input.models ?? null,
+    });
+  },
+
+  async deleteProvider(id: string): Promise<SettingsView> {
+    if (!isTauri()) {
+      demoProvider = null;
+      return demoSettingsView();
+    }
+    return invoke<SettingsView>("delete_provider", { id });
   },
 
   async setCustomProvider(
@@ -1188,35 +1294,26 @@ const desktopApi = {
     if (!isTauri()) demoProvider = { baseUrl, model, hasKey: true };
     return isTauri()
       ? invoke<SettingsView>("set_custom_provider", { baseUrl, apiKey, model })
-      : {
-          projectsDir: "",
-          advancedMode: false,
-          theme: demoTheme,
-          plan: "pro",
-          cloudSync: demoCloudSync,
-          customProvider: demoProvider,
-        };
+      : demoSettingsView();
   },
 
   async clearCustomProvider(): Promise<SettingsView> {
     if (!isTauri()) demoProvider = null;
     return isTauri()
       ? invoke<SettingsView>("clear_custom_provider")
-      : {
-          projectsDir: "",
-          advancedMode: false,
-          theme: demoTheme,
-          plan: "pro",
-          cloudSync: demoCloudSync,
-          customProvider: demoProvider,
-        };
+      : demoSettingsView();
   },
 
-  customModels: (baseUrl: string, apiKey: string): Promise<string[]> =>
+  customModels: (
+    baseUrl: string,
+    apiKey: string,
+    providerId?: string | null,
+  ): Promise<string[]> =>
     isTauri()
       ? invoke<string[]>("custom_models", {
           baseUrl: baseUrl || null,
           apiKey: apiKey || null,
+          providerId: providerId || null,
         })
       : Promise.resolve(["gpt-4o-mini", "gpt-4o", "o3-mini"]),
 
@@ -1234,7 +1331,212 @@ const desktopApi = {
           message: null,
         }),
 
-  // ── Workspace ────────────────────────────────────────────────────────────
+  syncNow: (): Promise<void> =>
+    isTauri() ? invoke<void>("sync_now") : Promise.resolve(),
+
+  memoryList: (): Promise<MemoryViewInfo> =>
+    isTauri() ? invoke<MemoryViewInfo>("memory_list") : Promise.resolve(demoMemory),
+
+  memorySave: (text: string, pinned: boolean): Promise<MemoryViewInfo> => {
+    if (!isTauri()) {
+      const now = Date.now();
+      demoMemory.entries = [
+        {
+          id: `mem-${now}`,
+          text,
+          kind: "user",
+          pinned,
+          chatId: null,
+          createdAt: now,
+          updatedAt: now,
+          age: "just now",
+        },
+        ...demoMemory.entries,
+      ];
+      demoMemory.pinned = demoMemory.entries.filter((entry) => entry.pinned).length;
+      return Promise.resolve(demoMemory);
+    }
+    return invoke<MemoryViewInfo>("memory_save", { text, pinned });
+  },
+
+  memoryUpdate: (
+    id: string,
+    text: string | null,
+    pinned: boolean | null,
+  ): Promise<MemoryViewInfo> => {
+    if (!isTauri()) {
+      demoMemory.entries = demoMemory.entries.map((entry) =>
+        entry.id === id
+          ? {
+              ...entry,
+              text: text ?? entry.text,
+              pinned: pinned ?? entry.pinned,
+              updatedAt: Date.now(),
+            }
+          : entry,
+      );
+      demoMemory.pinned = demoMemory.entries.filter((entry) => entry.pinned).length;
+      return Promise.resolve(demoMemory);
+    }
+    return invoke<MemoryViewInfo>("memory_update", { id, text, pinned });
+  },
+
+  memoryDelete: (id: string): Promise<MemoryViewInfo> => {
+    if (!isTauri()) {
+      demoMemory.entries = demoMemory.entries.filter((entry) => entry.id !== id);
+      demoMemory.pinned = demoMemory.entries.filter((entry) => entry.pinned).length;
+      return Promise.resolve(demoMemory);
+    }
+    return invoke<MemoryViewInfo>("memory_delete", { id });
+  },
+
+  memoryClear: (): Promise<MemoryViewInfo> => {
+    if (!isTauri()) {
+      demoMemory.entries = [];
+      demoMemory.pinned = 0;
+      return Promise.resolve(demoMemory);
+    }
+    return invoke<MemoryViewInfo>("memory_clear");
+  },
+
+  memorySetEnabled: (enabled: boolean): Promise<MemoryViewInfo> => {
+    if (!isTauri()) {
+      demoMemory.enabled = enabled;
+      return Promise.resolve(demoMemory);
+    }
+    return invoke<MemoryViewInfo>("memory_set_enabled", { enabled });
+  },
+
+  devicesList: (): Promise<DevicesViewInfo> =>
+    isTauri()
+      ? invoke<DevicesViewInfo>("devices_list")
+      : Promise.resolve({
+          state: "online",
+          message: null,
+          selfId: "workspace-preview",
+          selfName: "Hook Workspace",
+          devices: [],
+        }),
+
+  renameDevice: (deviceId: string, name: string): Promise<unknown> =>
+    isTauri()
+      ? invoke("device_rename", { deviceId, name })
+      : Promise.resolve({ deviceId, name }),
+
+  setDeviceRemote: (deviceId: string, allowed: boolean): Promise<unknown> =>
+    isTauri()
+      ? invoke("device_set_remote", { deviceId, allowed })
+      : Promise.resolve({ deviceId, allowed }),
+
+  removeDevice: (deviceId: string): Promise<void> =>
+    isTauri() ? invoke<void>("device_remove", { deviceId }) : Promise.resolve(),
+
+  setProjectsDir: (path: string): Promise<SettingsView> =>
+    isTauri()
+      ? invoke<SettingsView>("set_projects_dir", { path })
+      : Promise.resolve(demoSettingsView()),
+
+  deleteSettingsProject: (id: string): Promise<SettingsView> =>
+    isTauri()
+      ? invoke<SettingsView>("delete_project", { id })
+      : Promise.resolve(demoSettingsView()),
+
+  restoreSettingsProject: (id: string): Promise<SettingsView> =>
+    isTauri()
+      ? invoke<SettingsView>("restore_project", { id })
+      : Promise.resolve(demoSettingsView()),
+
+  openPath: (path: string): Promise<void> =>
+    isTauri() ? invoke<void>("open_path", { path }) : Promise.resolve(),
+
+  pickImportFile: (vendor: "chatgpt" | "claude"): Promise<string | null> =>
+    isTauri()
+      ? invoke<string | null>("pick_import_file", { vendor })
+      : Promise.resolve(`${vendor}-export.zip`),
+
+  importScan: (path: string): Promise<ImportPreviewInfo> =>
+    isTauri()
+      ? invoke<ImportPreviewInfo>("import_scan", { path })
+      : Promise.resolve({
+          source: "chatgpt",
+          vendor: "ChatGPT",
+          file: path,
+          conversations: 0,
+          new: 0,
+          updated: 0,
+          unchanged: 0,
+          keptLocal: 0,
+          messages: 0,
+          warnings: [],
+        }),
+
+  importApply: (path: string): Promise<ImportSummaryInfo> =>
+    isTauri()
+      ? invoke<ImportSummaryInfo>("import_apply", { path })
+      : Promise.resolve({
+          source: "chatgpt",
+          vendor: "ChatGPT",
+          imported: 0,
+          updated: 0,
+          unchanged: 0,
+          keptLocal: 0,
+          messages: 0,
+          chatIds: [],
+          warnings: [],
+        }),
+
+  pickFolder: (title?: string): Promise<string | null> =>
+    isTauri()
+      ? invoke<string | null>("pick_folder", { title: title ?? null })
+      : Promise.resolve("C:/Users/you/Documents/Hook/site"),
+
+  pickExtensionSource: (kind: "folder" | "archive"): Promise<string | null> =>
+    isTauri()
+      ? invoke<string | null>("pick_extension_source", { kind })
+      : Promise.resolve(null),
+
+  installExtension: (path: string): Promise<SettingsView> =>
+    isTauri()
+      ? invoke<SettingsView>("install_extension", { path })
+      : Promise.resolve(demoSettingsView()),
+
+  setExtensionEnabled: (id: string, enabled: boolean): Promise<SettingsView> =>
+    isTauri()
+      ? invoke<SettingsView>("set_extension_enabled", { id, enabled })
+      : Promise.resolve(demoSettingsView()),
+
+  removeExtension: (id: string): Promise<SettingsView> =>
+    isTauri()
+      ? invoke<SettingsView>("remove_extension", { id })
+      : Promise.resolve(demoSettingsView()),
+
+  setExtensionSetting: (
+    id: string,
+    key: string,
+    value: unknown,
+  ): Promise<SettingsView> =>
+    isTauri()
+      ? invoke<SettingsView>("set_extension_setting", { id, key, value })
+      : Promise.resolve(demoSettingsView()),
+
+  checkUpdate: (): Promise<UpdateInfoLike> =>
+    isTauri()
+      ? invoke<UpdateInfoLike>("check_update")
+      : Promise.resolve({
+          current: appVersion,
+          latest: appVersion,
+          minimum: "0.0.0",
+          channel: "direct",
+          available: false,
+        }),
+
+  installUpdate: (): Promise<void> =>
+    isTauri() ? invoke<void>("install_update") : Promise.resolve(),
+
+  openStoreUpdate: (): Promise<void> =>
+    isTauri() ? invoke<void>("open_store_update") : Promise.resolve(),
+
+  // ג”€ג”€ Workspace ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€
   projects: () => call<{ projects: Project[] }>("GET", "/projects"),
   moveTreeItem: (projectId: string, item: { kind: TreeKind; id: string }, parentId: string | null, beforeId: string | null) =>
     call<{ changes: import("./types").Change[] }>("PATCH", `/projects/${projectId}/tree`, { ...item, parentId, beforeId }),
@@ -1422,7 +1724,7 @@ const desktopApi = {
  * page. A web build installs a real implementation here instead, and the same
  * components then talk to the account's HTTP API. A method left out keeps the
  * demo's answer, which is what lets this land without answering every call at
- * once — and what keeps `pnpm workspace:web` working as the mock it always was.
+ * once ג€” and what keeps `pnpm workspace:web` working as the mock it always was.
  */
 export type WebApi = { [K in keyof typeof desktopApi]?: (typeof desktopApi)[K] };
 
@@ -1437,7 +1739,7 @@ export function setWebApi(next: WebApi | null): void {
  * are `invoke`-only because the bytes never leave this computer in a desktop
  * build. In a tab they are HTTP against the account, and the two functions keep
  * their signatures so a document drawn in either place resolves its
- * `hook:picture/pic_…` the same way.
+ * `hook:picture/pic_ג€¦` the same way.
  */
 export interface WebHooks {
   /**
@@ -1490,6 +1792,32 @@ export function onAuthEvent(callback: (view: AuthView) => void): () => void {
   };
 }
 
+/** Import progress from the backend while a ChatGPT/Claude export is written. */
+export function onImportEvent(
+  listener: (event: ImportProgressInfo) => void,
+): () => void {
+  if (!isTauri()) return () => {};
+  const pending = listen<ImportProgressInfo>("hook://import", (event) =>
+    listener(event.payload),
+  );
+  return () => {
+    void pending.then((off) => off()).catch(() => {});
+  };
+}
+
+/** The relay pushes the machine list as machines connect and rename. */
+export function onDevicesEvent(
+  listener: (view: DevicesViewInfo) => void,
+): () => void {
+  if (!isTauri()) return () => {};
+  const pending = listen<DevicesViewInfo>("hook://devices", (event) =>
+    listener(event.payload),
+  );
+  return () => {
+    void pending.then((off) => off()).catch(() => {});
+  };
+}
+
 /** A completed agent write invalidates Workspace's existing changes feed. */
 export function onWorkspaceChange(callback: () => void): () => void {
   if (!isTauri()) {
@@ -1522,7 +1850,7 @@ export interface StoredPicture {
 
 /**
  * A picture by id, as a data URL. This machine first, then the document's
- * project on the account — the same call every surface that draws a document
+ * project on the account ג€” the same call every surface that draws a document
  * makes (`setPictureLoader` in @hook/markdown).
  */
 export async function pictureDataUrl(pictureId: string): Promise<string | undefined> {
@@ -1539,7 +1867,7 @@ export async function pictureDataUrl(pictureId: string): Promise<string | undefi
 
 /**
  * Store a picture in a project and answer its id. The Markdown then carries
- * `hook:picture/pic_…`, never the bytes: a document stays the size of text.
+ * `hook:picture/pic_ג€¦`, never the bytes: a document stays the size of text.
  */
 export async function pictureUpload(
   projectId: string,
@@ -1567,7 +1895,7 @@ export interface PdfExport {
  *
  * The page is what prints, not what is being edited: the caller puts the
  * document on the sheet first (`pdf.ts`), the print stylesheet decides the
- * rest, and `page` is the paper — one page's width, and its height when the
+ * rest, and `page` is the paper ג€” one page's width, and its height when the
  * sheet is one page as tall as the document (margins included, in inches).
  * `heightIn: null` leaves the height to the writer, which is what a document
  * laid out as pages wants: the paper is a fixed size and its own breaks cut it.

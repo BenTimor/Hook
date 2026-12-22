@@ -821,12 +821,13 @@ most of the time. Two consequences shaped the code:
   extra`), because a copy that dropped them and pushed itself back would strip a
   compacted chat's summary off every device.
 
-The account also owns two settings a tab draws, so sync adopts them: advanced mode
-(`/api/auth/me`, and a change here is pushed to `/api/auth/preferences` — only when
-it changed, or a theme save would flip the phone's view) and the personal endpoint
-(`/api/account/providers/secret`, adopted only when this browser has none, because
-the key typed here belongs to this tab). Chats are not the only synced thing: memory
-entries travel the same way.
+The account also owns settings a tab draws, so sync adopts them: advanced mode,
+cloud sync and the three compaction values from `/api/auth/me`, with a change
+pushed to `/api/auth/preferences` only when it changed (or a theme save would
+flip the phone's view), and the personal endpoint
+(`/api/provider/secret`, adopted only when this browser has none, because the
+key typed here belongs to this tab and is pushed to `/api/provider` when saved).
+Chats are not the only synced thing: memory entries travel the same way.
 
 **A turn is live because a message says so.** `turns.ts` only draws the work
 fold — the reasoning as it arrives and each script's card while it runs — for a
@@ -850,11 +851,18 @@ heard the chat's id from the `TurnSummary` when the turn ended, and a mid-turn
 `title` event could only patch a row in the list, never add one. The desktop's
 `started` event plays the same part.
 
-**The tab's Settings is the desktop's Settings.** `apps/web` renders
-`@hook/ui`'s `SettingsLayout` with the same page group and the same controls
-(`ThemeChoice`, `Switch`, `.provider-field`, `.text-input`, `.btn`), and imports
-the chat product's own `window.css`/`tailwind.css` for the shell — a second
-stylesheet is how the tab looked like a different product.
+**The tab's Settings is the desktop's Settings.** `apps/web` renders the shared
+page directory and the same section components in `@hook/chat` that the chat
+window draws (`GeneralSettings`, `CompactionSection`, `AccountSection`,
+`CreditsSection`, `ModelProviders`, `MemorySettingsSection`,
+`CloudSyncSettings`, `ImportHistorySection`, `MachinesSettingsSection`,
+`ExtensionsSettingsSection`, `UpdatesSection`, `AboutSection`) inside
+`@hook/ui`'s `SettingsLayout`, and imports the chat product's own
+`window.css`/`tailwind.css` for the shell — a second stylesheet is how the tab
+looked like a different product. The tab can do what its browser supports:
+memory is editable, its personal endpoint is one `ModelProviders` row, devices
+come from its relay view, and Import/Extensions explain that those run in Hook
+on a computer.
 
 **What a tab can and cannot do is one table**, `hook-web::host::route`, and it is
 checked against `hook_api::paths()`: every function in the universal API has an

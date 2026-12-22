@@ -313,6 +313,8 @@ pub fn builder(
             commands::remove_extension,
             commands::set_extension_setting,
             commands::pick_extension_source,
+            commands::pick_import_file,
+            commands::pick_folder,
             commands::set_compaction,
             commands::set_theme,
             commands::set_custom_provider,

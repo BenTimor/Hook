@@ -102,6 +102,11 @@ impl<'a> Syncer<'a> {
             // point of local-only.
             return Ok(Report::default());
         };
+        // The account's switch is off: nothing leaves or arrives, and the tab
+        // does not even ask. Turning it back on posts the preference first.
+        if settings.cloud_sync == Some(false) {
+            return Ok(Report::default());
+        }
         let _ = token;
         let mut state = self.state().await?;
         // The index alone: one chat's messages are read only when that chat is
@@ -468,14 +473,28 @@ impl<'a> Syncer<'a> {
             {
                 settings.advanced = advanced;
             }
-            // The account-wide sync switch, off means nothing leaves here.
-            if me
+            // The account-wide sync switch.
+            if let Some(cloud) = me
                 .get("user")
                 .and_then(|user| user.get("cloudSync"))
                 .and_then(Value::as_bool)
-                == Some(false)
             {
-                settings.cloud_sync = Some(false);
+                settings.cloud_sync = Some(cloud);
+            }
+            if let Some(user) = me.get("user") {
+                if let Some(auto) = user.get("compactAuto").and_then(Value::as_bool) {
+                    settings.compact_auto = Some(auto);
+                }
+                if let Some(at) = user
+                    .get("compactAt")
+                    .and_then(Value::as_u64)
+                    .filter(|at| (40..=95).contains(at))
+                {
+                    settings.compact_at_percent = Some(at as u8);
+                }
+                if let Some(compact_self) = user.get("compactSelf").and_then(Value::as_bool) {
+                    settings.compact_self = Some(compact_self);
+                }
             }
         }
 
@@ -534,6 +553,11 @@ impl<'a> Syncer<'a> {
 
     /// Tell the account about a preference changed in this tab.
     pub async fn set_advanced(&self, advanced: bool) -> Result<(), String> {
+        self.set_preferences(json!({ "advancedMode": advanced })).await
+    }
+
+    /// Post account-level preferences: advanced mode, cloud sync, compaction.
+    pub async fn set_preferences(&self, body: Value) -> Result<(), String> {
         if self.backend.token().is_none() {
             return Ok(());
         }
@@ -541,7 +565,7 @@ impl<'a> Syncer<'a> {
             .http(HttpCall {
                 method: "POST",
                 path: "/api/auth/preferences".into(),
-                body: Some(json!({ "advancedMode": advanced })),
+                body: Some(body),
             })
             .await
             .map(|_| ())

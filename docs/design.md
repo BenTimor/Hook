@@ -102,7 +102,9 @@ resizing itself has no width animation. The composer and sent pictures reuse
 Hook Chat's shared picker, paste/drop, six-image limit, thumbnails and lightbox.
 
 Workspace's rail footer groups Ask Hook and Settings; account controls stay
-inside Settings, matching the chat product.
+inside Settings, matching the chat product. Its Settings uses the same shared
+pages and sections as Hook Chat and Hook Web, so groups, labels, order, icons,
+account row, credits card and section markup do not drift between products.
 Show account identity and Sign out together on the Account & Credits settings
 page, using the existing account row and a quiet button with a logout icon.
 The credits card matches Hook Chat's USD amount, prepaid status and Add credits /
@@ -169,7 +171,8 @@ product is offered from the rail. A guest's Sign in with Google is the
 top-right pill of the chat tab's header (`SignInButton`), not a card in the
 middle of the hero: it stays above a conversation the guest is already having
 with their own endpoint, and it stands down while Settings is open, where the
-Account and Models pages draw the shared `SignInCard` themselves. A failed
+Account page draws its own Sign in row and Models lets a guest add one
+endpoint. A failed
 attempt or a refused callback is said on the composer's error line, the one
 place the tab puts every other failure. The chat rail, Workspace's rail and
 Workspace's sign-in card end with `InstallCta`: one accent-tinted row — a pill

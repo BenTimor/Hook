@@ -11,7 +11,7 @@
  * and tested without a browser. What is here is the frame around it.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { claimLandingPrompt, endWebSession, type AccountUser } from "@hook/account";
 
 import {
@@ -25,7 +25,16 @@ import {
   modelPrice,
   type ShellSuggestion,
 } from "@hook/chat";
-import type { ChatMessage, ContextUsage, ShellChat, ShellHit, StreamStep } from "@hook/chat";
+import type {
+  ChatMessage,
+  ContextUsage,
+  CreditBalanceInfo,
+  MemoryApi,
+  MemoryViewInfo,
+  ShellChat,
+  ShellHit,
+  StreamStep,
+} from "@hook/chat";
 import { HookMark, InstallCta } from "@hook/ui";
 import {
   Code2,
@@ -147,7 +156,9 @@ export function App({ account, authError }: { account: AccountUser | null; authE
   const [catalogue, setCatalogue] = useState<Catalogue | null>(null);
   /// The model the open conversation is answered by; `null` means the device's.
   const [chatModel, setChatModel] = useState<string | null>(null);
-  const [catalogueLoading, setCatalogueLoading] = useState(false);
+  const [credits, setCredits] = useState<CreditBalanceInfo | null>(null);
+  const [creditsLoading, setCreditsLoading] = useState(false);
+  const [creditsError, setCreditsError] = useState<string | null>(null);
   const [footprint, setFootprint] = useState<SettingsHandlers["footprint"]>(null);
   const [sync, setSync] = useState<SyncStatus>({ phase: token() ? "idle" : "off", at: 0 });
   const searchRef = useRef<HTMLInputElement>(null);
@@ -174,16 +185,49 @@ export function App({ account, authError }: { account: AccountUser | null; authE
 
   /** Hook's catalogue: the account's models, and what each one costs. */
   const refreshCatalogue = useCallback(async (current: Engine) => {
-    setCatalogueLoading(true);
     try {
       const json = await current.catalogue();
       setCatalogue(json && json !== "null" ? parse<Catalogue>(json) : null);
     } catch {
       setCatalogue(null);
-    } finally {
-      setCatalogueLoading(false);
     }
   }, []);
+
+  /** What the account can spend on Hook's own models. */
+  const refreshCredits = useCallback(async (current: Engine) => {
+    if (!token()) {
+      setCredits(null);
+      return;
+    }
+    setCreditsLoading(true);
+    setCreditsError(null);
+    try {
+      setCredits(parse<CreditBalanceInfo>(await current.credits()));
+    } catch (error: unknown) {
+      setCreditsError(
+        error instanceof Error ? error.message : "Could not read your balance.",
+      );
+    } finally {
+      setCreditsLoading(false);
+    }
+  }, []);
+
+  /** Settings › Memory talks to the same document the agent remembers into. */
+  const memoryApi = useMemo<MemoryApi>(
+    () => ({
+      list: async () => parse<MemoryViewInfo>(await engineRef.current!.memoryList()),
+      save: async (text, pinned) =>
+        parse<MemoryViewInfo>(await engineRef.current!.memorySave(text, pinned)),
+      update: async (id, text, pinned) =>
+        parse<MemoryViewInfo>(await engineRef.current!.memoryUpdate(id, text, pinned)),
+      delete: async (id) =>
+        parse<MemoryViewInfo>(await engineRef.current!.memoryDelete(id)),
+      clear: async () => parse<MemoryViewInfo>(await engineRef.current!.memoryClear()),
+      setEnabled: async (enabled) =>
+        parse<MemoryViewInfo>(await engineRef.current!.memorySetEnabled(enabled)),
+    }),
+    [],
+  );
 
   /** One sync cycle, asked for by the loop below. */
   const syncNow = useCallback(async () => {
@@ -214,7 +258,10 @@ export function App({ account, authError }: { account: AccountUser | null; authE
         // The first cycle is what brings the account's conversations in. It runs
         // after the first paint, so a tab with nothing local still draws at once.
         void refreshFootprint(engine);
-        if (token()) void refreshCatalogue(engine);
+        if (token()) {
+          void refreshCatalogue(engine);
+          void refreshCredits(engine);
+        }
         // A reload lands where the person was: the conversation they had open,
         // or the new-chat screen they were on. Nothing is opened by default —
         // refreshing from home must not drop you into the newest chat.
@@ -631,6 +678,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
       // so what Settings draws is re-read here. Without it a theme change saved
       // over a stale copy of advanced mode, and told the account so.
       if (report.changed) void refreshFootprint(current);
+      if (report.changed) void refreshCredits(current);
       const stored = parse<Settings>(await current.settings());
       setSettings((now) => (JSON.stringify(now) === JSON.stringify(stored) ? now : stored));
       applyTheme(stored.theme);
@@ -649,7 +697,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
       setSync((now: SyncStatus) => ({ ...now, phase: "failed" }));
       throw error;
     }
-  }, [syncNow, refreshFootprint]);
+  }, [syncNow, refreshFootprint, refreshCredits]);
 
   const loopRef = useRef<SyncLoop | null>(null);
 
@@ -912,6 +960,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
               setPanel(next);
               if (next === "settings" && engineRef.current) {
                 void refreshFootprint(engineRef.current);
+                void refreshCredits(engineRef.current);
               }
             }}
           >
@@ -945,12 +994,23 @@ export function App({ account, authError }: { account: AccountUser | null; authE
           {panel === "settings" ? (
             <SettingsPage
               settings={settings}
-              account={{ signedIn, name: account?.name ?? null }}
-              catalogue={catalogue}
-              catalogueLoading={catalogueLoading}
-              onRefreshCatalogue={() => {
+              account={{
+                signedIn,
+                name: account?.name ?? null,
+                email: account?.email ?? null,
+              }}
+              credits={credits}
+              creditsLoading={creditsLoading}
+              creditsError={creditsError}
+              onRefreshCredits={() => {
                 const current = engineRef.current;
-                if (current) void refreshCatalogue(current);
+                if (current) void refreshCredits(current);
+              }}
+              memory={memoryApi}
+              onMemoryChanged={() => kick()}
+              onOpenChat={(chatId) => {
+                setPanel("none");
+                void open(chatId);
               }}
               onSave={async (next) => {
                 await engineRef.current?.saveSettings(JSON.stringify(next));

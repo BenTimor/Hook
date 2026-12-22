@@ -427,7 +427,8 @@ Contents:
 - `apps/web/` — Hook in a browser tab. **It draws what the desktop draws**:
   `packages/chat/window.css` (the chat product's own stylesheet, which the window
   loads too) plus `packages/chat/src/shell/` — `ChatRow`, `ChatList`, `Hero`, prop
-  driven over a `ShellChat` — and `@hook/ui`'s `SettingsLayout` for Settings. A
+  driven over a `ShellChat` — and `@hook/ui`'s `SettingsLayout` over the shared
+  `packages/chat/src/settings/` pages and sections for Settings. A
   tab with its own frame is a second product, and it looked like one. Everything
   that decides an answer is `crates/hook-web` compiled to wasm. The page's half is
   a handful of small modules: `lib/storage.ts` (one IndexedDB store, one key per
@@ -446,7 +447,7 @@ Contents:
   session change reloads the tab into its account-specific store. What only a
   tab has sits in `App.tsx`'s frame: the guest's Sign in with Google is the
   pane header's top-right button (`components/SignInButton.tsx`, hidden while
-  Settings draws its own card) and the rail ends with `@hook/ui`'s
+  Settings is open) and the rail ends with `@hook/ui`'s
   `InstallCta` to `hookcode.io` in a new tab — `docs/design.md` has why.
   **A signed-in tab syncs like any other device**:
   `crates/hook-web/src/sync.rs` pushes and pulls conversations, tombstones and
@@ -682,10 +683,15 @@ the roles; the tokens below are the values.
 - `packages/ui/src/SettingsLayout.tsx` - the two-pane Settings shell every
   product shares: grouped categories on the left, one page on the right, and the
   chosen page remembered in `localStorage`. A host supplies the pages and a
-  `storageKey`; account, sync and model behaviour stay in the product. Hook's
-  pages are General, Conversations, Account & Credits, Models, Memory, Data &
-  Sync, Devices & Projects and About; Workspace has the subset it owns, and the
-  phone presents the same page names as an index.
+  `storageKey`; account, sync and model behaviour stay in the product.
+- `packages/chat/src/settings/` — the one Settings page directory
+  (`pages.tsx`: groups, labels, icons, descriptions and order for General,
+  Conversations, Account & Credits, Models, Memory, Data & Sync, Devices &
+  Projects, Extensions and About) and the section components every product
+  draws (`sections.tsx`, with `settings.css`). Hook Chat, Hook Web and Hook
+  Workspace pass their backend adapters for the same pages instead of each
+  keeping a second set of markup; the phone presents the same names as an
+  index.
 
 ## The account service
 

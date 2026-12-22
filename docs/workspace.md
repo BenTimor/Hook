@@ -51,14 +51,20 @@ project name, inviter profile when available, and Accept/Decline buttons. Accept
 opens the joined project. Home also lists existing projects and offers Create a
 project and Plan with Hook. Home and Invites sit near the top of the rail;
 the invite count stays visible while working inside a project.
-The rail ends with **Settings**, matching Hook Chat. Account identity and
+The rail ends with **Settings**, matching Hook Chat. It uses the same shared
+page directory and section components as Hook Chat and Hook Web: General,
+Conversations, Account & Credits, Models, Memory, Data & Sync, Devices &
+Projects, Extensions and About, in that order. Account identity and
 **Sign out** live in **Settings → Account & Credits**. Signing out uses the shared
 account operation and returns to sign-in; a failure keeps Settings open with
-an error so the user can retry.
-The same page shows the prepaid USD balance from the shared `credits_balance`
-command, with Refresh balance and Add credits actions matching Hook Chat.
-Opening the page loads the balance; a refresh failure keeps the last known
-amount and shows an error with a retry action.
+an error so the user can retry. The same page shows the prepaid USD balance
+from the shared `credits_balance` command, with the same credits card and
+actions as Hook Chat. Opening the page loads the balance; a refresh failure
+keeps the last known amount and shows an error with a retry action. The Rust
+half is the same `hook-core`, so memory, devices, the projects folder,
+extensions, models and updates work through its commands; in
+`workspace.hookcode.io` the browser answers the account-backed pages and
+explains the computer-only ones.
 
 ## The tree
 

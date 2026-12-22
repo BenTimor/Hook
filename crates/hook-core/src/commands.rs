@@ -1445,6 +1445,53 @@ pub async fn pick_extension_source(
     Ok(chosen.into_iter().next().map(|path| path.to_string()))
 }
 
+/// Pick a ChatGPT or Claude export file for Settings › Data & Sync.
+#[tauri::command]
+pub async fn pick_import_file(
+    app: AppHandle,
+    vendor: Option<String>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let title = match vendor.as_deref() {
+        Some("claude") => "Choose the Claude export you downloaded",
+        _ => "Choose the export you downloaded",
+    };
+    app.dialog()
+        .file()
+        .set_title(title)
+        .add_filter("Conversation export", &["zip", "json"])
+        .pick_files(move |chosen| {
+            let _ = tx.send(chosen);
+        });
+    let chosen = rx.await.map_err(|e| e.to_string())?.unwrap_or_default();
+    Ok(chosen
+        .into_iter()
+        .next()
+        .map(|path| path.to_string()))
+}
+
+/// Pick a folder for this product's projects from a native settings page.
+#[tauri::command]
+pub async fn pick_folder(
+    app: AppHandle,
+    title: Option<String>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title(title.as_deref().unwrap_or("Choose a folder for your projects"))
+        .pick_folders(move |chosen| {
+            let _ = tx.send(chosen);
+        });
+    let chosen = rx.await.map_err(|e| e.to_string())?.unwrap_or_default();
+    Ok(chosen
+        .into_iter()
+        .next()
+        .map(|path| path.to_string()))
+}
+
 #[tauri::command]
 pub async fn set_projects_dir(
     state: State<'_, Arc<AppState>>,

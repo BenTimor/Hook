@@ -5,13 +5,16 @@ The Settings dialog, appearance (light/dark), advanced mode (thinking, tool call
 ## The settings dialog
 
 Settings (gear in the sidebar footer) is a two-pane dialog: grouped pages on the
-left, one subject on the right. The pages are **General** (Appearance and
-Advanced mode), **Conversations** (how a long conversation is folded),
+left, one subject on the right. The page list is one shared directory in
+`packages/chat/src/settings/pages.tsx`, so Hook, Hook Web and Hook Workspace
+present the same names in the same order. The pages are **General** (Appearance
+and Advanced mode), **Conversations** (how a long conversation is folded),
 **Account & Credits** (the account and its prepaid balance), **Models**
 (Hook's models and your own endpoints), **Memory**, **Data & Sync** (cloud sync
 and Import history), **Devices & Projects** (the account's computers and the
-projects folder) and **About** (version, updates and the license). The page you
-chose is remembered for the next time Settings opens.
+projects folder), **Extensions** (installed local tools, commands and hooks)
+and **About** (version, updates and the license). The page you chose is
+remembered for the next time Settings opens.
 
 Management screens are one click away instead of being always open: a model
 provider is added or edited from **Models**, the project list from **Devices &

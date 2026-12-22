@@ -705,6 +705,7 @@ pub fn set_endpoint(json: String) -> Promise {
     promise_of(async move {
         let session = session()?;
         let mut settings = session.settings().await?;
+        let before = settings.endpoint.clone();
         settings.endpoint = if json.trim().is_empty() || json == "null" {
             None
         } else {
@@ -717,24 +718,74 @@ pub fn set_endpoint(json: String) -> Promise {
         {
             settings.model = Some(model);
         }
-        session.save_settings(&settings).await
+        session.save_settings(&settings).await?;
+        if session.signed_in() {
+            // Keep the account's encrypted copy in step with this browser. A
+            // deployment without a provider secret refuses the upload; that must
+            // not undo the local save.
+            let _ = session.share_endpoint(before.as_ref()).await;
+        }
+        Ok(())
     })
 }
 
-/// The memories, for a settings panel.
-///
-/// Not `memory`: a wasm module exports its linear memory under that name, and a
-/// second `memory` export makes the whole instance uninstantiable
-/// ("Duplicate export name 'memory'"). The browser found that; a check does not.
-#[wasm_bindgen(js_name = memoryEntries)]
-pub fn memory_entries() -> Promise {
+/// The memories, for Settings. The exported name avoids `memory`, which is the
+/// wasm module's own linear memory: a second export with that name makes the
+/// whole instance uninstantiable ("Duplicate export name 'memory'").
+#[wasm_bindgen(js_name = memoryList)]
+pub fn memory_list() -> Promise {
     promise_of(async move {
         let session = session()?;
-        let memory = session.memory().await?;
-        Ok(serde_json::json!({
-            "entries": memory.live().collect::<Vec<_>>(),
-            "rev": memory.rev,
-        }))
+        session.memory_view().await
+    })
+}
+
+#[wasm_bindgen(js_name = memorySave)]
+pub fn memory_save(text: String, pinned: bool) -> Promise {
+    promise_of(async move {
+        let session = session()?;
+        session.memory_save(&text, pinned).await
+    })
+}
+
+#[wasm_bindgen(js_name = memoryUpdate)]
+pub fn memory_update(id: String, text: Option<String>, pinned: Option<bool>) -> Promise {
+    promise_of(async move {
+        let session = session()?;
+        session.memory_update(&id, text.as_deref(), pinned).await
+    })
+}
+
+#[wasm_bindgen(js_name = memoryDelete)]
+pub fn memory_delete(id: String) -> Promise {
+    promise_of(async move {
+        let session = session()?;
+        session.memory_delete(&id).await
+    })
+}
+
+#[wasm_bindgen(js_name = memoryClear)]
+pub fn memory_clear() -> Promise {
+    promise_of(async move {
+        let session = session()?;
+        session.memory_clear().await
+    })
+}
+
+#[wasm_bindgen(js_name = memorySetEnabled)]
+pub fn memory_set_enabled(enabled: bool) -> Promise {
+    promise_of(async move {
+        let session = session()?;
+        session.memory_set_enabled(enabled).await
+    })
+}
+
+/// What the account can spend on Hook's own models, in USD.
+#[wasm_bindgen]
+pub fn credits() -> Promise {
+    promise_of(async move {
+        let session = session()?;
+        session.credits().await
     })
 }
 

@@ -1,51 +1,58 @@
 /**
  * Hook in a tab: its Settings.
  *
- * Drawn with the same `SettingsLayout` the chat window, Hook Workspace and the
- * phone use, and the same controls (`ThemeChoice`, `.settings-toggle-row`,
- * `.provider-field`, `.btn`) — settings is the surface where a product looks
- * most obviously "not ours" when it invents its own, so this one invents nothing.
- * What differs is only what a tab *has*: one endpoint instead of a list of
- * providers and the shared browser account.
- *
- * Rust decides: the settings document, the model, the endpoint, whether this tab
- * is signed in. This file draws them and passes the person's answer back.
+ * The page list, the controls and the section markup are the desktop's — the
+ * shared pieces in `@hook/chat` are the same ones the chat window and Hook
+ * Workspace render. What differs is only what a tab *has*: one endpoint, the
+ * shared browser account, memory in this browser, and the relay's machine list.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { HardDrive, Trash2 } from "lucide-react";
+import { startWebSignIn } from "@hook/account";
+import { SettingsLayout } from "@hook/ui";
 import {
-  ArrowUpRight,
-  Check,
-  HardDrive,
-  KeyRound,
-  LogOut,
-  RefreshCw,
-  ShieldCheck,
-  Sparkles,
-  Trash2,
-  UserRound,
-} from "lucide-react";
-import { SettingsLayout, Switch, ThemeChoice } from "@hook/ui";
-import { modelPrice } from "@hook/chat";
-import type { SettingsPage as Page, Theme } from "@hook/ui";
+  AboutSection,
+  AccountSection,
+  CloudSyncSettings,
+  CompactionSection,
+  CreditsSection,
+  ExtensionsSettingsSection,
+  GeneralSettings,
+  ImportHistorySection,
+  MachinesSettingsSection,
+  MemorySettingsSection,
+  ModelProviders,
+  UpdatesSection,
+  providerDescription,
+  settingsPages,
+  type CreditBalanceInfo,
+  type DevicesViewInfo,
+  type MemoryApi,
+  type ModelProvider,
+} from "@hook/chat";
 
-import type { Catalogue, CatalogueModel, Endpoint, Settings } from "../lib/engine";
-import { byokRoot } from "../lib/api";
-import { SignInCard } from "./SignInCard";
+import type { Endpoint, Settings } from "../lib/engine";
+import { byokRoot, request } from "../lib/api";
+import { view as relayView } from "../lib/relay";
+import { version as webVersion } from "../../package.json";
 
 /** What the page needs from the app, and nothing more. */
 export interface SettingsHandlers {
   settings: Settings | null;
-  /** Signed in, with the account's name when the service answered one. */
-  account: { signedIn: boolean; name?: string | null };
-  /** Hook's catalogue, or `null` when signed out (Hook serves no model then). */
-  catalogue: Catalogue | null;
-  catalogueLoading: boolean;
-  onRefreshCatalogue: () => void;
+  /** Signed in, with the account's name and email when known. */
+  account: { signedIn: boolean; name?: string | null; email?: string | null };
+  credits: CreditBalanceInfo | null;
+  creditsLoading: boolean;
+  creditsError?: string | null;
+  onRefreshCredits: () => void;
   onSave: (settings: Settings) => Promise<void>;
   onEndpoint: (endpoint: Endpoint | null) => Promise<void>;
   onSignOut: () => Promise<void>;
   authError?: string | null;
+  memory: MemoryApi;
+  onMemoryChanged: () => void;
+  onOpenChat: (chatId: string) => void;
   footprint: { chats: number; messages: number; memories: number } | null;
   onWipe: () => void;
   /** The sync line, so "it is not syncing" is visible here too. */
@@ -54,391 +61,319 @@ export interface SettingsHandlers {
 }
 
 export function SettingsPage(handlers: SettingsHandlers) {
-  const pages: Page[] = [
-    {
-      id: "general",
-      label: "General",
-      group: "Hook",
-      icon: <Sparkles strokeWidth={1.8} />,
-      description:
-        "How this tab draws a conversation. The account's own preferences — advanced mode, models — follow you to the desktop and the phone.",
-      content: <GeneralPage {...handlers} />,
-    },
-    {
-      id: "models",
-      label: "Models",
-      group: "Hook",
-      icon: <KeyRound strokeWidth={1.8} />,
-      description:
-        "Signed in, Hook's own models run against your credits. Signed out — or instead — this tab can ask an endpoint you name.",
-      content: <ModelsPage {...handlers} />,
-    },
-    {
-      id: "account",
-      label: "Account",
-      group: "Hook",
-      icon: <UserRound strokeWidth={1.8} />,
-      content: <AccountPage {...handlers} />,
-    },
-    {
-      id: "data",
-      label: "Data",
-      group: "Hook",
-      icon: <HardDrive strokeWidth={1.8} />,
-      description:
-        "Conversations, drafts and memories live in this browser's storage. Signing in copies conversations and memories to the account; signing out never deletes them.",
-      content: <DataPage {...handlers} />,
-    },
-  ];
-  return <SettingsLayout pages={pages} storageKey="hook.web.settings.page" />;
+  const pages = settingsPages({
+    general: <GeneralPage {...handlers} />,
+    conversations: <ConversationsPage {...handlers} />,
+    account: <AccountPage {...handlers} />,
+    models: <ModelsPage {...handlers} />,
+    memory: (
+      <MemorySettingsSection
+        api={handlers.memory}
+        onOpenChat={handlers.onOpenChat}
+        onChanged={handlers.onMemoryChanged}
+      />
+    ),
+    data: <DataPage {...handlers} />,
+    devices: <DevicesPage {...handlers} />,
+    extensions: (
+      <ExtensionsSettingsSection
+        extensions={[]}
+        unavailable="Extensions are installed in Hook on a computer. A browser tab cannot run them."
+      />
+    ),
+    about: (
+      <>
+        <UpdatesSection
+          version={webVersion}
+          update={{
+            current: webVersion,
+            latest: webVersion,
+            minimum: "0.0.0",
+            channel: "manual",
+            available: false,
+          }}
+          note="Hook Web updates when this page is reloaded. Your chats and projects stay where they are."
+        />
+        <AboutSection version={webVersion} />
+      </>
+    ),
+  });
+  return (
+    <SettingsLayout
+      pages={pages}
+      storageKey="hook.web.settings.page"
+    />
+  );
 }
 
 // ---- General -------------------------------------------------------------
 
-function GeneralPage({ settings, onSave, sync, onSync }: SettingsHandlers) {
-  const theme: Theme = settings?.theme === "dark" ? "dark" : "light";
+function GeneralPage({ settings, onSave }: SettingsHandlers) {
+  const theme = settings?.theme === "dark" ? "dark" : "light";
+  return (
+    <GeneralSettings
+      theme={theme}
+      onTheme={(next) => void onSave({ ...(settings ?? {}), theme: next })}
+      appearanceHelp="Dark mode paints this tab and the Workspace view inside it. It does not change what a document exports or prints: paper stays white."
+      advancedMode={Boolean(settings?.advanced)}
+      onAdvanced={(checked) =>
+        void onSave({ ...(settings ?? {}), advanced: checked })
+      }
+    />
+  );
+}
+
+// ---- Conversations -------------------------------------------------------
+
+function ConversationsPage({ settings, onSave }: SettingsHandlers) {
+  return (
+    <CompactionSection
+      auto={settings?.compact_auto ?? true}
+      atPercent={settings?.compact_at_percent ?? 70}
+      self={settings?.compact_self ?? true}
+      onChange={(auto, atPercent, self) =>
+        void onSave({
+          ...(settings ?? {}),
+          compact_auto: auto,
+          compact_at_percent: atPercent,
+          compact_self: self,
+        })
+      }
+    />
+  );
+}
+
+// ---- Account -------------------------------------------------------------
+
+function AccountPage({
+  account,
+  authError,
+  onSignOut,
+  credits,
+  creditsLoading,
+  creditsError,
+  onRefreshCredits,
+}: SettingsHandlers) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(authError ?? null);
+
+  useEffect(() => {
+    setError(authError ?? null);
+  }, [authError]);
+
+  async function signIn() {
+    setBusy(true);
+    setError(null);
+    try {
+      await startWebSignIn();
+    } catch {
+      setError("We couldn’t open Google sign-in. Please try again.");
+      setBusy(false);
+    }
+  }
+
+  async function signOut() {
+    setBusy(true);
+    setError(null);
+    try {
+      await onSignOut();
+    } catch {
+      setError("We couldn’t sign you out. Please try again.");
+      setBusy(false);
+    }
+  }
+
   return (
     <>
-      <section className="settings-block">
-        <div className="provider-field">
-          <span>Appearance</span>
-          <ThemeChoice
-            value={theme}
-            onChange={(next) => void onSave({ ...(settings ?? {}), theme: next })}
-          />
-        </div>
-      </section>
-
-      <section className="settings-block">
-        <label className="settings-toggle-row">
-          <span className="settings-toggle-copy">Show thinking and tool calls</span>
-          <Switch
-            label="Show thinking and tool calls"
-            checked={settings?.advanced ?? false}
-            onChange={(checked) => void onSave({ ...(settings ?? {}), advanced: checked })}
-          />
-        </label>
-        <p className="sheet-help">
-          The rest of the turn: what the model reasoned, every script it ran and
-          what came back. This is the account's answer, so a phone and a desktop
-          agree with it.
-        </p>
-      </section>
-
-      <section className="settings-block">
-        <div className="provider-label">
-          <RefreshCw strokeWidth={1.9} />
-          <span>Sync</span>
-        </div>
-        <p className="provider-help">{sync.note}</p>
-        <button type="button" className="btn btn-ghost" onClick={onSync}>
-          <RefreshCw strokeWidth={1.9} />
-          Sync now
-        </button>
-      </section>
+      <AccountSection
+        account={account}
+        busy={busy}
+        error={error}
+        onSignIn={() => void signIn()}
+        onSignOut={() => void signOut()}
+      />
+      {account.signedIn ? (
+        <CreditsSection
+          credits={credits}
+          loading={creditsLoading}
+          error={creditsError}
+          onRefresh={onRefreshCredits}
+          refreshDisabled={creditsLoading}
+        />
+      ) : null}
     </>
   );
 }
 
 // ---- Models --------------------------------------------------------------
 
-function ModelsPage({
-  settings,
-  onSave,
-  onEndpoint,
-  account,
-  catalogue,
-  catalogueLoading,
-  onRefreshCatalogue,
-  authError,
-}: SettingsHandlers) {
-  const chosen = settings?.model ?? null;
-  const endpoint = settings?.endpoint ?? null;
-
-  return (
-    <>
-      {account.signedIn ? (
-        <section className="settings-block">
-          <div className="provider-label">
-            <span>Hook&apos;s models</span>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={onRefreshCatalogue}
-              disabled={catalogueLoading}
-            >
-              <RefreshCw strokeWidth={1.9} />
-              Refresh
-            </button>
-          </div>
-          <p className="provider-help">
-            Billed against your credits, at the rate shown beside each model.
-          </p>
-          {catalogueLoading && !catalogue ? (
-            <p className="provider-help">Reading the catalogue…</p>
-          ) : catalogue && catalogue.providers.length > 0 ? (
-            <label className="provider-field">
-              <span>Model for new conversations</span>
-              <select
-                className="text-input"
-                value={chosen ?? ""}
-                onChange={(event) =>
-                  void onSave({ ...(settings ?? {}), model: event.target.value || null })
-                }
-              >
-                <option value="">Hook&apos;s default</option>
-                {catalogue.providers.map((provider) => (
-                  <optgroup key={provider.id} label={provider.name}>
-                    {provider.models.map((model) => (
-                      <option key={model.ref} value={model.ref}>
-                        {model.name}
-                        {priceLabel(model)}
-                        {model.vision ? " · sees images" : ""}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-            </label>
-          ) : catalogue?.creditsRequired ? (
-            <p className="provider-help">
-              Hook&apos;s models need credits. Add some at hookcode.io, or use your
-              own endpoint below.
-            </p>
-          ) : (
-            <p className="provider-help">
-              No model is on offer for this account right now. Your own endpoint
-              below always works.
-            </p>
-          )}
-        </section>
-      ) : (
-        <section className="settings-block">
-          <div className="provider-label">
-            <span>Hook&apos;s models</span>
-          </div>
-          <p className="provider-help">
-            Without an account, Hook serves no model: this tab asks only an endpoint
-            you name here.
-          </p>
-          <SignInCard error={authError} />
-        </section>
-      )}
-
-      <EndpointForm endpoint={endpoint} onEndpoint={onEndpoint} />
-    </>
-  );
-}
-
-/** ` — $0.30 in · $1.20 out / 1M`, the same money format the picker uses. */
-function priceLabel(model: CatalogueModel): string {
-  const rate = model.pricing?.peak ?? model.pricing?.offPeak;
-  return rate ? ` — ${modelPrice(rate)}` : "";
-}
-
-/** The host of Hook's BYOK relay, as a sentence a person reads. */
-const relayHost = (() => {
+function endpointName(baseUrl: string): string {
   try {
-    return new URL(byokRoot(), window.location.origin).host;
+    return new URL(baseUrl).host;
   } catch {
-    return byokRoot();
+    return "Your endpoint";
   }
-})();
+}
 
-function EndpointForm({
-  endpoint,
-  onEndpoint,
-}: {
-  endpoint: Endpoint | null;
-  onEndpoint: (endpoint: Endpoint | null) => Promise<void>;
-}) {
-  const [base, setBase] = useState(endpoint?.base_url ?? "");
-  const [models, setModels] = useState((endpoint?.models ?? []).join(", "));
-  const [key, setKey] = useState(endpoint?.key ?? "");
-  const [busy, setBusy] = useState(false);
-  const [saved, setSaved] = useState(false);
+function ModelsPage({ settings, account, onEndpoint }: SettingsHandlers) {
+  const endpoint = settings?.endpoint ?? null;
+  const endpointId = "endpoint";
 
-  // A sync cycle can adopt the account's endpoint after this form mounted.
-  const storedModels = (endpoint?.models ?? []).join(",");
-  useEffect(() => {
-    setBase(endpoint?.base_url ?? "");
-    setModels((endpoint?.models ?? []).join(", "));
-    setKey(endpoint?.key ?? "");
-  }, [endpoint?.base_url, storedModels, endpoint?.key]);
+  const providers: ModelProvider[] = endpoint
+    ? [
+        {
+          id: endpointId,
+          name: endpointName(endpoint.base_url),
+          baseUrl: endpoint.base_url,
+          model: endpoint.models[0] ?? "",
+          models: endpoint.models,
+          hasKey: Boolean(endpoint.key),
+        },
+      ]
+    : [];
 
-  const named = models
-    .split(",")
-    .map((model) => model.trim())
-    .filter(Boolean);
-  const complete = base.trim().length > 0 && named.length > 0;
+  const modelApi = useMemo(
+    () => ({
+      saveProvider: async (input: {
+        id?: string | null;
+        name: string;
+        baseUrl: string;
+        apiKey?: string;
+        model: string;
+        models?: string[];
+      }) => {
+        const models =
+          input.models && input.models.length > 0
+            ? input.models
+            : [input.model];
+        const key =
+          input.apiKey?.trim() || endpoint?.key || "";
+        await onEndpoint({
+          base_url: input.baseUrl.trim(),
+          models,
+          key,
+        });
+      },
+      deleteProvider: async () => {
+        await onEndpoint(null);
+      },
+      discoverModels: async (
+        baseUrl: string,
+        apiKey: string,
+        providerId?: string | null,
+      ) => {
+        const saved = providerId === endpointId ? endpoint : null;
+        const root = (baseUrl.trim() || saved?.base_url || "")
+          .replace(/\/+$/, "");
+        if (!root) throw new Error("Enter the endpoint's address first.");
+        const key = apiKey.trim() || saved?.key || "";
+        const relayed = /^https:\/\//i.test(root);
+        let response: Response;
+        try {
+          response = await fetch(
+            relayed ? `${byokRoot()}/v1/models` : `${root}/models`,
+            {
+              headers: {
+                ...(key ? { Authorization: `Bearer ${key}` } : {}),
+                ...(relayed ? { "x-hook-upstream": root } : {}),
+              },
+              credentials: "omit",
+            },
+          );
+        } catch {
+          throw new Error(
+            "That endpoint did not answer a call from this page. Check its URL and CORS policy, or add it in Hook on your computer instead.",
+          );
+        }
+        if (!response.ok) throw new Error(`The endpoint answered ${response.status}.`);
+        const body = (await response.json().catch(() => null)) as
+          | { data?: ({ id?: string } | string)[]; models?: ({ id?: string } | string)[] }
+          | ({ id?: string } | string)[]
+          | null;
+        const rows = Array.isArray(body)
+          ? body
+          : Array.isArray(body?.data)
+            ? body.data
+            : Array.isArray(body?.models)
+              ? body.models
+              : [];
+        const ids = rows
+          .map((entry) => (typeof entry === "string" ? entry : entry?.id))
+          .filter((id): id is string => Boolean(id && id.trim()))
+          .map((id) => (id as string).trim());
+        if (!ids.length) throw new Error("That endpoint listed no models.");
+        return [...new Set(ids)];
+      },
+    }),
+    [endpoint, onEndpoint],
+  );
 
-  const save = useCallback(async () => {
-    if (!complete) return;
-    setBusy(true);
-    try {
-      await onEndpoint({ base_url: base.trim(), models: named, key: key.trim() });
-      setSaved(true);
-    } finally {
-      setBusy(false);
-    }
-  }, [base, key, named, complete, onEndpoint]);
-
+  const shared = Boolean(account.signedIn && settings?.cloud_sync !== false);
   return (
-    <section className="provider-settings">
-      <div className="provider-label">
-        <span>Your own endpoint</span>
-      </div>
-      <p className="provider-help">
-        Any OpenAI-compatible endpoint with tool calling. A browser cannot read most
-        providers&apos; answers directly — their CORS policy refuses this page — so a
-        request to an https endpoint goes through Hook&apos;s relay
-        ({relayHost}), which forwards your key to that endpoint and stores nothing.
-        The key is kept in this browser and leaves it only for that endpoint; signed
-        in, your account also keeps an encrypted copy so your phone can use it
-        without the key being typed again.
-      </p>
-
-      <form
-        className="provider-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void save();
-        }}
-      >
-        <fieldset disabled={busy} className="provider-fields">
-          <label className="provider-field">
-            <span>Base URL</span>
-            <input
-              className="text-input"
-              value={base}
-              placeholder="https://api.example.com/v1"
-              spellCheck={false}
-              onChange={(event) => {
-                setBase(event.target.value);
-                setSaved(false);
-              }}
-            />
-          </label>
-          <label className="provider-field">
-            <span>Models</span>
-            <input
-              className="text-input"
-              value={models}
-              placeholder="model-a, model-b"
-              spellCheck={false}
-              onChange={(event) => {
-                setModels(event.target.value);
-                setSaved(false);
-              }}
-            />
-          </label>
-          <label className="provider-field">
-            <span>API key</span>
-            <input
-              className="text-input"
-              type="password"
-              value={key}
-              placeholder="sk-…"
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(event) => {
-                setKey(event.target.value);
-                setSaved(false);
-              }}
-            />
-          </label>
-        </fieldset>
-
-        <div className="provider-actions">
-          <button type="submit" className="btn btn-primary" disabled={!complete || busy}>
-            {saved ? <Check strokeWidth={2} /> : <ArrowUpRight strokeWidth={1.9} />}
-            {saved ? "Saved" : "Save endpoint"}
-          </button>
-          {endpoint ? (
-            <button
-              type="button"
-              className="btn btn-ghost"
-              disabled={busy}
-              onClick={() => {
-                void onEndpoint(null);
-                setBase("");
-                setModels("");
-                setKey("");
-              }}
-            >
-              Remove
-            </button>
-          ) : null}
-        </div>
-      </form>
-
-      {!complete && (base.trim().length > 0 || named.length > 0) ? (
-        <p className="provider-help bad">An endpoint needs a URL and at least one model.</p>
-      ) : null}
-    </section>
+    <ModelProviders
+      providers={providers}
+      saveProvider={modelApi.saveProvider}
+      deleteProvider={modelApi.deleteProvider}
+      discoverModels={modelApi.discoverModels}
+      description={providerDescription(shared, "this browser's storage")}
+    />
   );
 }
 
-// ---- Account -------------------------------------------------------------
+// ---- Data & Sync ---------------------------------------------------------
 
-function AccountPage({ account, authError, onSignOut }: SettingsHandlers) {
-  const [signingOut, setSigningOut] = useState(false);
-  const [error, setError] = useState("");
+function DataPage({
+  settings,
+  account,
+  onSave,
+  sync,
+  onSync,
+  footprint,
+  onWipe,
+}: SettingsHandlers) {
+  const enabled = settings?.cloud_sync !== false;
+  const state =
+    sync.phase === "syncing"
+      ? "syncing"
+      : sync.phase === "failed"
+        ? "error"
+        : "idle";
 
-  async function signOut() {
-    setSigningOut(true);
-    setError("");
-    try {
-      await onSignOut();
-    } catch {
-      setError("We couldn’t sign you out. Please try again.");
-      setSigningOut(false);
-    }
-  }
-  return (
-    <section className="settings-block">
-      <div className="provider-label">
-        <ShieldCheck strokeWidth={1.9} />
-        <span>{account.signedIn ? "Signed in" : "Not signed in"}</span>
-      </div>
-      <p className="provider-help">
-        {account.signedIn
-          ? `Conversations and memories are copied to your account${account.name ? ` (${account.name})` : ""}, and Hook's models run against your credits.`
-          : "Signed out, this tab keeps everything in this browser and sends nothing to hookcode.io. Signing in adds Hook's models, your other machines and the conversations already on your account."}
-      </p>
-      {account.signedIn ? (
-          <button type="button" className="btn btn-ghost" onClick={() => void signOut()} disabled={signingOut}>
-          <LogOut strokeWidth={1.9} />
-            {signingOut ? "Signing out…" : "Sign out"}
-        </button>
-      ) : (
-          <SignInCard error={authError} />
-      )}
-        {error && <p className="provider-help bad" role="alert">{error}</p>}
-    </section>
-  );
-}
-
-// ---- Data ----------------------------------------------------------------
-
-function DataPage({ footprint, onWipe, account, sync, onSync }: SettingsHandlers) {
   return (
     <>
-      <section className="settings-block">
-        <div className="provider-label">
+      <CloudSyncSettings
+        signedIn={account.signedIn}
+        enabled={enabled}
+        available={true}
+        state={state}
+        pending={0}
+        message={sync.phase === "failed" ? sync.note : null}
+        onToggle={(next) =>
+          void onSave({ ...(settings ?? {}), cloud_sync: next })
+        }
+        onSyncNow={onSync}
+        busy={sync.phase === "syncing"}
+      />
+
+      <ImportHistorySection
+        unavailable="Importing a ChatGPT or Claude export runs in Hook on your computer, not in this browser tab."
+      />
+
+      <section className="sheet-section">
+        <div className="sheet-label">
           <HardDrive strokeWidth={1.9} />
           <span>In this browser</span>
         </div>
         {footprint ? (
-          <p className="provider-help">
+          <p className="sheet-help">
             {footprint.chats} conversation{footprint.chats === 1 ? "" : "s"},{" "}
             {footprint.messages} message{footprint.messages === 1 ? "" : "s"},{" "}
             {footprint.memories} memor{footprint.memories === 1 ? "y" : "ies"}.
           </p>
         ) : (
-          <p className="provider-help">Counting…</p>
+          <p className="sheet-help">Counting…</p>
         )}
-        <p className="provider-help">
+        <p className="sheet-help">
           {account.signedIn
             ? "Conversations and memories are also on your account, so deleting them here deletes them for good."
             : "Nothing here has ever left this browser."}
@@ -448,17 +383,112 @@ function DataPage({ footprint, onWipe, account, sync, onSync }: SettingsHandlers
           Delete everything in this browser
         </button>
       </section>
+    </>
+  );
+}
 
-      <section className="settings-block">
-        <div className="provider-label">
-          <RefreshCw strokeWidth={1.9} />
-          <span>Sync</span>
+// ---- Devices & Projects --------------------------------------------------
+
+function relayDevices(signedIn: boolean): DevicesViewInfo | null {
+  if (!signedIn) return null;
+  const current = relayView();
+  return {
+    state: current.state,
+    message: current.message,
+    selfId: current.selfId,
+    selfName: current.selfName,
+    devices: current.devices.map((device) => ({
+      id: String(device.id ?? ""),
+      name: String(device.name ?? "Unknown device"),
+      kind: String(device.kind ?? "desktop"),
+      platform: typeof device.platform === "string" ? device.platform : null,
+      arch: typeof device.arch === "string" ? device.arch : null,
+      appVersion: typeof device.appVersion === "string" ? device.appVersion : null,
+      product: typeof device.product === "string" ? device.product : null,
+      canHost: Boolean(device.canHost),
+      online: Boolean(device.online),
+      hostOnline: Boolean(device.hostOnline),
+      role: typeof device.role === "string" ? device.role : undefined,
+      remoteAllowed: Boolean(device.remoteAllowed),
+      lastSeen: typeof device.lastSeen === "string" ? device.lastSeen : null,
+      capabilities:
+        device.capabilities && typeof device.capabilities === "object"
+          ? (device.capabilities as Record<string, unknown>)
+          : null,
+      specs:
+        device.specs && typeof device.specs === "object"
+          ? (device.specs as { cpuCores?: number; projects?: number })
+          : null,
+    })),
+  };
+}
+
+function DevicesPage({ account }: SettingsHandlers) {
+  const [devices, setDevices] = useState<DevicesViewInfo | null>(() =>
+    relayDevices(account.signedIn),
+  );
+
+  useEffect(() => {
+    const refresh = () => setDevices(relayDevices(account.signedIn));
+    refresh();
+    if (!account.signedIn) return;
+    const timer = window.setInterval(refresh, 2000);
+    return () => window.clearInterval(timer);
+  }, [account.signedIn]);
+
+  const refresh = () => setDevices(relayDevices(account.signedIn));
+
+  return (
+    <>
+      <MachinesSettingsSection
+        signedIn={account.signedIn}
+        devices={devices}
+        onRename={
+          account.signedIn
+            ? async (id, name) => {
+                await request(
+                  "PATCH",
+                  `/api/devices/${encodeURIComponent(id)}`,
+                  JSON.stringify({ name }),
+                );
+                refresh();
+              }
+            : undefined
+        }
+        onSetRemote={
+          account.signedIn
+            ? async (id, allowed) => {
+                await request(
+                  "PATCH",
+                  `/api/devices/${encodeURIComponent(id)}`,
+                  JSON.stringify({ remoteAllowed: allowed }),
+                );
+                refresh();
+              }
+            : undefined
+        }
+        onRemove={
+          account.signedIn
+            ? async (id) => {
+                await request(
+                  "DELETE",
+                  `/api/devices/${encodeURIComponent(id)}`,
+                  null,
+                );
+                refresh();
+              }
+            : undefined
+        }
+      />
+
+      <section className="sheet-section">
+        <div className="sheet-label">
+          <span>Projects folder</span>
         </div>
-        <p className="provider-help">{sync.note}</p>
-        <button type="button" className="btn btn-ghost" onClick={onSync}>
-          <RefreshCw strokeWidth={1.9} />
-          Sync now
-        </button>
+        <p className="sheet-help">
+          A browser tab has no folder on this computer. Projects a chat creates
+          on a computer are available to every product signed in to your account.
+        </p>
       </section>
     </>
   );
