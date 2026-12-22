@@ -171,6 +171,16 @@ pub enum StreamEvent {
         title: String,
         updated_at: i64,
     },
+    /// One question card, sent the moment it is asked and again whenever its
+    /// state changes (answered, skipped, or no longer answerable).
+    ///
+    /// The row itself, not the conversation: a turn parked on an answer has to
+    /// show the card while it waits, and shipping the whole chat for it is
+    /// both needless and — as a card that never appeared until the turn was
+    /// stopped proved — a way for the announcement to be lost.
+    Question {
+        message: Message,
+    },
     /// A script the model wrote, sent when it starts. The stored transcript
     /// gets the same call when the turn ends; this is what lets the code box
     /// appear while the script is still running. The arguments are raw JSON,
@@ -706,15 +716,23 @@ fn fail_compact(state: &Arc<AppState>, chat_id: &str, error: String) {
 }
 
 /// Put a message the turn did not write into the chat where the reader saw
-/// it: right before the streaming placeholder the turn is answering into, so
-/// the reply that comes after it stays under the picture or question instead
-/// of pushing it to the bottom. With no placeholder it goes at the end.
-pub(crate) fn push_mid_turn(chat: &mut Chat, message: Message) {
+/// it, around the streaming placeholder the turn is answering into.
+///
+/// `below_round` is true when the placeholder still holds the round that
+/// produced the message — a picture a script just drew — so the message goes
+/// after it: under the work, above the reply that follows.
+///
+/// It is false when the round has already been cut in two for this message
+/// (the ask cut its round before writing the card), so the placeholder is the
+/// fresh slot the reply after the answer streams into and the message goes
+/// before it.
+pub(crate) fn push_mid_turn(chat: &mut Chat, message: Message, below_round: bool) {
     let at = chat
         .messages
         .iter()
         .rposition(|entry| entry.role == "assistant" && entry.status == "streaming");
     match at {
+        Some(index) if below_round => chat.messages.insert(index + 1, message),
         Some(index) => chat.messages.insert(index, message),
         None => chat.messages.push(message),
     }
@@ -786,6 +804,9 @@ pub(crate) fn finish(state: &Arc<AppState>, chat_id: &str) {
     emit(state, chat_id, StreamEvent::Note { text: None });
     emit(state, chat_id, StreamEvent::Activity { label: None });
     lock(&state.streams).remove(chat_id);
+    // A turn that is over cannot answer a question it asked: the card stops
+    // looking answerable with it.
+    crate::question::close_chat(state, chat_id);
     // The lease is given up (or lost) by now; either way this chat's stream is
     // this process's to publish no longer.
     crate::lease::clear_leased(state, chat_id);
@@ -3782,6 +3803,24 @@ mod activity_tests {
             .unwrap(),
             json!({ "kind": "title", "title": "Pricing", "updatedAt": 42 })
         );
+    }
+
+    #[test]
+    fn the_question_event_carries_the_one_card_it_asks() {
+        let mut row = Message::new(crate::question::ROLE, "", crate::question::STATUS_WAITING);
+        row.id = "q1".into();
+        let value = serde_json::to_value(StreamEvent::Question {
+            message: row.clone(),
+        })
+        .unwrap();
+        assert_eq!(value["kind"], "question");
+        assert_eq!(value["message"]["id"], "q1");
+        assert_eq!(value["message"]["role"], "question");
+        assert_eq!(value["message"]["status"], "waiting");
+        // The one row, not the conversation: an event that never grows with
+        // the chat it is asked in.
+        assert!(value.get("messages").is_none());
+        assert_eq!(value.as_object().map(|object| object.len()), Some(2));
     }
 
     #[test]

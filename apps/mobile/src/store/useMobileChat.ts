@@ -922,6 +922,22 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         });
         return;
       }
+      case "question": {
+        // One question card, as soon as the agent asks and again when its state
+        // changes. The row comes on its own, not inside a whole-conversation
+        // `done`, so the card shows the moment it is asked.
+        const row = event.message;
+        if (state.activeId !== chatId) return;
+        const known = state.messages.some((message) => message.id === row.id);
+        set({
+          messages: known
+            ? state.messages.map((message) =>
+                message.id === row.id ? row : message,
+              )
+            : [...state.messages, row],
+        });
+        return;
+      }
       case "done": {
         // A turn's done is sent for more than the end of its reply: a question
         // card shown or answered and a picture made mid-turn each announce the

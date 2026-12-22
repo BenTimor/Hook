@@ -103,6 +103,25 @@ turn is parked on it in *this* process. Everything else is a record:
 An answer to a question whose turn has died is refused, and the card is marked
 `expired` in the same breath, so nothing keeps looking answerable.
 
+## The card in the window
+
+The row is announced on its own (`StreamEvent::Question`, the one message) the
+moment the question is asked, and again when its status changes — answered,
+skipped or expired. It does not ride on the conversation a `done` carries, so
+the card shows at once however large the chat is; the desktop and the phone
+merge that one row into the thread.
+
+`ask` cuts its round before the card is written: the thinking and the script
+that asked become the rows they would be at the end of the round, and a fresh
+streaming placeholder takes over after them (`engine_turn.rs`, `cut_round`).
+The card stands under the work that asked, and the reply that follows the answer
+streams below the card. Every round boundary writes its rows and announces the
+chat as it now stands, so the window's order is always the order of the rows.
+
+A turn that ends while a question waits — Stop, a closed app, a dead run —
+expires the card: `turn::finish` closes the chat's open questions, and a
+cancelled `ask` expires its own, so nothing keeps looking answerable.
+
 ## Who can ask, and where the answer goes
 
 - **The chat agent** (`turn.rs`): the tool is in `definitions()`, so the model

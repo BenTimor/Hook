@@ -481,22 +481,25 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     // the chat between its rows — a picture it showed, a question it asked.
     // They belong after the rows that had been produced by that moment.
     let mid_turn: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let host: Arc<dyn Host> = Arc::new(EngineHost::new(
-        state.clone(),
-        chat_id.clone(),
-        user_initiated,
-        cancel.clone(),
-        true,
-        mid_turn.clone(),
-    ));
-    let sink = EngineSink::new(
+    let sink = Arc::new(EngineSink::new(
         state.clone(),
         chat_id.clone(),
         assistant_id.clone(),
         rules,
         owned_rows.clone(),
         anchor,
-        mid_turn,
+        mid_turn.clone(),
+    ));
+    let host: Arc<dyn Host> = Arc::new(
+        EngineHost::new(
+            state.clone(),
+            chat_id.clone(),
+            user_initiated,
+            cancel.clone(),
+            true,
+            mid_turn,
+        )
+        .with_sink(sink.clone()),
     );
     // The meter starts from the conversation's own estimate; each round's
     // reported usage then replaces it with the provider's true count.
@@ -528,7 +531,7 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
                 reload: Some(reload),
             },
             host,
-            &sink,
+            sink.as_ref(),
         )
         .await;
     watcher.abort();
@@ -1289,7 +1292,14 @@ fn restore_turn(
             out.push(message);
         } else if owned.contains(&message.id) {
             // One of the turn's own rows: the transcript replaces it.
-        } else if index < after {
+        } else if index < after
+            // A question card or a picture is written after the placeholder
+            // (so it stands under the work that produced it), and it still
+            // belongs inside the turn's rows rather than after the new
+            // placeholder.
+            || pending.iter().any(|id| *id == message.id)
+            || marks.iter().any(|(_, id)| *id == message.id)
+        {
             inside.push((index, message));
         } else {
             tail.push(message);
@@ -1403,6 +1413,10 @@ struct EngineSink {
     /// written the message; the next save places it after the rows completed
     /// by that moment.
     mid_turn: Arc<Mutex<Vec<String>>>,
+    /// The scripts the round now running has started, in the order they
+    /// started: what the row this round streams into carries when a question
+    /// cuts the round in two before its calls have all returned.
+    calls: Mutex<Vec<ToolCallRecord>>,
 }
 
 impl EngineSink {
@@ -1428,6 +1442,7 @@ impl EngineSink {
             }),
             anchor,
             mid_turn,
+            calls: Mutex::new(Vec::new()),
             content: Mutex::new(String::new()),
             reasoning: Mutex::new(String::new()),
             last_save: Mutex::new(Instant::now()),
@@ -1639,6 +1654,11 @@ impl EngineSink {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .clear();
+            self.calls
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clear();
+            self.announce();
             return;
         }
         let old_live = book.live.clone();
@@ -1674,6 +1694,95 @@ impl EngineSink {
             .unwrap_or_else(|error| error.into_inner())
             .marks = marks;
         // The placeholder is new, so what streams into it starts empty.
+        self.content
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+        self.reasoning
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+        self.calls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+        self.announce();
+    }
+
+    /// Tell the window the chat as it now stands.
+    ///
+    /// A round's rows are written here, mid-turn, and the reply goes on
+    /// streaming into a fresh placeholder after them. Without this the window
+    /// would keep the rows it was streamed into and draw everything the turn
+    /// went on to say above whatever arrived in between — a question card, a
+    /// picture — instead of under the work that produced it.
+    fn announce(&self) {
+        if let Ok(chat) = self.state.store.load(&self.chat_id) {
+            turn::emit(
+                &self.state,
+                &self.chat_id,
+                StreamEvent::Done {
+                    messages: chat.messages,
+                    meta: chat.meta,
+                },
+            );
+        }
+    }
+
+    /// Cut the round that is still running in two, the way a finished round
+    /// cuts it, because the script it is running has asked the reader a
+    /// question.
+    ///
+    /// The thoughts and the script that asked become the rows they would be at
+    /// the end of the round, and a fresh streaming placeholder takes over after
+    /// them: the card the ask writes then stands under the work that asked, and
+    /// the reply that follows the answer streams below the card. The engine's
+    /// own conversion at the end of the round writes the same rows again (the
+    /// row is booked by the placeholder's id), so nothing is ever lost by
+    /// cutting it early.
+    fn cut_round(&self) {
+        let content = self.content();
+        let reasoning = self.reasoning();
+        let calls = std::mem::take(
+            &mut *self.calls.lock().unwrap_or_else(|error| error.into_inner()),
+        );
+        // Nothing streamed and no script started since the last cut: the
+        // round is already cut and the card the caller is writing stands in
+        // the right place as it is.
+        if content.trim().is_empty() && reasoning.trim().is_empty() && calls.is_empty() {
+            return;
+        }
+        let mut book = self.round.lock().unwrap_or_else(|error| error.into_inner());
+        let live = book.live.clone();
+        let mut written = false;
+        let _ = self.state.store.update(&self.chat_id, |chat| {
+            let Some(row) = chat.messages.iter_mut().find(|m| m.id == live) else {
+                return;
+            };
+            row.content = content;
+            row.reasoning = Some(reasoning).filter(|text| !text.trim().is_empty());
+            if !calls.is_empty() {
+                row.tool_calls = Some(calls.clone());
+            }
+            row.status = "complete".into();
+            written = true;
+        });
+        if !written {
+            return;
+        }
+        // The row this round wrote is the one the placeholder stood for, so
+        // the engine's next conversion reuses its id for the same message.
+        book.rows.push(live);
+        let placeholder = StoredMessage::new("assistant", "", "streaming");
+        book.live = placeholder.id.clone();
+        book.owned.push(placeholder.id.clone());
+        self.sync_owned(&book);
+        let _ = self.state.store.update(&self.chat_id, |chat| {
+            chat.messages.push(placeholder);
+            chat.meta.updated_at = now_ms();
+        });
+        // What was streamed is in the row now; the text that follows the cut
+        // belongs to the placeholder.
         self.content
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -1748,6 +1857,14 @@ impl EventSink for EngineSink {
                 title,
             } => {
                 self.persist();
+                self.calls
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .push(ToolCallRecord {
+                        id: id.clone(),
+                        name: name.clone(),
+                        arguments: arguments_text(&arguments),
+                    });
                 turn::emit(
                     &self.state,
                     &self.chat_id,
@@ -1817,6 +1934,10 @@ struct EngineHost {
     /// Set when a call folded this conversation. The engine reads it after each
     /// execution and rebuilds its history; see `Host::take_rewrite`.
     rewritten: std::sync::atomic::AtomicBool,
+    /// The sink the turn this host serves writes through, when it has one: a
+    /// question the reader is asked cuts the round in two, and only the sink
+    /// knows what the round has produced so far.
+    sink: Option<Arc<EngineSink>>,
     /// Ids of messages this turn wrote between its rows while it ran — a
     /// picture it showed, a question it asked — shared with the sink so the
     /// next checkpoint puts them after the rows completed by then.
@@ -1848,7 +1969,15 @@ impl EngineHost {
             deadline: Mutex::new(None),
             rewritten: std::sync::atomic::AtomicBool::new(false),
             mid_turn,
+            sink: None,
         }
+    }
+
+    /// Give the host the sink of the turn it serves, so an ask can cut the
+    /// round that is running before the card is written.
+    fn with_sink(mut self, sink: Arc<EngineSink>) -> Self {
+        self.sink = Some(sink);
+        self
     }
 
     /// Runs one filesystem, shell or cwd call on the Hook app on this computer.
@@ -2260,6 +2389,16 @@ impl Host for EngineHost {
             );
         }
 
+        // The reader is about to be asked something. Cut the round here: the
+        // thoughts and the script that asked become the rows they will be, so
+        // the card stands under them and the reply that follows the answer
+        // streams below the card.
+        if tool == crate::question::TOOL {
+            if let Some(sink) = &self.sink {
+                sink.cut_round();
+            }
+        }
+
         let state = self.state.clone();
         let chat_id = self.chat_id.clone();
         let cancel = self.cancel.clone();
@@ -2321,7 +2460,7 @@ impl Host for EngineHost {
             message.attachments = attachments.clone();
             let id = message.id.clone();
             let shown = self.state.store.update(&self.chat_id, |chat| {
-                turn::push_mid_turn(chat, message);
+                turn::push_mid_turn(chat, message, true);
                 chat.meta.updated_at = now_ms();
             });
             if shown.is_ok() {
@@ -2544,10 +2683,10 @@ mod tests {
         let mut placeholder = row("placeholder", "assistant");
         placeholder.status = "streaming".into();
         chat.messages.push(placeholder);
-        // The round showed a picture: it stands before the placeholder, where
-        // the reader saw it.
-        turn::push_mid_turn(&mut chat, row("picture", "picture"));
-        assert_eq!(ids(&chat), vec!["user", "picture", "placeholder"]);
+        // The round showed a picture: it stands after the placeholder (which
+        // still holds the round's own rows), where the reader saw it.
+        turn::push_mid_turn(&mut chat, row("picture", "picture"), true);
+        assert_eq!(ids(&chat), vec!["user", "placeholder", "picture"]);
 
         // The checkpoint after that round puts the picture after the rows the
         // round produced.
@@ -2572,10 +2711,20 @@ mod tests {
         // The next round asked a question and waited on the answer: the card
         // and the picture both keep their place as more rows arrive.
         chat.messages.last_mut().expect("the placeholder").status = "streaming".into();
-        turn::push_mid_turn(&mut chat, row("question", "question"));
+        // A question cuts its round before the card is written, so the
+        // placeholder it sees is the fresh slot the reply streams into and the
+        // card goes before it.
+        turn::push_mid_turn(&mut chat, row("question", "question"), false);
         assert_eq!(
             ids(&chat),
-            vec!["user", "row-1", "row-2", "picture", "question", "placeholder-2"]
+            vec![
+                "user",
+                "row-1",
+                "row-2",
+                "picture",
+                "question",
+                "placeholder-2"
+            ]
         );
         let set = owned(&[
             "placeholder",

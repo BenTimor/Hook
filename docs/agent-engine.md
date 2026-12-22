@@ -880,7 +880,12 @@ The loop reports every finished round to its sink (`EngineEvent::Round`, the
 message list so far). `engine_turn.rs` checkpoints that list into the chat as a
 finished transcript with a fresh streaming placeholder after it, reusing one row
 id per message across checkpoints and the turn's own end, so what the reader saw
-while the turn ran is what the chat keeps. A reply a suspended app or a quit
+while the turn ran is what the chat keeps. Each checkpoint also announces the
+chat as it now stands (a `done` whose messages still hold a streaming
+placeholder), so the window's rows match the ones just written instead of the
+rows it was streamed into; a question's `ask` cuts its round the same way
+before the card is written, so the card stands under the work that asked and the
+reply after the answer streams below it. A reply a suspended app or a quit
 stops between two rounds is therefore stored with the rounds it did finish and a
 row in the `interrupted` status — `turn::recover_streams` settles the leftover
 streaming placeholder at boot. `turn::continue_chat` (the `continue_turn`

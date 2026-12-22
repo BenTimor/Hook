@@ -510,6 +510,26 @@ export const useChatStore = create<ChatStore>((set, get) => {
         }));
         break;
       }
+      case "question": {
+        // One question card: the agent asked it, or its card changed state
+        // (answered, skipped, no longer answerable). It arrives as the one row
+        // rather than inside a whole-conversation `done`, so the card shows the
+        // moment it is asked however big the chat is, and it lands after the
+        // turn's live block — under the work that asked, not above it.
+        const row = event.message;
+        set((state) => {
+          if (state.activeId !== chatId) return {};
+          const known = state.messages.some((message) => message.id === row.id);
+          return {
+            messages: known
+              ? state.messages.map((message) =>
+                  message.id === row.id ? row : message,
+                )
+              : [...state.messages, row],
+          };
+        });
+        break;
+      }
       case "reasoning": {
         if (!get().streams[chatId]) break;
         reasoningQueue[chatId] = (reasoningQueue[chatId] ?? "") + event.text;
@@ -607,8 +627,33 @@ export const useChatStore = create<ChatStore>((set, get) => {
             (message) =>
               message.role === "assistant" && message.status === "streaming",
           );
-          const streams = { ...state.streams };
+          let streams = { ...state.streams };
           if (!running) delete streams[chatId];
+          else {
+            // A round's rows are written mid-turn and the reply goes on
+            // streaming into a fresh placeholder after them. When the
+            // placeholder is a new row, everything streamed so far belongs to
+            // the rows just written above it, so the live block starts empty
+            // instead of drawing the same thinking and scripts again.
+            const placeholder = [...event.messages]
+              .reverse()
+              .find(
+                (message) =>
+                  message.role === "assistant" && message.status === "streaming",
+              );
+            const previous = state.streams[chatId];
+            if (placeholder && previous && previous.messageId !== placeholder.id) {
+              streams = {
+                ...streams,
+                [chatId]: {
+                  messageId: placeholder.id,
+                  text: "",
+                  reasoning: "",
+                  steps: [],
+                },
+              };
+            }
+          }
           // A reply that ended in a tool call hands the turn to the next model
           // call, so the activity line keeps what it has. Anything else is the
           // end of the turn: drop the line here instead of waiting a frame for

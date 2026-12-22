@@ -362,15 +362,29 @@ pub async fn ask(
     // Shown before the wait, not after: the card is the question, and a turn
     // that painted nothing until answered would look like it had hung.
     let stored = state.store.update(chat_id, |chat| {
-        // The card stands where the question was asked: before the streaming
-        // placeholder of the turn that is waiting on the answer.
-        turn::push_mid_turn(chat, message);
+        // The card stands where the question was asked: the ask has cut its
+        // round, so before the fresh placeholder the answer will stream into.
+        turn::push_mid_turn(chat, message, false);
         chat.meta.updated_at = now_ms();
     });
     let Ok(chat) = stored else {
         state.questions.forget(&id);
         return error("This conversation could not be written, so the question was never shown. Ask it as plain text instead.");
     };
+    // The card goes out on its own, before the whole conversation does: it is
+    // the one thing the reader has to see, and a window that is pinned to the
+    // bottom of the thread sees it under the work that asked instead of above
+    // it. A window that reads only this row still gets a card that shows the
+    // moment the question is asked.
+    if let Some(row) = chat.messages.iter().find(|entry| entry.id == id) {
+        turn::emit(
+            state,
+            chat_id,
+            StreamEvent::Question {
+                message: row.clone(),
+            },
+        );
+    }
     turn::emit(
         state,
         chat_id,
@@ -392,7 +406,12 @@ pub async fn ask(
     match reply {
         Reply::Answered(answers) => envelope(&mask, &answers),
         Reply::Declined => "The user skipped the questions without answering them. Do not ask the same things again: decide with what you have, or carry on and tell them what you assumed.".into(),
-        Reply::Cancelled => "The user stopped the turn before answering; nobody saw these answers. Ask again only if the work still needs it.".into(),
+        Reply::Cancelled => {
+            // Stopped, closed or lost: the turn cannot use an answer any more,
+            // so the card stops asking for one.
+            expire_waiting(state, chat_id, &id);
+            "The user stopped the turn before answering; nobody saw these answers. Ask again only if the work still needs it.".into()
+        }
     }
 }
 
@@ -441,13 +460,32 @@ pub fn decline(state: &AppState, chat_id: &str, message_id: &str) -> Result<Mess
 /// looking answerable.
 pub fn close_chat(state: &AppState, chat_id: &str) {
     for id in state.questions.close_chat(chat_id) {
-        let _ = settle(state, chat_id, &id, STATUS_EXPIRED, None);
+        expire_waiting(state, chat_id, &id);
     }
 }
 
 /// Mark a card as no longer answerable, when its turn is already gone.
 pub fn expire(state: &AppState, chat_id: &str, message_id: &str) {
-    let _ = settle(state, chat_id, message_id, STATUS_EXPIRED, None);
+    expire_waiting(state, chat_id, message_id);
+}
+
+/// Expire one card, unless it is already settled: a stopped ask and the end of
+/// its turn can both reach the same question, and the window should not be
+/// told twice about one card.
+fn expire_waiting(state: &AppState, chat_id: &str, message_id: &str) {
+    let waiting = state
+        .store
+        .load(chat_id)
+        .ok()
+        .and_then(|chat| {
+            chat.messages
+                .into_iter()
+                .find(|message| message.id == message_id)
+        })
+        .is_some_and(|message| message.status == STATUS_WAITING);
+    if waiting {
+        let _ = settle(state, chat_id, message_id, STATUS_EXPIRED, None);
+    }
 }
 
 fn open_questionnaire(chat: &Chat, message_id: &str) -> Result<Questionnaire, String> {
@@ -486,6 +524,18 @@ fn settle(
         chat.meta.updated_at = now_ms();
     })?;
     state.sync.wake();
+    // The card itself first: answered, skipped or expired is a change the
+    // reader is looking at, and it must not depend on the conversation being
+    // sent whole.
+    if let Some(row) = saved.messages.iter().find(|entry| entry.id == message_id) {
+        turn::emit(
+            state,
+            chat_id,
+            StreamEvent::Question {
+                message: row.clone(),
+            },
+        );
+    }
     turn::emit(
         state,
         chat_id,

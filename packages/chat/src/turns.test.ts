@@ -64,6 +64,36 @@ test("a continued reply is one block: the answer that finished it", () => {
   assert.equal(answers[0].live, false);
 });
 
+test("a question asked mid-turn is a card of its own under the round that asked", () => {
+  // The ask is answered into the streaming placeholder the turn is writing, so
+  // the card is written after it: the reader sees the work that asked, then
+  // the question, and never a card with the work of the round above it.
+  const question: ChatMessage = {
+    id: "q1",
+    role: "question",
+    content: "",
+    status: "waiting",
+    question: { questions: [{ question: "Which one?", options: [] }] },
+  };
+  const messages = [
+    user("u1"),
+    { ...assistant("a1", "streaming"), content: "Thinking about it." },
+    question,
+  ];
+  for (const showDetails of [false, true]) {
+    const blocks = buildBlocks(messages, {
+      showDetails,
+      finalOnly: true,
+      turnRunning: true,
+    });
+    const kinds = blocks.map((block) => block.type);
+    assert.deepEqual(kinds, ["message", "answer", "question"]);
+    const card = blocks[blocks.length - 1];
+    assert.equal(card.type, "question");
+    assert.equal(card.key, "q1", "the card is the row the window was sent");
+  }
+});
+
 test("an interrupted reply that is not the last turn is history", () => {
   const blocks = simple(
     [user("u1"), assistant("a1", "interrupted"), user("u2"), assistant("a2", "complete")],
