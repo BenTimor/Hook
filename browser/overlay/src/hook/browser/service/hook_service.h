@@ -52,7 +52,9 @@ class CodeRunnerDesk {
 
   // Takes over from whatever page ran the last script.
   void Register(mojo::PendingRemote<mojom::CodeRunner> runner);
-  bool available() const { return runner_.is_connected(); }
+  // A Remote that was never bound answers `is_connected()` from an unbound
+  // state (a DCHECK-only rule), so the bound check comes first.
+  bool available() const { return runner_.is_bound() && runner_.is_connected(); }
   // Hands one run to the page. False when no page is open to take it, in which
   // case nothing has been sent.
   bool Run(const std::string& task_id, const std::string& request);

@@ -75,6 +75,14 @@ void CodeRunnerDesk::Register(mojo::PendingRemote<mojom::CodeRunner> runner) {
 
 bool CodeRunnerDesk::Run(const std::string& task_id,
                          const std::string& request) {
+  // Bound first: `is_connected()` is documented for a bound Remote only, and on
+  // one nobody ever registered it is not false in a release build — `runner_-`
+  // dereferences a null proxy and the browser crashes instead of answering
+  // "no page". This is a browser opened with no Hook page in it (a tab, the
+  // panel closed) being handed a script to run.
+  if (!runner_.is_bound()) {
+    return false;
+  }
   // Connected, not merely bound: a page that was navigated away leaves a bound
   // remote on a dead pipe, and a run sent there is one the host waits out.
   if (!runner_.is_connected()) {
