@@ -738,7 +738,8 @@ tray, no IPC surface and no Tauri — it links `hook-core` with
 `default-features = false`, so `commands.rs` and `update.rs` are not even
 compiled. It is `Product::Browser`, with its own data folder
 (`%APPDATA%\app.hook.browser`) and its own channel descriptor. **The browser
-starts it itself** when no channel answers
+starts it itself** whenever its own channel is not answering — another product's
+channel no longer stands in for it
 (`overlay/src/hook/browser/host/hook_host.cc`): one launch per browser run (again
 if the host it started exits), a path fixed at build time, and the descriptor
 accepted only when its `pid` is the child's. `--hook-no-host` turns it off, and

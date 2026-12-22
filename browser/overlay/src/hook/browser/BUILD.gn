@@ -54,7 +54,7 @@ source_set("browser") {
     "//ui/webui",
   ]
 
-  # The host the browser starts when no channel answers (docs/browser-host.md,
+  # The host the browser starts when its own channel is not answering (docs/browser-host.md,
   # "Starting it"). A packaged browser ships it beside chrome.exe and never reads
   # this. A dev tree has no such file, so `browser/tools/build.mjs` writes the
   # path to the repository's build into the GN args instead of committing a

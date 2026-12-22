@@ -161,7 +161,7 @@ export async function main(argv) {
   console.log(`${ok("Packaged.")} ${dest} (${files} files, ${size} MB)`);
   console.log(`  ${bold("chrome.exe")} and ${bold(HOST_BINARY)} are beside each other.`);
   console.log(`  Check it: node browser/tools/smoke.mjs --chrome "${join(dest, "chrome.exe")}" --host`);
-  console.log("  (close every Hook product first: a channel that answers means no launch).");
+  console.log("  (a Hook app may be running: the browser still starts its own host and this check proves it).");
   return 0;
 }
 

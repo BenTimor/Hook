@@ -28,7 +28,7 @@ overlay/src/hook/
     account/          where Hook's shared files are (account.json, the descriptor)
     cdp/              one raw DevTools protocol command, attached from the browser process
     channel/          the client for a running Hook host's loopback channel
-    host/             starts and reaps `hook-host` when no channel answers
+    host/             starts and reaps `hook-host` when its own channel is not answering
     navigation/       the sign-in gate (a NavigationThrottle)
     service/          the task poller, one per profile, started at browser startup
     startup/          the extra parts that start the service

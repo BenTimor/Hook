@@ -266,8 +266,8 @@ replaced is still there, unmodified, as the fallback: a host that does not know 
 route answers 404 and the transport goes back to asking, which is what an older
 Hook is.
 
-**The browser also starts the host itself** when nothing answers
-(`browser/host/hook_host.cc`): one launch per browser run, `hook --headless`, from
+**The browser also starts the host itself** when its own channel is not answering
+(`browser/host/hook_host.cc`): one launch per browser run, `hook-host`, from
 a path fixed at build time — beside `chrome.exe` for a packaged build, the
 repository's debug binary for a dev tree, which `browser/tools/build.mjs` writes
 into the build directory's `args.gn` (`hook_host_path`) so no machine-specific path is
