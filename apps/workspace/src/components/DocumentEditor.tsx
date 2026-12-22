@@ -6,6 +6,7 @@ import {
   MARK_FORMATS,
   activeFormats,
   applyRule,
+  automaticTextDirection,
   documentDirection,
   documentLayout,
   documentPages,
@@ -20,6 +21,7 @@ import {
   pageBreakLayout,
   pageBreakLine,
   livePreview,
+  nativePointerSelection,
   pageMetrics,
   parseImageWidth,
   parsePageSelection,
@@ -57,6 +59,7 @@ import {
   Decoration,
   EditorView,
   WidgetType,
+  drawSelection,
   hoverTooltip,
   keymap,
   placeholder,
@@ -388,6 +391,11 @@ export function DocumentEditor({
       doc: initial.current,
       extensions: [
         history(),
+        // A bidi boundary has two visual caret positions for one text offset.
+        // Chromium's native caret can choose the opposite side from the one
+        // CodeMirror hit-tested. Its built-in layer preserves the association.
+        drawSelection(),
+        nativePointerSelection(),
         formatAssist(),
         keymap.of([
           { key: "Mod-b", run: (target) => runFormat(target, MARK_FORMATS.bold) },
@@ -406,6 +414,8 @@ export function DocumentEditor({
         EditorView.lineWrapping,
         // Read direction from the buffer in the same transaction as a paste,
         // undo or metadata edit, before measuring the new page layout.
+        // This is the fallback for neutral/empty paragraphs; line decorations
+        // use native `dir="auto"` unless the document declares a direction.
         EditorView.contentAttributes.of((editor) => ({ dir: documentDirection(editor.state) })),
         pageCompartment.current.of(
           pagedExtensions(raw || !setup.pages ? null : setup.pages, setup.layout),
@@ -414,7 +424,7 @@ export function DocumentEditor({
         EditorState.readOnly.of(readOnly),
         placeholder(readOnly ? "This document is empty." : compact ? "Add a description…" : "Start writing your document…"),
         markdown({ base: markdownLanguage, addKeymap: false }),
-        rawCompartment.current.of(raw ? [] : formattedExtensions),
+        rawCompartment.current.of(raw ? automaticTextDirection() : formattedExtensions),
         EditorView.domEventHandlers({
           mousedown(event, editor) {
             if (event.button !== 0 || editor.state.readOnly ||
@@ -566,7 +576,7 @@ export function DocumentEditor({
     const instance = view.current;
     if (!instance) return;
     instance.dispatch({
-      effects: rawCompartment.current.reconfigure(raw ? [] : formattedExtensions),
+      effects: rawCompartment.current.reconfigure(raw ? automaticTextDirection() : formattedExtensions),
     });
   }, [raw]);
 

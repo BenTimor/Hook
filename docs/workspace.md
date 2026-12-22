@@ -250,9 +250,28 @@ rows written before this rule are adopted when the service starts.
   heading, list, quote or checkbox content edge joins a plain line above into
   that block and keeps the current marker; the first block does nothing, an
   empty block loses only its marker, and Delete never joins a marked block
-  below. Clicks in an RTL line use the nearest visual caret rectangle, so an
-  English run's ends are found by what is on screen; Home and End stay logical
-  line boundaries. Inline HTML from older documents
+  below. Each paragraph defaults to native first-strong direction detection
+  (`dir="auto"`), so Hebrew and English can share a line without changing the
+  whole document. Explicit document and passage directions still apply in the
+  formatted view. Source mode also detects direction per line. CodeMirror reads
+  each line's resolved direction for caret movement and selection. Single
+  clicks, shift-clicks and dragging use the browser's native caret hit testing
+  (`caretPositionFromPoint` / `caretRangeFromPoint`), mapped back to the Markdown
+  buffer. At an opposite-direction run's edge, preserving the native paragraph
+  boundary keeps newly typed Hebrew on the clicked side of the English text.
+  CodeMirror handles keyboard navigation, word/line selection and multiple
+  cursor gestures. Its built-in `drawSelection`
+  layer draws the caret on the selected side of a bidi boundary; the native
+  caret stays hidden, since Chromium can draw it on the opposite side of the
+  same text offset.
+  The last deliberately chosen caret side is remembered while text is edited.
+  Erasing back to that surviving insertion point restores its side, including
+  at hidden formatting markers. When only horizontal spaces/tabs remain
+  between that point and the caret, deleting a word keeps the same side too,
+  whether erased character by character or as a selection. This never carries
+  across another word or a paragraph break. A newer caret choice replaces the
+  remembered one. The text itself is unchanged by this bookkeeping.
+  Inline HTML from older documents
   (`<span class="hook-color-red">`, `<mark>`, `<u>`) is rewritten to the
   directive syntax when the service starts; a code sample keeps its HTML.
   One upstream trap to know: a fenced code block inside a callout must not

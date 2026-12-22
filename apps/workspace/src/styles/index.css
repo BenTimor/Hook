@@ -3241,11 +3241,9 @@
   padding-inline: clamp(24px, 6vw, 76px);
 }
 .cm-placeholder { color: var(--ink-4); }
-/* The editor has no `drawSelection` layer, so the caret the browser draws is
-   the one a person sees. CodeMirror's base theme keeps that caret black unless
-   its own dark-theme facet is on; Hook's theme is the window's, so take it from
-   the same ink token instead. */
-.ws-editor .cm-content { caret-color: var(--ink) !important; }
+/* CodeMirror draws the caret using the selected side of a bidi boundary.
+   Leave the native caret transparent (`drawSelection`'s theme), or Chromium
+   can show a second caret on the opposite side of the same text offset. */
 .ws-editor .cm-cursor,
 .ws-editor .cm-dropCursor { border-left-color: var(--ink); border-left-width: 2px; }
 .ws-editor[data-source="true"] .cm-scroller { font-family: var(--font-mono) !important; font-size: 13px; }

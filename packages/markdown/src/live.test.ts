@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { Compartment, EditorState, type Transaction } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, type Transaction } from "@codemirror/state";
 import { deleteCharBackward, deleteCharForward, history, undo } from "@codemirror/commands";
-import { Direction, WidgetType, type EditorView } from "@codemirror/view";
+import { BidiSpan, Direction, EditorView, WidgetType } from "@codemirror/view";
 
 import {
   MARK_FORMATS,
@@ -19,6 +19,8 @@ import {
   formatAssist,
   insertPageBreak,
   livePreview,
+  nativeCaretAtCoords,
+  nativePointerSelection,
   protectMeta,
   repairTransaction,
   ruleFormat,
@@ -32,7 +34,6 @@ import {
   toggleDirection,
   toggleInline,
   toggleLinePrefix,
-  visualPosAndSide,
   wrapBlock,
   type LiveOptions,
 } from "./live.ts";
@@ -1007,37 +1008,6 @@ test("Delete at the end of the line above a heading leaves the heading alone", (
   assert.equal(press(editable(text, 5), deleteCharForward).doc.toString(), text);
 });
 
-test("a click after an LTR run in an RTL line lands at the run's visual end", () => {
-  const state = stateFor("Hello", 0);
-  const rects = new Map<number, { left: number; right: number; top: number; bottom: number }>();
-  // The line is right-aligned: the LTR run starts at x=400 and ends at x=500.
-  for (let pos = 0; pos <= 5; pos += 1) {
-    const x = 400 + pos * 20;
-    rects.set(pos, { left: x, right: x, top: 0, bottom: 20 });
-  }
-  const view = {
-    state,
-    posAtCoords: () => 0,
-    textDirectionAt: () => Direction.RTL,
-    coordsAtPos: (pos: number) => rects.get(pos) ?? null,
-  } as unknown as EditorView;
-  assert.equal(visualPosAndSide(view, { x: 520, y: 10 })?.pos, 5);
-  assert.equal(visualPosAndSide(view, { x: 380, y: 10 })?.pos, 0);
-});
-
-test("an LTR line keeps CodeMirror's own hit test", () => {
-  const state = stateFor("Hello", 0);
-  const view = {
-    state,
-    posAtCoords: () => 3,
-    textDirectionAt: () => Direction.LTR,
-    coordsAtPos: () => {
-      throw new Error("an LTR line must not be measured by the RTL path");
-    },
-  } as unknown as EditorView;
-  assert.deepEqual(visualPosAndSide(view, { x: 1, y: 1 }), { pos: 3, assoc: 1 });
-});
-
 test("a heading keeps its level in a right-to-left document", () => {
   const text = "::meta{direction=rtl}\n## שלום";
   // Line 2 starts at 22 and its text at 25; the caret splits the word in two.
@@ -1142,6 +1112,243 @@ test("setDocumentDirection leaves a written line alone when it already says so",
 
 // ── Direction wrappers ───────────────────────────────────────────────────────
 
+test("native hit testing preserves the paragraph boundary for Hebrew insertion", () => {
+  const state = stateFor("שלום English");
+  const textNode = {};
+  const view = {
+    contentDOM: {
+      ownerDocument: { caretPositionFromPoint: () => ({ offsetNode: textNode, offset: state.doc.length }) },
+      contains: (node: unknown) => node === textNode,
+    },
+    posAtDOM: (_node: unknown, offset: number) => offset,
+    // The logical paragraph end and the start of English share a visual edge.
+    // Keep the native end, rather than snapping to that English character.
+    posAtCoords: () => 5,
+    coordsAtPos: (_pos: number, side: number) => ({ left: side < 0 ? 200 : 100, top: 0, bottom: 20 }),
+  } as unknown as EditorView;
+  const point = nativeCaretAtCoords(view, { x: 80, y: 10 });
+  assert.deepEqual(point, { pos: state.doc.length, assoc: 1 });
+  const clicked = state.update({ selection: { anchor: point!.pos } }).state;
+  assert.equal(clicked.update(clicked.replaceSelection("חדש")).state.doc.toString(), "שלום Englishחדש");
+});
+
+test("typing and erasing Hebrew restores the clicked caret side in both editor modes", () => {
+  for (const formatted of [false, true]) {
+    const doc = formatted ? "שלום **English**" : "שלום English";
+    const at = formatted ? doc.lastIndexOf("**") : doc.length;
+    let state = EditorState.create({
+      doc,
+      selection: EditorSelection.create([EditorSelection.cursor(at, 1)]),
+      extensions: [nativePointerSelection(), ...(formatted ? [livePreview()] : [])],
+    });
+    // Repeat the cycle: restoring the side must also govern the next word.
+    for (let cycle = 0; cycle < 2; cycle += 1) {
+      state = state.update({
+        changes: { from: at, insert: "חדש" },
+        selection: EditorSelection.cursor(at + 3, -1),
+        userEvent: "input.type",
+      }).state;
+      for (let index = 0; index < 3; index += 1) state = press(state, deleteCharBackward);
+      assert.equal(state.doc.toString(), doc);
+      assert.equal(state.selection.main.head, at);
+      assert.equal(state.selection.main.assoc, 1, `cycle ${cycle}, formatted=${formatted}`);
+    }
+  }
+});
+
+test("deleting a selected inserted word restores the original caret side", () => {
+  const doc = "שלום English";
+  let state = EditorState.create({
+    doc,
+    selection: EditorSelection.create([EditorSelection.cursor(doc.length, 1)]),
+    extensions: [nativePointerSelection()],
+  });
+  state = state.update({
+    changes: { from: doc.length, insert: "חדש" },
+    selection: EditorSelection.cursor(doc.length + 3, -1),
+    userEvent: "input.type",
+  }).state;
+  state = state.update({ selection: { anchor: doc.length, head: doc.length + 3 }, userEvent: "select" }).state;
+  state = press(state, deleteCharBackward);
+  assert.equal(state.doc.toString(), doc);
+  assert.equal(state.selection.main.assoc, 1);
+});
+
+test("spaces left after erasing a word keep the clicked side in both editor modes", () => {
+  for (const formatted of [false, true]) {
+    for (const padding of [" ", "   ", "\t", "\u00a0"]) {
+      const doc = "שלום English";
+      let state = EditorState.create({
+        doc,
+        selection: EditorSelection.create([EditorSelection.cursor(doc.length, 1)]),
+        extensions: [nativePointerSelection(), ...(formatted ? [livePreview(), formatAssist()] : [])],
+      });
+      const type = (text: string) => {
+        const at = state.selection.main.head;
+        state = state.update({ changes: { from: at, insert: text }, selection: EditorSelection.cursor(at + text.length, -1), userEvent: "input.type" }).state;
+      };
+      type(padding);
+      for (let cycle = 0; cycle < 2; cycle += 1) {
+        type("חדש");
+        for (let index = 0; index < 3; index += 1) state = press(state, deleteCharBackward);
+        assert.equal(state.doc.toString(), doc + padding);
+        assert.equal(state.selection.main.assoc, 1, `padding=${JSON.stringify(padding)}, cycle=${cycle}, formatted=${formatted}`);
+      }
+      for (let index = 0; index < padding.length; index += 1) state = press(state, deleteCharBackward);
+      assert.equal(state.doc.toString(), doc);
+      assert.equal(state.selection.main.assoc, 1);
+    }
+  }
+});
+
+test("selecting and deleting a word after typed spaces retains the original side", () => {
+  for (const backward of [false, true]) {
+    const doc = "שלום English";
+    let state = EditorState.create({
+      doc,
+      selection: EditorSelection.create([EditorSelection.cursor(doc.length, 1)]),
+      extensions: [nativePointerSelection()],
+    });
+    state = state.update({ changes: { from: doc.length, insert: "  חדש" }, selection: EditorSelection.cursor(doc.length + 5, -1), userEvent: "input.type" }).state;
+    const from = doc.length + 2, to = from + 3;
+    state = state.update({ selection: { anchor: backward ? to : from, head: backward ? from : to }, userEvent: "select" }).state;
+    state = press(state, deleteCharBackward);
+    assert.equal(state.doc.toString(), doc + "  ");
+    assert.equal(state.selection.main.assoc, 1, `backward selection=${backward}`);
+  }
+});
+
+test("caret affinity does not cross a paragraph break", () => {
+  const doc = "שלום English";
+  let state = EditorState.create({
+    doc,
+    selection: EditorSelection.create([EditorSelection.cursor(doc.length, 1)]),
+    extensions: [nativePointerSelection()],
+  });
+  state = state.update({ changes: { from: doc.length, insert: "\n חדש" }, selection: EditorSelection.cursor(doc.length + 5, -1), userEvent: "input.type" }).state;
+  for (let index = 0; index < 3; index += 1) state = press(state, deleteCharBackward);
+  assert.equal(state.doc.toString(), doc + "\n ");
+  assert.equal(state.selection.main.assoc, -1, "the previous paragraph must not determine the new paragraph's side");
+});
+
+test("an explicit new caret side replaces the remembered click", () => {
+  const doc = "שלום English";
+  let state = EditorState.create({
+    doc,
+    selection: EditorSelection.create([EditorSelection.cursor(doc.length, 1)]),
+    extensions: [nativePointerSelection()],
+  });
+  state = state.update({
+    changes: { from: doc.length, insert: "חדש" },
+    selection: EditorSelection.cursor(doc.length + 3, -1),
+    userEvent: "input.type",
+  }).state;
+  state = state.update({ selection: EditorSelection.cursor(doc.length + 3, -1), userEvent: "select.pointer" }).state;
+  for (let index = 0; index < 3; index += 1) state = press(state, deleteCharBackward);
+  assert.equal(state.selection.main.assoc, -1, "an old click must not override a newer caret choice");
+});
+
+test("a native paragraph-edge click retains its side for subsequent arrow movement", (t) => {
+  // The selection factory only needs these DOM type guards; no layout engine
+  // is needed to exercise CodeMirror's actual bidi movement from that range.
+  class TestNode {}
+  class TestElement extends TestNode { closest() { return null; } }
+  for (const [name, value] of [["Node", TestNode], ["Element", TestElement]] as const) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, configurable: true });
+    t.after(() => {
+      if (original) Object.defineProperty(globalThis, name, original);
+      else Reflect.deleteProperty(globalThis, name);
+    });
+  }
+  const state = EditorState.create({ doc: "שלום English", extensions: [nativePointerSelection()] });
+  const target = new TestElement();
+  const view = {
+    state,
+    contentDOM: {
+      ownerDocument: { caretPositionFromPoint: () => ({ offsetNode: target, offset: state.doc.length }) },
+      contains: () => true,
+    },
+    posAtDOM: (_node: unknown, offset: number) => offset,
+    coordsAtPos: (_pos: number, side: number) => ({ left: side < 0 ? 200 : 100, top: 0, bottom: 20 }),
+    textDirectionAt: () => Direction.RTL,
+    bidiSpans: () => [
+      Object.assign(new BidiSpan(), { from: 0, to: 5, level: 1 }),
+      Object.assign(new BidiSpan(), { from: 5, to: state.doc.length, level: 2 }),
+    ],
+  } as unknown as EditorView;
+  const event = { button: 0, detail: 1, target, clientX: 80, clientY: 10 } as unknown as MouseEvent;
+  const style = state.facet(EditorView.mouseSelectionStyle)[0](view, event)!;
+  const range = style.get(event, false, false).main;
+  assert.equal(range.head, state.doc.length);
+  assert.equal(range.assoc, 1, "the cursor must point out of the paragraph at its visual edge");
+  assert.equal(range.goalColumn, undefined, "association is not a vertical goal column");
+  const right = EditorView.prototype.moveByChar.call(view, range, false);
+  assert.equal(right.head, 6, "Right crosses the first English character instead of jumping into Hebrew");
+});
+
+test("native hit testing supports the WebKit range API and either visual side", () => {
+  const textNode = {};
+  const view = {
+    contentDOM: {
+      ownerDocument: { caretRangeFromPoint: () => ({ startContainer: textNode, startOffset: 12 }) },
+      contains: () => true,
+    },
+    posAtDOM: (_node: unknown, offset: number) => offset,
+    coordsAtPos: (_pos: number, side: number) => ({ left: side < 0 ? 200 : 100, top: 0, bottom: 20 }),
+  } as unknown as EditorView;
+  assert.deepEqual(nativeCaretAtCoords(view, { x: 210, y: 10 }), { pos: 12, assoc: -1 });
+  assert.deepEqual(nativeCaretAtCoords(view, { x: 90, y: 10 }), { pos: 12, assoc: 1 });
+});
+
+test("a native point outside the editor is left to CodeMirror", () => {
+  const view = {
+    contentDOM: {
+      ownerDocument: { caretPositionFromPoint: () => ({ offsetNode: {}, offset: 0 }) },
+      contains: () => false,
+    },
+    posAtDOM: () => { throw new Error("outside points must not map into the document"); },
+  } as unknown as EditorView;
+  assert.equal(nativeCaretAtCoords(view, { x: 0, y: 0 }), null);
+});
+
+test("browsers without native caret hit testing keep the default selection", () => {
+  const view = { contentDOM: { ownerDocument: {} } } as unknown as EditorView;
+  assert.equal(nativeCaretAtCoords(view, { x: 0, y: 0 }), null);
+});
+
+test("every paragraph delegates first-strong direction to the browser", () => {
+  const text = "שלום world 123!\nHello עולם 456?\n  (123) שלום English\n  (123) Hello עברית\n\n123?!";
+  const state = stateFor(text);
+  assert.deepEqual([...lineDirections(state).values()], Array(6).fill("auto"));
+  assert.equal(state.doc.toString(), text, "direction never rewrites the stored text");
+});
+
+test("automatic direction covers headings, list continuations and empty lines", () => {
+  const state = stateFor("## שלום English\n\n- Hello עולם\n  המשך English\n\nlast");
+  assert.deepEqual([...lineDirections(state).keys()], [1, 2, 3, 4, 5, 6]);
+  assert.ok([...lineDirections(state).values()].every((dir) => dir === "auto"));
+});
+
+test("explicit document and passage directions override automatic paragraphs", () => {
+  const state = stateFor("::meta{direction=rtl}\nHello עולם\n:::ltr\nשלום English\n:::\n123");
+  const directions = lineDirections(state);
+  assert.equal(directions.get(2), "rtl");
+  assert.equal(directions.get(4), "ltr");
+  assert.equal(directions.get(6), "rtl");
+  assert.equal(lineDirections(stateFor("::meta{pages=a4}\nשלום English")).get(2), "auto");
+});
+
+test("splitting, joining and replacing a first character keep automatic direction", () => {
+  let state = stateFor("Hello שלום 123", 0);
+  state = state.update({ changes: { from: 0, to: 5, insert: "עברית" } }).state;
+  state = state.update({ changes: { from: 6, insert: "\n" } }).state;
+  assert.deepEqual([...lineDirections(state).values()], ["auto", "auto"]);
+  state = state.update({ changes: { from: 6, to: 7 } }).state;
+  assert.equal(state.doc.toString(), "עברית שלום 123");
+  assert.deepEqual([...lineDirections(state).values()], ["auto"]);
+});
+
 test("a direction wrapper flips its lines and draws no box", () => {
   const text = "before\n:::rtl\nשלום\n:::\nafter";
   const state = stateFor(text);
@@ -1152,8 +1359,8 @@ test("a direction wrapper flips its lines and draws no box", () => {
   assert.doesNotMatch(classes.get(3) ?? "", /cm-callout/);
   const directions = lineDirections(state);
   assert.equal(directions.get(3), "rtl");
-  assert.equal(directions.get(1), undefined);
-  assert.equal(directions.get(5), undefined);
+  assert.equal(directions.get(1), "auto");
+  assert.equal(directions.get(5), "auto");
   // The fence markers are hidden; the word that names the direction is not.
   const covered = hidden(state).map((range) => text.slice(range.from, range.to));
   assert.ok(covered.includes(":::"));

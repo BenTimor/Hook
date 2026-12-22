@@ -1,6 +1,7 @@
 import {
   EditorSelection,
   EditorState,
+  MapMode,
   StateEffect,
   StateField,
   Transaction,
@@ -481,6 +482,134 @@ function markerRule(text: string): Rule | null {
 
 // ── Decorations ──────────────────────────────────────────────────────────────
 
+/** Native paragraph direction for the source editor, which has no preview. */
+export function automaticTextDirection(): Extension {
+  const line = Decoration.line({ attributes: { dir: "auto" } });
+  const decorate = (view: EditorView) => {
+    const positions = new Set<number>();
+    for (const range of view.visibleRanges) {
+      const last = view.state.doc.lineAt(range.to).number;
+      for (let number = view.state.doc.lineAt(range.from).number; number <= last; number += 1) {
+        positions.add(view.state.doc.line(number).from);
+      }
+    }
+    return Decoration.set([...positions].map((from) => line.range(from)), true);
+  };
+  return [
+    EditorView.perLineTextDirection.of(true),
+    ViewPlugin.fromClass(class {
+      decorations: DecorationSet;
+      constructor(view: EditorView) { this.decorations = decorate(view); }
+      update(update: ViewUpdate) {
+        if (update.docChanged || update.viewportChanged) this.decorations = decorate(update.view);
+      }
+    }, { decorations: (value) => value.decorations }),
+  ];
+}
+
+/**
+ * The browser's insertion position, with the visual side kept for drawSelection.
+ * A click outside an opposite-direction run must keep the paragraph boundary
+ * the browser returns. Choosing the nearest character instead changes where
+ * newly typed Hebrew goes, even if the drawn caret initially looks identical.
+ */
+export function nativeCaretAtCoords(view: EditorView, coords: { x: number; y: number }) {
+  const doc = view.contentDOM.ownerDocument;
+  const caret = doc.caretPositionFromPoint?.(coords.x, coords.y);
+  const range = caret ? null : doc.caretRangeFromPoint?.(coords.x, coords.y);
+  const node = caret?.offsetNode ?? range?.startContainer;
+  const offset = caret?.offset ?? range?.startOffset;
+  if (!node || offset === undefined || !view.contentDOM.contains(node)) return null;
+  const pos = view.posAtDOM(node, offset);
+  const distance = (side: -1 | 1) => {
+    const rect = view.coordsAtPos(pos, side);
+    if (!rect) return Infinity;
+    const dy = Math.max(rect.top - coords.y, 0, coords.y - rect.bottom);
+    return Math.abs(coords.x - rect.left) + dy * 4;
+  };
+  return { pos, assoc: distance(-1) < distance(1) ? -1 : 1 };
+}
+
+interface CaretAnchor {
+  pos: number;
+  assoc: number;
+}
+
+/** Horizontal padding keeps the insertion edge; another word or paragraph doesn't. */
+function atCaretPadding(doc: Text, from: number | null, to: number): boolean {
+  return from !== null && from <= to && /^[\t\p{Zs}]*$/u.test(doc.sliceString(from, to));
+}
+
+// Keep the last deliberate visual side while its insertion point survives.
+// Typed text maps the anchor to before that text. Erasing the text can then
+// return to that side, including while horizontal padding remains, instead of
+// binding the caret to the last survivor.
+const caretAnchor = StateField.define<CaretAnchor | null>({
+  create(state) {
+    const range = state.selection.main;
+    return range.empty && range.assoc ? { pos: range.head, assoc: range.assoc } : null;
+  },
+  update(value, transaction) {
+    if (transaction.docChanged) {
+      if (!value) return null;
+      const pos = transaction.changes.mapPos(value.pos, -1, MapMode.TrackDel);
+      return pos === null ? null : { ...value, pos };
+    }
+    if (!transaction.selection) return value;
+    const range = transaction.newSelection.main;
+    if (transaction.newSelection.ranges.length !== 1) return null;
+    if (!range.empty) return value && (range.to === value.pos || atCaretPadding(transaction.newDoc, value.pos, range.from)) ? value : null;
+    return range.assoc ? { pos: range.head, assoc: range.assoc } : null;
+  },
+});
+
+function restoreCaretSide(transaction: Transaction): Transaction | readonly TransactionSpec[] {
+  if (!transaction.docChanged || !transaction.isUserEvent("delete")) return transaction;
+  const anchor = transaction.startState.field(caretAnchor, false);
+  const selection = transaction.newSelection;
+  const range = selection.main;
+  if (!anchor || selection.ranges.length !== 1 || !range.empty || range.assoc === anchor.assoc) return transaction;
+  const pos = transaction.changes.mapPos(anchor.pos, -1, MapMode.TrackDel);
+  if (!atCaretPadding(transaction.newDoc, pos, range.head)) return transaction;
+  return [transaction, {
+    selection: EditorSelection.create([EditorSelection.cursor(range.head, anchor.assoc)]),
+    sequential: true,
+  }];
+}
+
+/** Native text hit testing; CodeMirror still owns dragging and transactions. */
+export function nativePointerSelection(): Extension {
+  const mouseSelection = EditorView.mouseSelectionStyle.of((view, event) => {
+    // Preserve CodeMirror's word/line selection and multiple-cursor gestures.
+    if (event.button !== 0 || event.detail > 1 || event.altKey || event.ctrlKey || event.metaKey) return null;
+    const target = event.target;
+    if (!(target instanceof Node) || !view.contentDOM.contains(target)) return null;
+    const element = target instanceof Element ? target : target.parentElement;
+    if (element?.closest(".cm-table-preview, .cm-math-widget, .cm-block-drawing, .ws-document-image")) return null;
+    const at = (click: MouseEvent) => nativeCaretAtCoords(view, { x: click.clientX, y: click.clientY });
+    const start = at(event);
+    if (!start) return null;
+    let selection = view.state.selection;
+    return {
+      update(update: ViewUpdate) {
+        if (!update.docChanged) return;
+        start.pos = update.changes.mapPos(start.pos);
+        selection = selection.map(update.changes);
+      },
+      get(click: MouseEvent, extend: boolean) {
+        // Outside the content (for example while dragging beyond the viewport),
+        // CodeMirror provides the scrolling/estimated position as usual.
+        const point = at(click) ?? { pos: view.posAtCoords({ x: click.clientX, y: click.clientY }, false) ?? start.pos, assoc: start.assoc };
+        if (extend) return selection.replaceRange(selection.main.extend(point.pos, point.pos, point.assoc));
+        return EditorSelection.create([
+          EditorSelection.range(start.pos, point.pos, undefined, undefined, point.assoc),
+        ]);
+      },
+    };
+  });
+  return [caretAnchor, EditorState.transactionFilter.of(restoreCaretSide), mouseSelection];
+}
+
 function isCode(state: EditorState, position: number): boolean {
   const line = state.doc.lineAt(position);
   // An indented code block starts after its indentation, so the line's own
@@ -513,6 +642,17 @@ export function decorationsFor(
   const lineClasses = new Map<number, string[]>();
   const lineDirections = new Map<number, string>();
   const lineAttributes = new Map<number, Record<string, string>>();
+  const defaultDirection = metaDirection(doc.line(1).text) ?? "auto";
+
+  // Every rendered line is a paragraph, including plain and empty lines that
+  // need no Markdown styling. Let the browser find its first strong character;
+  // an explicit document or passage direction still takes precedence.
+  for (const visible of ranges) {
+    const last = doc.lineAt(Math.min(visible.to, doc.length)).number;
+    for (let number = doc.lineAt(Math.min(visible.from, doc.length)).number; number <= last; number += 1) {
+      lineClasses.set(doc.line(number).from, []);
+    }
+  }
 
   const add = (from: number, to: number, decoration: Decoration, replace = false) => {
     if (from < 0 || to > doc.length || from > to) return;
@@ -765,14 +905,14 @@ export function decorationsFor(
   }
 
   for (const [position, classes] of lineClasses) {
-    const dir = lineDirections.get(position);
+    const dir = lineDirections.get(position) ?? defaultDirection;
     const attributes = { ...(lineAttributes.get(position) ?? {}) };
-    if (dir) attributes.dir = dir;
+    attributes.dir = dir;
     add(
       position,
       position,
       Decoration.line({
-        class: classes.join(" "),
+        class: classes.length ? classes.join(" ") : undefined,
         attributes: Object.keys(attributes).length > 0 ? attributes : undefined,
       }),
     );
@@ -863,15 +1003,10 @@ export function livePreview(options: LiveOptions = {}): Extension {
   return [
     plugin,
     blockDrawings(options),
-    // A line can be laid out in a direction of its own: a display formula
-    // showing its TeX (`cm-math-source-line`), or a passage inside `:::rtl`.
-    // With this, CodeMirror reads the direction the CSS gave each rendered
-    // line instead of assuming the document's, so the caret's own idea of
-    // "left" is the one on screen.
+    // Read each line's resolved native direction, including `dir="auto"`,
+    // explicit passages and LTR formula source. CodeMirror's bidi navigation
+    // and mouse hit testing must use the same base direction as the browser.
     EditorView.perLineTextDirection.of(true),
-    // A click in an RTL line is measured against the visual caret rectangles,
-    // not the paragraph's base direction; see `visualMouseSelection`.
-    EditorView.mouseSelectionStyle.of((view, event) => visualMouseSelection(view, event)),
     // Filters run last-added first: the metadata line is settled before the
     // repair measures anything, so no repair is ever computed against a change
     // that moved.
@@ -1360,168 +1495,10 @@ export function settleSelection(transaction: Transaction): Transaction | readonl
   // Keep configuration and measurement effects on the original transaction.
   // Replacing it with a selection alone used to discard page reconfiguration
   // when the caret was on the hidden metadata line after a load or paste.
-  return [transaction, { selection: EditorSelection.single(head), sequential: true }];
-}
-
-export interface CaretBoundary {
-  pos: number;
-  left: number;
-  right: number;
-  top: number;
-  bottom: number;
-}
-
-/**
- * The visually closest caret boundary, not the closest one in document order.
- *
- * `posAtCoords` has to answer without knowing what the caller means by "near":
- * when the pointer is outside every character rectangle it falls back to the
- * paragraph's dominant direction. An English run in an RTL paragraph then takes
- * the pointer from the empty side to the run's other (logical) end. The visual
- * point is the one whose screen rectangle is nearest, which is what this does.
- */
-export function nearestBoundary(
-  points: readonly CaretBoundary[],
-  x: number,
-  y: number,
-): CaretBoundary | null {
-  let best: CaretBoundary | null = null;
-  let bestScore = Number.POSITIVE_INFINITY;
-  for (const point of points) {
-    const dx =
-      x < point.left ? point.left - x : x > point.right ? x - point.right : 0;
-    const dy =
-      y < point.top ? point.top - y : y > point.bottom ? y - point.bottom : 0;
-    const score = dx + dy * 4;
-    if (score < bestScore) {
-      best = point;
-      bestScore = score;
-    }
-  }
-  return best;
-}
-
-function caretBoundaries(view: EditorView, line: LineLike): CaretBoundary[] {
-  const positions = [line.from];
-  for (let index = 0; index < line.text.length; ) {
-    const codePoint = line.text.codePointAt(index) ?? 0;
-    index += codePoint > 0xffff ? 2 : 1;
-    positions.push(line.from + index);
-  }
-  const points: CaretBoundary[] = [];
-  for (const pos of positions) {
-    const rect = view.coordsAtPos(pos, 1) ?? view.coordsAtPos(pos, -1);
-    if (!rect) continue;
-    points.push({ pos, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom });
-  }
-  return points;
-}
-
-/**
- * The caret a pointer actually points at, in visual space.
- *
- * The descriptor's own `posAtCoords` chooses a side by the paragraph's base
- * direction and its bidi spans. That is right for a character inside a run; it
- * is wrong for the empty space beside one, which is exactly where an LTR run
- * in an RTL line ends. The boundaries are the actual caret rectangles, so the
- * answer is the nearest one on screen regardless of paragraph direction.
- */
-export function visualPosAndSide(
-  view: EditorView,
-  coords: { x: number; y: number },
-): { pos: number; assoc: number } | null {
-  const rough = view.posAtCoords(coords, false);
-  if (rough === null) return null;
-  const line = view.state.doc.lineAt(rough);
-  if (view.textDirectionAt(line.from) !== Direction.RTL) return { pos: rough, assoc: 1 };
-  const point = nearestBoundary(caretBoundaries(view, line), coords.x, coords.y);
-  if (!point) return { pos: rough, assoc: 1 };
-  return {
-    pos: settle(view.state, -1, point.pos),
-    assoc: coords.x < (point.left + point.right) / 2 ? -1 : 1,
-  };
-}
-
-function rangeForVisualClick(
-  view: EditorView,
-  pos: number,
-  assoc: number,
-  type: number,
-) {
-  if (type <= 1) return EditorSelection.cursor(pos, assoc);
-  if (type === 2) return view.state.wordAt(pos) ?? EditorSelection.cursor(pos, assoc);
-  const line = view.state.doc.lineAt(pos);
-  return EditorSelection.range(line.from, line.to);
-}
-
-function removeVisualRangeAround(selection: EditorSelection, pos: number) {
-  for (let index = 0; index < selection.ranges.length; index += 1) {
-    const { from, to } = selection.ranges[index];
-    if (from <= pos && to >= pos) {
-      const ranges = selection.ranges.slice(0, index).concat(selection.ranges.slice(index + 1));
-      return EditorSelection.create(
-        ranges,
-        selection.mainIndex === index ? 0 : selection.mainIndex - (selection.mainIndex > index ? 1 : 0),
-      );
-    }
-  }
-  return null;
-}
-
-/**
- * Mouse selection uses the same visual answer as the caret: click, drag,
- * shift-click and double-click all go through `visualPosAndSide`. Home and End
- * stay logical line boundaries on purpose — they move the insertion point in
- * storage, and a person who wants the visual edge has the click and the arrows.
- * A click on a widget or a table cell is left to that widget.
- */
-function visualMouseSelection(view: EditorView, event: MouseEvent) {
-  if (event.button !== 0) return null;
-  const target = event.target;
-  if (!(target instanceof Node) || !view.contentDOM.contains(target)) return null;
-  if (
-    target instanceof Element &&
-    target.closest(".cm-table-preview, .cm-math-widget, .cm-block-drawing, .ws-document-image")
-  ) {
-    return null;
-  }
-  const rough = view.posAtCoords({ x: event.clientX, y: event.clientY }, false);
-  if (rough === null) return null;
-  if (view.textDirectionAt(view.state.doc.lineAt(rough).from) !== Direction.RTL) return null;
-  const start = visualPosAndSide(view, { x: event.clientX, y: event.clientY });
-  if (!start) return null;
-  const type = Math.min(Math.max(event.detail, 1), 3);
-  let startSelection = view.state.selection;
-
-  return {
-    update(update: ViewUpdate) {
-      if (!update.docChanged) return;
-      start.pos = update.changes.mapPos(start.pos);
-      startSelection = startSelection.map(update.changes);
-    },
-    get(click: MouseEvent, extend: boolean, multiple: boolean) {
-      const at = visualPosAndSide(view, { x: click.clientX, y: click.clientY }) ?? start;
-      let range = rangeForVisualClick(view, at.pos, at.assoc, type);
-      if (at.pos !== start.pos && !extend) {
-        const fromStart = rangeForVisualClick(view, start.pos, start.assoc, type);
-        const from = Math.min(fromStart.from, range.from);
-        const to = Math.max(fromStart.to, range.to);
-        range =
-          from < range.from
-            ? EditorSelection.range(from, to, range.assoc)
-            : EditorSelection.range(to, from, range.assoc);
-      }
-      if (extend) {
-        return startSelection.replaceRange(startSelection.main.extend(range.from, range.to, range.assoc));
-      }
-      if (multiple && type === 1 && startSelection.ranges.length > 1) {
-        const removed = removeVisualRangeAround(startSelection, at.pos);
-        if (removed) return removed;
-      }
-      if (multiple) return startSelection.addRange(range);
-      return EditorSelection.create([range]);
-    },
-  };
+  return [transaction, {
+    selection: EditorSelection.create([EditorSelection.cursor(head, range.assoc)]),
+    sequential: true,
+  }];
 }
 
 function without(text: string, offset: number, removed: readonly Removed[]): string {
