@@ -58,6 +58,7 @@ mod memory;
 #[cfg(feature = "desktop")]
 mod pdf;
 mod pictures;
+mod preferences;
 mod projects;
 mod preview;
 mod question;

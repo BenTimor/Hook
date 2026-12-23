@@ -45,6 +45,8 @@ source_set("browser") {
     "ui/webui/hook_newtab_ui.h",
     "ui/webui/hook_panel_ui.cc",
     "ui/webui/hook_panel_ui.h",
+    "ui/webui/hook_settings_ui.cc",
+    "ui/webui/hook_settings_ui.h",
     "ui/webui/hook_ui.cc",
     "ui/webui/hook_ui.h",
   ]

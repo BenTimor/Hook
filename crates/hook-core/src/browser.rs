@@ -457,6 +457,8 @@ pub enum Op {
     /// Select a tab and bring its window forward.
     FocusTab,
     Navigate,
+    /// What a tab looks like now, as a PNG the chat shows and the model sees.
+    Screenshot,
 }
 
 impl Op {
@@ -471,6 +473,7 @@ impl Op {
             "close_tab" | "browser.close" => Some(Op::CloseTab),
             "switch_tab" | "browser.focus" => Some(Op::FocusTab),
             "navigate" | "browser.navigate" => Some(Op::Navigate),
+            "screenshot_tab" | "browser.screenshot" => Some(Op::Screenshot),
             _ => None,
         }
     }
@@ -488,6 +491,7 @@ impl Op {
             Op::CloseTab => "browser.close",
             Op::FocusTab => "browser.focus",
             Op::Navigate => "browser.navigate",
+            Op::Screenshot => "browser.screenshot",
         }
     }
 
@@ -497,7 +501,7 @@ impl Op {
     pub fn budget(self) -> Duration {
         match self {
             Op::Tabs | Op::Read | Op::Find | Op::CloseTab | Op::FocusTab => ANSWER_WAIT,
-            Op::Eval | Op::Cdp | Op::OpenTab | Op::Navigate => CDP_WAIT,
+            Op::Eval | Op::Cdp | Op::OpenTab | Op::Navigate | Op::Screenshot => CDP_WAIT,
         }
     }
 }
@@ -600,6 +604,7 @@ pub async fn perform(state: &AppState, op: Op, params: &Value) -> Result<Value, 
         Op::CloseTab => close_tab(state, params).await,
         Op::FocusTab => focus_tab(state, params).await,
         Op::Navigate => navigate(state, params).await,
+        Op::Screenshot => screenshot(state, params).await,
     }
 }
 
@@ -944,6 +949,65 @@ async fn navigate(state: &AppState, params: &Value) -> Result<Value, String> {
     settle(state, tab).await
 }
 
+/// `screenshot_tab`: what a tab looks like right now, as a PNG a picture is
+/// made from (the caller saves it into the conversation — `run_tool` does, the
+/// same way it saves `look_at_picture`'s).
+///
+/// `tab` is optional: without it the active tab is captured, because "look at
+/// my screen" is the common case and the number of the tab the user is on is
+/// work the tool can do itself. The answer carries the base64 PNG under
+/// `data`; the relay adds it up and the receiver decodes it. A picture is
+/// capped by the browser's own body limit (8 MB) which a viewport PNG is far
+/// below.
+async fn screenshot(state: &AppState, params: &Value) -> Result<Value, String> {
+    let listed = state.browser.ask(json!({ "op": "tabs" })).await?;
+    if listed.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(say(&listed, "The browser could not list its tabs."));
+    }
+    let rows: Vec<Value> = listed
+        .get("tabs")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if rows.is_empty() {
+        return Err("The browser has no tab open.".into());
+    }
+    let named = params.get("tab").and_then(Value::as_u64).filter(|n| *n > 0);
+    let row = match named {
+        Some(tab) => rows
+            .iter()
+            .find(|row| row.get("tab").and_then(Value::as_u64) == Some(tab))
+            .ok_or_else(|| {
+                format!("There is no tab {tab}. The browser has {} open.", rows.len())
+            })?,
+        None => rows
+            .iter()
+            .find(|row| row.get("active").and_then(Value::as_bool) == Some(true))
+            .ok_or("The browser has no active tab; name one from list_tabs.")?,
+    };
+    let tab = row.get("tab").and_then(Value::as_u64).unwrap_or(0);
+    let answer = cdp_call(
+        state,
+        tab,
+        "Page.captureScreenshot",
+        json!({ "format": "png" }),
+        Op::Screenshot.budget(),
+    )
+    .await?;
+    let data = answer
+        .get("data")
+        .and_then(Value::as_str)
+        .filter(|data| !data.is_empty())
+        .ok_or("The browser returned no screenshot.")?;
+    Ok(json!({
+        "tab": tab,
+        "title": row.get("title").cloned().unwrap_or(Value::Null),
+        "url": row.get("url").cloned().unwrap_or(Value::Null),
+        "mime": "image/png",
+        "data": data,
+    }))
+}
+
 /// Waits for a tab to finish loading and answers where it landed.
 ///
 /// A navigation destroys the page's execution context, so a probe that fails is a
@@ -1192,6 +1256,8 @@ mod tests {
         assert_eq!(Op::parse("browser.cdp"), Some(Op::Cdp));
         assert_eq!(Op::parse("open_tab"), Some(Op::OpenTab));
         assert_eq!(Op::parse("browser.navigate"), Some(Op::Navigate));
+        assert_eq!(Op::parse("browser.screenshot"), Some(Op::Screenshot));
+        assert_eq!(Op::parse("screenshot_tab"), Some(Op::Screenshot));
         assert_eq!(Op::parse("start_coding_agent"), None);
     }
 
@@ -1207,6 +1273,7 @@ mod tests {
             Op::CloseTab,
             Op::FocusTab,
             Op::Navigate,
+            Op::Screenshot,
         ] {
             assert_eq!(Op::parse(op.method()), Some(op));
         }

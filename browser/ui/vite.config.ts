@@ -15,6 +15,8 @@
  *
  * Run it from the repository root: `pnpm browser:ui`.
  */
+import { realpathSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -137,6 +139,25 @@ export default defineConfig({
       // See shiki-stub.ts: the web bundle would ship every grammar and theme as
       // its own chunk file inside our pak.
       { find: /^shiki\/bundle\/web$/, replacement: resolve(here, "shiki-stub.ts") },
+      // rehype-katex parses its own KaTeX HTML back into a tree with
+      // hast-util-from-html-isomorphic. That package's browser build writes
+      // `template.innerHTML = value`, which a chrome:// page refuses under
+      // Trusted Types — and one refused render unmounts the whole dock (the
+      // gray side panel with a math answer in it). Its Node entry parses the
+      // same HTML with parse5, pure JS and no innerHTML at all; point the
+      // bundle at it. Resolved from rehype-katex's own package so the export
+      // map and the dependency are the exact ones the markdown package uses.
+      {
+        find: /^hast-util-from-html-isomorphic$/,
+        replacement: createRequire(
+          resolve(
+            realpathSync(
+              resolve(here, "../../packages/markdown/node_modules/rehype-katex"),
+            ),
+            "package.json",
+          ),
+        ).resolve("hast-util-from-html-isomorphic"),
+      },
       // `packages/ui` and `packages/chat` import Tauri lazily; there is no Tauri
       // in a browser process, and a stub keeps a second copy out of the pak.
       { find: /^@tauri-apps\/api\/core$/, replacement: resolve(here, "tauri-stub.ts") },

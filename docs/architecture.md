@@ -32,7 +32,7 @@ crates/hook-core/src/          the backend every product links
                 entry points; the prompt itself is `hook-api`
   subagents.rs  the `agents.*` functions, child conversations, completion
                 notes and parent wakes; the tree and inspector read these chats
-  browser.rs    `list_tabs`/`read_page`/`find_in_page`/`run_js`/`browser_cdp`
+  browser.rs    `list_tabs`/`read_page`/`find_in_page`/`screenshot_tab`/`run_js`/`browser_cdp`
   browser_run.rs  one script sent to a page over the browser channel
   question.rs   `ask_user_question`, the parked turn and its answer
   pictures.rs   one computed id per picture, its bytes, and the `pictures` tool

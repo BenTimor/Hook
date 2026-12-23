@@ -121,6 +121,7 @@ const FIXED: &[(&str, &str)] = &[
     ("navigate", "browser.navigate"),
     ("run_js", "browser.run"),
     ("browser_cdp", "browser.cdp"),
+    ("screenshot_tab", "browser.screenshot"),
     ("document_markdown", "workspace.document_markdown"),
     ("remember", "memory.remember"),
     ("forget", "memory.forget"),
@@ -713,7 +714,7 @@ mod stability {
         }
         assert_eq!(
             (text.len(), format!("{hash:016x}")),
-            (23057, String::from("84b7ec81e56c0466")),
+            (23283, String::from("30f2f8e9b8fdcd8f")),
             "the declaration changed; if that is intended, update this digest"
         );
     }

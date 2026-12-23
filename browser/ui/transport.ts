@@ -53,6 +53,16 @@ function toMessage(message: ChatMessage): DockMessage {
     reasoning: message.reasoning || undefined,
     toolCalls: message.toolCalls?.length ? message.toolCalls : undefined,
     toolCallId: message.toolCallId || undefined,
+    // A picture message is its attachments: the dock draws each one through
+    // readImage, and without them the message is an empty bubble.
+    attachments: message.attachments?.length
+      ? message.attachments.map((attachment) => ({
+          id: attachment.id,
+          mime: attachment.mime,
+          width: attachment.width,
+          height: attachment.height,
+        }))
+      : undefined,
     compaction: message.compaction ?? undefined,
     usage: message.usage
       ? {
@@ -253,6 +263,17 @@ export function channelTransport(handler: HookPageHandler): ChatTransport {
       const { chats, error } = await handler.listChats();
       if (error) throw new Error(error);
       return chats.map(toChat);
+    },
+
+    /**
+     * One picture attached to a conversation, as the data URL the img's src
+     * is set to. The host checks the attachment belongs to that chat.
+     */
+    async readImage(chatId: string, attachmentId: string): Promise<string> {
+      if (!handler.readImage) throw new Error("This host cannot show pictures.");
+      const { url, error } = await handler.readImage(chatId, attachmentId);
+      if (error || !url) throw new Error(error || "The picture could not be read.");
+      return url;
     },
 
     async getChat(id: string): Promise<{ messages: DockMessage[]; model?: string | null }> {

@@ -62,9 +62,11 @@ puts a row of its own on the list — see **Hook Web** below.
   and only reaches the active preview for that conversation.
 - **Reading a page.** A machine running Hook Browser can be read by a script
   that names it. `list_tabs`, `read_page` and `find_in_page` are ordinary
-  functions inside `execute_code`; `run_js` evaluates a script with the page
-  helpers installed and `browser_cdp` sends one raw DevTools protocol command;
-  `open_tab`, `switch_tab`, `close_tab` and `navigate` are the strip. The machine
+  functions inside `execute_code`; `screenshot_tab` captures the visible tab (the
+  active one when `tab` is omitted) into the conversation as a picture the model
+  can see; `run_js` evaluates a script with the page helpers installed and
+  `browser_cdp` sends one raw DevTools protocol command; `open_tab`,
+  `switch_tab`, `close_tab` and `navigate` are the strip. The machine
   with the browser answers (`docs/browser-host.md`, "Reading a page").
   `machines.list` marks the ones that can be read (`can_read_pages`). The browser
   is a controller, not a host, so `can_host` does not decide this: the relay lets

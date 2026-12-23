@@ -316,6 +316,22 @@ pub fn browser_definitions() -> Vec<Value> {
         {
             "type": "function",
             "function": {
+                "name": "screenshot_tab",
+                "description": "Look at a tab: capture what it shows now as a picture in this conversation, which you can see and the user sees too. Use it when how the page looks matters - a rendering bug, a chart or image, a layout, a game, a visual check after your change - and the page's text is not enough. The active tab is captured when `tab` is omitted. A picture costs tokens like any other, so take one when you need it rather than after every step.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "machine": { "type": "string", "description": "The machine with the browser, by name from list_machines. Always required, even for this computer: the conversation has to say where the browser is." },
+                        "tab": { "type": "integer", "minimum": 1, "description": "Which tab to capture, as list_tabs numbers it. Omit for the tab the user is looking at." }
+                    },
+                    "required": ["machine"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "open_tab",
                 "description": "Open a link in a new foreground tab and return the new tab's number, title and address so the next call can act on it. Use this instead of window.open in a script: a popup is blocked, and the tab it opens has no number to give back.",
                 "parameters": {
@@ -383,7 +399,7 @@ pub fn browser_definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "run_js",
-                "description": "Run JavaScript in a tab and return what it evaluates to. `await` and `return` both work at the top level, and the page's own globals are in scope. A `__hook` helper is installed for you: snapshot() lists the interactive elements in reading order with a stable ref each; find(text) says where the words are and which element holds them; text(selector?) is the visible text; click(ref), type(ref, value), press(key), scroll({to:'bottom'|by:600|target:ref}) and waitFor('text'|'sel:css'|'url:fragment', {timeout_ms}) each act and return what happened; state(), frames(), errors() and sleep(ms) are there too. A ref belongs to the document that made it, so take a fresh snapshot after a navigation. Throw instead of guessing: the error comes back to you. Return a JSON-able value - the answer is capped at 60,000 characters. Use browser_cdp for trusted clicks and keys, screenshots, downloads and emulation.",
+                "description": "Run JavaScript in a tab and return what it evaluates to. `await` and `return` both work at the top level, and the page's own globals are in scope. A `__hook` helper is installed for you: snapshot() lists the interactive elements in reading order with a stable ref each; find(text) says where the words are and which element holds them; text(selector?) is the visible text; click(ref), type(ref, value), press(key), scroll({to:'bottom'|by:600|target:ref}) and waitFor('text'|'sel:css'|'url:fragment', {timeout_ms}) each act and return what happened; state(), frames(), errors() and sleep(ms) are there too. A ref belongs to the document that made it, so take a fresh snapshot after a navigation. Throw instead of guessing: the error comes back to you. Return a JSON-able value - the answer is capped at 60,000 characters. Use browser_cdp for trusted clicks and keys, downloads and emulation, and screenshot_tab to look at the page.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -401,7 +417,7 @@ pub fn browser_definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "browser_cdp",
-                "description": "Send one Chrome DevTools Protocol command to a tab and return its result object. This is the escape hatch for what run_js cannot do: trusted input (Input.dispatchMouseEvent and Input.dispatchKeyEvent are the only clicks and keys a page counts as the user's), navigation (Page.navigate, Page.reload, Page.navigateToHistoryEntry), emulation (Emulation.setDeviceMetricsOverride, setCPUThrottlingRate, setGeolocationOverride), files (DOM.setFileInputFiles), the accessibility tree (Accessibility.getFullAXTree), dialogs (Page.handleJavaScriptDialog), and the page's own tool registry (WebMCP.*). A binary result - a screenshot, a PDF - is dropped and reported as `omitted`: you cannot see pictures, so read the page with run_js instead.",
+                "description": "Send one Chrome DevTools Protocol command to a tab and return its result object. This is the escape hatch for what run_js cannot do: trusted input (Input.dispatchMouseEvent and Input.dispatchKeyEvent are the only clicks and keys a page counts as the user's), navigation (Page.navigate, Page.reload, Page.navigateToHistoryEntry), emulation (Emulation.setDeviceMetricsOverride, setCPUThrottlingRate, setGeolocationOverride), files (DOM.setFileInputFiles), the accessibility tree (Accessibility.getFullAXTree), dialogs (Page.handleJavaScriptDialog), and the page's own tool registry (WebMCP.*). A binary result - a screenshot, a PDF - is dropped and reported as `omitted`: use `screenshot_tab` to see the page, and `run_js` to read it.",
                 "parameters": {
                     "type": "object",
                     "properties": {

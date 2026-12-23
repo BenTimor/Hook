@@ -297,6 +297,9 @@ pub async fn handle(
         "browser.close" => browser(state, crate::browser::Op::CloseTab, &params).await,
         "browser.focus" => browser(state, crate::browser::Op::FocusTab, &params).await,
         "browser.navigate" => browser(state, crate::browser::Op::Navigate, &params).await,
+        // The picture a tab shows now, as base64 PNG: the caller turns it into a
+        // picture in the conversation.
+        "browser.screenshot" => browser(state, crate::browser::Op::Screenshot, &params).await,
         _ => Err(fail(
             "unknown_method",
             format!("Hook does not handle {method}."),

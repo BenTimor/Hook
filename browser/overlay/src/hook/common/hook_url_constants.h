@@ -27,6 +27,11 @@ inline constexpr char kHookNewTabURL[] = "chrome://hook-newtab/";
 inline constexpr char kHookPanelHost[] = "hook-panel";
 inline constexpr char kHookPanelURL[] = "chrome://hook-panel/";
 
+// Hook's Settings page, linked from the Hook entry in chrome://settings. It
+// draws the shared Settings surfaces and reads the channel the dock reads.
+inline constexpr char kHookSettingsHost[] = "hook-settings";
+inline constexpr char kHookSettingsURL[] = "chrome://hook-settings/";
+
 }  // namespace hook
 
 #endif  // HOOK_COMMON_HOOK_URL_CONSTANTS_H_

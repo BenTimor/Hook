@@ -60,6 +60,43 @@ pub trait ChannelBackend: Send + Sync {
     /// and draws the turn's thinking and tool calls from it; the rest of the
     /// surface is the same either way.
     fn advanced_mode(&self) -> bool;
+    /// The settings and the account, in the shape the browser's Settings page
+    /// draws: `preferences::settings_json` plus `signedIn`, `email`, `name`,
+    /// `local`, `version` and `credits`. The default is what an older host can
+    /// answer — `advancedMode` alone — so a dock keeps working against one.
+    fn settings(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send + '_>> {
+        let advanced = self.advanced_mode();
+        Box::pin(async move { Ok(json!({ "advancedMode": advanced })) })
+    }
+    /// Change the product's own preferences (theme, advanced mode, compaction)
+    /// and answer the new `settings` view. Hook Browser's Settings page is this
+    /// write: the same `settings.json` and account preference the desktop's
+    /// Settings sheet changes.
+    fn set_settings(
+        &self,
+        _patch: &Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send + '_>> {
+        Box::pin(async { Err("This host cannot change settings from Hook Browser.".into()) })
+    }
+    /// One of the Settings page's other actions — `memory`, `sync`, `sync-set`,
+    /// `sync-now`, `providers-save`, `providers-delete`, `providers-models`,
+    /// `sign-out` — with its own JSON body. `Ok(None)` is a host that does not
+    /// know the action.
+    fn settings_action(
+        &self,
+        _action: &str,
+        _body: &Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Value>, String>> + Send + '_>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// One picture attached to a conversation, as a data URL the dock draws.
+    /// `None` for an attachment that is not in that conversation, or a host
+    /// that does not serve pictures.
+    fn read_image(&self, _id: &str, _attachment: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
     /// Every conversation the dock may show, newest first, without content.
     fn chats(&self) -> Result<Value, String>;
     /// One conversation with its messages, or `None` for a chat this channel
@@ -171,6 +208,18 @@ fn message_json(message: &crate::store::Message) -> Value {
             })
         }),
         "paths": message.paths,
+        // Attachments travel by reference: the dock draws each picture through
+        // `GET /chats/<id>/images/<attachment id>`, which answers the bytes as
+        // a data URL. Without them a picture message is an empty bubble.
+        "attachments": message.attachments.iter().map(|attachment| json!({
+            "id": attachment.id,
+            "file": attachment.file,
+            "mime": attachment.mime,
+            "width": attachment.width,
+            "height": attachment.height,
+            "bytes": attachment.bytes,
+            "kind": attachment.kind,
+        })).collect::<Vec<Value>>(),
         "compaction": message.compaction.as_ref().map(|fold| {
             json!({
                 "messages": fold.messages,
@@ -209,6 +258,187 @@ impl ChannelBackend for LiveBackend {
 
     fn advanced_mode(&self) -> bool {
         self.state.advanced_mode()
+    }
+
+    fn settings(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send + '_>> {
+        Box::pin(async move {
+            let state = &self.state;
+            let auth = state.auth.view();
+            let mut view = crate::preferences::settings_json(state);
+            view["signedIn"] = json!(self.signed_in());
+            view["email"] = json!(auth.email);
+            view["name"] = json!(auth.name);
+            view["local"] = json!(auth.local);
+            view["version"] = json!(self.version());
+            view["credits"] = match crate::preferences::credits_balance(state).await {
+                Ok(credits) => json!({
+                    "balance": credits.get("balance").and_then(Value::as_f64).unwrap_or(0.0),
+                    "enforced": credits.get("enforced").and_then(Value::as_bool).unwrap_or(false),
+                }),
+                Err(_) => Value::Null,
+            };
+            Ok(view)
+        })
+    }
+
+    fn set_settings(
+        &self,
+        patch: &Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send + '_>> {
+        let patch = patch.clone();
+        Box::pin(async move {
+            let state = &self.state;
+            if let Some(theme) = patch.get("theme").and_then(Value::as_str) {
+                crate::preferences::set_theme(state, theme)?;
+            }
+            if let Some(enabled) = patch.get("advancedMode").and_then(Value::as_bool) {
+                crate::preferences::set_advanced_mode(state, enabled).await?;
+            }
+            let compaction = ["compactAuto", "compactAtPercent", "compactSelf"]
+                .iter()
+                .any(|key| patch.get(*key).is_some());
+            if compaction {
+                let current = state.compact_preferences();
+                let rules = crate::compact::Rules::resolve(&state.cfg, current, None);
+                let auto = patch
+                    .get("compactAuto")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(rules.enabled);
+                let at = patch
+                    .get("compactAtPercent")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as u8)
+                    .unwrap_or((rules.at * 100.0).round().clamp(1.0, 100.0) as u8);
+                let self_compact = patch
+                    .get("compactSelf")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(rules.self_compact);
+                crate::preferences::set_compaction(state, auto, at, self_compact).await?;
+            }
+            self.settings().await
+        })
+    }
+
+    fn settings_action(
+        &self,
+        action: &str,
+        body: &Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Value>, String>> + Send + '_>> {
+        let action = action.to_string();
+        let body = body.clone();
+        Box::pin(async move {
+            let state = &self.state;
+            match action.as_str() {
+                "memory" => {
+                    let op = body.get("op").and_then(Value::as_str).unwrap_or("list");
+                    let view = match op {
+                        "list" => crate::preferences::memory_view(state),
+                        "save" => crate::preferences::memory_save(
+                            state,
+                            body.get("text").and_then(Value::as_str).unwrap_or_default(),
+                            body.get("kind").and_then(Value::as_str),
+                            body.get("pinned").and_then(Value::as_bool),
+                        )?,
+                        "update" => crate::preferences::memory_update(
+                            state,
+                            body.get("id").and_then(Value::as_str).unwrap_or_default(),
+                            body.get("text").and_then(Value::as_str),
+                            body.get("pinned").and_then(Value::as_bool),
+                        )?,
+                        "delete" => crate::preferences::memory_delete(
+                            state,
+                            body.get("id").and_then(Value::as_str).unwrap_or_default(),
+                        )?,
+                        "clear" => crate::preferences::memory_clear(state)?,
+                        "enabled" => crate::preferences::memory_set_enabled(
+                            state,
+                            body.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                        )?,
+                        other => return Err(format!("Unknown memory action: {other}")),
+                    };
+                    Ok(Some(json!({ "memory": view })))
+                }
+                "sync" => Ok(Some(json!({
+                    "sync": state.sync.status(),
+                    "signedIn": self.signed_in(),
+                    "local": state.auth.local(),
+                }))),
+                "sync-set" => {
+                    let enabled = body
+                        .get("enabled")
+                        .and_then(Value::as_bool)
+                        .ok_or("sync-set needs enabled: true or false.")?;
+                    crate::preferences::set_cloud_sync(state, enabled).await?;
+                    Ok(Some(json!({
+                        "sync": state.sync.status(),
+                        "signedIn": self.signed_in(),
+                        "local": state.auth.local(),
+                    })))
+                }
+                "sync-now" => {
+                    state.sync.wake();
+                    Ok(Some(json!({ "started": true })))
+                }
+                "providers-save" => {
+                    let id = body
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty());
+                    let models = body
+                        .get("models")
+                        .and_then(Value::as_array)
+                        .map(|rows| {
+                            rows.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect::<Vec<String>>()
+                        })
+                        .unwrap_or_default();
+                    crate::preferences::save_provider(
+                        state,
+                        id,
+                        body.get("name").and_then(Value::as_str).unwrap_or_default(),
+                        body.get("baseUrl").and_then(Value::as_str).unwrap_or_default(),
+                        body.get("apiKey").and_then(Value::as_str),
+                        body.get("model").and_then(Value::as_str).unwrap_or_default(),
+                        models,
+                    )?;
+                    let settings = self.settings().await?;
+                    Ok(Some(json!({ "settings": settings })))
+                }
+                "providers-delete" => {
+                    let id = body
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .ok_or("providers-delete needs an id.")?;
+                    crate::preferences::delete_provider(state, id)?;
+                    let settings = self.settings().await?;
+                    Ok(Some(json!({ "settings": settings })))
+                }
+                "providers-models" => {
+                    let models = crate::preferences::custom_models(
+                        state,
+                        body.get("baseUrl").and_then(Value::as_str),
+                        body.get("apiKey").and_then(Value::as_str),
+                        body.get("providerId").and_then(Value::as_str),
+                    )
+                    .await?;
+                    Ok(Some(json!({ "models": models })))
+                }
+                "sign-out" => {
+                    let view = crate::preferences::sign_out(state).await;
+                    Ok(Some(json!({ "auth": view })))
+                }
+                other => Err(format!("Unknown settings action: {other}")),
+            }
+        })
+    }
+
+    fn read_image(&self, id: &str, attachment: &str) -> Result<Option<String>, String> {
+        crate::preferences::read_image(&self.state, id, attachment)
     }
 
     fn chats(&self) -> Result<Value, String> {
@@ -652,6 +882,19 @@ async fn respond(
     stream.flush().await
 }
 
+/// A 200 that merges `ok: true` into a JSON object answer. The routes above
+/// mostly build their own body; the settings ones hand back a view the host
+/// built (a settings object, a memory view), and the page expects the channel's
+/// usual envelope on top of it.
+async fn respond_ok(stream: &mut tokio::net::TcpStream, mut body: Value) -> std::io::Result<()> {
+    if let Some(object) = body.as_object_mut() {
+        object.insert("ok".into(), json!(true));
+    } else {
+        body = json!({ "ok": true, "value": body });
+    }
+    respond(stream, 200, &body).await
+}
+
 /// One server-sent event: `event:` names it, `data:` is the JSON the page reads.
 /// The three fields in it (`kind`, `text`, `messages`) are the same ones the
 /// dock's `DockEvent` already has, so the stream is not a second protocol.
@@ -984,13 +1227,82 @@ async fn handle(
         // How the dock draws a turn. Append-only like every route here: a host
         // that does not know it is an older Hook, and the page keeps the simple
         // view rather than failing to draw.
-        ("GET", ["settings"]) => {
-            respond(
-                &mut stream,
-                200,
-                &json!({ "ok": true, "advancedMode": backend.advanced_mode() }),
-            )
-            .await
+        ("GET", ["settings"]) => match backend.settings().await {
+            Ok(settings) => respond_ok(&mut stream, settings).await,
+            Err(error) => {
+                respond(&mut stream, 500, &json!({ "ok": false, "error": error })).await
+            }
+        },
+        // The browser's Settings page writes the product's own preferences:
+        // theme, advanced mode, compaction. The same settings.json and account
+        // preference the desktop's Settings sheet changes.
+        ("POST", ["settings"]) => {
+            let patch: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+            if !patch.is_object() {
+                respond(
+                    &mut stream,
+                    400,
+                    &json!({ "ok": false, "error": "Send a JSON object of settings to change." }),
+                )
+                .await
+            } else {
+                match backend.set_settings(&patch).await {
+                    Ok(settings) => respond_ok(&mut stream, settings).await,
+                    Err(error) => {
+                        respond(&mut stream, 400, &json!({ "ok": false, "error": error })).await
+                    }
+                }
+            }
+        }
+        // The Settings page's other writes and reads: memory, sync, the model
+        // endpoints, signing out. One route with an action name so the channel
+        // stays a small list of verbs.
+        ("POST", ["settings", "action"]) => {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+            let action = body.get("action").and_then(Value::as_str).unwrap_or_default();
+            if action.is_empty() {
+                respond(
+                    &mut stream,
+                    400,
+                    &json!({ "ok": false, "error": "Name the settings action." }),
+                )
+                .await
+            } else {
+                let payload = body.get("body").cloned().unwrap_or(Value::Null);
+                match backend.settings_action(action, &payload).await {
+                    Ok(Some(answer)) => respond_ok(&mut stream, answer).await,
+                    Ok(None) => {
+                        respond(
+                            &mut stream,
+                            404,
+                            &json!({ "ok": false, "error": "No such settings action on this host." }),
+                        )
+                        .await
+                    }
+                    Err(error) => {
+                        respond(&mut stream, 400, &json!({ "ok": false, "error": error })).await
+                    }
+                }
+            }
+        }
+        // One picture attached to a conversation, as a data URL the dock draws.
+        ("GET", ["chats", id, "images", attachment]) => {
+            match backend.read_image(id, attachment) {
+                Ok(Some(url)) => {
+                    respond(&mut stream, 200, &json!({ "ok": true, "url": url })).await
+                }
+                Ok(None) => {
+                    respond(
+                        &mut stream,
+                        404,
+                        &json!({ "ok": false, "error": "That picture is not in this conversation." }),
+                    )
+                    .await
+                }
+                Err(error) => {
+                    respond(&mut stream, 500, &json!({ "ok": false, "error": error })).await
+                }
+            }
         }
         // The dock's model picker: the same list the chat window's picker has,
         // because Hook Browser has no Settings sheet of its own. A host that
@@ -1243,7 +1555,10 @@ mod tests {
             }
             Ok(Some(json!({
                 "chat": { "id": "c1", "title": "First", "updatedAt": 1, "busy": false, "unsynced": false },
-                "messages": [ { "id": "m1", "role": "user", "content": "hello", "status": "complete", "hidden": false, "error": null } ],
+                "messages": [ {
+                    "id": "m1", "role": "user", "content": "hello", "status": "complete", "hidden": false, "error": null,
+                    "attachments": [ { "id": "pic_a", "mime": "image/png", "width": 10, "height": 20 } ],
+                } ],
             })))
         }
         fn models(
@@ -1281,6 +1596,12 @@ mod tests {
 
         fn create(&self) -> Result<String, String> {
             Ok("c2".into())
+        }
+        fn read_image(&self, id: &str, attachment: &str) -> Result<Option<String>, String> {
+            if id == "c1" && attachment == "pic_a" {
+                return Ok(Some("data:image/png;base64,AAAA".into()));
+            }
+            Ok(None)
         }
         fn browser_task(
             &self,
@@ -1423,6 +1744,47 @@ mod tests {
             .and_then(|code| code.parse().ok())
             .unwrap_or(0);
         (status, raw)
+    }
+
+    #[tokio::test]
+    async fn a_picture_is_read_by_its_attachment_and_only_for_its_chat() {
+        let (port, token) = serve(Fake::new());
+
+        // The message names the attachment; the dock asks for its bytes by id.
+        let (status, body) = get(port, "/chats/c1", Some(&token)).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["view"]["messages"][0]["attachments"][0]["id"], "pic_a");
+        assert_eq!(body["view"]["messages"][0]["attachments"][0]["mime"], "image/png");
+
+        let (status, body) = get(port, "/chats/c1/images/pic_a", Some(&token)).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["url"], "data:image/png;base64,AAAA");
+
+        // An attachment that is not in that conversation is a 404, not an error.
+        let (status, _) = get(port, "/chats/c1/images/missing", Some(&token)).await;
+        assert_eq!(status, 404);
+        let (status, _) = get(port, "/chats/nope/images/pic_a", Some(&token)).await;
+        assert_eq!(status, 404);
+        // And the route needs the channel's token like every other.
+        let (status, _) = get(port, "/chats/c1/images/pic_a", None).await;
+        assert_eq!(status, 403);
+    }
+
+    #[tokio::test]
+    async fn settings_still_answers_advanced_mode_and_refuses_a_write_from_an_old_host() {
+        let (port, token) = serve(Fake::new());
+        let (status, body) = get(port, "/settings", Some(&token)).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["advancedMode"], true);
+
+        // The fake answers only the default: the view and no write.
+        let (status, body) = call(port, "POST", "/settings", Some(&token), Some(r#"{"theme":"dark"}"#)).await;
+        assert_eq!(status, 400);
+        assert!(body["error"].as_str().unwrap_or_default().contains("cannot change settings"));
+
+        let (status, _) = call(port, "POST", "/settings/action", Some(&token), Some(r#"{"action":"sync","body":{}}"#)).await;
+        assert_eq!(status, 404);
     }
 
     #[tokio::test]

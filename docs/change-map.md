@@ -829,16 +829,23 @@ Contents:
   token is a credential:
   never log it, never send it to a page, and keep the routes read-and-send only —
   a channel that can rename or delete is a second window into the account. The
-  one setting the channel writes is the model the dock's picker chooses
-  (`GET /models`, `POST /chats/<id>/model`, `POST /model`): Hook Browser has no
-  Settings sheet, so the dock is where its own `settings.json` model is chosen,
-  and the write is `session::save_chat_model` — the same function the chat
-  window's picker calls, which is why it lives in `session.rs` and not in the
-  Tauri-gated `commands.rs` (hook-host links hook-core with
-  `default-features = false`, so `commands` does not exist there). The channel
-  is also the dock's model source: `ChatSummary` carries the conversation's
-  `model`, and each product's host answers `GET /models` from its own
-  `Settings` plus the account's catalogue and credits. The
+  settings the channel writes are this product's own: the model the dock's
+  picker chooses (`GET /models`, `POST /chats/<id>/model`, `POST /model`, the
+  write being `session::save_chat_model`) and, for the browser's Settings page
+  (`chrome://hook-settings`, `browser/ui/settings.tsx`, `hook_settings_ui.*`,
+  `resources/settings.html`, patches `0026`/`0027`), the product's preferences
+  (`GET`/`POST /settings`: theme, advanced mode, compaction) and the settings
+  actions (`POST /settings/action`: memory, cloud sync, model endpoints, sign
+  out). Those call the functions in `crates/hook-core/src/preferences.rs`, which
+  are the same bodies the Tauri commands in `commands.rs` delegate to — they live
+  outside `commands.rs` because `hook-host` links hook-core with
+  `default-features = false` and `commands` does not exist there. A message's
+  pictures travel by reference: `message_json` carries each attachment's id, mime
+  and size and `GET /chats/<id>/images/<attachment>` answers one as a data URL
+  for the dock's `MessageImages` (`transport.readImage`). The channel is also the
+  dock's model source: `ChatSummary` carries the conversation's `model`, and
+  each product's host answers `GET /models` from its own `Settings` plus the
+  account's catalogue and credits. The
   descriptor sits beside the account file and is named per product
   (`browser-channel.<slug>.json`, from `Product::slug()`), because two hosts
   running at once is normal: `hook_paths::ChannelDescriptorFiles()` lists what the
@@ -908,6 +915,14 @@ Contents:
   replays it as a user frame where it sits. Never put pictures on a `tool`
   message for the user to see: it is hidden, so nothing draws it, and the next
   turn would attach the same picture twice.
+- **A picture the browser dock draws:** `channel.rs::message_json` carries
+  `attachments` (id, file, mime, width, height, bytes, kind — never the bytes);
+  `GET /chats/<id>/images/<attachment>` checks the attachment is in that
+  conversation and answers its data URL (`preferences::read_image` →
+  `Store::read_image`); `hook_page_handler.cc::ReadImage` converts it to mojom;
+  `transport.ts` maps `attachments` onto the message and supplies `readImage`,
+  which is what makes `ChatDock` pass `MessageImages` as `renderExtras`.
+  Without the channel's attachments a picture message was an empty bubble.
 - **Anything that shows, stores or moves a picture:** the id is the address and
   it is computed, never assigned — `pictures::id_from_bytes` in
   `crates/hook-core/src/pictures.rs` is the one rule (three places compute it:

@@ -172,6 +172,23 @@ mojom::ChatMessagePtr ToMessage(const base::DictValue& row) {
     compaction->tokens_after = count("tokensAfter");
     message->compaction = std::move(compaction);
   }
+  if (const base::ListValue* attachments = row.FindList("attachments")) {
+    for (const base::Value& item : *attachments) {
+      if (!item.is_dict()) {
+        continue;
+      }
+      mojom::ChatAttachmentPtr attachment = mojom::ChatAttachment::New();
+      if (const std::string* id = item.GetDict().FindString("id")) {
+        attachment->id = *id;
+      }
+      if (const std::string* mime = item.GetDict().FindString("mime")) {
+        attachment->mime = *mime;
+      }
+      attachment->width = item.GetDict().FindInt("width").value_or(0);
+      attachment->height = item.GetDict().FindInt("height").value_or(0);
+      message->attachments.push_back(std::move(attachment));
+    }
+  }
   if (const base::DictValue* usage = row.FindDict("usage")) {
     mojom::ChatUsagePtr block = mojom::ChatUsage::New();
     // A count can be an int or a double in JSON; mojom keeps doubles, so read
@@ -409,6 +426,132 @@ void HookPageHandler::GetChat(const std::string& id, GetChatCallback callback) {
               }
             }
             std::move(done).Run(std::move(result), std::string());
+          },
+          std::move(callback)));
+}
+
+void HookPageHandler::ReadImage(const std::string& chat,
+                                const std::string& attachment,
+                                ReadImageCallback callback) {
+  HookChannel* channel = Channel();
+  if (!channel) {
+    std::move(callback).Run(std::string(), "This page has no browser context.");
+    return;
+  }
+  channel->Get(
+      base::StringPrintf("/chats/%s/images/%s", chat.c_str(), attachment.c_str()),
+      base::BindOnce(
+          [](ReadImageCallback done, std::optional<base::DictValue> body,
+             const std::string& error) {
+            const std::string* url = body ? body->FindString("url") : nullptr;
+            if (!url || url->empty()) {
+              std::move(done).Run(
+                  std::string(),
+                  error.empty() ? "That picture could not be read." : error);
+              return;
+            }
+            std::move(done).Run(*url, std::string());
+          },
+          std::move(callback)));
+}
+
+namespace {
+
+// A text-and-error answer for a settings call: the JSON the host sent, or the
+// sentence saying why there is none. The page parses the JSON itself, the same
+// way the host wrote it.
+template <typename Done>
+void RunJson(Done done,
+             std::optional<base::DictValue> body,
+             const std::string& error,
+             const char* missing) {
+  if (!body) {
+    std::move(done).Run(std::string(),
+                        error.empty() ? std::string(missing) : error);
+    return;
+  }
+  std::string json;
+  if (!base::JSONWriter::Write(*body, &json)) {
+    std::move(done).Run(std::string(),
+                        "Hook sent an answer the page could not read.");
+    return;
+  }
+  std::move(done).Run(std::move(json), std::string());
+}
+
+}  // namespace
+
+void HookPageHandler::GetPreferences(GetPreferencesCallback callback) {
+  HookChannel* channel = Channel();
+  if (!channel) {
+    std::move(callback).Run(std::string(), "This page has no browser context.");
+    return;
+  }
+  channel->Get(
+      "/settings",
+      base::BindOnce(
+          [](GetPreferencesCallback done,
+             std::optional<base::DictValue> body, const std::string& error) {
+            RunJson(std::move(done), std::move(body), error,
+                    "Hook did not answer.");
+          },
+          std::move(callback)));
+}
+
+void HookPageHandler::SetPreferences(const std::string& patch,
+                                     SetPreferencesCallback callback) {
+  HookChannel* channel = Channel();
+  if (!channel) {
+    std::move(callback).Run(std::string(), "This page has no browser context.");
+    return;
+  }
+  std::optional<base::DictValue> parsed =
+      base::JSONReader::ReadDict(patch, base::JSON_PARSE_RFC);
+  if (!parsed) {
+    std::move(callback).Run(std::string(),
+                            "The settings to change could not be read.");
+    return;
+  }
+  channel->Post(
+      "/settings", *parsed,
+      base::BindOnce(
+          [](SetPreferencesCallback done,
+             std::optional<base::DictValue> body, const std::string& error) {
+            RunJson(std::move(done), std::move(body), error,
+                    "Hook did not answer.");
+          },
+          std::move(callback)));
+}
+
+void HookPageHandler::SettingsAction(const std::string& action,
+                                     const std::string& body,
+                                     SettingsActionCallback callback) {
+  HookChannel* channel = Channel();
+  if (!channel) {
+    std::move(callback).Run(std::string(), "This page has no browser context.");
+    return;
+  }
+  base::DictValue payload;
+  if (!body.empty()) {
+    std::optional<base::DictValue> parsed =
+        base::JSONReader::ReadDict(body, base::JSON_PARSE_RFC);
+    if (!parsed) {
+      std::move(callback).Run(std::string(),
+                              "The settings request could not be read.");
+      return;
+    }
+    payload = std::move(*parsed);
+  }
+  base::DictValue request;
+  request.Set("action", action);
+  request.Set("body", std::move(payload));
+  channel->Post(
+      "/settings/action", request,
+      base::BindOnce(
+          [](SettingsActionCallback done,
+             std::optional<base::DictValue> reply, const std::string& error) {
+            RunJson(std::move(done), std::move(reply), error,
+                    "Hook did not answer.");
           },
           std::move(callback)));
 }

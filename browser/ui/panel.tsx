@@ -18,8 +18,10 @@ import { createRoot } from "react-dom/client";
 // preview, the machines list and the remote-chat picker, and a WebUI bundle is
 // a committed file, so it carries only what this page draws.
 import { ChatDock } from "../../packages/chat/src/ChatDock";
-import { SignInCard, type SignInCardProps } from "@hook/ui";
+import { SignInCard, applyTheme, cachedTheme, type SignInCardProps } from "@hook/ui";
 import "@hook/ui/tokens.css";
+
+import { mountSettings } from "./settings";
 
 import { serveCode } from "./code";
 import { activeTab, hookHandler, type HookPageHandler } from "./mojom";
@@ -186,8 +188,20 @@ const CONNECT_ATTEMPTS = 20;
 const CONNECT_DELAY_MS = 1500;
 
 async function boot(): Promise<void> {
+  // chrome://hook-settings: the browser's Settings page for Hook. Its own
+  // document (settings.html) and the same bundle; the page draws itself.
+  if (location.host === "hook-settings") {
+    const settings = document.getElementById("settings");
+    if (settings) await mountSettings(settings);
+    return;
+  }
+
   const host = document.getElementById("dock");
   if (!host) return;
+
+  // The first frame is painted in the last theme this page saw; the host's
+  // settings answer the real one a moment later (syncTheme below).
+  applyTheme(cachedTheme());
 
   const root = createRoot(host);
   // chrome://hook-panel and chrome://hook serve one bundle. Only the panel has
@@ -237,6 +251,22 @@ async function boot(): Promise<void> {
   // this is a no-op. Said before connecting, or the panel would stay hidden for
   // as long as the retry loop runs.
   handler.showUI();
+
+  // Theme comes from the host's own settings (the same theme the browser's
+  // Settings page writes). Cheap enough to re-read whenever the page regains
+  // focus, which is the moment a change made in the settings tab arrives here.
+  const syncTheme = () => {
+    void handler
+      .getPreferences?.()
+      .then(({ json, error }) => {
+        if (error || !json) return;
+        const theme = (JSON.parse(json) as { theme?: string }).theme;
+        if (theme) applyTheme(theme);
+      })
+      .catch(() => {});
+  };
+  syncTheme();
+  window.addEventListener("focus", syncTheme);
 
   // Draw immediately, then keep asking: the dock is a live surface and a stale
   // descriptor, a host that is still starting or a restart with a new port are

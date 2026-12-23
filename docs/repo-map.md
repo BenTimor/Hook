@@ -229,7 +229,10 @@ Contents:
   vocabulary for reading; `open_tab`/`switch_tab`/`close_tab`/`navigate` are the
   strip, and they are protocol calls (`Target.createTarget`, `Page.close`,
   `Page.bringToFront`, `Page.navigate`) rather than new browser code, because a
-  tab is the browser's to draw; `run_js` evaluates a script with `AGENT_RUNTIME`
+  tab is the browser's to draw; `screenshot_tab` captures it with
+  `Page.captureScreenshot` and returns the PNG base64, which `turn::screenshot_tab`
+  saves into the conversation as a picture message (the model sees it, the user
+  sees what it looked at); `run_js` evaluates a script with `AGENT_RUNTIME`
   (`resources/browser-agent.js`, installed into the page as `__hook`) and
   `browser_cdp` sends one raw DevTools protocol command, so a new capability is
   a change here and not a new tool. Both keep the relay's 60-second RPC budget in
@@ -579,8 +582,12 @@ The packages every product builds its surface from.
   Workspace's dock: personal providers and Hook's priced catalogue, with the
   same `set_chat_model` / `set_model` commands as the chat app. Hook Browser's dock
   supplies them too, from its own host over the channel (`GET /models`,
-  `POST /chats/<id>/model`, `POST /model`; `session::save_chat_model`), since the
-  browser has no Settings sheet of its own. The conversation
+  `POST /chats/<id>/model`, `POST /model`; `session::save_chat_model`), and the
+  browser's own Settings page (`chrome://hook-settings`, `browser/ui/settings.tsx`)
+  sets its preferences and account through the same channel. `CodeBlock` wraps
+  Shiki's HTML in a TrustedHTML policy (`hook-code`) because a chrome:// page
+  refuses a plain string assignment to innerHTML, which took the whole dock down
+  with it. The conversation
   retains its model and new chats use the device default; a change during a
   reply applies to the next turn. The dock keeps the draft above the controls
   so a long model name cannot squeeze the input at its narrowest width.
@@ -861,6 +868,10 @@ the roles; the tokens below are the values.
   account read both the gate and the card use, `browser/ui/views/` is the dock as
   a side-panel entry (`chrome://hook-panel`; its toolbar action is pinned by
   default, `0019-panel-button`, and `--hook-side-panel` opens it at startup),
+  `browser/ui/webui/hook_settings_ui.*` is `chrome://hook-settings` (the Hook
+  entry in `chrome://settings`, patch `0027`, opens it; patch `0026` hides the
+  AI in Chrome settings section) and `browser/ui/settings.tsx` draws the shared
+  Settings pages there on `resources/settings.html`,
   `browser/ui/webui/hook_newtab_ui.*` is the New Tab page (a new tab is ours via
   `ChromeUINewTabURLAsGURL`, patch 0009; its greeting is the generated copy of
   `packages/chat/src/greeting.ts`), `browser/service/hook_service.cc` is the

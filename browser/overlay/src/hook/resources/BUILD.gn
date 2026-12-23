@@ -37,6 +37,7 @@ build_webui("build") {
     "newtab_mark.png",
     "panel.html",
     "panel.mjs",
+    "settings.html",
   ]
 
   ts_files = [

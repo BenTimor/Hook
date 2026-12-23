@@ -50,9 +50,15 @@ content::WebUIDataSource* AddHookDataSource(content::WebUI* web_ui,
   source->OverrideContentSecurityPolicy(
       network::mojom::CSPDirectiveName::WorkerSrc,
       "worker-src 'self' blob:;");
+  // * `hook-code` because the chat draws Shiki's highlighted HTML with
+  //   `dangerouslySetInnerHTML` (`packages/chat/src/CodeBlock.tsx`): React hands
+  //   the string to innerHTML, which a WebUI refuses unless it is TrustedHTML.
+  //   The policy in the bundle only accepts a `<pre>` block, which is the one
+  //   shape `highlight()` produces.
   source->OverrideContentSecurityPolicy(
       network::mojom::CSPDirectiveName::TrustedTypes,
-      base::StrCat({webui::kDefaultTrustedTypesPolicies, " hook-sandbox;"}));
+      base::StrCat({webui::kDefaultTrustedTypesPolicies,
+                    " hook-sandbox hook-code;"}));
   return source;
 }
 

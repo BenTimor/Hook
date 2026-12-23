@@ -221,7 +221,8 @@ pub fn route(path: &str) -> Option<Answer> {
             "Background jobs run in Hook on a computer. Run the script in the foreground here, without `background`.",
         ),
         "browser.tabs" | "browser.read" | "browser.find" | "browser.open" | "browser.switch"
-        | "browser.close" | "browser.navigate" | "browser.run" | "browser.cdp" => {
+        | "browser.close" | "browser.navigate" | "browser.run" | "browser.cdp"
+        | "browser.screenshot" => {
             Answer::Refused(
                 "This machine has no browser to drive. Ask for a machine that runs Hook Browser.",
             )

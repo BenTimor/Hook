@@ -237,6 +237,69 @@ async fn run_browser(env: &ToolEnv<'_>, name: &str, args: &Value) -> Result<Valu
         .map_err(|error| error.message)
 }
 
+
+/// What `screenshot_tab` captured: the tab's identity and the PNG bytes as
+/// base64. The turn saves it into the conversation (`turn::screenshot_tab`) —
+/// this half is only the machine operation.
+pub(crate) struct Screenshot {
+    pub tab: u64,
+    pub title: String,
+    pub url: String,
+    pub data: String,
+}
+
+/// `screenshot_tab`: ask the machine that has the browser for a PNG of a tab —
+/// here when this process hosts it, over the relay when another machine does.
+/// The picture is the one thing a browser tool hands back that is not text, so
+/// it does not go through `run_browser`'s JSON answer: the caller decodes it
+/// and makes it a picture message.
+pub(crate) async fn screenshot_tab(
+    env: &ToolEnv<'_>,
+    args: &Value,
+) -> Result<Screenshot, String> {
+    let state = env.state.ok_or("This build cannot reach a browser.")?;
+    let machine = arg_str(args, "machine")?;
+    let target = resolve_machine(env, Some(machine), Need::Browser)?;
+    let mut params = serde_json::Map::new();
+    for (key, value) in args.as_object().into_iter().flatten() {
+        if key == "machine" {
+            continue;
+        }
+        params.insert(key.clone(), value.clone());
+    }
+    let params = Value::Object(params);
+    let answer = if target.is_self && state.capabilities.browser {
+        crate::browser::perform(state, crate::browser::Op::Screenshot, &params).await?
+    } else {
+        let wait = crate::browser::Op::Screenshot.budget() + std::time::Duration::from_secs(5);
+        state
+            .relay
+            .rpc(&target.id, "browser.screenshot", params, wait)
+            .await
+            .map_err(|error| error.message)?
+    };
+    let data = answer
+        .get("data")
+        .and_then(Value::as_str)
+        .filter(|data| !data.is_empty())
+        .ok_or("The browser returned no screenshot.")?
+        .to_string();
+    Ok(Screenshot {
+        tab: answer.get("tab").and_then(Value::as_u64).unwrap_or(0),
+        title: answer
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        url: answer
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        data,
+    })
+}
+
 /// What the tool that is asking needs from a machine. The same name resolves to
 /// a different verdict: `this computer` is the right answer for an agent only
 /// where Hook hosts agents, and for a page only where Hook Browser runs. A

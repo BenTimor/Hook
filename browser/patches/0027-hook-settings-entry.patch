@@ -1,0 +1,51 @@
+# Hook Browser: the Hook entry in chrome://settings.
+#
+# The settings navigation gets a "Hook" item that opens chrome://hook-settings,
+# the browser's own Settings page for Hook, in a tab — the same pattern as the
+# Extensions entry. It is an ordinary link rather than a settings route, so the
+# menu's selector and its click handler skip it the way they skip the extensions
+# link: cr-menu-selector would otherwise try to route a path the settings router
+# does not have.
+diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts b/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
+index a2dd519d23..da4b2f26f1 100644
+--- a/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
++++ b/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
+@@ -9,7 +9,7 @@ import type {SettingsMenuElement} from './settings_menu.js';
+ export function getHtml(this: SettingsMenuElement) {
+   return html`<!--_html_template_start_-->
+ <div role="navigation">
+-  <cr-menu-selector id="menu" selectable="a:not(#extensionsLink)"
++  <cr-menu-selector id="menu" selectable="a:not(#extensionsLink):not(#hookLink)"
+       attr-for-selected="href" @iron-activate="${this.onIronActivate_}"
+       @click="${this.onLinkClick_}" selected-attribute="selected">
+     ${this.settingsRefresh2026Enabled_ ? html`
+@@ -156,6 +156,13 @@ export function getHtml(this: SettingsMenuElement) {
+       <div class="cr-icon icon-external"></div>
+       <cr-ripple></cr-ripple>
+     </a>
++    <a role="menuitem" id="hookLink" class="cr-nav-menu-item"
++        href="chrome://hook-settings" target="_blank"
++        title="Hook settings">
++      <cr-icon icon="settings:apps"></cr-icon>
++      <span class="menu-label">Hook</span>
++      <cr-ripple></cr-ripple>
++    </a>
+     <a role="menuitem" id="about-menu" href="/help" class="cr-nav-menu-item">
+       <cr-icon icon="cr:chrome-product"></cr-icon>
+       <span class="menu-label">$i18n{aboutPageTitle}</span>
+diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.ts b/chrome/browser/resources/settings/settings_menu/settings_menu.ts
+index 3d6f848d28..9b08fda0d7 100644
+--- a/chrome/browser/resources/settings/settings_menu/settings_menu.ts
++++ b/chrome/browser/resources/settings/settings_menu/settings_menu.ts
+@@ -145,7 +145,10 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
+    * accessibility purposes, taps are handled separately.
+    */
+   protected onLinkClick_(event: Event) {
+-    if ((event.target as HTMLElement).matches('a:not(#extensionsLink)')) {
++    // #hookLink is Hook's own page (chrome://hook-settings), opened as a tab
++    // like the extensions page; it is not a settings route to navigate to.
++    if ((event.target as HTMLElement).matches(
++            'a:not(#extensionsLink):not(#hookLink)')) {
+       event.preventDefault();
+     }
+   }

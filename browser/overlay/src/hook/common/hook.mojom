@@ -59,6 +59,16 @@ struct ToolCall {
   string arguments;
 };
 
+// One picture attached to a message, as the store records it. The bytes do not
+// travel here: the dock asks for each picture through ReadImage when it draws
+// it, and the data URL is what the img's src is set to.
+struct ChatAttachment {
+  string id;
+  string mime;
+  int32 width;
+  int32 height;
+};
+
 // A message as the dock draws it.
 struct ChatMessage {
   string id;
@@ -81,6 +91,9 @@ struct ChatMessage {
   // What the turn spent, on its final answer: the output tokens it wrote and
   // how long the provider's stream was live, for the speed line under a reply.
   ChatUsage? usage;
+  // The pictures attached to this message. A picture message is these, and the
+  // dock draws each one after reading its bytes with ReadImage.
+  array<ChatAttachment> attachments;
 };
 
 // What one turn spent, from the store's usage block. Milliseconds are the
@@ -197,6 +210,19 @@ interface PageHandler {
   // The dock's history and one conversation, read from that channel.
   ListChats() => (array<ChatSummary> chats, string error);
   GetChat(string id) => (ChatView? chat, string error);
+  // One picture attached to a conversation, as a data URL the dock draws. The
+  // host checks the attachment belongs to that chat.
+  ReadImage(string chat, string attachment) => (string url, string error);
+
+  // The browser's Settings page (chrome://hook-settings), which speaks the
+  // host's settings routes: the whole view as JSON (`GET /settings`), the write
+  // for this product's own preferences (theme, advanced mode, compaction), and
+  // one of the other actions (memory, sync, model endpoints, sign-out). Each
+  // answers the host's JSON as text; `json` is empty with an `error` when the
+  // host refused or does not know the route.
+  GetPreferences() => (string json, string error);
+  SetPreferences(string patch) => (string json, string error);
+  SettingsAction(string action, string body) => (string json, string error);
   // How full the conversation's context window is, for the meter under the
   // thread. Null for a chat this channel does not serve or an older host.
   GetChatContext(string id) => (ChatContext? context, string error);

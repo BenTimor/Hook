@@ -25,3 +25,5 @@
 0023-windows-decodes-aac.patch
 0024-describe-an-h264-stream.patch
 0025-parsing-is-not-decoding.patch
+0026-no-ai-chrome-settings.patch
+0027-hook-settings-entry.patch

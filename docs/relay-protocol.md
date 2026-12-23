@@ -210,12 +210,15 @@ renderer does not learn that the run is remote.
   clients. `question.answer` / `question.decline` remain for a question whose
   turn is parked on a host, including a sub-agent's.
 - `browser.tabs`, `browser.read`, `browser.find`, `browser.open`,
-  `browser.focus`, `browser.close`, `browser.navigate`, `browser.eval` and
-  `browser.cdp` are answered by a machine running Hook Browser. The first three
-  read a tab; the rest open, focus, close or navigate one, or act in it — `eval`
-  runs a script with the page helpers installed and `cdp` sends one raw DevTools
-  protocol command. The model-facing names are the API paths (`read_page`,
-  `switch_tab`, `run_js`, …); `Op::method` is what crosses the relay. They target
+  `browser.focus`, `browser.close`, `browser.navigate`, `browser.eval`,
+  `browser.cdp` and `browser.screenshot` are answered by a machine running Hook
+  Browser. The first three read a tab; `screenshot` returns the visible tab as a
+  base64 PNG the caller puts in the conversation as a picture message; the rest
+  open, focus, close or navigate one, or act in it — `eval` runs a script with
+  the page helpers installed and `cdp` sends one raw DevTools protocol command.
+  The model-facing names are the API paths (`read_page`,
+  `switch_tab`, `run_js`, `screenshot_tab`, …); `Op::method` is what crosses
+  the relay. They target
   a device by *browser*, not by `can_host`, because a browser is a controller
   rather than a place agents run. Their own budgets are set to fit under the
   60-second RPC timeout below: a protocol call waits 50 seconds, and a script is

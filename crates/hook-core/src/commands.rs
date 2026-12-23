@@ -7,8 +7,8 @@ use tauri::{AppHandle, State};
 use crate::auth::{AuthView, LoginOutcome, RefreshOutcome};
 use crate::config;
 use crate::events::EmitExt;
+use crate::preferences::{self, SettingsView, settings_view};
 use crate::preview::PreviewView;
-use crate::projects::Project;
 use crate::session::{account_get, owned_elsewhere};
 use crate::state::AppState;
 use crate::store::{now_ms, Chat, ChatMeta, IncomingImage, Message, MessagePath, PathKind, SearchHit};
@@ -154,21 +154,10 @@ pub async fn stop_remote_agent(
 
 // ── memory ──────────────────────────────────────────────────────────
 
-/// Everything the Settings window shows, plus the live switches. `enabled` is
-/// the build flag and the user's own toggle together, because the UI only cares
-/// whether memory is working.
-fn memory_view(state: &AppState) -> serde_json::Value {
-    let mut view = state.memory.view();
-    view["enabled"] = serde_json::json!(state.cfg.memory.enabled && state.settings.memory_enabled());
-    view["available"] = serde_json::json!(state.cfg.memory.enabled);
-    view
-}
-
 #[tauri::command]
 pub fn memory_list(state: State<'_, Arc<AppState>>) -> serde_json::Value {
-    memory_view(&state)
+    preferences::memory_view(state.inner())
 }
-
 /// A memory the user typed themselves. The agent's own writes go through the
 /// turn's `remember` tool; this is the Settings window doing the same thing.
 #[tauri::command]
@@ -178,13 +167,8 @@ pub fn memory_save(
     kind: Option<String>,
     pinned: Option<bool>,
 ) -> Result<serde_json::Value, String> {
-    state
-        .memory
-        .add(&text, kind.as_deref(), pinned, None)?;
-    state.sync.wake();
-    Ok(memory_view(&state))
+    preferences::memory_save(state.inner(), &text, kind.as_deref(), pinned)
 }
-
 #[tauri::command]
 pub fn memory_update(
     state: State<'_, Arc<AppState>>,
@@ -192,28 +176,19 @@ pub fn memory_update(
     text: Option<String>,
     pinned: Option<bool>,
 ) -> Result<serde_json::Value, String> {
-    state.memory.update(&id, text.as_deref(), pinned)?;
-    state.sync.wake();
-    Ok(memory_view(&state))
+    preferences::memory_update(state.inner(), &id, text.as_deref(), pinned)
 }
-
 #[tauri::command]
 pub fn memory_delete(
     state: State<'_, Arc<AppState>>,
     id: String,
 ) -> Result<serde_json::Value, String> {
-    state.memory.delete(&id)?;
-    state.sync.wake();
-    Ok(memory_view(&state))
+    preferences::memory_delete(state.inner(), &id)
 }
-
 #[tauri::command]
 pub fn memory_clear(state: State<'_, Arc<AppState>>) -> Result<serde_json::Value, String> {
-    state.memory.clear()?;
-    state.sync.wake();
-    Ok(memory_view(&state))
+    preferences::memory_clear(state.inner())
 }
-
 /// The user's switch. It is stored here, not in the compiled-in config: turning
 /// memory off must not need a rebuild.
 #[tauri::command]
@@ -221,10 +196,8 @@ pub fn memory_set_enabled(
     state: State<'_, Arc<AppState>>,
     enabled: bool,
 ) -> Result<serde_json::Value, String> {
-    state.settings.set_memory_enabled(enabled)?;
-    Ok(memory_view(&state))
+    preferences::memory_set_enabled(state.inner(), enabled)
 }
-
 /// Run a sync cycle now instead of waiting for the next tick.
 #[tauri::command]
 pub fn sync_now(state: State<'_, Arc<AppState>>) {
@@ -607,15 +580,8 @@ pub async fn auth_refresh(
 pub async fn auth_logout(
     state: State<'_, Arc<AppState>>,
 ) -> Result<AuthView, String> {
-    let state = state.inner().clone();
-    state.auth.logout().await;
-    leave_local_only(&state);
-    crate::state::revoke_local(&state);
-    let view = state.auth.view();
-    crate::auth::emit(&state.events, &view);
-    Ok(view)
+    Ok(preferences::sign_out(state.inner()).await)
 }
-
 /// Delete the signed-in account and every local trace of it.
 ///
 /// The server call is the gate: if it fails, the person stays signed in with
@@ -1309,107 +1275,6 @@ fn require_host(state: &AppState, device_id: &str) -> Result<String, String> {
 }
 
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CustomProviderView {
-    /// The id a chat names this endpoint by (`groq`).
-    pub id: String,
-    /// What the picker shows: the name the user gave it, else the host.
-    pub name: String,
-    /// Base URL or full endpoint, as the user typed it.
-    pub base_url: String,
-    pub model: String,
-    /// A key is stored for this product. The key itself never crosses the IPC
-    /// boundary, so a window cannot leak it into a log or a screenshot.
-    pub has_key: bool,
-    /// The model list the endpoint answered last time.
-    pub models: Vec<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SettingsView {
-    pub projects_dir: String,
-    pub projects: Vec<Project>,
-    /// Projects removed in the last seven days, with the day each copy goes for
-    /// good. The Settings sheet lists them under the projects with a Restore.
-    pub trashed: Vec<crate::projects::TrashedProject>,
-    /// The conversation shows thinking and tool calls, and the sidebar shows
-    /// every coding-agent transcript. See `SettingsStore::advanced_mode`.
-    pub advanced_mode: bool,
-    /// Fold long conversations automatically, the share of the window that
-    /// triggers it (a whole percentage), and whether the agent may fold its own
-    /// context. Account state, like `advanced_mode`; `settings.json` answers when
-    /// the account has none.
-    pub compact_auto: bool,
-    pub compact_at_percent: u8,
-    pub compact_self: bool,
-    /// This product's colour palette: `light` or `dark`.
-    pub theme: String,
-    /// `free`, `plus` or `pro`; `None` on a local preview build.
-    pub plan: Option<String>,
-    /// The account-level cloud-sync switch. Free accounts never sync whatever
-    /// this says, and the server refuses the call for them.
-    pub cloud_sync: bool,
-    /// This computer was set up without an account (see `Settings::local_only`).
-    /// The Settings sheet says so and offers sign-in, instead of pretending a
-    /// signed-out window is a broken signed-in one.
-    pub local_only: bool,
-    /// The model endpoint this product uses instead of Hook's own, if any.
-    /// The first of `providers`.
-    pub custom_provider: Option<CustomProviderView>,
-    /// Every model endpoint this product knows, for the picker.
-    pub providers: Vec<CustomProviderView>,
-    /// The model this computer answers with, as `provider/model`, or `None`
-    /// for the default.
-    pub model: Option<String>,
-    /// The thinking level new conversations start with, when advanced mode's
-    /// control has been used. `None` is the model's own default.
-    pub thinking: Option<String>,
-    /// Installed extensions, their permissions, tools and settings.
-    pub extensions: Vec<crate::extensions::ExtensionView>,
-}
-
-
-
-fn settings_view(state: &AppState) -> SettingsView {
-    let projects_dir = state.settings.projects_dir();
-    let projects = state.projects.list(&projects_dir).unwrap_or_default();
-    let compact = state.compact_preferences();
-    // `at` is the share the build would use when nobody chose one, so a slider
-    // that has never been touched shows the number the turn actually obeys.
-    let rules = crate::compact::Rules::resolve(&state.cfg, compact, None);
-    SettingsView {
-        projects_dir: projects_dir.to_string_lossy().to_string(),
-        projects,
-        trashed: state.projects.trashed(),
-        advanced_mode: state.advanced_mode(),
-        compact_auto: rules.enabled,
-        compact_at_percent: (rules.at * 100.0).round().clamp(1.0, 100.0) as u8,
-        compact_self: rules.self_compact,
-        theme: state.settings.theme(),
-        plan: state.auth.plan(),
-        cloud_sync: state.auth.cloud_sync().unwrap_or(true),
-        local_only: state.settings.local_only(),
-        custom_provider: state.settings.custom_provider().map(provider_view),
-        providers: state.settings.providers().into_iter().map(provider_view).collect(),
-        model: state.settings.model(),
-        thinking: state.settings.thinking(),
-        extensions: state.extensions.list(),
-    }
-}
-
-fn provider_view(provider: crate::settings::CustomProvider) -> CustomProviderView {
-    CustomProviderView {
-        id: provider.slug(),
-        name: provider.label(),
-        base_url: provider.base_url,
-        model: provider.model,
-        has_key: !provider.api_key.is_empty(),
-        models: provider.models,
-    }
-}
-
 #[tauri::command]
 pub fn get_settings(state: State<'_, Arc<AppState>>) -> Result<SettingsView, String> {
     Ok(settings_view(&state))
@@ -1637,27 +1502,16 @@ pub async fn set_advanced_mode(
     state: State<'_, Arc<AppState>>,
     enabled: bool,
 ) -> Result<SettingsView, String> {
-    if state.auth.required() && state.auth.token().is_some() {
-        state.auth.set_advanced_mode(enabled).await?;
-        // Only a cache: a disk that refuses the write must not fail a switch the
-        // account already accepted.
-        if let Err(error) = state.settings.set_advanced_mode(enabled) {
-            eprintln!("hook: could not cache advanced mode: {error}");
-        }
-    } else {
-        state.settings.set_advanced_mode(enabled)?;
-    }
+    preferences::set_advanced_mode(state.inner(), enabled).await?;
     Ok(settings_view(&state))
 }
-
 /// This product's palette. It is device-local, not account state: a dark
 /// window on one computer does not turn the phone dark.
 #[tauri::command]
 pub fn set_theme(state: State<'_, Arc<AppState>>, theme: String) -> Result<SettingsView, String> {
-    state.settings.set_theme(&theme)?;
+    preferences::set_theme(state.inner(), &theme)?;
     Ok(settings_view(&state))
 }
-
 /// How long conversations are folded: automatically or not, at what share of the
 /// window, and whether the agent may fold its own context.
 ///
@@ -1673,32 +1527,9 @@ pub async fn set_compaction(
     at_percent: u8,
     self_compact: bool,
 ) -> Result<SettingsView, String> {
-    if !(crate::compact::MIN_AT_PERCENT..=crate::compact::MAX_AT_PERCENT).contains(&at_percent)
-    {
-        return Err(format!(
-            "The compaction threshold is a whole percentage between {} and {}.",
-            crate::compact::MIN_AT_PERCENT,
-            crate::compact::MAX_AT_PERCENT
-        ));
-    }
-    let preference = crate::compact::Preference {
-        auto: Some(auto),
-        at_percent: Some(at_percent),
-        self_compact: Some(self_compact),
-    };
-    if state.auth.required() && state.auth.token().is_some() {
-        state.auth.set_compact_preferences(preference).await?;
-        // Only a cache: a disk that refuses the write must not fail a switch the
-        // account already accepted.
-        if let Err(error) = state.settings.set_compact_preferences(preference) {
-            eprintln!("hook: could not cache the compaction settings: {error}");
-        }
-    } else {
-        state.settings.set_compact_preferences(preference)?;
-    }
+    preferences::set_compaction(state.inner(), auto, at_percent, self_compact).await?;
     Ok(settings_view(&state))
 }
-
 /// Save the user's own model endpoint for this product.
 ///
 /// The key is stored in this product's `settings.json` and sent only to the
@@ -1713,37 +1544,14 @@ pub fn set_custom_provider(
     api_key: Option<String>,
     model: String,
 ) -> Result<SettingsView, String> {
-    let account = state.auth.subject();
-    state.settings.set_custom_provider(
-        &base_url,
-        api_key.as_deref().unwrap_or(""),
-        &model,
-        account.as_deref(),
-    )?;
-    // Share it now rather than on the next cycle: the user just pressed Save.
-    state.sync.wake();
-    let shared = state.inner().clone();
-    crate::rt::spawn(async move {
-        crate::provider::refresh_capabilities(&shared).await;
-    });
-    crate::analytics::track(state.inner(), "byok_saved");
+    preferences::set_custom_provider(state.inner(), &base_url, api_key.as_deref(), &model)?;
     Ok(settings_view(&state))
 }
-
 #[tauri::command]
 pub fn clear_custom_provider(state: State<'_, Arc<AppState>>) -> Result<SettingsView, String> {
-    let account = state.auth.subject();
-    state.settings.clear_custom_provider(account.as_deref())?;
-    // The clear has to reach the other devices too.
-    state.sync.wake();
-    let shared = state.inner().clone();
-    crate::rt::spawn(async move {
-        crate::provider::refresh_capabilities(&shared).await;
-    });
-    crate::analytics::track(state.inner(), "byok_removed");
+    preferences::clear_custom_provider(state.inner())?;
     Ok(settings_view(&state))
 }
-
 /// Ask a personal endpoint which models it offers. Errors are shown beside the
 /// field; the window always accepts a typed model name as well.
 #[tauri::command]
@@ -1753,37 +1561,14 @@ pub async fn custom_models(
     api_key: Option<String>,
     provider_id: Option<String>,
 ) -> Result<Vec<String>, String> {
-    // Preview an edit with its draft endpoint/key, keeping the saved key on
-    // the backend when the window leaves it blank. Do not persist the draft.
-    let saved = match provider_id.as_deref() {
-        Some(id) => Some(
-            state.settings.provider(id).ok_or("That model provider is no longer here.")?,
-        ),
-        None => state.settings.custom_provider(),
-    };
-    let endpoint = match base_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        Some(value) => crate::settings::validate_base_url(value)?,
-        None => saved
-            .as_ref()
-            .map(|provider| provider.base_url.clone())
-            .ok_or("Enter the endpoint first.")?,
-    };
-    let key = api_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .or_else(|| saved.map(|provider| provider.api_key))
-        .ok_or("Enter the API key first.")?;
-    let models = crate::provider::fetch_models(&endpoint, &key).await?;
-    crate::analytics::track(state.inner(), "byok_models_loaded");
-    Ok(models)
+    preferences::custom_models(
+        state.inner(),
+        base_url.as_deref(),
+        api_key.as_deref(),
+        provider_id.as_deref(),
+    )
+    .await
 }
-
 /// The model this conversation answers with.
 ///
 /// `None` means "this computer's choice" (`set_model`), which is what a chat
@@ -1904,17 +1689,8 @@ pub async fn model_catalogue(
 pub async fn credits_balance(
     state: State<'_, Arc<AppState>>,
 ) -> Result<serde_json::Value, String> {
-    if state.auth.token().is_none() {
-        return Ok(serde_json::json!({
-            "currency": "USD",
-            "balance": 0,
-            "balanceMicros": 0,
-            "enforced": false,
-        }));
-    }
-    account_get(&state, "/api/credits").await
+    preferences::credits_balance(state.inner()).await
 }
-
 /// Add one of the user's own model endpoints, or change one that is here.
 ///
 /// An empty `api_key` keeps the stored key, so the form can show an endpoint
@@ -1929,27 +1705,17 @@ pub fn save_provider(
     model: String,
     models: Option<Vec<String>>,
 ) -> Result<SettingsView, String> {
-    let account = state.auth.subject();
-    state.settings.set_provider(
+    preferences::save_provider(
+        state.inner(),
         id.as_deref(),
         &name,
         &base_url,
-        api_key.as_deref().unwrap_or(""),
+        api_key.as_deref(),
         &model,
         models.unwrap_or_default(),
-        account.as_deref(),
     )?;
-    // The first endpoint is the account's copy, so it has to be shared now
-    // rather than on the next cycle: the user just pressed Save.
-    state.sync.wake();
-    let shared = state.inner().clone();
-    crate::rt::spawn(async move {
-        crate::provider::refresh_capabilities(&shared).await;
-    });
-    crate::analytics::track(state.inner(), "byok_saved");
     Ok(settings_view(&state))
 }
-
 /// Forget one of the user's own endpoints. Chats that named it fall back to
 /// the default rather than failing every turn.
 #[tauri::command]
@@ -1957,43 +1723,17 @@ pub fn delete_provider(
     state: State<'_, Arc<AppState>>,
     id: String,
 ) -> Result<SettingsView, String> {
-    let account = state.auth.subject();
-    state.settings.remove_provider(&id, account.as_deref())?;
-    state.sync.wake();
-    let shared = state.inner().clone();
-    crate::rt::spawn(async move {
-        crate::provider::refresh_capabilities(&shared).await;
-    });
-    crate::analytics::track(state.inner(), "byok_removed");
+    preferences::delete_provider(state.inner(), &id)?;
     Ok(settings_view(&state))
 }
-
 /// Ask one of the user's endpoints which models it offers.
 #[tauri::command]
 pub async fn provider_models(
     state: State<'_, Arc<AppState>>,
     id: String,
 ) -> Result<Vec<String>, String> {
-    let provider = state
-        .settings
-        .provider(&id)
-        .ok_or("That model provider is no longer here.")?;
-    let models = crate::provider::fetch_models(&provider.base_url, &provider.api_key).await?;
-    // Remember the list so the picker opens with choices, and so the form shows
-    // them without asking again.
-    state.settings.set_provider(
-        Some(&provider.slug()),
-        &provider.name,
-        &provider.base_url,
-        "",
-        &provider.model,
-        models.clone(),
-        state.auth.subject().as_deref(),
-    )?;
-    crate::analytics::track(state.inner(), "byok_models_loaded");
-    Ok(models)
+    preferences::provider_models(state.inner(), &id).await
 }
-
 /// Turn this account's cloud sync on or off, for every Hook product.
 ///
 /// The switch lives on the account, not in this product's settings, so turning
@@ -2004,21 +1744,9 @@ pub async fn set_cloud_sync(
     state: State<'_, Arc<AppState>>,
     enabled: bool,
 ) -> Result<SettingsView, String> {
-    let view = state.auth.set_cloud_sync(enabled).await?;
-    crate::auth::emit(&state.events, &view);
-    state.sync.wake();
-    if enabled {
-        state.relay.wake();
-    } else {
-        state.relay.disconnect();
-    }
-    crate::analytics::track(
-        &state,
-        if enabled { "sync_enabled" } else { "sync_disabled" },
-    );
+    preferences::set_cloud_sync(state.inner(), enabled).await?;
     Ok(settings_view(&state))
 }
-
 #[tauri::command]
 pub fn read_image(
     state: State<'_, Arc<AppState>>,

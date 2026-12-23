@@ -1329,6 +1329,10 @@ pub(crate) fn activity_label(name: &str, arguments: &str) -> Option<String> {
             Some(method) => format!("Asking the browser for {method}…"),
             None => "Talking to the browser…".into(),
         },
+        "screenshot_tab" => match text("tab") {
+            Some(tab) => format!("Looking at tab {tab}…"),
+            None => "Looking at the page…".into(),
+        },
         "open_tab" => match text("url") {
             Some(url) => format!("Opening {}…", short(url, 48)),
             None => "Opening a tab…".into(),
@@ -1627,6 +1631,16 @@ pub(crate) async fn run_tool(
     }
     if call.name == "attach_image" {
         return attach_image(state, chat_id, &args);
+    }
+    if call.name == "screenshot_tab" {
+        let env = tools::ToolEnv {
+            projects: &state.projects,
+            settings: &state.settings,
+            chat_id,
+            user_initiated,
+            state: Some(state),
+        };
+        return screenshot_tab(state, chat_id, &env, &args).await;
     }
     if crate::history::handles(&call.name) {
         return ToolOutcome::text(crate::history::execute(
@@ -2118,6 +2132,77 @@ fn attach_image(state: &AppState, chat_id: &str, args: &serde_json::Value) -> To
             "size": size,
             "picture": number,
             "note": "The picture is in the conversation now, under this result, as picture #{number}. Do not describe what is in it unless you have opened it with look_at_picture."
+        })
+        .to_string(),
+        caption,
+        vec![attachment],
+    )
+}
+
+
+/// `screenshot_tab`: a tab's picture, put in the conversation so the model can
+/// see it and the user sees what it looked at. Like `look_at_picture`, the
+/// pictures are the message; the caption under them names the tab.
+async fn screenshot_tab(
+    state: &AppState,
+    chat_id: &str,
+    env: &tools::ToolEnv<'_>,
+    args: &serde_json::Value,
+) -> ToolOutcome {
+    let shot = match crate::tools::screenshot_tab(env, args).await {
+        Ok(shot) => shot,
+        Err(error) => return ToolOutcome::text(json!({ "error": error }).to_string()),
+    };
+    let bytes = match crate::store::base64_decode(&shot.data) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return ToolOutcome::text(
+                json!({ "error": format!("The browser sent a screenshot that could not be read: {error}") })
+                    .to_string(),
+            )
+        }
+    };
+    let attachment = match state
+        .store
+        .save_image(chat_id, "image/png", &bytes, 0, 0, Some("screenshot"))
+    {
+        Ok(attachment) => attachment,
+        Err(error) => return ToolOutcome::text(json!({ "error": error }).to_string()),
+    };
+    let size = if attachment.width > 0 {
+        format!("{}x{} png", attachment.width, attachment.height)
+    } else {
+        "png".to_string()
+    };
+    let title = shot.title.trim();
+    let caption = if title.is_empty() {
+        format!("Screenshot of tab {}", shot.tab)
+    } else {
+        format!("Screenshot of “{}”", truncate(title, 140))
+    };
+    // A model that cannot see pictures would answer from the URL alone. Say so,
+    // and let the user look at the screenshot in the chat instead.
+    if !state.sees_images(chat_id) {
+        return ToolOutcome {
+            text: json!({
+                "tab": shot.tab,
+                "title": shot.title,
+                "url": shot.url,
+                "size": size,
+                "note": "The screenshot is in the chat for the user, but this model cannot see images, so say what you know for certain and never guess what it shows."
+            })
+            .to_string(),
+            images: Vec::new(),
+            picture: Some((caption, vec![attachment])),
+        };
+    }
+    ToolOutcome::pictures(
+        json!({
+            "tab": shot.tab,
+            "title": shot.title,
+            "url": shot.url,
+            "size": size,
+            "note": "The screenshot is attached right after this result, and is in the conversation for the user too. Answer from what you actually see in it."
         })
         .to_string(),
         caption,

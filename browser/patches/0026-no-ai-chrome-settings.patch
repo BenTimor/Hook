@@ -1,0 +1,41 @@
+# Hook Browser: no "AI in Chrome" settings section.
+#
+# The AI page (chrome://settings/ai) is Google's AI settings: Gemini in Chrome,
+# Help me write, and the flags that go with them. Patches 0012 and 0013 turn
+# the features off, but the settings page was still listed because the page's
+# visibility also counts features that exist as compiled-in switches. Hook
+# ships no Google AI, so the section goes: showAiPage false hides the menu entry,
+# the route and the view (all three read the same load-time value), and the
+# live update that used to turn it back on sets false too.
+diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
+index 8b71e2d226..76965e7fbb 100644
+--- a/chrome/browser/ui/webui/settings/settings_ui.cc
++++ b/chrome/browser/ui/webui/settings/settings_ui.cc
+@@ -689,9 +689,11 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+   // Within the AI subpage are separate sections for Glic, for GEIC, and for all
+   // other AI features. The visibility of these is separately controlled, but
+   // we want to show the subpage if any of them are enabled.
+-  html_source->AddBoolean("showAiPage", !ai_settings_section.empty() ||
+-                                            show_ai_features_section ||
+-                                            enable_ai_mode_search);
++  // Hook: no "AI in Chrome" settings section. This browser ships no Google AI
++  // features (patches 0012/0013 turn them off), and a section of switches that
++  // do nothing is noise in a person's settings. False is the whole switch: the
++  // menu entry, the route and the page view all read it.
++  html_source->AddBoolean("showAiPage", false);
+   html_source->AddBoolean("showAiPageAiFeatureSection",
+                           show_ai_features_section);
+ 
+@@ -985,9 +987,9 @@ void SettingsUI::UpdateAiSettingsSection() {
+   base::DictValue update;
+   update.Set("aiSettingsSection", ai_settings_section);
+   update.Set("glicDisallowedByAdmin", enablement.DisallowedByAdmin());
+-  if (!ai_settings_section.empty()) {
+-    update.Set("showAiPage", true);
+-  }
++  // Hook: the AI settings page stays hidden even when the shared section
++  // updates its state (see the AddBoolean("showAiPage", false) above).
++  update.Set("showAiPage", false);
+ 
+   content::WebUIDataSource::Update(
+       web_ui()->GetWebContents()->GetBrowserContext(),

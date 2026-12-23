@@ -244,9 +244,12 @@ The routes are on the same channel and the same token:
 | `GET /browser/tasks` | the browser asking for work; held open for a few seconds when there is none, so an idle browser is one request per hold. Every poll is also the heartbeat a tool reads to say "Hook Browser is running" instead of "that machine is offline". A `run` task is a script `execute_code` named this browser for: the browser hands it to a Hook page (`CodeRunner`), which runs it in the same Worker sandbox Hook Web uses |
 | `POST /browser/tasks/<id>` | the answer: the tab list, a page's text and headings, one protocol command's `result`, or a script's execution |
 | `POST /browser/runtime/<id>/call` | a script running in the page calling an API function. Answered by the host that queued the run, in the same `{ok, value \| error}` envelope the native sandbox builds, so a `try`/`catch` behaves the same in a Worker as in QuickJS. The route's own `ok` says the request was served; the script's envelope is inside `answer` — a top-level `{"ok":false}` means "refused request" to the channel's client, and a refused `fs.read` is an answer, not a broken route |
-| `GET /settings` | the dock asking how to draw a turn (`{ advancedMode }`). Append-only: a host that does not know the route is an older Hook, and the panel keeps the simple view instead of failing to draw |
-| `GET /models` | the dock's model picker: this product's own endpoints (never their keys), Hook's catalogue (`/api/providers`), the credit balance (`/api/credits`) and the model this computer starts chats with. Hook Browser has no Settings sheet, so the dock is the only place its own `settings.json` model can be chosen; the account routes failing leaves that group out rather than failing the list, and a host without the route leaves the dock with no picker |
-| `POST /chats/<id>/model` | one model pick: the conversation's own model and this product's default for the next chat — the same write the chat window's picker makes (`session::save_chat_model`). Body `{ model: "provider/model" \| null }`; null is the default. `POST /model` is the same write for a new chat with no id yet. This is the one setting the channel is allowed to change: it is this product's own, not an account setting, and the dock has no other window |
+| `GET /settings` | the settings view: the product's preferences and account state as one object — `advancedMode` (what the dock asks for), `theme`, the compaction preference, `providers`, `model`, `signedIn`, `email`, `name`, `plan`, `cloudSync`, `version` and `credits` (`preferences::settings_json` plus those). A host that does not know the route is an older Hook and answers only `advancedMode`, which is what the dock needs to draw the simple view |
+| `POST /settings` | write the product's own preferences (`theme`, `advancedMode`, `compactAuto`, `compactAtPercent`, `compactSelf`) and answer the new view. The same `settings.json` and account preference the desktop Settings sheet changes |
+| `POST /settings/action` | the browser's Settings page other actions, one route with an allowlisted `{action, body}`: `memory` (`list`/`save`/`update`/`delete`/`clear`/`enabled`), `sync` / `sync-set` / `sync-now`, `providers-save` / `providers-delete` / `providers-models`, and `sign-out`. They call the same `preferences` functions the desktop's Settings commands call |
+| `GET /chats/<id>/images/<attachment>` | one picture attached to that conversation, as the data URL the dock's `<img>` is given. The host checks the attachment belongs to the conversation; 404 otherwise. `message_json` carries each attachment's id, mime and size, never its bytes |
+| `GET /models` | the dock's model picker: this product's own endpoints (never their keys), Hook's catalogue (`/api/providers`), the credit balance (`/api/credits`) and the model this computer starts chats with. The account routes failing leaves that group out rather than failing the list, and a host without the route leaves the dock with no picker |
+| `POST /chats/<id>/model` | one model pick: the conversation's own model and this product's default for the next chat — the same write the chat window's picker makes (`session::save_chat_model`). Body `{ model: "provider/model" \| null }`; null is the default. `POST /model` is the same write for a new chat with no id yet. The channel's writes are this product's own settings (`POST /settings`, `POST /settings/action`) and this pick; it still never renames or deletes a conversation |
 | `ChatSummary.model` | each conversation in `/chats` and `/chats/<id>` carries the model it answers with (`provider/model`, or null for the product's default), so the picker's label names the model the next request will use |
 
 A script's sandbox is a Worker, and a Worker needs a document, so the browser
@@ -287,11 +290,15 @@ not know the route, which is what an older Hook app is.
 
 ## Reading a page, and driving one, from anywhere else
 
-The nine tools are machine operations, like the agent ones
-(`docs/machines.md`): `list_tabs`, `read_page`, `find_in_page`, `open_tab`,
-`switch_tab`, `close_tab`, `navigate`, `run_js` and `browser_cdp` each take a
-`machine` and a `tab`, and the machine that has the browser is the one that
-answers.
+The ten tools are machine operations, like the agent ones
+(`docs/machines.md`): `list_tabs`, `read_page`, `find_in_page`, `screenshot_tab`,
+`open_tab`, `switch_tab`, `close_tab`, `navigate`, `run_js` and `browser_cdp` each
+take a `machine` and (except `screenshot_tab` and `list_tabs`) a `tab`, and the
+machine that has the browser is the one that answers. `screenshot_tab`
+(`browser.screenshot`) captures the visible tab — the active one when `tab` is
+omitted — with `Page.captureScreenshot` and puts the PNG into the conversation
+as a picture message (`turn::screenshot_tab`), so the model sees it and the user
+sees what it looked at; over the relay the answer carries the base64 image.
 
 The strip is the browser's own to draw, so the four tab tools are protocol calls
 rather than new browser code: `Target.createTarget` is the same thing the `+`
@@ -309,7 +316,8 @@ page.
   own host has no browser, but the machine has one.
 - **Any other device**: the relay carries `browser.tabs` / `browser.read` /
   `browser.find` / `browser.eval` / `browser.cdp` / `browser.open` /
-  `browser.close` / `browser.focus` / `browser.navigate` (`remote.rs`), and the
+  `browser.close` / `browser.focus` / `browser.navigate` / `browser.screenshot`
+  (`remote.rs`), and the
   machine at the other end runs the same queue. Slicing, searching and the
   protocol call itself happen *there*, so the relay carries the answer the model
   asked for and never a whole page. The budgets are chosen to fit under the
@@ -323,7 +331,23 @@ page.
 `list_machines` reports `can_read_pages` per device, and always includes this
 computer when this process hosts a browser — a tab is local work and does not
 wait for the relay. The field is named for reading, which is what it first
-answered; the machine it marks is also the one `run_js` and `browser_cdp` reach.
+answered; the machine it marks is also the one `run_js`, `browser_cdp` and `screenshot_tab` reach.
+
+## The Settings page
+
+`chrome://hook-settings` is the browser's Settings for Hook, opened from the
+`Hook` entry in `chrome://settings` (patch `0027`). The entry is an ordinary
+link to that page in a tab, like the extensions entry; patch `0026` hides the
+`AI in Chrome` settings section, which this fork does not ship features for.
+The page is the shared Settings surface from `packages/chat/src/settings` (the
+same pages and sections the desktop, Hook Web and Workspace draw) mounted by
+`panel.mjs` on `settings.html`, with `browser/ui/settings.tsx` wiring the
+pages to the `PageHandler` (`GetPreferences`, `SetPreferences`,
+`SettingsAction`), which forwards to the host's settings routes above. The
+pages it offers are General (theme — the dock reads it too and re-applies it on
+focus — and advanced mode), Conversations (compaction), Account & Credits,
+Models, Memory, Data & Sync, Extensions (shown as unavailable from a page — the
+desktop picks a folder) and About.
 
 ## What does not change
 

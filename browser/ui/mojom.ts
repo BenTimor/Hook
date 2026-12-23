@@ -58,6 +58,14 @@ export interface ChatContext {
   autoFold: boolean;
 }
 
+/** One picture attached to a message, as the store records it. */
+export interface ChatAttachment {
+  id: string;
+  mime: string;
+  width: number;
+  height: number;
+}
+
 export interface ChatMessage {
   id: string;
   role: string;
@@ -75,6 +83,8 @@ export interface ChatMessage {
   compaction?: ChatCompaction;
   /** Set on a turn's final answer: the speed line under it reads this. */
   usage?: ChatUsage;
+  /** The pictures attached to this message; the bytes come from ReadImage. */
+  attachments?: ChatAttachment[];
 }
 
 export interface ChatView {
@@ -149,6 +159,8 @@ export interface HookPageHandler {
   ): Promise<{ ok: boolean; error: string }>;
   listChats(): Promise<{ chats: ChatSummary[]; error: string }>;
   getChat(id: string): Promise<{ chat: ChatView | null; error: string }>;
+  /** One picture attached to a conversation, as a data URL the dock draws. */
+  readImage?(chat: string, attachment: string): Promise<{ url: string; error: string }>;
   /** How full the conversation's context window is; absent on an older host. */
   getChatContext?(
     id: string,
@@ -185,6 +197,15 @@ export interface HookPageHandler {
   getSignIn(): Promise<SignInView>;
   startSignIn(): Promise<{ view: SignInView; error: string }>;
   cancelSignIn(): Promise<void>;
+  /** The browser's Settings page: the host's settings view as JSON text. */
+  getPreferences?(): Promise<{ json: string; error: string }>;
+  /** Write this product's preferences and answer the new view. */
+  setPreferences?(patch: string): Promise<{ json: string; error: string }>;
+  /** One of the Settings page's other actions (memory, sync, providers…). */
+  settingsAction?(
+    action: string,
+    body: string,
+  ): Promise<{ json: string; error: string }>;
 }
 
 let handler: HookPageHandler | null = null;
