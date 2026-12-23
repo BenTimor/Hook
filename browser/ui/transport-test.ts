@@ -197,6 +197,62 @@ export async function runTransportTest(): Promise<TransportTestResult> {
     failures.push(`choosing the default for a new chat sent ${JSON.stringify(calls.picked)}`);
   }
 
+  // Stop must leave the stream open: the host's `done` (and the note that
+  // follows it here, because the channel has no note frames) is what clears
+  // the dock's running state. A turn stopped after a tool call ends with the
+  // tool-call assistant row still last, so the note is what ends it.
+  const stopCalls: string[] = [];
+  let stopped = false;
+  const stopEvents: string[] = [];
+  const stoppingTransport = channelTransport({
+    ...fakeHandler(),
+    createChat: async () => ({ id: "c2", error: "" }),
+    sendMessage: async () => ({ ok: true, error: "" }),
+    stopMessage: (id) => {
+      stopCalls.push(id);
+      stopped = true;
+    },
+    getChat: async (id) => {
+      if (id !== "c2") return { chat: null, error: "no such chat" };
+      const messages = [message("u2", "user", "change course", "complete")];
+      if (!stopped) {
+        messages.push(message("a2", "assistant", "", "streaming"));
+      } else {
+        const answer = {
+          ...message("a2", "assistant", "", "complete"),
+          toolCalls: [{ id: "call_1", name: "execute_code", arguments: "{}" }],
+        };
+        messages.push(answer);
+        messages.push({
+          ...message("t2", "tool", "the tool result", "complete"),
+          toolCallId: "call_1",
+        });
+      }
+      return { chat: { chat: summary(!stopped), messages }, error: "" };
+    },
+  });
+  const stopOff = stoppingTransport.subscribe((_chatId, event) => {
+    stopEvents.push(event.kind === "note" ? `note:${event.text ?? "null"}` : event.kind);
+  });
+  await stoppingTransport.send(null, "change course");
+  await new Promise((done) => setTimeout(done, 40));
+  await stoppingTransport.stop("c2");
+  await new Promise((done) => setTimeout(done, 600));
+  stopOff();
+  if (stopCalls[0] !== "c2") {
+    failures.push(`Stop reached the handler with ${JSON.stringify(stopCalls)}`);
+  }
+  if (!stopEvents.includes("done")) {
+    failures.push("Stop closed the stream before the turn's done arrived");
+  }
+  if (!stopEvents.includes("note:null")) {
+    failures.push("a turn that ended after a tool call sent no terminal note");
+  }
+  const stoppedDone = stopEvents.indexOf("done");
+  if (stoppedDone !== -1 && stopEvents.indexOf("note:null") !== stoppedDone + 1) {
+    failures.push(`the terminal note did not follow done: ${JSON.stringify(stopEvents)}`);
+  }
+
   return {
     ok: failures.length === 0,
     failures,

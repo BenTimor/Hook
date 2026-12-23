@@ -125,6 +125,10 @@ export function channelTransport(handler: HookPageHandler): ChatTransport {
         const messages = chat.messages.map(toMessage);
         if (!chat.chat.busy) {
           emit(chatId, { kind: "done", messages });
+          // The channel has no turn line frames: say the same thing the window's
+          // `turn::finish` says, so the dock clears a stopped turn even when it
+          // ended right after a tool call.
+          emit(chatId, { kind: "note", text: null });
           stopWatch();
           return;
         }
@@ -184,7 +188,14 @@ export function channelTransport(handler: HookPageHandler): ChatTransport {
           const messages = frame.messages.map(toMessage);
           emit(chatId, { kind: frame.kind, messages });
           answerId = lastAnswer(messages)?.id ?? null;
-          if (frame.kind === "done") stop();
+          if (frame.kind === "done") {
+            // The host's `done` is terminal (the stream ends with it), but the
+            // channel sends no note frames: end the turn line the way the window's
+            // `turn::finish` does, or a turn that stopped after a tool call
+            // leaves the dock looking busy.
+            emit(chatId, { kind: "note", text: null });
+            stop();
+          }
           return;
         }
         if (frame.kind === "title") {
@@ -353,8 +364,10 @@ export function channelTransport(handler: HookPageHandler): ChatTransport {
     },
 
     async stop(chatId: string): Promise<void> {
+      // Leave the stream open: the host's `done` is what confirms the turn
+      // ended, and the dock's stop button spins until the note that follows it
+      // clears the running state.
       handler.stopMessage(chatId);
-      watches.get(chatId)?.();
     },
 
     /**
@@ -389,6 +402,8 @@ export function localTransport(why: string): ChatTransport {
   let conversation: DockChat | null = null;
   let messages: DockMessage[] = [];
   let nextId = 1;
+  // The one scripted reply in flight, so Stop can end it like a real turn.
+  let running: { id: string; cancelled: boolean } | null = null;
 
   const emit = (chatId: string, event: DockEvent) => {
     for (const listener of listeners) listener(chatId, event);
@@ -421,24 +436,46 @@ export function localTransport(why: string): ChatTransport {
       }
       messages = [...messages, { id: `m${nextId++}`, role: "user", content: text }];
       emit(id, { kind: "started", messages: [...messages] });
+      const run = { id, cancelled: false };
+      running = run;
       await new Promise((resolve) => setTimeout(resolve, 200));
+      if (run.cancelled) return id;
 
       const reply = answerFor(text);
       const answer: DockMessage = { id: `m${nextId++}`, role: "assistant", content: "" };
       messages = [...messages, answer];
       for (const chunk of reply.match(/[^\n]*\n?/g) ?? []) {
         if (!chunk) continue;
+        if (run.cancelled) return id;
         await new Promise((resolve) => setTimeout(resolve, 12));
+        if (run.cancelled) return id;
         answer.content += chunk;
         messages = [...messages.slice(0, -1), { ...answer }];
         emit(id, { kind: "delta", text: chunk });
       }
+      if (run.cancelled) return id;
+      running = null;
       conversation = { ...conversation, updatedAt: Date.now() };
       emit(id, { kind: "done", messages: [...messages] });
+      emit(id, { kind: "note", text: null });
       return id;
     },
 
-    async stop(): Promise<void> {},
+    async stop(): Promise<void> {
+      const run = running;
+      if (!run) return;
+      running = null;
+      run.cancelled = true;
+      const last = messages.length - 1;
+      if (last >= 0 && messages[last].role === "assistant") {
+        messages = [
+          ...messages.slice(0, last),
+          { ...messages[last], status: "aborted" },
+        ];
+      }
+      emit(run.id, { kind: "done", messages: [...messages] });
+      emit(run.id, { kind: "note", text: null });
+    },
 
     subscribe(listener: (chatId: string, event: DockEvent) => void): () => void {
       listeners.add(listener);

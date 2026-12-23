@@ -48,8 +48,8 @@ export interface DockEvent {
     | "note"
     | "context"
     | "title";
-  /** A delta's text, a note's standing description, or a start's nothing. */
-  text?: string;
+  /** A delta's text, a note's standing description (null ends it), or a start's nothing. */
+  text?: string | null;
   message?: string;
   messages?: DockMessage[];
   /** For `title`: the conversation's new name, and its stamp for the list. */
@@ -199,6 +199,9 @@ export function ChatDock({
   // The agent's standing description of the running turn, drawn instead of
   // "Thinking…". It lives exactly as long as the turn.
   const [note, setNote] = useState<string | null>(null);
+  // Stop was pressed and the turn has not settled yet: the Stop button spins
+  // until a terminal event clears it instead of looking dead.
+  const [stopping, setStopping] = useState(false);
   // A turn is running while the activity line exists, which outlives each
   // model call: the line is what keeps the panel honest during tools.
   const busy = activity !== null;
@@ -239,6 +242,7 @@ export function ChatDock({
   const frame = useRef<number | null>(null);
   const activeRef = useRef<string | null>(null);
   const sending = useRef(false);
+  const stoppingRef = useRef(false);
   const localPictures = useRef(new Map<string, string>());
   activeRef.current = activeId;
 
@@ -471,8 +475,13 @@ export function ChatDock({
         }
         case "note": {
           // The backend sends the note in `text`, the same field a delta uses.
+          // `None` ends the turn's line (and a Stop that was waiting on it).
           const text = event.text ?? null;
           setNote(text);
+          if (text === null) {
+            stoppingRef.current = false;
+            setStopping(false);
+          }
           setActivity((current) => {
             if (text === null) return null;
             return current ?? [];
@@ -530,6 +539,8 @@ export function ChatDock({
           setError(event.message ?? "The reply failed.");
           setActivity(null);
           setNote(null);
+          stoppingRef.current = false;
+          setStopping(false);
           void refreshChats();
           break;
       }
@@ -548,6 +559,8 @@ export function ChatDock({
     setHistoryOpen(false);
     setQuery("");
     setError(null);
+    stoppingRef.current = false;
+    setStopping(false);
     try {
       const chat = await transport.getChat(id);
       if (request !== openingChat.current) return;
@@ -572,6 +585,8 @@ export function ChatDock({
   const startNew = () => {
     openingChat.current += 1;
     setChatLoading(false);
+    stoppingRef.current = false;
+    setStopping(false);
     setDraft("");
     setDraftImages([]);
     setDraftPaths([]);
@@ -608,6 +623,8 @@ export function ChatDock({
     // backend cuts the step in flight short and answers it next.
     if ((!text && !images.length && !paths.length) || sending.current || modelWrite.current || chatLoading) return;
     sending.current = true;
+    stoppingRef.current = false;
+    setStopping(false);
     const request = openingChat.current;
     const targetChatId = activeRef.current;
     const optimisticId = `local-${crypto.randomUUID()}`;
@@ -641,6 +658,20 @@ export function ChatDock({
       setDraftPaths((current) => [...paths, ...current.filter((item) => !paths.some((sent) => sent.path === item.path))]);
     } finally {
       sending.current = false;
+    }
+  };
+
+  const stop = async () => {
+    const chatId = activeRef.current;
+    if (!chatId || stoppingRef.current) return;
+    stoppingRef.current = true;
+    setStopping(true);
+    try {
+      await transport.stop(chatId);
+    } catch (failure) {
+      stoppingRef.current = false;
+      setStopping(false);
+      setError(String(failure));
     }
   };
 
@@ -915,10 +946,9 @@ export function ChatDock({
             onRemovePath={(path) => setDraftPaths((current) => current.filter((item) => item.path !== path))}
             onPickPath={open && transport.pickPaths ? pickPaths : undefined}
             onSend={() => void send()}
-            onStop={() => {
-              if (activeId) void transport.stop(activeId);
-            }}
+            onStop={() => void stop()}
             busy={busy}
+            stopping={stopping}
             steer={busy}
             ready={!choosingModel && !choosingThinking && !chatLoading}
             layout={models && transport.chooseModel ? "stacked" : "inline"}
