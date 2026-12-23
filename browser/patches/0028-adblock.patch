@@ -1,0 +1,66 @@
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 66fc9124dd..25b688d387 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -414,6 +414,7 @@
+ #include "google_apis/gaia/gaia_urls.h"
+ #include "google_apis/google_api_keys.h"
+ #include "gpu/config/gpu_switches.h"
++#include "hook/browser/adblock/hook_adblock.h"
+ #include "ipc/ipc_channel_proxy.h"
+ #include "media/base/media_switches.h"
+ #include "media/media_buildflags.h"
+@@ -6271,6 +6272,16 @@ ChromeContentBrowserClient::CreateURLLoaderThrottles(
+     return result;
+   }
+ 
++  // Hook Browser: the built-in ad/tracker blocker. One throttle; it cancels
++  // matching navigations and worker/prefetch loads with ERR_BLOCKED_BY_CLIENT
++  // before they reach the network. Document subresources go through the
++  // URLLoaderFactory proxy installed in WillCreateURLLoaderFactory. See
++  // hook/browser/adblock/.
++  if (auto adblock_throttle =
++          hook::MaybeCreateAdblockThrottle(profile, request)) {
++    result.push_back(std::move(adblock_throttle));
++  }
++
+   ChromeNavigationUIData* chrome_navigation_ui_data =
+       static_cast<ChromeNavigationUIData*>(navigation_ui_data);
+ 
+@@ -7058,6 +7069,15 @@ void ChromeContentBrowserClient::WillCreateURLLoaderFactory(
+         browser_context, header_client);
+   }
+ 
++  // Hook Browser: the built-in ad/tracker blocker. Subresource requests from
++  // documents, workers and service workers pass through this factory; matching
++  // requests complete with ERR_BLOCKED_BY_CLIENT without touching the network.
++  // Navigations are left to the URLLoaderThrottle that already sees them.
++  if (type != URLLoaderFactoryType::kNavigation) {
++    hook::MaybeInstallAdblockURLLoaderFactory(browser_context, request_initiator,
++                                              factory_builder);
++  }
++
+   // WARNING: This must be the last wrapper in the chain for
+   // TrustedURLLoaderHeaderClient. This ensures that our client is the outermost
+   // wrapper of `header_client`, allowing us to apply enterprise headers AFTER
+diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
+index 4d70dcc519..917baec04b 100644
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -232,6 +232,7 @@
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/common/buildflags.h"
+ #include "extensions/buildflags/buildflags.h"
++#include "hook/browser/adblock/hook_adblock_prefs.h"
+ #include "net/http/http_server_properties_manager.h"
+ #include "pdf/buildflags.h"
+ #include "printing/buildflags/buildflags.h"
+@@ -2111,6 +2112,8 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
+ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+                           const std::string& locale) {
+   TRACE_EVENT0("browser", "chrome::RegisterProfilePrefs");
++  // Hook Browser: ad/tracker blocking is on by default for every profile.
++  registry->RegisterBooleanPref(hook::kAdblockEnabledPref, true);
+   // User prefs. Please keep this list alphabetized.
+   AccessibilityLabelsService::RegisterProfilePrefs(registry);
+   registry->RegisterBooleanPref(prefs::kRendererAccessibilityEnabled, true);

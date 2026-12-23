@@ -21,6 +21,8 @@
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "hook/browser/account/hook_account.h"
+#include "hook/browser/adblock/adblock_engine.h"
+#include "hook/browser/adblock/hook_adblock.h"
 #include "hook/browser/service/hook_service.h"
 #include "hook/browser/tabs/hook_page.h"
 #include "hook/browser/tabs/hook_tabs.h"
@@ -297,6 +299,21 @@ void HookPageHandler::GetSettings(GetSettingsCallback callback) {
                           body && body->FindBool("advancedMode").value_or(false));
                     },
                     std::move(callback)));
+}
+
+void HookPageHandler::GetAdblock(GetAdblockCallback callback) {
+  Profile* profile =
+      web_contents_
+          ? Profile::FromBrowserContext(web_contents_->GetBrowserContext())
+          : nullptr;
+  const adblock::AdblockEngine& engine = adblock::AdblockEngine::Get();
+  mojom::AdblockStatsPtr stats = mojom::AdblockStats::New();
+  stats->enabled = IsAdblockEnabled(profile);
+  stats->version = engine.version();
+  stats->blocked_requests = static_cast<double>(BlockedRequestCount());
+  stats->host_rules = static_cast<int32_t>(engine.host_count());
+  stats->keyword_rules = static_cast<int32_t>(engine.keyword_count());
+  std::move(callback).Run(std::move(stats));
 }
 
 void HookPageHandler::GetModels(GetModelsCallback callback) {

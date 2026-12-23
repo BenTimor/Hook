@@ -8,7 +8,8 @@
 > [`browser/README.md`](../browser/README.md), and the order the first proof of
 > concept was built in is [`browser-poc-plan.md`](browser-poc-plan.md). Feature
 > UX is still deliberately out of scope. Some sections below are still design —
-> memory policy, ad blocking, the vault — and each says what exists.
+> memory policy, the rest of ad blocking (cosmetic filters, list updates), the
+> vault — and each says what exists.
 
 **Hook Browser** is the third Hook product: a Chromium-based browser that is used
 by the user and driven by agents, sharing the account, the backend, the design
@@ -244,7 +245,8 @@ not engineering:
 - **One host, not one per window.**
 - **One UI renderer**, shared.
 - **Ad and tracker blocking**, which removes 10–25% of renderer memory on
-  ad-heavy pages.
+  ad-heavy pages. The network half is built (see "Ad blocking"); discarding and
+  freezing are not.
 
 Honest target: 20–30% below Chrome at high tab counts, and it never swaps an
 8 GB machine to death. Not half. A fork that does not invest deliberately in
@@ -253,17 +255,33 @@ and we do not.
 
 ## Ad blocking
 
-`adblock-rust` (the `adblock` crate, MPL-2.0) — Brave's engine, and the one
-Mozilla shipped in Firefox 149. It handles network rules, cosmetic filtering,
-`$redirect` resource replacement, hosts and uBlock Origin syntax.
+**Built: network filtering.** `browser/adblock/` vendors EasyList and
+EasyPrivacy snapshots; `browser/tools/adblock.mjs` compiles their network rules
+into a 1.5 MB gzip ruleset embedded in the browser, and
+`hook/browser/adblock/` cancels matching requests with
+`ERR_BLOCKED_BY_CLIENT`. Subresource requests from documents and workers pass
+through an inserted `URLLoaderFactory` (`WillCreateURLLoaderFactory`);
+subframe navigations, workers and prefetches go through a `URLLoaderThrottle`
+(`CreateURLLoaderThrottles`). Exceptions win; main-frame documents are never
+blocked. `hook.adblock.enabled` is on by default and `--hook-no-adblock`
+turns it off for a run. The details, accepted syntax and measurements are in
+`browser/adblock/README.md`.
 
-`components/subresource_filter` (already in the tree, maintained by Google) is a
-smaller fallback: no cosmetic filtering, limited syntax. Bundling an MV3 blocker
-is a stopgap only, and writing our own engine is not a real option — the syntax
-is a decade of edge cases.
+On one recipe page with an Outbrain/Prebid/Google ad stack, blocking cut 73
+processes / 64 renderers / 1.97 GB working set to 13 processes / 5 renderers /
+0.42 GB — the page had been opening 179 cross-site ad iframes, each a renderer.
 
-Integration is at the network seam (`URLLoaderRequestInterceptor` or the
-subresource filter's plumbing), not by patching `//services/network`.
+**Not built: cosmetic filtering, scriptlets, `$redirect`, popups, automatic
+list updates, and the agent-aware mode below.** The engine is deliberately a
+small network matcher rather than `adblock-rust`: it covers the host-anchored
+and token-indexed rules that carry the memory and privacy win, without a Rust
+static library in the Chromium build. `adblock-rust` (the `adblock` crate,
+MPL-2.0) remains the reference if full uBlock Origin syntax is wanted, and
+`components/subresource_filter` the in-tree fallback; both integrate at the
+same seam. Bundling an MV3 blocker is a stopgap only.
+
+Integration is at the network seam (`WillCreateURLLoaderFactory` /
+`URLLoaderThrottle`), not by patching `//services/network`.
 
 The interesting angle is one only a fork can take: **agent-aware blocking.**
 Cookie banners, interstitials, chat widgets and analytics are noise for an agent,

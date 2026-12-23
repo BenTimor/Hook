@@ -25,6 +25,19 @@ struct Tab {
   string domain;
 };
 
+// The built-in ad/tracker blocker's state for this page's profile.
+struct AdblockStats {
+  // The profile's `hook.adblock.enabled` pref, unless --hook-no-adblock is set.
+  bool enabled;
+  // The EasyList / EasyPrivacy versions the compiled rules came from.
+  string version;
+  // Requests cancelled with ERR_BLOCKED_BY_CLIENT since browser start.
+  double blocked_requests;
+  // Size of the compiled ruleset.
+  int32 host_rules;
+  int32 keyword_rules;
+};
+
 // One row of the dock's history: everything the list needs and nothing else.
 struct ChatSummary {
   string id;
@@ -194,6 +207,11 @@ interface PageHandler {
   // that does not know the route is an older Hook, and the page says false
   // rather than failing to draw.
   GetSettings() => (bool advanced_mode);
+
+  // The built-in ad/tracker blocker: whether it is on for this profile, the
+  // filter list versions it carries, and how many requests it cancelled since
+  // browser start. The settings surface and the smoke check read it.
+  GetAdblock() => (AdblockStats stats);
 
   // The models the dock's picker offers: this product's own endpoints, Hook's
   // catalogue, the credit balance and the model this computer starts chats

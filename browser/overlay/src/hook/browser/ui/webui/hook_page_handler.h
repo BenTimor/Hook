@@ -58,6 +58,7 @@ class HookPageHandler : public mojom::PageHandler {
   void CloseUI() override;
   void GetChannel(GetChannelCallback callback) override;
   void GetSettings(GetSettingsCallback callback) override;
+  void GetAdblock(GetAdblockCallback callback) override;
   void GetModels(GetModelsCallback callback) override;
   void ChooseModel(const std::string& id,
                    const std::string& model,

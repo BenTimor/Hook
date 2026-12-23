@@ -197,6 +197,16 @@ export async function main(argv) {
     join(browserDir, "overlay", "src", "hook", "resources", "greeting.generated.ts"),
   );
 
+  // The ad/tracker ruleset: EasyList and EasyPrivacy are committed as text, and
+  // this compiles them into the one generated C++ blob the browser embeds. Like
+  // the bundle it has to exist before `gn gen` reads the source list.
+  step("compiling the ad/tracker filter lists");
+  const adblock = await run(process.execPath, [join(browserDir, "tools", "adblock.mjs")], { cwd: repoRoot });
+  if (adblock.code !== 0) {
+    console.error(fail("the ad/tracker filter lists failed to compile"));
+    return 1;
+  }
+
   const depotTools = findDepotTools(flags);
   if (!depotTools) {
     console.error(fail("depot_tools not found; pass --depot-tools <dir> or put it on PATH."));

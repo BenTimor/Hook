@@ -68,6 +68,7 @@ One more command belongs to the panel rather than to the tree:
 ```bash
 pnpm browser:ui                  # rebuild overlay/src/hook/resources/panel.mjs
 pnpm browser:ui:dev              # the same panel in an ordinary browser, no tree
+node browser/tools/adblock.mjs   # recompile browser/adblock/lists (build.mjs runs it too)
 ```
 
 `smoke.mjs` is the check that the seam actually reached a window: it launches
@@ -386,6 +387,7 @@ node browser/tools/smoke.mjs --codecs --media a.mp4   # …and a frame actually 
 node browser/tools/smoke.mjs --codecs --media frag.mp4 --mse   # …and an append plays
 node browser/tools/smoke.mjs --host           # the browser starts its own host
 node browser/tools/smoke.mjs --channel        # the dock on real conversations
+node browser/tools/smoke.mjs --adblock        # the ad/tracker blocker cancels a tracker
 ```
 
 `--codecs` asks the *build* what it can play (`canPlayType`, `MediaSource`); a
@@ -709,6 +711,13 @@ to the running app's channel (`/auth/start`, `/auth/status`, `/auth/cancel`), so
 the page never holds a token. Without an app the card says so and links to
 hookcode.io, which is the one thing a browser cannot do on its own: the account
 file belongs to `auth.rs`.
+
+The ad/tracker blocker is in `browser/overlay/src/hook/browser/adblock/`:
+EasyList and EasyPrivacy network rules compiled by `browser/tools/adblock.mjs`
+into the embedded ruleset, applied through `WillCreateURLLoaderFactory` and
+`CreateURLLoaderThrottles`. On by default (`hook.adblock.enabled`), off for a
+run with `--hook-no-adblock`; `browser/adblock/README.md` has the syntax it
+accepts and what it is not (no cosmetic filtering yet).
 
 The New Tab page is `chrome://hook-newtab` (`newtab.html`, `newtab.css`,
 `newtab.ts`: the wordmark, the shared greeting, three chips) and a new tab opens

@@ -45,3 +45,4 @@ plugins/*/.tauri/
 # the dock bundle and the new tab page's copy of the shared greeting catalog.
 browser/overlay/src/hook/resources/panel.mjs
 browser/overlay/src/hook/resources/greeting.generated.ts
+browser/overlay/src/hook/browser/adblock/adblock_rules.generated.cc

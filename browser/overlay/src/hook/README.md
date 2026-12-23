@@ -26,6 +26,7 @@ overlay/src/hook/
   app/                branding, icons, .grd strings, theme resources
   browser/            C++ — the WebUI controllers and the browser-side features
     account/          where Hook's shared files are (account.json, the descriptor)
+    adblock/          the built-in network ad/tracker blocker (see browser/adblock/)
     cdp/              one raw DevTools protocol command, attached from the browser process
     channel/          the client for a running Hook host's loopback channel
     host/             starts and reaps `hook-host` when its own channel is not answering

@@ -12,6 +12,8 @@
  *                                                    # claimed and decoded
  *   node browser/tools/smoke.mjs --codecs --media a.mp4  # also that a frame
  *                                                    # came out of a real file
+ *   node browser/tools/smoke.mjs --adblock             # the blocker cancels a
+ *                                                      # known tracker request
  *   node browser/tools/smoke.mjs --newtab              # the new tab page, and that
  *                                                    # a new tab is ours at all
  *   node browser/tools/smoke.mjs --host                # the browser starts its own
@@ -68,6 +70,7 @@ const SWITCHES = [
   "host",
   "no-google",
   "code",
+  "adblock",
 ];
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -668,6 +671,7 @@ export async function main(argv) {
   const componentsCheck = flags.get("components") === true;
   const hostCheck = flags.get("host") === true;
   const codeCheck = flags.get("code") === true;
+  const adblockCheck = flags.get("adblock") === true;
   const noGoogle = flags.get("no-google") === true;
   const media = typeof flags.get("media") === "string" ? flags.get("media") : null;
   // `--mse` appends the same file to a MediaSource instead of playing it. It needs
@@ -1211,6 +1215,92 @@ window.__play = async (ms) => {
       }
     }
 
+    // ---- the built-in ad/tracker blocker ------------------------------------
+    //
+    // A local page fetches a host EasyPrivacy blocks (Google Analytics) and a
+    // same-origin control. The fetch has to reject *and* the browser's own
+    // blocked-request counter has to move, so a network failure cannot pass for
+    // the blocker and the blocker cannot pass without cancelling anything.
+    if (adblockCheck) {
+      const readAdblock = `(async () => {
+        const module = await import("./hook.mojom-webui.js");
+        const handler = module.PageHandler.getRemote();
+        const reply = await handler.getAdblock();
+        const stats = reply.stats ?? reply;
+        return {
+          enabled: stats.enabled,
+          version: stats.version,
+          blockedRequests: stats.blockedRequests ?? stats.blocked_requests ?? 0,
+          hostRules: stats.hostRules ?? stats.host_rules ?? 0,
+          keywordRules: stats.keywordRules ?? stats.keyword_rules ?? 0,
+        };
+      })()`;
+      const before = await client.evaluate(readAdblock);
+      console.log(`    adblock: ${JSON.stringify(before)}`);
+      if (!before?.enabled) failures.push("--adblock: the blocker is off in a fresh profile");
+      if (!/EasyList/.test(before?.version ?? "")) {
+        failures.push(`--adblock: compiled ruleset has no EasyList version (${before?.version ?? "none"})`);
+      }
+      if (!(before?.hostRules > 100000)) {
+        failures.push(`--adblock: the ruleset has only ${before?.hostRules ?? 0} host entries`);
+      }
+      const adblockPage = `<!doctype html><meta charset="utf-8"><title>adblock probe</title>
+<script>
+window.__adblockProbe = (async () => {
+  const result = { blocked: null, control: null };
+  try {
+    await fetch("https://www.google-analytics.com/analytics.js", { mode: "no-cors", cache: "no-store" });
+    result.blocked = "loaded";
+  } catch (error) {
+    result.blocked = "blocked";
+  }
+  try {
+    const response = await fetch("/ok");
+    result.control = response.ok ? "ok" : "bad";
+  } catch (error) {
+    result.control = String(error);
+  }
+  return result;
+})();
+</script>`;
+      const probed = createServer((request, response) => {
+        if (request.url === "/ok") {
+          response.writeHead(200, { "Content-Type": "text/plain" });
+          response.end("ok");
+          return;
+        }
+        response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        response.end(adblockPage);
+      });
+      await new Promise((done) => probed.listen(0, "127.0.0.1", done));
+      const probePort = probed.address().port;
+      let outcome = null;
+      try {
+        await client.send("Page.navigate", {
+          url: `http://127.0.0.1:${probePort}/probe.html`,
+        });
+        await sleep(1200);
+        outcome = await client.evaluate("window.__adblockProbe");
+      } finally {
+        probed.close();
+        await client.send("Page.navigate", { url: PAGE });
+        await sleep(1500);
+      }
+      console.log(`    adblock probe: ${JSON.stringify(outcome)}`);
+      if (outcome?.blocked !== "blocked") {
+        failures.push("--adblock: a Google Analytics request was not cancelled");
+      }
+      if (outcome?.control !== "ok") {
+        failures.push(`--adblock: the local control request failed (${outcome?.control})`);
+      }
+      const after = await client.evaluate(readAdblock);
+      const delta = (after?.blockedRequests ?? 0) - (before?.blockedRequests ?? 0);
+      console.log(`    adblock blocked: ${delta} request(s)`);
+      if (!(delta >= 1)) {
+        failures.push("--adblock: the page's request failed but the blocker counted no cancellation");
+      }
+    }
+
     // ---- the real backend, when a Hook app is running ------------------------
     if (channelCheck) {
       const state = await client.evaluate(`(async () => {
@@ -1491,7 +1581,7 @@ export function matrixPlan({ channelAlive, channelProduct = null, ownHost = fals
     {
       name: "the surfaces",
       why: "the side panel, the new tab page, the codecs and Google traffic",
-      argv: ["--side-panel", "--newtab", "--codecs", "--no-google"],
+      argv: ["--side-panel", "--newtab", "--codecs", "--no-google", "--adblock"],
       skip: null,
     },
     {
