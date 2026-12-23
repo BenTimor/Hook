@@ -26,8 +26,10 @@ It is the same code, not a second implementation:
   there. Every finished round is checkpointed into the chat as it happens, so
   the reply is marked **Interrupted** under its last words — its rounds are
   kept and **Continue** picks it up from the last one that finished, instead of
-  starting the answer again. (A turn with no finished round yet has nothing to
-  continue from and is an error to send again.) A turn is also leased: while the phone runs
+  starting the answer again. An interrupted reply that stopped on a failed model
+  call also shows that error under its last words, so the reason is visible
+  rather than hidden in a tooltip. (A turn with no finished round yet has
+  nothing to continue from and is an error to send again.) A turn is also leased: while the phone runs
   it, the lease is renewed over the relay, and if the phone stops renewing (the
   lock screen, a quit) the account's other hosts are offered the chat — a
   computer running Hook takes it over from the same checkpoint, and the reply

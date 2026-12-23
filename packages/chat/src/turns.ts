@@ -65,6 +65,22 @@ export type ThreadBlock<M extends ChatMessage> =
   | CompactionBlock<M>
   | QuestionBlock<M>;
 
+/**
+ * The error sentence to draw under a reply. An `error` row always shows it;
+ * an `interrupted` row shows the reason it stopped (a failed model call) —
+ * unless a turn is still running elsewhere, in which case the row is only a
+ * checkpoint of a reply in progress.
+ */
+export function visibleError<M extends ChatMessage>(
+  message: M,
+  live = false,
+): string | undefined {
+  if (!message.error) return undefined;
+  if (message.status === "error") return message.error;
+  if (message.status === "interrupted" && !live) return message.error;
+  return undefined;
+}
+
 interface BuildOptions {
   /** Advanced mode: hidden tool traffic and intermediate messages are shown. */
   showDetails: boolean;

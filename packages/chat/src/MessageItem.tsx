@@ -8,6 +8,7 @@ import { Markdown } from "./Markdown";
 import { MessagePaths } from "./Paths";
 import { TurnStats } from "./usage-ui";
 import { WorkGroup, type WorkStep } from "./WorkSteps";
+import { visibleError } from "./turns";
 import type { ChatMessage } from "./types";
 import "./chat.css";
 
@@ -99,6 +100,7 @@ export function MessageItem<M extends ChatMessage>({
     text ??
     (streaming && streamText !== undefined ? streamText : message.content);
   const empty = streaming && !body;
+  const failure = visibleError(message, live);
 
   const copy = async () => {
     // A reply's direction fences are structure, not text: the copy is the
@@ -227,15 +229,15 @@ export function MessageItem<M extends ChatMessage>({
 
       {renderExtras?.(message)}
 
-      {message.status === "error" && message.error && (
+      {failure && (
         <div className="msg-error">
           <AlertCircle strokeWidth={1.9} />
-          <span>{message.error}</span>
+          <span>{failure}</span>
         </div>
       )}
       {message.status === "aborted" && <div className="aborted-note">Stopped</div>}
       {message.status === "interrupted" && !live && (
-        <div className="aborted-note" title={message.error ?? undefined}>
+        <div className="aborted-note">
           Interrupted
           {isLastAssistant && onContinue ? (
             <>

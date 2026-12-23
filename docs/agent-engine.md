@@ -976,7 +976,12 @@ because the user asked for them still run. The frame is the last message of the
 request, so the prefix before it is the one the cut-off request carried and the
 provider's cache is reused. A turn with no finished round yet has nothing to
 continue from and stays an error to send again; an endpoint refusal (an overflow)
-stays an `error` too, because sending again after the fold is the answer.
+stays an `error` too, because sending again after the fold is the answer. A
+model call that fails to connect is retried twice with a short backoff before
+the turn reports it — the request never reached the endpoint, so nothing runs
+again — and when it still fails after finished rounds, the interrupted row
+carries its `error` and the thread draws that reason under the reply beside
+**Interrupted · Continue**, instead of hiding it in a tooltip.
 
 **A tab does the same.** `hook-web/src/session.rs` wraps the tab's model in
 `CheckpointModel`: every `EngineEvent::Round` the engine emits while a model

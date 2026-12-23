@@ -217,9 +217,11 @@ fn chat_request(
     request
 }
 
-/// One request, one stream. There is deliberately no overall or idle deadline:
-/// a model that reasons for minutes before its first token, or an agent that
-/// works through a long job, must not be cut off. Stop is the way out.
+/// One request, one stream. A connect that never reaches the endpoint is
+/// retried twice before failing; a stream that has started is never replayed.
+/// There is deliberately no overall or idle deadline: a model that reasons for
+/// minutes before its first token, or an agent that works through a long job,
+/// must not be cut off. Stop is the way out.
 pub async fn stream_chat<F>(
     cfg: &HarnessConfig,
     token: &str,
@@ -241,17 +243,49 @@ where
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
-    let request = chat_request(&client, cfg, token, context, messages, tools);
-
-    let response = request.send().await.map_err(|e| {
-        if e.is_connect() {
-            format!("Could not connect to {}. Check the endpoint in the build config.", cfg.provider.host())
-        } else if e.is_timeout() {
-            "The provider took too long to respond.".to_string()
-        } else {
-            format!("Request failed: {e}")
+    // A connect failure is the network, not the conversation: the request
+    // never reached the endpoint, so it is tried twice more before the turn
+    // is told it failed. Only `send` errors that never got a response are
+    // retried — a stream that has started is never replayed.
+    const CONNECT_ATTEMPTS: usize = 3;
+    let mut attempt = 1;
+    let response = loop {
+        let request = chat_request(&client, cfg, token, context, messages, tools);
+        match request.send().await {
+            Ok(response) => break response,
+            Err(error)
+                if error.is_connect() && !error.is_timeout() && attempt < CONNECT_ATTEMPTS =>
+            {
+                let delay = Duration::from_millis(400 * 2u64.pow((attempt - 1) as u32));
+                tokio::select! {
+                    _ = cancel.wait() => {
+                        return Ok(Outcome::Cancelled(Completion {
+                            text: String::new(),
+                            reasoning: String::new(),
+                            reasoning_field: None,
+                            tool_calls: Vec::new(),
+                            usage: None,
+                            stream_ms: 0,
+                        }));
+                    }
+                    _ = tokio::time::sleep(delay) => {}
+                }
+                attempt += 1;
+            }
+            Err(error) => {
+                return Err(if error.is_connect() {
+                    format!(
+                        "Could not connect to {}. Check the endpoint in the build config.",
+                        cfg.provider.host()
+                    )
+                } else if error.is_timeout() {
+                    "The provider took too long to respond.".to_string()
+                } else {
+                    format!("Request failed: {error}")
+                });
+            }
         }
-    })?;
+    };
 
     let status = response.status();
     if !status.is_success() {
@@ -1970,6 +2004,37 @@ mod tests {
             }
             Outcome::Cancelled(_) => panic!("unexpected cancel"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_connect_failure_is_retried_before_the_turn_is_told_it_failed() {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let address = probe.local_addr().expect("an address");
+        drop(probe);
+        let mut cfg = mock_config();
+        cfg.provider.base_url = format!("http://{address}/v1");
+
+        let started = std::time::Instant::now();
+        let error = match stream_chat(
+            &cfg,
+            "test-token",
+            &RequestContext::chat("chat_test"),
+            &messages(),
+            None,
+            CancelToken::new(),
+            |_| {},
+        )
+        .await
+        {
+            Err(error) => error,
+            Ok(_) => panic!("nothing is listening on the closed port"),
+        };
+        assert!(error.contains("Could not connect to 127.0.0.1"), "{error}");
+        assert!(
+            started.elapsed() >= Duration::from_millis(1100),
+            "failed connects backed off before retrying: {:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]

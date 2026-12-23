@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { buildBlocks } from "./turns.ts";
+import { buildBlocks, visibleError } from "./turns.ts";
 import type { ChatMessage } from "./types.ts";
 
 /**
@@ -92,6 +92,25 @@ test("a question asked mid-turn is a card of its own under the round that asked"
     assert.equal(card.type, "question");
     assert.equal(card.key, "q1", "the card is the row the window was sent");
   }
+});
+
+test("an interrupted reply shows the error that stopped it, unless it is live elsewhere", () => {
+  const failed: ChatMessage = {
+    ...assistant("a1", "interrupted"),
+    error: "Could not connect to opencode.ai. Check the endpoint in the build config.",
+  };
+  assert.equal(
+    visibleError(failed),
+    "Could not connect to opencode.ai. Check the endpoint in the build config.",
+    "a stopped reply with an error says why it stopped",
+  );
+  assert.equal(
+    visibleError(failed, true),
+    undefined,
+    "a checkpoint of a reply still running on another machine has not failed",
+  );
+  assert.equal(visibleError({ ...assistant("a2", "error"), error: "boom" }), "boom");
+  assert.equal(visibleError(assistant("a3", "interrupted")), undefined);
 });
 
 test("an interrupted reply that is not the last turn is history", () => {
