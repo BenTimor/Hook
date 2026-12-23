@@ -724,7 +724,13 @@ The New Tab page is `chrome://hook-newtab` (`newtab.html`, `newtab.css`,
 it because `ChromeUINewTabURLAsGURL()` returns it — one hunk in
 `chrome/common/webui_url_constants.cc`, since Ctrl+T, the plus button, the first
 window and a crash-restore tab all ask that one function. `chrome://newtab` typed
-by hand is still Chrome's own page. Its greeting is not a copy written by hand:
+by hand is still Chrome's own page. In the address bar it behaves as Chrome's
+own NTP does, which is patch `0029-new-tab-address-bar`: the omnibox takes the
+focus when a new tab opens (`BrowserWebContentsDelegate::ShouldFocusLocationBarByDefault`)
+and does not show the URL, just the placeholder (`ChromeLocationBarModelDelegate::ShouldDisplayURL`).
+Upstream's `search::IsNewTabOrigin` only knows `chrome://newtab`, so without the
+patch the page kept the focus and showed `chrome://hook-newtab` in the URL bar.
+`--newtab` asserts the focus. Its greeting is not a copy written by hand:
 `browser/tools/build.mjs` copies `packages/chat/src/greeting.ts` in as
 `greeting.generated.ts` before the build (generated, not committed), so the
 catalog, the six windows and the rotation are the same ones the apps run.

@@ -1,0 +1,53 @@
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+index b89a449b1c..07e728fa6b 100644
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -97,6 +97,7 @@
+ #include "extensions/common/extension.h"
+ #include "extensions/common/extension_features.h"
+ #include "extensions/common/manifest_handlers/background_info.h"
++#include "hook/common/hook_url_constants.h"
+ #include "third_party/blink/public/common/features_generated.h"
+ #include "third_party/blink/public/common/manifest/manifest.h"
+ #include "third_party/blink/public/common/page/drag_operation.h"
+@@ -973,6 +974,13 @@ bool BrowserWebContentsDelegate::ShouldFocusLocationBarByDefault(
+       return true;
+     }
+ 
++    // Hook Browser: chrome://hook-newtab is our new tab page, so it takes the
++    // focus Chrome gives its own NTP: a new tab lands with the cursor in the
++    // omnibox, ready for a pasted URL or a search.
++    if (hook::IsHookNewTabURL(url) || hook::IsHookNewTabURL(virtual_url)) {
++      return true;
++    }
++
+     if (search::IsSplitViewNewTabPage(url)) {
+       return true;
+     }
+diff --git a/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc b/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc
+index 321aabc9b2..ecc4d2cc78 100644
+--- a/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc
++++ b/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc
+@@ -37,6 +37,7 @@
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/url_constants.h"
+ #include "extensions/common/constants.h"
++#include "hook/common/hook_url_constants.h"
+ #include "ui/base/ui_base_features.h"
+ #include "url/gurl.h"
+ 
+@@ -121,8 +122,13 @@ bool ChromeLocationBarModelDelegate::ShouldDisplayURL() const {
+     return true;
+   }
+ 
++  // Hook Browser: chrome://hook-newtab is this fork's new tab page. Like
++  // Chrome's own NTP it does not show its URL in the omnibox; the placeholder
++  // stands there instead, so a new tab is ready for a search or a pasted URL
++  // (and typing after Ctrl+T cannot append to chrome://hook-newtab).
+   const auto is_ntp = [](const GURL& url) {
+-    return search::IsNewTabOrigin(url) || search::IsSplitViewNewTabPage(url);
++    return search::IsNewTabOrigin(url) || search::IsSplitViewNewTabPage(url) ||
++           hook::IsHookNewTabURL(url);
+   };
+ 
+   GURL url = entry->GetURL();

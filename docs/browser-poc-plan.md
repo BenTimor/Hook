@@ -214,7 +214,9 @@ reachable, and is provable with `--hook-signin-state=out`.
 - New Tab page becomes Hook's. **Done.** `chrome://hook-newtab` draws the
   wordmark, a greeting and three chips, and `ChromeUINewTabURLAsGURL()` returns it,
   so Ctrl+T, the plus button and the first window land there. `--newtab` asserts
-  the page and a fresh profile's first tab.
+  the page and a fresh profile's first tab. Patch 0029 gives it the address bar
+  behaviour an NTP has: a new tab opens with the cursor in the omnibox, and the
+  URL bar shows its placeholder instead of `chrome://hook-newtab`.
 - Tabstrip restyle. **Done, minimally.** Patch 0010: narrower tabs, rounder
   corners, an opaque selected tab (214 DIP, 13/15, 100% instead of 75%). Views,
   two files, and the least ambitious of the six on purpose.

@@ -1468,6 +1468,42 @@ window.__adblockProbe = (async () => {
         // its onboarding are not.
         failures.push(`a fresh profile opened ${firstTab.url}, which is neither Hook's new tab page nor the gate`);
       }
+
+      // A new tab opens with the keyboard in the URL bar, the way Chrome's own
+      // NTP does, so a pasted URL or a search lands there.
+      // 0029-new-tab-address-bar is what teaches the browser's
+      // ShouldFocusLocationBarByDefault the chrome://hook-newtab host; without
+      // it the page keeps the focus and the first Ctrl+V goes nowhere. Top
+      // chrome cannot be read over CDP, so the signal is the page itself not
+      // holding the focus.
+      const opened = await fetch(`http://127.0.0.1:${port}/json/new?chrome://hook-newtab/`, {
+        method: "PUT",
+      })
+        .then((response) => response.json())
+        .catch(() => null);
+      await sleep(2000);
+      const fresh = ((await waitFor(`http://127.0.0.1:${port}/json/list`, 5000)) ?? []).find(
+        (target) => target.id === opened?.id,
+      );
+      if (!fresh) {
+        failures.push("a new tab did not open chrome://hook-newtab");
+      } else {
+        const tab = connect(fresh.webSocketDebuggerUrl);
+        await tab.opened;
+        await tab.send("Runtime.enable");
+        const state = await tab.evaluate("({ url: location.href, focused: document.hasFocus() })");
+        console.log(`    new tab focus: ${JSON.stringify(state)}`);
+        if (!/^chrome:\/\/hook-newtab\//.test(state?.url ?? "")) {
+          failures.push(`a new tab opened ${state?.url}, not Hook's new tab page`);
+        }
+        if (state?.focused !== false) {
+          failures.push("a new tab left the keyboard focus on the page instead of the URL bar");
+        }
+        // Put the browser back the way the rest of the check found it.
+        tab.close();
+        await fetch(`http://127.0.0.1:${port}/json/close/${fresh.id}`).catch(() => {});
+        await sleep(500);
+      }
     }
 
     // ---- the component updater's allowlist ----------------------------------

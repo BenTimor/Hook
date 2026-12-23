@@ -873,9 +873,11 @@ the roles; the tokens below are the values.
   AI in Chrome settings section) and `browser/ui/settings.tsx` draws the shared
   Settings pages there on `resources/settings.html`,
   `browser/ui/webui/hook_newtab_ui.*` is the New Tab page (a new tab is ours via
-  `ChromeUINewTabURLAsGURL`, patch 0009; its greeting is the generated copy of
-  `packages/chat/src/greeting.ts`), `browser/service/hook_service.cc` is the
-  task poller (one per profile, started at browser startup by
+  `ChromeUINewTabURLAsGURL`, patch 0009; patch 0029 is the address bar's side of
+  it: a new tab focuses the omnibox and hides the URL, as an NTP does; its
+  greeting is the generated copy of `packages/chat/src/greeting.ts`),
+  `browser/service/hook_service.cc` is the task poller (one per profile,
+  started at browser startup by
   `browser/startup/hook_extra_parts.cc`, patch 0021 — not by a page, because a
   read has to work with the side panel closed), `browser/tabs/hook_page.cc` reads
   a tab's visible text in an isolated world, `browser/cdp/hook_cdp.cc` attaches a
