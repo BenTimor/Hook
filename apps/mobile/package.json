@@ -1,7 +1,7 @@
 {
   "name": "@hook/mobile-app",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "license": "AGPL-3.0-only",
   "description": "Hook on a phone — the conversation and the account's Workspace, in your pocket",

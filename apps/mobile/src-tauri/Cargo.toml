@@ -1,6 +1,6 @@
 [package]
 name = "hook-mobile"
-version = "0.1.0"
+version = "0.1.1"
 description = "Hook on a phone — the conversation and the account's Workspace"
 authors = ["Ben Timor"]
 license = "AGPL-3.0-only"
