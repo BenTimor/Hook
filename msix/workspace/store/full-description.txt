@@ -20,7 +20,7 @@ The same text gives you more than Markdown: colour, highlight, underline, keyboa
 
 A document can be a stack of pages: A4 or Letter, set on the document's own settings line, with a page break where you want one and a page that can be turned landscape on its own. The editor draws the seams, and Export as PDF cuts at them - every page, or a range you choose - and an exported page keeps the spacing you see as you write.
 
-Write right to left where your language needs it: a document's direction is in its text, a quoted passage in another language flips with one line, and lists, tables and quotes follow. Copy gives you the words without the markers.
+Write right to left where your language needs it: a document's direction is in its text, a quoted passage in another language flips with one line, and lists, tables and quotes follow. Each paragraph detects its own direction, so Hebrew and English can share a line, and clicks, selection and typing keep the caret on the side you clicked. Copy gives you the words without the markers.
 
 Pictures added by the toolbar, the clipboard or a dropped file are stored once with one id, so the same image is one file in every document and chat that names it.
 
@@ -40,9 +40,13 @@ THE CHAT BESIDE IT
 
 Ask Hook from the rail footer and a chat opens beside the work: the same account, the same models and the same memory as HookChat, and with cloud sync on the same conversations. The split resizes from 320 to 760 pixels and becomes a drawer on a narrow window; closing the panel keeps your draft, the conversation you had open and your place in it.
 
-Pick the model in the chat's own composer - Hook's, or an OpenAI-compatible endpoint of your own - and that conversation keeps it; a new conversation starts from this computer's default.
+Pick the model in the chat's own composer - Hook's, or an OpenAI-compatible endpoint of your own - and that conversation keeps it; a new conversation starts from this computer's default. Attach files or folders to a message - pick them or drop them in the composer - and Retry on the latest reply runs it again in place.
 
 The agent can make the thing you are looking at. Ask for a board, a task, a document, a roadmap or a brainstorm and it opens beside the conversation; a write the panel already shows is re-read, so an agent's edit is on screen without closing and reopening the document.
+
+A message you send while the agent works steers it: the running reply is cut short, what it already said stays, and your new message is answered next. Scripts that outlive their step appear as background jobs above the composer with a live clock, their script and Stop; Stop is immediate, and a stopped run keeps its finished rounds with Continue. An agent can stop and ask: the question card appears under the work that asked the moment it is asked, and stays in the conversation after you answer.
+
+In advanced mode, choose a thinking level beside the model from the provider's card; a finished reply shows its average speed, and a live context meter under the composer shows how full the model's window is. Settings › Conversations sets how long conversations fold automatically - the share of the model's window that triggers it (40–95%, 70% by default) - and whether the agent may fold its own context during a run; a fold can happen at any point, even inside one long turn.
 
 Hook knows who it is asking for: your name travels with the request, and inside a project your role does too, so "assigned to me" means you.
 
@@ -54,7 +58,9 @@ ACCOUNT AND MODELS
 
 Sign in with your Hook account - the same one HookChat and Hook on your phone use, with the same projects, boards and documents. Hook's models are paid from a prepaid balance: a request runs only while the balance covers the prompt plus the model's whole output ceiling, and you are charged for what it used. Add an OpenAI-compatible endpoint of your own and it bills you directly and never passes through us; the key stays in this product's folder on this computer unless you turn on the encrypted account copy.
 
-Settings has Account & Credits with your balance and Sign out, Models, appearance and the account-wide cloud-sync switch. Dark and light are per device; advanced mode follows the account, so the thinking and tool calls you turned on in HookChat are here too.
+Settings uses the same pages as HookChat: General (appearance and advanced mode), Conversations (folding), Account & Credits with your balance and Sign out, Models, Memory, Data & Sync (cloud sync, import history and anonymous usage analytics), Devices & Projects, Extensions and About. Dark and light are per device; advanced mode follows the account, so the thinking and tool calls you turned on in HookChat are here too.
+
+Anonymous usage analytics is on by default: a fixed set of events with the product, version and a random install id - never a message, file, folder path, endpoint, model name or key - and Settings › Data & Sync turns it off.
 
 LIVE GENERATIVE AI
 

@@ -1,3 +1,17 @@
+HookChat 0.6.12
+
+A message you send while the agent works steers it: the running reply is cut short, what it already said stays, and your new message is answered next. A script that outlives its step becomes a background job above the composer, with its script, a live clock and Stop; Stop is immediate, and a stopped run keeps its finished rounds with Continue.
+
+An agent's question card appears under the work that asked the moment it asks, and stays in the conversation after you answer.
+
+Long conversations: Settings › Conversations sets how full the model's window gets before Hook folds older turns into a summary (40–95%, 70% by default), and whether the agent may fold its own context during a run. A fold can happen at any point, even inside one long turn, and the thread shows the cut where it happened.
+
+Advanced mode adds a thinking-level control beside the model, the turn's average speed under a finished reply, and a live context meter under the composer. A reply interrupted mid-run keeps its finished rounds and offers Continue, and another of your machines can pick it up if the one holding it goes away.
+
+Add local extensions in Settings › Extensions: tools for the model, slash commands, hooks and settings, sandboxed with per-extension permissions. A dropped provider connection retries first and says why a reply stopped.
+
+Anonymous usage analytics is on by default for local and guest use, with an opt-out in Settings › Data & Sync.
+
 HookChat 0.6.9
 
 Your sign-in moved to one folder that every Hook product on this computer shares, so HookChat and Hook Workspace no longer ask you to sign in separately.

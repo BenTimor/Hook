@@ -1,14 +1,16 @@
 HookChat is Hook on Windows: an AI chat app with sub-agents.
 
-Chat with the model you choose - one of Hook's, paid from a prepaid balance, or an OpenAI-compatible endpoint you add with your own key - then hand real work to sub-agents that can read, edit and run projects in a folder you choose. The agent engine runs on your own computer, not in the cloud. Your conversations and pictures are saved to your Hook account, so you can start on one computer and continue on another. Project folders stay on the computer that has them, and nothing in them is uploaded.
+Chat with the model you choose - one of Hook's, paid from prepaid credits, or an OpenAI-compatible endpoint you add with your own key - then hand real work to sub-agents that can read, edit and run projects in a folder you choose. The agent engine runs on your own computer, not in the cloud. Conversations and pictures sync to your Hook account so you can continue on another computer; project folders stay on the computer that has them and nothing in them is uploaded.
 
 WHAT YOU CAN DO
 
-Ask anything in a clean, focused chat, and pick the model in the composer. Hook's own models are paid from a prepaid balance, with no plans or subscriptions: a request runs only while the balance covers the prompt plus the model's whole output ceiling, and you are charged for what it used. A provider you add yourself bills you directly and never goes through us. The chat keeps the model it started with, and this computer remembers your choice.
+Ask anything in a clean, focused chat, and pick the model in the composer. Hook's own models are paid from prepaid credits, with no plans: a request runs only while the balance covers the prompt plus the model's output ceiling, and you pay for what it used. A provider you add bills you directly and never goes through us. The chat keeps its model; this computer remembers your choice.
 
-Add a provider in one form: give the endpoint and key, and Hook asks it which models it serves. Edit it later - address, key, models - without starting over, and HookChat on your phone reads the same setup.
+Add a provider in one form: give the endpoint and key, and Hook asks which models it serves. Edit it later - address, key, models - without starting over, and HookChat on your phone reads the same setup.
 
-An agent can stop and ask you something. One card carries up to six questions - a list, checkboxes or a free answer - each with a note and one note for all of them, and the card stays in the conversation after you answer.
+An agent can stop and ask you something. One card carries up to six questions - a list, checkboxes or a free answer - each with a note and one note for all of them. It appears under the work that asked, and stays in the conversation after you answer.
+
+A message you send while the agent works steers it: the running reply is cut short, what it already said stays, and your new message is answered next. A script that outlives its step becomes a background job above the composer, with its script, a live clock and Stop. Stop is immediate, and a stopped run keeps its finished rounds with Continue.
 
 Format an answer: colour, highlight, underline, keyboard keys, and callout boxes for notes, tips, warnings and dangers. The formatting is in the reply's text, so it draws the same everywhere and shrinks back to plain prose when stripped.
 
@@ -20,19 +22,17 @@ Every conversation is named by the agent from what it turned out to be about, so
 
 Hook knows who it is talking to: the agent is told the name of the account it answers, and your role in the open HookWorkspace project, so "my board" and "assigned to me" mean you, not whoever owns most of the work.
 
-Keep long conversations healthy: when one grows large, Hook folds the older turns into a summary before the model reads it, so replies keep arriving instead of failing on a full context. Your messages stay where they are; only what the model reads is shortened.
+Keep long conversations healthy: when one grows large, Hook folds older turns into a summary before the model reads it, so replies keep arriving instead of failing on a full context. Settings › Conversations sets the share of the model's window that triggers it (40–95%, 70% by default) and whether the agent may fold its own context; a fold can happen at any point, even inside one long turn, and the thread shows the cut.
 
-Ask the chat agent for a sub-agent on any computer signed in to your account, not only the one in front of you. Watch its conversation live - its answer and the page it is building - then stop it.
+Ask the chat agent for a sub-agent on any signed-in computer, not only the one in front of you. Its conversation syncs so you can watch it live and read it from any device; its host runs the work. Stop it from the tree, or delete its parent conversation to remove it.
 
-A board, task, document, roadmap or brainstorm from HookWorkspace opens in the panel beside the chat, so a plan the agent built is something you read. A roadmap draws its milestones on a timeline, a brainstorm draws its central word with the ideas around it, and a board follows the view it was saved in: its filters, its hidden columns and its default view.
+A board, task, document, roadmap or brainstorm from HookWorkspace opens in the panel beside the chat, so a plan the agent built is something you read. A roadmap draws its milestones on a timeline, a brainstorm draws its central word with ideas around it, and a board follows its saved view: its filters, hidden columns and default view.
 
-A document can be a stack of A4 or Letter pages, set on the document's own settings line, with a page break where you want one; the editor draws the seams and Export as PDF cuts at them. A document can also hold a chart, a sketch or a diagram: the block keeps its data as text and draws it, showing its source again while the cursor is inside it.
-
-Start a sub-agent on another computer from a script sent there. Its conversation syncs, so you can read it from any device, and its host runs the work. Stop it from the tree, and delete its parent conversation to remove it. A folder outside a project stays that computer's own.
+A document can be a stack of A4 or Letter pages, set on its own settings line, with page breaks where you want them; the editor draws the seams and Export as PDF cuts at them. A document can also hold a chart, a sketch or a diagram: the block keeps its data as text, draws it, and shows its source while the cursor is inside it.
 
 Close the window and Hook keeps running in the tray, so its sub-agents keep working; Quit stops them.
 
-Turn on Advanced to see the model's thinking and every tool call with its arguments and result above each reply, and a running agent's transcript. Advanced also enables the command menu: type a slash in the message box to see the commands and insert one with the arrow keys, and /compact summarizes the conversation on demand, in any chat or sub-agent.
+Turn on Advanced to see the model's thinking, each tool call with its arguments and result, and a running agent's transcript. Beside the model, pick a thinking level from the provider's card (or Provider default); a finished reply shows its average speed, and a live context meter under the composer shows how full the model's window is. It also enables the command menu: type a slash to see commands and /compact summarizes on demand.
 
 Let Hook remember how you like to work: pinned notes travel in every conversation, the rest is looked up when it matters, and you can edit or forget it in Settings.
 
@@ -40,15 +40,17 @@ Attach a screenshot or an image and ask about it: Hook sends it to the model whe
 
 Bring your ChatGPT or Claude history: import the export those services give you, and it becomes ordinary Hook conversations you can search and continue. Re-importing picks up what is new without duplicating anything.
 
+Add local extensions in Settings › Extensions: a folder or .zip adds tools for the model, slash commands, hooks and settings. Each is installed on this computer and stays off until you review its permissions and enable it; it is sandboxed with no file, network or process access unless granted.
+
 YOUR MACHINES
 
-Settings > Your machines lists every computer signed in to your account, with its name, platform, version and whether it is online or accepting remote work. The chat agent can start, steer and stop a run on any of them, and each run records its machine. HookChat on your phone and HookWorkspace can control runs too; the computer that runs the engine is always a Hook host.
+Settings > Your machines lists every computer signed in to your account, with its name, platform, version and whether it is online or accepting remote work. The chat agent can start, steer and stop a run on any of them, and each run records its machine. A reply interrupted mid-run keeps its finished rounds and offers Continue; if the computer holding it goes away, another of your machines can pick it up, and a chat running elsewhere names the machine answering. HookChat on your phone and HookWorkspace can control runs too.
 
 Previews from another computer open through a short-lived link, so nothing needs a forwarded port. Remote control needs cloud sync; with it off you can still run agents on this computer with your own model provider.
 
 YOUR WORK, ON EVERY COMPUTER
 
-Your chats and pictures are saved to your Hook account, on hookcode.io, so the same work is on every computer you sign in to. A sub-agent's conversation is an ordinary chat and syncs like one; its metadata carries the parent conversation, task and state, never a folder path. Project folders are not uploaded at all: a project is a folder on the computer that has it, and the files an agent writes there - configuration and .env files included - stay on that computer. Deleting a conversation removes it on the next sync; ask us to delete the workspace or your account and we will remove the chats and pictures. Requests to Hook's models are relayed through hookcode.io to our provider; apart from the saved workspace we store no text, pictures, tool definitions or replies, except when you send a report. A request to your own provider never passes through us. We store what the service needs to run and be measured: account identifier, token counts, cache statistics, request status and cost in credits. See the privacy policy for the full picture.
+Your chats and pictures are saved to your Hook account on hookcode.io, so the same work is on every computer you sign in to. A sub-agent's conversation syncs like any chat; its metadata carries the parent conversation, task and state, never a folder path. Project folders are not uploaded: a project is a folder on the computer that has it, and the files an agent writes there - configuration and .env files included - stay on that computer. Deleting a conversation removes it on the next sync; ask us to delete a workspace or account and we will remove its chats and pictures. Requests to Hook's models are relayed through hookcode.io to our provider; apart from the saved workspace we store no text, pictures, tool definitions or replies, except when you send a report. A request to your own provider never passes through us. Anonymous usage analytics is on by default, also for a computer that never signs in: fixed events with the product, version and a random install id - never a message, file, folder path, endpoint, model name or key - and Settings › Data & Sync turns it off. We store what the service needs to run and measure: account identifier, token counts, cache statistics, request status and cost in credits.
 
 LIVE GENERATIVE AI
 
@@ -56,9 +58,9 @@ HookChat uses live generative AI. Every reply and every agent step is produced b
 
 BUILT FOR CODING
 
-Sub-agents work inside a project folder with the agent engine and git. They read and edit files, run commands with timeouts, search the web and show a live preview. A project is a folder on the computer the run is on, and nothing in it is uploaded. The engine runs in-process on the chosen computer and stops when you quit HookChat.
+Sub-agents work inside a project folder with the agent engine and git. They read and edit files, run commands with timeouts, search the web and show a live preview. The engine runs in-process on the computer you chose and stops when you quit HookChat.
 
-An agent can look at a picture - a screenshot it took, an image on disk, or one you attached - and talk about what is in it; a sub-agent's conversation takes pictures from the composer, so you can watch it work.
+An agent can look at a picture - a screenshot it took, an image on disk, or one you attached - and talk about what is in it.
 
 A folder that is already your own git clone uses the git you have installed, with your credential helper and SSH keys, so a push from an agent works the way it does in your terminal.
 
@@ -66,7 +68,7 @@ A project can be deleted from the app, its folder included: it waits in the tras
 
 ADVANCED MODE
 
-Advanced is off by default. Turn it on in Settings to see the model's thinking and the tools it ran above each reply, list running sub-agents with their transcripts, and open a sub-agent's conversation. It is a view of the work, not a different assistant: turning it off hides these details and deletes nothing.
+Advanced is off by default. Turn it on in Settings to see the model's thinking and tools above each reply, list running sub-agents with their transcripts, and open their conversations. It is a view of the work, not a different assistant: turning it off hides these details and deletes nothing.
 
 REQUIREMENTS
 
@@ -74,7 +76,7 @@ Windows 10 version 2004 (build 19041) or later, or Windows 11.
 
 Microsoft Edge WebView2 Runtime (preinstalled on Windows 11 and on Windows 10 with Edge).
 
-A Hook account is optional. Without one, HookChat runs locally and uses the model provider you add, and your conversations stay on this computer. With a Hook account you also get Hook's own models, paid from prepaid credits, and an account copy of your conversations and pictures. Sign up or sign in with Google at https://hookcode.io.
+A Hook account is optional. Without one, HookChat runs locally with the provider you add, and your conversations stay on this computer. With an account you also get Hook's own models, paid from prepaid credits, and an account copy of your conversations and pictures. Sign up or sign in with Google at https://hookcode.io.
 
 An internet connection for model requests, and for syncing your saved work when you are signed in.
 

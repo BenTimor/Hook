@@ -1,3 +1,15 @@
+HookWorkspace 0.1.13
+
+Settings now shares the same pages as HookChat: General, Conversations, Account & Credits, Models, Memory, Data & Sync, Devices & Projects, Extensions and About.
+
+The chat beside your work takes files and folders: pick or drop attachments into the composer, and Retry on the latest reply runs it again in place. A message you send while the agent works steers it, and scripts that outlive their step become background jobs above the composer with Stop. Question cards appear under the work that asked the moment the agent asks.
+
+Advanced mode adds a thinking-level control beside the model, the turn's average speed and a live context meter under the composer. Settings › Conversations sets how long conversations fold automatically (40–95%, 70% by default) and whether the agent may fold its own context.
+
+Documents: each paragraph detects its own direction, so Hebrew and English share a line, and clicks, selection and typing keep the caret on the side you clicked.
+
+Anonymous usage analytics is on by default, with an opt-out in Settings › Data & Sync. A dropped provider connection retries first and says why a reply stopped.
+
 HookWorkspace 0.1.11
 
 Your sign-in moved to one folder that every Hook product on this computer shares, so Hook Workspace and HookChat no longer ask you to sign in separately.
