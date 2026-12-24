@@ -49,6 +49,11 @@ account session. The Workspace showcase has timed tabs above its preview, and
 the Browser teaser illustrates a question about selected text across two tabs.
 The web apps' desktop links lead back to `/#chat` and `/#workspace`.
 
+The desktop chat window opens on **Welcome to Hook**. Google sign-in, continuing
+without an account and provider setup stay on that one surface. A complete
+provider opens the app; an empty local list first awaits account provider sync
+when enabled. `docs/hook.md` describes the flow.
+
 Windows is the published desktop channel today. **Hook's chat app also runs and
 builds natively on macOS** (`pnpm app`; `pnpm app:build` produces an unsigned
 `Hook.app` and `.dmg` under `target/release/bundle/`), using the system git,
@@ -136,6 +141,9 @@ pnpm test:sandbox
 
 # Workspace: editor updates, stable ordering and serialized board-view saves
 pnpm test:workspace
+
+# Desktop welcome: provider readiness and account/local setup paths
+pnpm test:onboarding
 
 # Dependency licenses (also runs in CI, after `pnpm install`)
 pnpm test:licenses

@@ -514,17 +514,15 @@ const previewImages = new Map<string, string>();
 const mockParams = new URLSearchParams(window.location.search);
 let MOCK_CLOUD_SYNC = mockParams.get("sync") !== "off";
 /** A personal endpoint saved in this tab, for designing the Settings section. */
-let MOCK_PROVIDER: CustomProvider | null =
-  mockParams.get("byok") === "1"
-    ? {
-        id: "example",
-        name: "Example",
-        baseUrl: "https://api.example.test/v1",
-        model: "gpt-4o-mini",
-        hasKey: true,
-        models: ["gpt-4o-mini", "gpt-4o", "llama-3.3-70b-instruct"],
-      }
-    : null;
+const EXAMPLE_PROVIDER: CustomProvider = {
+  id: "example",
+  name: "Example",
+  baseUrl: "https://api.example.test/v1",
+  model: "gpt-4o-mini",
+  hasKey: true,
+  models: ["gpt-4o-mini", "gpt-4o", "llama-3.3-70b-instruct"],
+};
+let MOCK_PROVIDER: CustomProvider | null = mockParams.get("byok") === "1" ? { ...EXAMPLE_PROVIDER } : null;
 /** The model the browser preview answers with, and its pretend balance. */
 let MOCK_MODEL: string | null = mockParams.get("model") ?? null;
 /** The thinking level advanced mode's control wrote, or the model's default. */
@@ -548,6 +546,14 @@ const mockAuth: AuthView = {
 
 const demoLogin = () =>
   new URLSearchParams(window.location.search).get("login") === "1";
+
+let currentAuth: AuthView = demoLogin()
+  ? { ...mockAuth, signedIn: false, state: "signed_out", email: null, name: null }
+  : { ...mockAuth };
+// Preview device approval without opening a real account session.
+if (mockParams.get("login") === "pending") {
+  currentAuth = { ...mockAuth, signedIn: false, state: "pending", email: null, name: null, userCode: "ABCD-EFGH" };
+}
 
 /** The advanced switch, kept in the tab so the browser preview behaves like
  * the desktop one. `?advanced=1` starts with it on. */
@@ -846,32 +852,34 @@ export const mock = {
 
   async authStatus(): Promise<AuthView> {
     // `?login=1` previews the sign-in window without the Tauri shell.
-    return demoLogin()
-      ? { ...mockAuth, signedIn: false, state: "signed_out", email: null }
-      : { ...mockAuth };
+    return { ...currentAuth };
   },
 
   async authLogin(): Promise<AuthView> {
-    return { ...mockAuth };
+    currentAuth = { ...mockAuth };
+    return { ...currentAuth };
   },
 
   async authCancelLogin(): Promise<AuthView> {
-    return { ...mockAuth };
+    currentAuth = { ...mockAuth, signedIn: false, state: "signed_out", email: null, name: null };
+    return { ...currentAuth };
   },
 
   async authRefresh(): Promise<AuthView> {
-    return { ...mockAuth };
+    return { ...currentAuth };
   },
 
   async authLogout(): Promise<AuthView> {
-    return { ...mockAuth, signedIn: false, state: "signed_out", email: null };
+    currentAuth = { ...mockAuth, signedIn: false, state: "signed_out", email: null, name: null };
+    return { ...currentAuth };
   },
 
   async authUseLocally(local: boolean): Promise<AuthView> {
     // The preview only needs the two states to be distinguishable.
-    return local
+    currentAuth = local
       ? { ...mockAuth, signedIn: false, state: "local", email: null, name: null, local: true }
       : { ...mockAuth, signedIn: false, state: "signed_out", email: null, local: false };
+    return { ...currentAuth };
   },
 
   async listChats() {
@@ -1267,6 +1275,14 @@ export const mock = {
     };
   },
 
+  async onboardingSettings(): Promise<SettingsView> {
+    // A short account lookup exercises the same-page loading transition.
+    await sleep(350);
+    if (mockParams.get("providerSync") === "error") throw new Error("Could not load your account's providers.");
+    if (mockParams.get("byok") === "remote") MOCK_PROVIDER = { ...EXAMPLE_PROVIDER };
+    return mock.getSettings();
+  },
+
   async setProjectsDir(path: string): Promise<SettingsView> {
     const view = await mock.getSettings();
     return { ...view, projectsDir: path };
@@ -1550,6 +1566,8 @@ export const mock = {
     if (!baseUrl.trim()) throw new Error("Enter the endpoint first.");
     if (!apiKey.trim() && !MOCK_PROVIDER?.hasKey) throw new Error("Enter the API key first.");
     await sleep(300);
+    if (mockParams.get("models") === "empty") return [];
+    if (mockParams.get("models") === "error") throw new Error("The provider could not verify your API key.");
     return [
       "gpt-4o",
       "gpt-4o-mini",

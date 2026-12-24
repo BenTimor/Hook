@@ -620,6 +620,10 @@ export const api = {
   creditsBalance: (): Promise<CreditBalance> =>
     isTauri() ? invoke<CreditBalance>("credits_balance") : mock.creditsBalance(),
 
+  /** Await account providers before the welcome screen opens the setup form. */
+  onboardingSettings: (): Promise<SettingsView> =>
+    isTauri() ? invoke<SettingsView>("onboarding_settings") : mock.onboardingSettings(),
+
   /** Add one of the user's own endpoints, or change one that is here. */
   saveProvider: (input: {
     id?: string | null;

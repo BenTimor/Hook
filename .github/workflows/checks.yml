@@ -111,6 +111,9 @@ jobs:
       - name: Test mobile appearance policy
         run: pnpm test:mobile
 
+      - name: Test desktop onboarding
+        run: pnpm test:onboarding
+
       # The greeting is shared copy and shared rules: six clock windows, a
       # per-window shuffle and the two phrases allowed a first name. Pure
       # functions, so no window and no device.

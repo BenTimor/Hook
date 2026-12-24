@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Cpu, KeyRound, Pencil } from "lucide-react";
+import { ArrowRight, Cpu, Eye, EyeOff, KeyRound, Pencil } from "lucide-react";
 import { ModelFallbackDialog } from "@hook/ui";
 
 import "./providers.css";
@@ -37,6 +37,9 @@ export function ModelProviders({
   discoverModels,
   layout = "desktop",
   FallbackDialog = ModelFallbackDialog,
+  variant = "settings",
+  onBack,
+  backLabel = "Back",
 }: {
   providers: ModelProvider[];
   description: ReactNode;
@@ -46,9 +49,13 @@ export function ModelProviders({
   layout?: "desktop" | "phone";
   /** A phone supplies its native Back handler around the shared dialog. */
   FallbackDialog?: typeof ModelFallbackDialog;
+  variant?: "settings" | "onboarding";
+  onBack?: () => void;
+  backLabel?: string;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
-  const [formOpen, setFormOpen] = useState(false);
+  const [formOpen, setFormOpen] = useState(variant === "onboarding");
+  const [showKey, setShowKey] = useState(false);
   const [manualModel, setManualModel] = useState(false);
   const [fallbackOpen, setFallbackOpen] = useState(false);
   const [name, setName] = useState("");
@@ -140,7 +147,13 @@ export function ModelProviders({
     let list: string[];
     try {
       list = await discoverModels(baseUrl.trim(), apiKey.trim(), editing);
-    } catch {
+    } catch (caught) {
+      if (request.current !== ticket) return;
+      if (variant === "onboarding") {
+        setError(errorText(caught));
+        setBusy(null);
+        return;
+      }
       list = [];
     }
     if (request.current !== ticket) return;
@@ -148,7 +161,7 @@ export function ModelProviders({
       setBusy(null);
       setManualModel(true);
       setModels([]);
-      setFallbackOpen(true);
+      if (variant !== "onboarding") setFallbackOpen(true);
       return;
     }
     const nextModel = list.includes(model) ? model : list[0];
@@ -175,18 +188,40 @@ export function ModelProviders({
   const modelOptions =
     model && !models.includes(model) ? [model, ...models] : models;
 
-  return (
-    <section className="provider-settings" data-layout={layout}>
-      <div className="provider-label">
-        <span>Your model providers</span>
-        <span className="provider-count" data-on={providers.length > 0}>
-          {providers.length === 0
-            ? "None"
-            : `${providers.length} endpoint${providers.length === 1 ? "" : "s"}`}
-        </span>
-      </div>
+  const keyInput = (
+    <input
+      className="text-input"
+      type={showKey ? "text" : "password"}
+      aria-label={variant === "onboarding" ? "API key" : undefined}
+      spellCheck={false}
+      autoComplete="off"
+      autoCapitalize="none"
+      autoCorrect="off"
+      placeholder={current?.hasKey ? "Saved — leave blank to keep it" : "sk-…"}
+      value={apiKey}
+      required={!current?.hasKey}
+      onChange={(event) => {
+        setApiKey(event.target.value);
+        if (!editing) { setManualModel(false); setModel(""); }
+      }}
+    />
+  );
 
-      <p className="provider-help">{description}</p>
+  return (
+    <section className="provider-settings" data-layout={layout} data-variant={variant}>
+      {variant === "settings" ? (
+        <>
+          <div className="provider-label">
+            <span>Your model providers</span>
+            <span className="provider-count" data-on={providers.length > 0}>
+              {providers.length === 0
+                ? "None"
+                : `${providers.length} endpoint${providers.length === 1 ? "" : "s"}`}
+            </span>
+          </div>
+          <p className="provider-help">{description}</p>
+        </>
+      ) : <p className="provider-setup-copy">Choose your provider and connect with your API key.</p>}
 
       {providers.length > 0 ? (
         <ul className="provider-list">
@@ -233,24 +268,25 @@ export function ModelProviders({
           }
           void save();
         }} aria-busy={busy === "load" || busy === "save"} data-discovering={busy === "load"}>
-          <div className="provider-form-heading">{editing ? "Edit provider" : "Connect a provider"}</div>
+          {variant === "settings" ? <div className="provider-form-heading">{editing ? "Edit provider" : "Connect a provider"}</div> : null}
           <fieldset disabled={busy !== null} className="provider-fields">
             <label className="provider-field">
-              <span>Name</span>
+              <span>{variant === "onboarding" ? "Provider name" : "Name"}</span>
               <input
                 className="text-input"
                 spellCheck={false}
                 autoComplete="off"
                 autoCapitalize="none"
                 autoCorrect="off"
-                placeholder="Groq"
+                placeholder={variant === "onboarding" ? "My provider" : "Groq"}
+                autoFocus={variant === "onboarding"}
                 value={name}
                 required
                 onChange={(event) => setName(event.target.value)}
               />
             </label>
             <label className="provider-field">
-              <span>Endpoint</span>
+              <span>{variant === "onboarding" ? "Endpoint URL" : "Endpoint"}</span>
               <input
                 className="text-input"
                 spellCheck={false}
@@ -269,21 +305,20 @@ export function ModelProviders({
             </label>
             <label className="provider-field">
               <span>API key</span>
-              <input
-                className="text-input"
-                type="password"
-                spellCheck={false}
-                autoComplete="off"
-                autoCapitalize="none"
-                autoCorrect="off"
-                placeholder={current?.hasKey ? "Saved — leave blank to keep it" : "sk-…"}
-                value={apiKey}
-                required={!current?.hasKey}
-                onChange={(event) => {
-                  setApiKey(event.target.value);
-                  if (!editing) { setManualModel(false); setModel(""); }
-                }}
-              />
+              {variant === "onboarding" ? (
+                <span className="provider-key-input">
+                  {keyInput}
+                  <button
+                    type="button"
+                    className="provider-key-reveal"
+                    aria-label={showKey ? "Hide API key" : "Show API key"}
+                    aria-pressed={showKey}
+                    onClick={() => setShowKey(!showKey)}
+                  >
+                    {showKey ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
+                </span>
+              ) : keyInput}
             </label>
             {editing && modelOptions.length > 0 && !manualModel ? (
               <label className="provider-field">
@@ -332,12 +367,23 @@ export function ModelProviders({
                   </button>
                 ) : null}
               </label>
-            ) : (
+            ) : variant === "settings" ? (
               <p className="provider-help">
                 We&apos;ll find the available models when you add this provider.
               </p>
-            )}
+            ) : null}
           </fieldset>
+          {variant === "onboarding" ? <p className="provider-help">We&apos;ll find your available models automatically.</p> : null}
+          {variant === "onboarding" && (error || manualModel) ? (
+            <p className="provider-help">
+              {manualModel ? "Use the exact model ID from your provider." : (
+                <button type="button" className="inline-link" onClick={() => { setManualModel(true); setError(null); }}>
+                  Enter a model name instead
+                </button>
+              )}
+            </p>
+          ) : null}
+          {variant === "onboarding" && error ? <p className="provider-help bad" role="alert">{error}</p> : null}
           {busy === "load" ? (
             <div className="provider-discovery" role="status" aria-live="polite">
               <div className="provider-discovery-mark" aria-hidden="true">
@@ -352,13 +398,16 @@ export function ModelProviders({
               className="btn btn-primary"
               disabled={busy !== null || !name.trim() || !baseUrl.trim() || (!apiKey.trim() && !current?.hasKey) || (Boolean(editing) && !model.trim())}
             >
-              <KeyRound strokeWidth={1.9} />
-              {busy === "load" ? "Finding models…" : busy === "save" ? "Saving…" : editing ? "Save changes" : "Add provider"}
+              {variant === "settings" ? <KeyRound strokeWidth={1.9} /> : null}
+              {busy === "load" ? "Finding models…" : busy === "save" ? "Saving…" : editing ? "Save changes" : variant === "onboarding" ? "Connect & continue" : "Add provider"}
+              {variant === "onboarding" && busy === null ? <ArrowRight size={15} /> : null}
             </button>
-            <button type="button" className="btn btn-ghost" onClick={reset} disabled={busy === "save"}>
-              Cancel
-            </button>
+            {variant === "settings" ? <button type="button" className="btn btn-ghost" onClick={reset} disabled={busy === "save"}>Cancel</button> : null}
           </div>
+          {variant === "onboarding" ? <>
+            <p className="provider-setup-note">You can change providers anytime in Settings.</p>
+            {onBack ? <button type="button" className="provider-setup-back" disabled={busy !== null} onClick={onBack}>{backLabel}</button> : null}
+          </> : null}
         </form>
       ) : (
         <div className="provider-actions">
@@ -385,7 +434,7 @@ export function ModelProviders({
         }}
       />
 
-      {error && <p className="provider-help bad" role="alert">{error}</p>}
+      {variant === "settings" && error && <p className="provider-help bad" role="alert">{error}</p>}
       {notice && <p className="provider-help" role="status">{notice}</p>}
     </section>
   );

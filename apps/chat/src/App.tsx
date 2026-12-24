@@ -31,6 +31,7 @@ const NO_JOBS: JobView[] = [];
 export default function App() {
   const bootstrap = useChatStore((s) => s.bootstrap);
   const auth = useChatStore((s) => s.auth);
+  const onboarding = useChatStore((s) => s.onboarding);
   const activeId = useChatStore((s) => s.activeId);
   const newChat = useChatStore((s) => s.newChat);
   const toggleSidebar = useChatStore((s) => s.toggleSidebar);
@@ -47,10 +48,9 @@ export default function App() {
   const maximized = useWindowState();
   const theme = useChatStore((s) => s.settings?.theme ?? "light");
   const signedIn = Boolean(auth?.signedIn);
-  // A window with no account is a window all the same: the shortcuts, the
-  // workspace switch and the chat surface below read this, and only the
-  // account-specific halves (sync, Workspace, other machines) are missing.
-  const inApp = Boolean(auth?.signedIn || auth?.local);
+  // Account choice and provider setup share the welcome screen. Chat shortcuts
+  // and the Workspace switch only become available once that setup is complete.
+  const inApp = Boolean(auth?.signedIn || auth?.local) && onboarding === "complete";
   // The two halves of one product. Workspace is the Workspace app's own tree;
   // this is only which one the window is showing.
   const [view, setView] = useState<"chat" | "workspace">("chat");

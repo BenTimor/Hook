@@ -591,6 +591,16 @@ Contents:
 
 ## The account lifecycle
 
+- **Desktop welcome and provider setup:** `LoginScreen.tsx` keeps account choice,
+  device approval and the shared `ModelProviders variant="onboarding"` on one
+  surface. `useChatStore.prepareOnboarding` loads the local window and, if needed,
+  awaits `onboarding_settings` through the desktop bridge. That command calls
+  `SyncEngine::refresh_providers` under the account's existing sync policy and
+  serializes against background provider sync. Only a complete provider admits
+  the window; a failed account read has its own retry state. Saved keys never
+  travel back to the renderer. `pnpm test:onboarding` covers account waiting,
+  failure, existing providers and the local/sync-off paths.
+
 - **Using Hook without an account:** `settings.rs` (`local_only`) → `auth.rs`
   (`local`, `AuthView.local`, `account_available`) → `boot.rs` seeds it →
   `commands::auth_use_locally` (and `leave_local_only` on sign-in/out) +

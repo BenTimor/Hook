@@ -1283,6 +1283,16 @@ pub fn get_settings(state: State<'_, Arc<AppState>>) -> Result<SettingsView, Str
     Ok(settings_view(&state))
 }
 
+/// Wait for account providers before deciding whether first-run setup needs a key.
+/// Credentials stay in the backend; the renderer receives the ordinary settings view.
+#[tauri::command]
+pub async fn onboarding_settings(state: State<'_, Arc<AppState>>) -> Result<SettingsView, String> {
+    tokio::time::timeout(std::time::Duration::from_secs(20), state.sync.refresh_providers())
+        .await
+        .map_err(|_| "Loading your providers took too long. Try again, or connect a provider yourself.".to_string())??;
+    Ok(settings_view(&state))
+}
+
 /// The commands the composer may offer. Empty unless advanced mode is on, so a
 /// simple-mode window never shows a menu it cannot use; `send_message` refuses
 /// them independently.

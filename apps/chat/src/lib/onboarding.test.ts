@@ -1,0 +1,54 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { connectedProvider, onboardingSettings } from "./onboarding.ts";
+import type { CustomProvider, SettingsView } from "./types.ts";
+
+const provider: CustomProvider = {
+  id: "example", name: "Example", baseUrl: "https://api.example.test/v1",
+  model: "example-model", hasKey: true, models: ["example-model"],
+};
+const settings = (providers: CustomProvider[] = []) => ({ providers }) as SettingsView;
+
+test("a signed-in account waits for providers from another device", async () => {
+  let resolve!: (value: SettingsView) => void;
+  const remote = new Promise<SettingsView>((done) => { resolve = done; });
+  let settled = false;
+  const loading = onboardingSettings({ signedIn: true, cloudSync: true }, settings(), () => remote)
+    .then((value) => { settled = true; return value; });
+  await Promise.resolve();
+  assert.equal(settled, false, "the empty local list must not open the form yet");
+  resolve(settings([provider]));
+  assert.equal(connectedProvider(await loading)?.id, provider.id);
+});
+
+test("only a successful empty account lookup leads to provider setup", async () => {
+  const empty = await onboardingSettings({ signedIn: true, cloudSync: true }, settings(), async () => settings());
+  assert.equal(connectedProvider(empty), undefined);
+  await assert.rejects(onboardingSettings({ signedIn: true, cloudSync: true }, settings(), async () => {
+    throw new Error("Account unavailable");
+  }), /Account unavailable/);
+});
+
+test("local mode and sync-off accounts never fetch account credentials", async () => {
+  for (const auth of [{ signedIn: false, cloudSync: null }, { signedIn: true, cloudSync: false }]) {
+    let called = false;
+    const local = settings();
+    assert.equal(await onboardingSettings(auth, local, async () => { called = true; return settings([provider]); }), local);
+    assert.equal(called, false);
+  }
+});
+
+test("an existing complete provider opens Hook without waiting for the network", async () => {
+  const local = settings([provider]);
+  assert.equal(await onboardingSettings({ signedIn: true, cloudSync: true }, local, async () => {
+    throw new Error("Must not need the network to use an existing key");
+  }), local);
+});
+
+test("an incomplete provider cannot bypass setup", () => {
+  assert.equal(connectedProvider(null), undefined);
+  for (const incomplete of [
+    { ...provider, hasKey: false }, { ...provider, model: " " }, { ...provider, baseUrl: " " },
+  ]) assert.equal(connectedProvider(settings([incomplete])), undefined);
+  assert.equal(connectedProvider(settings([{ ...provider, hasKey: false }, provider])), provider);
+});

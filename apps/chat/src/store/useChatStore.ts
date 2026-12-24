@@ -37,6 +37,7 @@ import type {
 import type { StreamStep } from "@hook/chat";
 
 import { sortMetas, upsertMeta, isCodingChat } from "../lib/utils";
+import { connectedProvider, onboardingSettings, type OnboardingState } from "../lib/onboarding";
 
 type StreamState = {
   messageId: string;
@@ -53,6 +54,10 @@ interface ChatStore {
   auth: AuthView | null;
   authBusy: boolean;
   authError: string | null;
+  onboarding: OnboardingState;
+  onboardingError: string | null;
+  prepareOnboarding: () => Promise<void>;
+  finishOnboarding: () => Promise<void>;
   chats: ChatMeta[];
   activeId: string | null;
   messages: Message[];
@@ -314,8 +319,9 @@ let unsubscribeSync: (() => void) | null = null;
 let unsubscribeDevices: (() => void) | null = null;
 
 export const useChatStore = create<ChatStore>((set, get) => {
+  let authGeneration = 0;
   /** Load everything that belongs to the signed-in window. */
-  const loadWorkspace = async () => {
+  const loadWorkspace = async (current: () => boolean) => {
     const [info, chats, agents, preview, settings, sync, devices, commands] =
       await Promise.all([
         api.appInfo(),
@@ -327,6 +333,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
         api.devices(),
         api.slashCommands(),
       ]);
+    if (!current()) return;
     applyTheme(settings.theme);
     set({
       commands,
@@ -347,7 +354,11 @@ export const useChatStore = create<ChatStore>((set, get) => {
   };
 
   const clearWorkspace = () => {
+    authGeneration += 1;
     set({
+      ready: false,
+      onboarding: "loading",
+      onboardingError: null,
       chats: [],
       activeId: null,
       messages: [],
@@ -377,7 +388,8 @@ export const useChatStore = create<ChatStore>((set, get) => {
   };
 
   const handleAuth = (view: AuthView) => {
-    const wasSignedIn = Boolean(get().auth?.signedIn);
+    const previous = get().auth;
+    const wasActive = Boolean(previous?.signedIn || previous?.local);
     set({
       auth: view,
       authBusy: view.state === "pending",
@@ -386,15 +398,16 @@ export const useChatStore = create<ChatStore>((set, get) => {
     if (view.message && view.state !== "signed_out") toast.error(view.message);
     // A computer with no account has no workspace to read: Workspace lives on
     // the account, so its half of the window stays empty.
-    if (!view.signedIn) {
+    if (!view.signedIn && !view.local) {
       clearWorkspace();
       return;
     }
-    if (!wasSignedIn) {
+    if (!wasActive || previous?.signedIn !== view.signedIn || previous?.email !== view.email) {
+      clearWorkspace();
       // Signed in: the catalogue and the balance are readable now, and a
       // signed-out window showed none of Hook's models.
       void get().loadModels();
-      void loadWorkspace().catch((error) => toast.error(textOf(error)));
+      void get().prepareOnboarding();
       return;
     }
     // A plan change or the sync switch moving in another product arrives as an
@@ -799,6 +812,8 @@ export const useChatStore = create<ChatStore>((set, get) => {
     auth: null,
     authBusy: false,
     authError: null,
+    onboarding: "loading",
+    onboardingError: null,
     chats: [],
     activeId: null,
     messages: [],
@@ -829,6 +844,41 @@ export const useChatStore = create<ChatStore>((set, get) => {
     remoteErrors: {},
     settingsOpen: false,
     inspectAgentId: null,
+
+    prepareOnboarding: async () => {
+      const auth = get().auth;
+      if (!auth?.signedIn && !auth?.local) return;
+      const generation = ++authGeneration;
+      const current = () => generation === authGeneration;
+      set({ onboarding: "loading", onboardingError: null });
+      try {
+        await loadWorkspace(current);
+        if (!current()) return;
+        const local = get().settings;
+        if (!local) throw new Error("Could not load your settings. Please try again.");
+        let settings = await onboardingSettings(auth, local, api.onboardingSettings);
+        if (!current()) return;
+        const provider = connectedProvider(settings);
+        if (provider && !settings.model) {
+          settings = await api.setModel(`${provider.id}/${provider.model}`);
+          if (!current()) return;
+        }
+        set({ settings, onboarding: provider ? "complete" : "provider" });
+      } catch (error) {
+        if (current()) set({ onboarding: "error", onboardingError: textOf(error) });
+      }
+    },
+
+    finishOnboarding: async () => {
+      const generation = authGeneration;
+      const provider = connectedProvider(get().settings);
+      if (!provider) throw new Error("Connect a provider to continue.");
+      // Make the connected provider the next chat's default, even if an older
+      // Hook model was selected before setup.
+      const settings = await api.setModel(`${provider.id}/${provider.model}`);
+      if (generation !== authGeneration) return;
+      set({ settings, onboarding: "complete", onboardingError: null });
+    },
 
     bootstrap: async () => {
       if (booting) return;
@@ -938,7 +988,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
           set({ ready: true });
           return;
         }
-        await loadWorkspace();
+        await get().prepareOnboarding();
 
         // Design-time deep link used by the browser preview only.
         const params = new URLSearchParams(window.location.search);
@@ -948,7 +998,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
         if (demoText) await get().send(demoText);
 
         // A cached login may have been revoked while Hook was closed.
-        void get().refreshAuth();
+        if (auth.signedIn) void get().refreshAuth();
       } catch (error) {
         const message = textOf(error);
         if (get().auth?.signedIn || get().auth?.local) {
@@ -983,11 +1033,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
       set({ authBusy: true, authError: null });
       try {
         const auth = await api.authLogin();
-        set({
-          auth,
-          authBusy: auth.state === "pending",
-          authError: auth.message,
-        });
+        handleAuth(auth);
       } catch (error) {
         const message = textOf(error);
         set({ authBusy: false, authError: message });
@@ -1021,11 +1067,6 @@ export const useChatStore = create<ChatStore>((set, get) => {
       try {
         const auth = await api.authUseLocally(local);
         handleAuth(auth);
-        // Chats, settings and the commands menu are this computer's own, so the
-        // window fills itself exactly as it does after a sign-in.
-        if (auth.local) {
-          await loadWorkspace().catch((error) => toast.error(textOf(error)));
-        }
       } catch (error) {
         toast.error(textOf(error));
       } finally {

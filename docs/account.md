@@ -23,7 +23,8 @@ one whose account service is asleep:
   inside the chat window and the machines list are empty (they are account
   data);
 - **a model provider is the only way to chat.** Hook serves no model without an
-  account, so Settings' model form is the first thing a local window needs.
+  account. On desktop, the welcome screen reveals the provider form in place
+  before opening chat if none is configured; the phone keeps its Settings form.
 
 `AuthView.local` is how every window knows. `signedIn` stays false — there is
 nobody to sign in — and nothing shows a login screen the person already skipped.

@@ -20,6 +20,7 @@ pnpm waitlist:test                              # API, auth, proxy, credits, syn
 pnpm test:release                               # "is this tree already published?"
 pnpm test:markdown                              # the document dialect: parser, live editor, renderer, reference
 pnpm test:workspace                             # editor updates, tree/task ordering and board-view save races
+pnpm test:onboarding                            # provider readiness, account sync waiting and local-only paths
 pnpm test:greetings                             # greeting windows, boundaries, shuffle rotation and the first-name rule
 pnpm test:usage                                # turn speed formatting and the context meter arithmetic
 pnpm test:turns                                # which reply the thread draws as running, and what continues one
@@ -34,7 +35,7 @@ pnpm release                                    # build + publish the installers
 GitHub Actions runs the checks on every push to `main` that can change a product,
 and on every pull request (`.github/workflows/checks.yml`). The `verify` job runs
 the license and CLA suites, the account-service tests, the release gate, the
-document/workspace/mobile/greeting/sandbox suites, the browser tooling tests,
+document/workspace/mobile/onboarding/greeting/sandbox suites, the browser tooling tests,
 `pnpm typecheck`, and the chat, Workspace, Workspace-tab and phone builds. The
 `rust-test` job runs `cargo test` for `hook-core` (with and without the window),
 `hook-api`, `hook-web`, `hook-code` and `hook-engine`, builds `hook-host`, and
@@ -61,6 +62,12 @@ manifest whose floor is ahead of its newest build), and the two export readers
 RFC 3339 dates, and a re-import that updates, skips or keeps a locally edited
 chat). No test starts a Node process or calls a model; the provider adapter is
 the only one that opens a socket, and it reads a local SSE fixture.
+
+`pnpm test:onboarding` checks that the desktop welcome waits for account providers,
+does not treat a failed lookup as an empty account, skips network reads for a
+local or sync-off window, and only admits a complete provider. The Rust sync
+tests also exercise the awaited provider refresh, account adoption, and its
+network-failure and sync-off paths.
 
 The workspace suite (`server/workspace.test.mjs`) drives the real router against a
 temporary SQLite file: the role table, an invitation accepted in the product,

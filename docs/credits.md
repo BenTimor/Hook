@@ -44,8 +44,9 @@ In local mode:
 - Workspace, the machines list and remote agents are empty. They are account
   data.
 - **A model provider is the only way to chat.** Hook serves no model without an
-  account, which is why the model form in Settings is the first thing a local
-  window needs. The error a turn gives without one says exactly that
+  account. The desktop welcome screen opens its inline provider form before
+  admitting a new local window to chat; the same form is available in Settings.
+  The error a turn gives without one says exactly that
   (`provider.rs::ProviderTarget::resolve`).
 - **Anonymous usage analytics is the one thing sent** unless turned off in
   Settings › Data & Sync. It is a fixed event kind (`app_opened`,

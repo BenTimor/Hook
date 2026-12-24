@@ -2,6 +2,20 @@
 
 The Settings dialog, appearance (light/dark), advanced mode (thinking, tool calls, commands), the compaction switches, and the keyboard.
 
+## First launch
+
+The desktop window first opens on **Welcome to Hook**, with Google sign-in and
+**Continue without an account**. Its logo, heading and BYOK sentence stay in
+place while the area below transitions between account choice, browser approval,
+provider loading and provider setup. A complete provider opens Hook immediately;
+an account with no local provider first awaits its encrypted provider sync.
+Local mode and accounts with sync off make no provider-sync request. A failed
+lookup offers Retry or manual connection instead of assuming the account is empty.
+The inline setup uses the shared `ModelProviders` form, discovers models and
+makes the connected provider the default before opening chat. Manual model entry
+also stays on this screen. Once inside, removing a provider does not interrupt
+the current window; a subsequent launch checks setup again.
+
 ## The settings dialog
 
 Settings (gear in the sidebar footer) is a two-pane dialog: grouped pages on the

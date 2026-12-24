@@ -181,6 +181,8 @@ pub struct SyncEngine {
     configured_token: Mutex<Option<String>>,
     media_seen: Mutex<HashSet<String>>,
     settings_changed: std::sync::OnceLock<SettingsSignal>,
+    /// The welcome screen can await the same credential sync as the background loop.
+    provider_sync: tokio::sync::Mutex<()>,
     /// One attempt per run to share this window's advanced mode with an account
     /// that has never stored one. A retry loop would only fill the log while the
     /// account service has not learned about the preference yet.
@@ -241,6 +243,7 @@ impl SyncEngine {
             configured_token: Mutex::new(None),
             media_seen: Mutex::new(media_seen),
             settings_changed: std::sync::OnceLock::new(),
+            provider_sync: tokio::sync::Mutex::new(()),
             advanced_seed_attempted: AtomicBool::new(false),
             compact_seed_attempted: AtomicBool::new(false),
         };
@@ -1340,7 +1343,22 @@ impl SyncEngine {
     /// Keys belong to the account that typed them. If a different account signs
     /// in on this machine, the endpoints keep working here — they always have —
     /// but they are neither uploaded to that account nor overwritten by it.
+    pub async fn refresh_providers(&self) -> Result<(), String> {
+        if !self.auth.required() || !policy_for(&self.auth).1 {
+            return Ok(());
+        }
+        let Some(token) = self.auth.token() else {
+            return Ok(());
+        };
+        self.sync_provider(&token).await
+    }
+
     async fn sync_provider(&self, token: &str) -> Result<(), String> {
+        let _guard = self.provider_sync.lock().await;
+        // The session or the account's switch can change while waiting for the lock.
+        if self.auth.token().as_deref() != Some(token) || !policy_for(&self.auth).1 {
+            return Ok(());
+        }
         let Some(subject) = self.auth.subject() else {
             return Ok(());
         };
@@ -1406,13 +1424,7 @@ impl SyncEngine {
     }
 
     async fn pull_provider(&self, token: &str, subject: &str) -> Result<(), String> {
-        let response = match self.get(token, "/api/provider").await {
-            Ok(value) => value,
-            Err(error) => {
-                eprintln!("hook: could not read the account's endpoints: {error}");
-                return Ok(());
-            }
-        };
+        let response = self.get(token, "/api/provider").await?;
         let Some(remote) = response["providers"].as_array() else {
             return Ok(());
         };
@@ -2768,6 +2780,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn welcome_provider_refresh_skips_disabled_sync_and_reports_network_failures() {
+        let fixture = fixture("http://127.0.0.1:1");
+        let engine = engine(&fixture, Arc::new(|_, _| {}));
+        let mut session = fixture.auth.session().unwrap();
+        session.cloud_sync = Some(false);
+        fixture.auth.save_session(&session).unwrap();
+        engine.refresh_providers().await.expect("sync off makes no request");
+
+        session.cloud_sync = Some(true);
+        fixture.auth.save_session(&session).unwrap();
+        assert!(engine.refresh_providers().await.is_err(), "a failed lookup must not mean an empty account");
+
+        fixture.auth.clear_session();
+        engine.refresh_providers().await.expect("a signed-out window makes no request");
+        fs::remove_dir_all(fixture.base.parent().unwrap()).ok();
+    }
+
+    #[tokio::test]
     async fn an_endpoint_from_another_device_is_adopted_and_announced() {
         let (url, seen) = mock_server(|method, path, _body| {
             match (method, path.split('?').next()) {
@@ -2822,7 +2852,7 @@ mod tests {
         engine.on_settings_changed(Arc::new(move || {
             *poked_calls.lock().unwrap() += 1;
         }));
-        engine.cycle().await.expect("one cycle");
+        engine.refresh_providers().await.expect("welcome screen provider refresh");
 
         let adopted = fixture.settings.custom_provider().expect("a provider");
         assert_eq!(adopted.api_key, "sk-from-the-laptop");

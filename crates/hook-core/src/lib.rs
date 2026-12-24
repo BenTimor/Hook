@@ -308,6 +308,7 @@ pub fn builder(
             commands::continue_turn,
             commands::start_turn_on,
             commands::get_settings,
+            commands::onboarding_settings,
             commands::slash_commands,
             commands::set_projects_dir,
             commands::delete_project,

@@ -44,6 +44,16 @@ shadows. Shadow colours use `--shade-rgb`, never the light text's `--ink-rgb`.
 
 ## States and rendering
 
+The desktop welcome screen uses the opaque canvas, a 76px Hook mark (64px on
+narrow windows), a 34px title (30px narrow) and a 410px content column. Its header
+stays fixed in the composition while Motion fades and translates only the body
+between account choice, approval, loading and the inline provider form. Grouped
+fields share one neutral raised surface with subtle dividers; the primary action
+uses forest green. Name, endpoint and key are the shared `ModelProviders` workflow
+in its onboarding variant, including inline errors and manual model entry.
+The mark draws once on entry. Reduced motion removes the draw, translation and
+spinner animation. Short windows scroll the setup content without hiding actions.
+
 The mobile palette also owns the system-facing canvas: HTML, body and root,
 color-scheme/theme-color metadata, and iOS window/WebView/scroll-view backing
 surfaces must agree. Native traits follow the selected palette; only the sign-in

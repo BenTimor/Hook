@@ -6,16 +6,16 @@ import { HookMark } from "./HookMark";
 /**
  * Signing in, everywhere.
  *
- * The chat window, Hook Workspace, the phone and the browser all stand in front
- * of the same account, and all four show the same three states: checking the
- * stored session, idle, and waiting for the device flow to be approved. The copy
- * and the buttons live here so the four cannot drift apart — a host passes its
+ * Hook Workspace, the phone and the browser stand in front of the same account
+ * and show the same three states: checking the stored session, idle, and waiting
+ * for the device flow to be approved. The desktop chat window uses its own
+ * inline welcome/provider flow. The copy and buttons here are shared — a host passes its
  * shell, its sentence about what the account unlocks, and the two calls only it
  * knows how to make.
  *
  * `surface` draws the card's own panel, for a host that has a page around it
- * (Workspace, the phone, a browser tab). The chat window's sign-in *is* the whole
- * window, so it passes `false` and keeps its own background.
+ * (Workspace, the phone, a browser tab). A host with its own full-page backdrop
+ * passes `false` to keep that background.
  */
 export type SignInState = "checking" | "idle" | "pending";
 
