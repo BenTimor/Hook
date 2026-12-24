@@ -47,6 +47,11 @@ memory. The preview resets on refresh and works only on loopback in Vite dev.
 The homepage opens with AI chat and coding, API keys and local model servers,
 and links to Chat and the source on GitHub. The live composer and Windows
 install command share a panel in `waitlist/LandingPage.tsx`. Below it, the page
+keeps the model rail visible in typical desktop and laptop windows: the header,
+hero title and vertical gaps in `waitlist/home.css` respond to viewport height,
+with a compact layout for shorter desktop windows. The hero fills at least the
+viewport below the header, distributing spare space between its rows so the
+next section does not peek out below the model rail. The rest of the page
 scrolls through Mobile, Workspace, and a Browser section marked Soon. The Mobile
 and Workspace sections reuse the previews from `/mobile` and `/workspace`.
 The Mobile scene (`waitlist/SyncScene.tsx`) is a monitor and a phone standing
@@ -81,10 +86,13 @@ it. The models shown are examples for users connecting their own provider.
   Tabs sit above the preview
   with a progress bar under the active tab. Rotation pauses offscreen, on hover,
   or with keyboard focus. Reduced motion keeps the preview on the selected slide.
-  The hero and Workspace section show their Windows install commands with
-  copy buttons (`waitlist/InstallCommand.tsx` and `waitlist/publicContent.ts`).
-  The standalone `/workspace` page uses the same Workspace command and web app
-  link as the homepage section.
+  The hero and Workspace section pair a Microsoft Store badge with the existing
+  PowerShell install command and copy button (`waitlist/WindowsDownload.tsx`,
+  `waitlist/StoreLink.tsx` and `waitlist/InstallCommand.tsx`). The standalone
+  `/workspace` page shares the same download options and web app link. Mobile
+  links to Google Play; its App Store badge remains disabled with Coming soon.
+  All three store destinations live in `waitlist/publicContent.ts` and are also
+  included in the getting-started guide, desktop JSON-LD and `llms.txt` where relevant.
   The Browser teaser highlights a cabin bag’s dimensions and asks Hook to
   compare them with the carry-on limit in another tab. It plays once in view
   and shows the completed comparison with reduced motion.

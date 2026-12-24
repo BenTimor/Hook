@@ -1,7 +1,8 @@
-import { Apple, Play } from "lucide-react";
+import { Apple } from "lucide-react";
 import { PublicSitePage } from "./PublicSitePage";
 import { SyncScene } from "./SyncScene";
-import { mobile } from "./publicContent";
+import { StoreLink } from "./StoreLink";
+import { mobile, storeLinks } from "./publicContent";
 
 export function MobilePage() {
   return (
@@ -22,11 +23,10 @@ export function MobileShowcase({ standalone = false, error }: { standalone?: boo
         </Heading>
         <p className="landing-description">{mobile.description}</p>
         <div className="landing-actions mobile-stores">
-          <button className="local-start" type="button" disabled>
-            <Apple size={18} aria-hidden="true" /> App Store <span>Soon</span>
-          </button>
-          <button className="local-start" type="button" disabled>
-            <Play size={17} aria-hidden="true" /> Google Play <span>Soon</span>
+          <StoreLink store="google" href={storeLinks.android} product="Hook for Android" />
+          <button className="mobile-store-soon" type="button" disabled aria-label="Hook for iOS on the App Store is coming soon">
+            <Apple size={28} strokeWidth={1.6} aria-hidden="true" />
+            <span><small>Coming soon</small><strong>App Store</strong></span>
           </button>
         </div>
         {error && <p className="signup-error" role="alert">{error}</p>}

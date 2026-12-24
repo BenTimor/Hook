@@ -3,7 +3,7 @@ import { GuidePage } from "./GuidePage";
 import { Waitlist } from "./Waitlist";
 import { WorkspacePage } from "./WorkspacePage";
 import { MobilePage } from "./MobilePage";
-import { browser, chatWeb, guidePaths, installCommand, mobile, mobilePath, origin, pages, product, questions, repository, setupSteps, workspace, workspaceInstallCommand, workspacePath, workspaceWeb, type GuidePath } from "./publicContent";
+import { browser, chatWeb, guidePaths, installCommand, mobile, mobilePath, origin, pages, product, questions, repository, setupSteps, storeLinks, workspace, workspaceInstallCommand, workspacePath, workspaceWeb, type GuidePath } from "./publicContent";
 
 const schema = "https://schema.org";
 const organizationId = `${origin}/#organization`;
@@ -24,6 +24,7 @@ const software = {
   url: `${origin}/`,
   applicationCategory: "DeveloperApplication",
   operatingSystem: ["Windows", "macOS"],
+  installUrl: storeLinks.chat,
   isAccessibleForFree: true,
   license: `${repository}/blob/main/LICENSE`,
   publisher: { "@id": organizationId },
@@ -72,9 +73,7 @@ export function renderWorkspace(template: string) {
       name: workspace.name,
       description: workspace.description,
       url: origin + workspacePath,
-      // There is no installer file to download from the site: the Windows app
-      // is installed by a command, and the web app is where it opens now.
-      installUrl: workspaceWeb,
+      installUrl: storeLinks.workspace,
       applicationCategory: "BusinessApplication",
       operatingSystem: "Windows",
       publisher: { "@id": organizationId },
@@ -154,6 +153,9 @@ export function renderLlms() {
     `- [${browser.name}](${origin}/#browser): Coming soon. ${browser.description}`,
     ...guidePaths.map((path) => `- [${pages[path].title}](${origin}${path}): ${pages[path].description}`),
     "", "## Install", "",
+    `- [HookChat on Microsoft Store](${storeLinks.chat}).`,
+    `- [HookWorkspace on Microsoft Store](${storeLinks.workspace}).`,
+    `- [Hook for Android on Google Play](${storeLinks.android}). iOS is coming soon.`,
     `- Hook for Windows, in PowerShell: \`${installCommand}\``,
     `- ${workspace.name} for Windows, in PowerShell: \`${workspaceInstallCommand}\``,
     `- Both also open in a browser tab: [Hook](${chatWeb}) and [${workspace.name}](${workspaceWeb}).`,

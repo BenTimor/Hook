@@ -2,15 +2,19 @@ export const origin = "https://hookcode.io";
 export const repository = "https://github.com/BenTimor/Hook";
 // The one-line install commands the website shows. They run the scripts in
 // public/, which read the release index and download the published installer —
-// the website itself never links the Microsoft Store while the chat listing is
-// still being certified.
+// these remain available alongside each product's store listing.
 export const installCommand = `irm ${origin}/install.ps1 | iex`;
 export const workspaceInstallCommand = `irm ${origin}/install-workspace.ps1 | iex`;
+export const storeLinks = {
+  chat: "https://apps.microsoft.com/store/detail/9NX9J93HP25M?cid=DevShareMCLPCS",
+  workspace: "https://apps.microsoft.com/store/detail/9P8M5Z8NPQNJ?cid=DevShareMCLPCS",
+  android: "https://play.google.com/store/apps/details?id=app.hook.mobile&pli=1",
+} as const;
 export const workspacePath = "/workspace";
 export const mobilePath = "/mobile";
 export const mobile = {
   title: "Hook for mobile",
-  description: "Pick up your Hook chats and Workspace projects on your phone. Hook for iOS and Android is coming soon.",
+  description: "Pick up your Hook chats and Workspace projects on your phone. Available on Android, with iOS coming soon.",
 };
 export const browser = {
   name: "Hook Browser",
@@ -53,7 +57,7 @@ export const pages = {
   },
   "/getting-started": {
     title: "Getting started",
-    description: "Install Hook on Windows with one command, connect an OpenAI-compatible model provider, and start a chat on desktop.",
+    description: "Install Hook on Windows from Microsoft Store or with PowerShell, connect an OpenAI-compatible model provider, and start a chat on desktop.",
   },
   "/pricing": {
     title: "Pricing",
@@ -77,7 +81,7 @@ export const guidePaths = ["/getting-started", "/pricing", "/faq"] as const;
 export type GuidePath = (typeof guidePaths)[number];
 
 export const setupSteps = [
-  { name: "Install Hook on your computer", text: `On Windows, run the install command in PowerShell: ${installCommand} — or follow the GitHub quick start to build it from source on Windows or macOS.` },
+  { name: "Install Hook on your computer", text: `On Windows, get HookChat from Microsoft Store or run the install command in PowerShell: ${installCommand} — or follow the GitHub quick start to build it from source on Windows or macOS.` },
   { name: "Choose how to start", text: "In the desktop app, select “Continue without an account” to work locally, or sign in for account features." },
   { name: "Connect a model provider", text: "In Settings, open “Your model providers” and select “Add provider.” Enter your OpenAI-compatible endpoint and its API key if required." },
   { name: "Pick a model and start a chat", text: "Use the model picker in the composer. Check that the model supports tool calling if you want to use coding agents." },

@@ -1,5 +1,5 @@
 import { ArrowUpRight } from "lucide-react";
-import { InstallCommand } from "./InstallCommand";
+import { WindowsDownload } from "./WindowsDownload";
 import { PublicSitePage } from "./PublicSitePage";
 import { WorkspaceGallery } from "./WorkspaceGallery";
 import { workspace, workspaceInstallCommand, workspaceWeb } from "./publicContent";
@@ -26,8 +26,8 @@ export function WorkspaceShowcase({ standalone = false, error }: { standalone?: 
           <a className="local-start" href={workspaceWeb}>
             Open Workspace <ArrowUpRight size={17} aria-hidden="true" />
           </a>
-          <InstallCommand command={workspaceInstallCommand} />
         </div>
+        <WindowsDownload product="workspace" command={workspaceInstallCommand} />
         {error && <p className="signup-error" role="alert">{error}</p>}
       </div>
       <WorkspaceGallery lazy={!standalone} />

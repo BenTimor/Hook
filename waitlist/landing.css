@@ -317,14 +317,50 @@
 
 .mobile-stores { flex-wrap: wrap; }
 .mobile-stores button:disabled { cursor: default; background: #f8f3e9; transform: none; box-shadow: none; }
-.mobile-stores button span {
-  padding: 3px 5px;
-  border-radius: 4px;
-  background: #e1e7d9;
-  color: #405547;
-  font-size: 9px;
-  text-transform: uppercase;
-  letter-spacing: .05em;
+
+/* Store distribution and direct installation are two clear ways to start. */
+.store-link, .mobile-store-soon {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 64px;
+  max-width: 100%;
+  padding: 10px 16px;
+  border: 1px solid #283b31;
+  border-radius: 12px;
+  background: #283b31;
+  color: #f8f2e7;
+  text-align: left;
+  text-decoration: none;
+  transition: background .2s, border-color .2s, transform .2s var(--landing-ease);
+}
+.store-link:hover { background: #354d3e; border-color: #354d3e; transform: translateY(-2px); }
+.store-link:active { transform: translateY(0); }
+.store-link:focus-visible { outline: 2px solid #435e4c; outline-offset: 4px; }
+.store-link-icon { display: grid; flex: none; width: 32px; height: 32px; place-items: center; }
+.store-link-icon > svg { display: block; width: 32px; height: 32px; }
+.store-link-copy, .mobile-store-soon > span { display: grid; gap: 3px; }
+.store-link-copy small, .mobile-store-soon small { font-size: 11px; font-weight: 450; line-height: 1.2; letter-spacing: .01em; }
+.store-link-copy strong, .mobile-store-soon strong { font-size: 16px; font-weight: 600; line-height: 1.25; letter-spacing: -.025em; }
+.store-link-arrow { flex: none; margin-left: 10px; opacity: .75; }
+.windows-download { display: grid; justify-items: start; gap: 18px; min-width: 0; max-width: 100%; margin-top: 22px; }
+.windows-download-alternative { display: grid; gap: 7px; min-width: 0; max-width: 100%; }
+.windows-download-label { margin: 0; color: #716d60; font-size: 12px; line-height: 1.4; }
+.windows-download .install-command { min-height: 44px; gap: 10px; padding: 5px 6px 5px 12px; border: 1px solid #d3d6ca; border-radius: 9px; background: #f3f1e8; color: #35443a; box-shadow: none; }
+.windows-download .install-command-copy { min-height: 32px; padding-inline: 10px; border-color: #c9d1c4; border-radius: 6px; background: #fcfaf4; color: inherit; }
+.windows-download .install-command-copy:hover { background: #e3eadd; }
+.mobile-stores { gap: 12px; align-items: stretch; }
+.mobile-stores .store-link { min-width: 200px; }
+.mobile-store-soon { min-width: 184px; border-color: #d4d7cb; color: #7b8074; font-family: inherit; cursor: default; }
+@media (prefers-reduced-motion: reduce) {
+  .store-link { transition: none; }
+  .store-link:hover, .store-link:active { transform: none; }
+}
+@media (max-width: 420px) {
+  .mobile-stores .store-link, .mobile-store-soon { width: 100%; }
+  .store-link-arrow { margin-left: auto; }
+  .windows-download .install-command .install-command-text { font-size: 12px; }
+  .windows-download .install-command .install-command-copy { min-height: 44px; min-width: 44px; justify-content: center; }
 }
 
 /* ---------- Workspace ---------- */

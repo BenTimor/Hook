@@ -44,7 +44,7 @@ behind it are [the repository map](repo-map.md) and [the change map](change-map.
 | Document | What it answers |
 | --- | --- |
 | [One account, several products](account.md) | One sign-in, one device id, one relay; the device flow and the phone's sheet |
-| [Web waitlist](waitlist.md) | Desktop installation sections, product previews, the live Chat composer, and Google sign-in |
+| [Web waitlist](waitlist.md) | Microsoft Store and PowerShell installation, Google Play, product previews, the live Chat composer, and Google sign-in |
 | [The account service](server.md) | The container on the VPS: deploy, environment, database, admin scripts, approvals |
 | [Model proxy and web search](model-proxy.md) | The OpenAI-compatible proxy, what it meters, and the search tool |
 | [Reporting AI output](reporting.md) | The Report action, content reports, and the review queue |

@@ -4,11 +4,9 @@ import { Check, Copy } from "lucide-react";
 /**
  * The one-line install command, with a copy button.
  *
- * This is how Hook gets onto a Windows machine from this site: the browser
- * never downloads the installer, so Windows does not tag it as a file from the
- * internet and the SmartScreen prompt never appears. The command runs
- * `public/install.ps1`, which checks the installer against the release index
- * before running it.
+ * The direct-install alternative to the Microsoft Store. The command runs
+ * `public/install.ps1`, which downloads the installer and checks it against
+ * the release index before running it.
  */
 export function InstallCommand({ command, hint = "Windows · paste into PowerShell" }: {
   command: string;

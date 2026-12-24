@@ -1,8 +1,8 @@
-import { ArrowUpRight, Terminal } from "lucide-react";
+import { ArrowUpRight, MonitorDown } from "lucide-react";
 import githubMark from "./github-mark.svg?no-inline";
 import { ModelRail } from "./ModelRail";
 import { LandingChat } from "./LandingChat";
-import { InstallCommand } from "./InstallCommand";
+import { WindowsDownload } from "./WindowsDownload";
 import { MobileShowcase } from "./MobilePage";
 import { WorkspaceShowcase } from "./WorkspacePage";
 import { BrowserTeaser } from "./BrowserTeaser";
@@ -35,11 +35,11 @@ export function LandingPage({ visible, error }: {
         <div className="home-chat-stage">
           <LandingChat />
           <div className="home-install">
-            <div>
-              <p className="home-install-title"><Terminal size={15} aria-hidden="true" /> Install on Windows</p>
+            <div className="home-install-heading">
+              <p className="home-install-title"><MonitorDown size={15} aria-hidden="true" /> Get Hook for Windows</p>
               <p>{product.desktopAccess}</p>
             </div>
-            <InstallCommand command={installCommand} hint="Paste into PowerShell" />
+            <WindowsDownload product="chat" command={installCommand} />
           </div>
         </div>
         <ModelRail visible={visible} />
