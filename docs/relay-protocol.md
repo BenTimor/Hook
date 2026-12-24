@@ -209,16 +209,21 @@ renderer does not learn that the run is remote.
   sends one gets `unknown_method`; the server keeps the route only for old
   clients. `question.answer` / `question.decline` remain for a question whose
   turn is parked on a host, including a sub-agent's.
-- `browser.tabs`, `browser.read`, `browser.find`, `browser.open`,
+- `browser.tabs`, `browser.read`, `browser.find`, `browser.waitForText`,
+  `browser.fill`, `browser.upload`, `browser.open`, `browser.show`,
   `browser.focus`, `browser.close`, `browser.navigate`, `browser.eval`,
   `browser.cdp` and `browser.screenshot` are answered by a machine running Hook
-  Browser. The first three read a tab; `screenshot` returns the visible tab as a
-  base64 PNG the caller puts in the conversation as a picture message; the rest
-  open, focus, close or navigate one, or act in it — `eval` runs a script with
-  the page helpers installed and `cdp` sends one raw DevTools protocol command.
+  Browser. The first three read a tab; `waitForText` waits for visible text or a
+  match to appear/disappear; `fill` and `upload` put long text or local files
+  into a field/file input; `screenshot` returns the named tab as a base64 PNG
+  the caller puts in the conversation as a picture message; the rest open (a
+  visible tab, or a hidden one with `hidden: true`), reveal, focus, close or
+  navigate one, or act in it — `eval` runs a script with the page helpers
+  installed and `cdp` sends one raw DevTools protocol command.
   The model-facing names are the API paths (`read_page`,
   `switch_tab`, `run_js`, `screenshot_tab`, …); `Op::method` is what crosses
-  the relay. They target
+  the relay. A tab argument is the short stable id from `browser.tabs`
+  (`t3`), never a strip position. They target
   a device by *browser*, not by `can_host`, because a browser is a controller
   rather than a place agents run. Their own budgets are set to fit under the
   60-second RPC timeout below: a protocol call waits 50 seconds, and a script is

@@ -655,27 +655,21 @@ void PostSend(HookChannel* channel,
           std::move(done)));
 }
 
-// What "this page" means in the message the agent receives: which tab, its
+// What "this page" means in the message the agent receives: which tab id, its
 // title, its address, and the words the user highlighted. Cheap and stable, so
 // it can travel with every message; the page's *text* does not, because that is
 // tens of thousands of tokens the model may never need. It asks for that with
-// `read_page` (see hook/browser/service/hook_service.cc).
+// `browser.read` (see hook/browser/service/hook_service.cc).
 std::string ContextFrame(content::WebContents* active,
                          const std::string& selection) {
   const std::vector<HookTab> tabs = ReadAllTabs();
-  const std::optional<int> active_handle =
-      active && tabs::TabInterface::GetFromContents(active)
-          ? std::make_optional(
-                tabs::TabInterface::GetFromContents(active)->GetHandle()
-                    .raw_value())
-          : std::nullopt;
+  const std::string active_id = active ? TabIdFor(active) : std::string();
 
   std::vector<std::string> lines;
   lines.push_back("Browser: Hook Browser");
   for (const HookTab& row : tabs) {
-    if (active_handle && row.id == *active_handle) {
-      lines.push_back(
-          base::StringPrintf("Tab: %d of %zu", row.index + 1, tabs.size()));
+    if (!active_id.empty() && row.id == active_id) {
+      lines.push_back("Tab: " + row.id);
       if (!row.title.empty()) {
         lines.push_back("Title: " + row.title);
       }

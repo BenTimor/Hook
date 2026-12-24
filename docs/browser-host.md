@@ -216,8 +216,11 @@ demand. Two halves make that work, and the split is the point:
 
 - **The message carries the page's identity, never its text.**
   `hook_page_handler.cc` builds the trailing frame from the live strip — tab
-  number, title, address, and the selection — and `SendMessage(id, text)` sends
-  just that. A page's text is tens of thousands of tokens; handing it to the
+  id, title, address, and the selection — and `SendMessage(id, text)` sends
+  just that. The id is a short stable `t` plus one monotonic number (`t1`,
+  `t2`, …), kept with the tab for its whole life and never reused; opening or
+  closing other tabs never changes it, and a hidden tab keeps its id when it
+  moves into the visible strip. A page's text is tens of thousands of tokens; handing it to the
   model with every message spends the conversation's budget on pages nobody
   asked about, and leaves it in the history and the sync payload forever.
 - **The text is asked for by a tool.** `read_page` and `find_in_page` go through
@@ -225,7 +228,9 @@ demand. Two halves make that work, and the split is the point:
   polls for it, reads the tab in its own process (`tabs/hook_page.cc`, an
   isolated world, visible text only) and answers with a slice the backend caps
   again. The extraction drops nav, sidebars, footers and forms while walking the
-  DOM, so a 60k-character sidebar stays out of the answer.
+  composed tree, so a 60k-character sidebar stays out of the answer. Open shadow
+  roots, slot content and visible top-layer dialogs are included — a modal's
+  text appears while it is open and is gone once it closes.
 - **Everything else is a protocol command.** `crates/hook-core/src/browser.rs`
   composes `runtime.evaluate` for `run_js` and forwards `browser_cdp` verbatim;
   `browser/cdp/hook_cdp.cc` attaches a `DevToolsAgentHost` to the tab, sends the
@@ -234,7 +239,27 @@ demand. Two halves make that work, and the split is the point:
   a page can be driven from. `run_js` carries
   `resources/browser-agent.js` with every call and installs it as `__hook` on
   first use — a page that navigated has the helpers again on the next script,
-  without a per-tab install to keep track of.
+  without a per-tab install to keep track of. The same runtime powers
+  `browser.fill` (native setter plus input/change, long text in one call,
+  through open shadow roots) and `browser.waitForText` (literal or regex text
+  appearing or disappearing, with a timeout that names the condition, the wait
+  and the page's current snippet). `run_js` has no character cap.
+- **File upload needs its own protocol session.** `browser.upload` attaches one
+  CDP session in the browser process to resolve the input (snapshot ref or CSS
+  selector), validate the paths and the input's `accept`/`multiple`, run
+  `DOM.setFileInputFiles` and read the FileList back. DOM object ids live only
+  for that attach, which is why a generic one-command `browser.cdp` call cannot
+  provide the same path.
+- **Open waits, and hidden is still a real page.** `browser.open` resolves only
+  after the new tab has a stable id, has committed its address and answers two
+  stable ready probes, returning the final title and URL. With `hidden: true`
+  the service creates a real WebContents in the same profile (cookies and
+  sessions included) outside every visible strip and never active or focused;
+  `browser.show` later hands that same WebContents to the strip and keeps its
+  id. `browser.tabs` marks hidden rows, and `browser.close` removes a hidden
+  tab from its registry. Hidden tabs read, run, fill, upload and wait like any
+  other tab; a screenshot asks for `browser.show` first because a tab outside
+  the strip has no painted surface to capture.
 
 The routes are on the same channel and the same token:
 
@@ -290,23 +315,31 @@ not know the route, which is what an older Hook app is.
 
 ## Reading a page, and driving one, from anywhere else
 
-The ten tools are machine operations, like the agent ones
-(`docs/machines.md`): `list_tabs`, `read_page`, `find_in_page`, `screenshot_tab`,
-`open_tab`, `switch_tab`, `close_tab`, `navigate`, `run_js` and `browser_cdp` each
-take a `machine` and (except `screenshot_tab` and `list_tabs`) a `tab`, and the
-machine that has the browser is the one that answers. `screenshot_tab`
-(`browser.screenshot`) captures the visible tab — the active one when `tab` is
-omitted — with `Page.captureScreenshot` and puts the PNG into the conversation
-as a picture message (`turn::screenshot_tab`), so the model sees it and the user
-sees what it looked at; over the relay the answer carries the base64 image.
+The browser tools are machine operations, like the agent ones
+(`docs/machines.md`): `list_tabs`, `read_page`, `find_in_page`,
+`wait_for_text`, `browser_fill`, `browser_upload`, `open_tab`, `show_tab`,
+`switch_tab`, `close_tab`, `navigate`, `run_js`, `browser_cdp` and
+`screenshot_tab` each take a `machine`; every tab-specific tool also requires
+a `tab` id (a visible open also requires the source tab; a hidden open does
+not). The machine that has the browser is the one that answers. `list_tabs`
+returns each tab's short stable `id` (`t1`, `t2`, …) and a `hidden` flag, and
+there is no implicit active tab: `screenshot_tab` (`browser.screenshot`)
+captures the named tab with `Page.captureScreenshot` and puts the PNG into the
+conversation as a picture message (`turn::screenshot_tab`), so the model sees
+it and the user sees what it looked at; over the relay the answer carries the
+base64 image. Calling a tool with a closed tab's id returns a clear "no longer
+open" error; ids are never reused, so it can never hit a different tab.
 
-The strip is the browser's own to draw, so the four tab tools are protocol calls
-rather than new browser code: `Target.createTarget` is the same thing the `+`
-button does, and `Page.close` / `Page.bringToFront` are the strip's own close and
-select. `navigate` is `Page.navigate` followed by a poll of `document.readyState`,
-because a tab that is being replaced has no execution context to answer from —
-that poll is also why a script's `location.href = …` is the wrong way to move a
-page.
+The strip is the browser's own to draw. A normal `open_tab` uses
+`Target.createTarget` (the same thing the `+` button does) and then waits for
+the new id to appear, commit its real address and answer ready probes;
+`switch_tab`/`close_tab` use `Page.bringToFront`/`Page.close`. `navigate` is
+`Page.navigate` followed by a poll of `document.readyState`, because a tab that
+is being replaced has no execution context to answer from — that poll is also
+why a script's `location.href = …` is the wrong way to move a page. A hidden
+`open_tab` skips the strip: the browser service creates a profile-owned
+WebContents and keeps it out of the tab strip, and `show_tab` inserts that same
+WebContents into a window with `TabStripModel::AddWebContents`.
 
 - **This computer**, in the dock's own conversation: the host is the browser's
   host, so the task never leaves the process (`Capabilities::browser`). From
@@ -315,7 +348,8 @@ page.
   `browser.*` call for it goes over the relay to that socket — the chat product's
   own host has no browser, but the machine has one.
 - **Any other device**: the relay carries `browser.tabs` / `browser.read` /
-  `browser.find` / `browser.eval` / `browser.cdp` / `browser.open` /
+  `browser.find` / `browser.waitForText` / `browser.fill` / `browser.upload` /
+  `browser.eval` / `browser.cdp` / `browser.open` / `browser.show` /
   `browser.close` / `browser.focus` / `browser.navigate` / `browser.screenshot`
   (`remote.rs`), and the
   machine at the other end runs the same queue. Slicing, searching and the
@@ -331,7 +365,7 @@ page.
 `list_machines` reports `can_read_pages` per device, and always includes this
 computer when this process hosts a browser — a tab is local work and does not
 wait for the relay. The field is named for reading, which is what it first
-answered; the machine it marks is also the one `run_js`, `browser_cdp` and `screenshot_tab` reach.
+answered; the machine it marks is the one every browser tool reaches.
 
 ## The Settings page
 

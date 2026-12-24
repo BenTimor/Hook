@@ -220,8 +220,9 @@ pub fn route(path: &str) -> Option<Answer> {
         "jobs.list" | "jobs.get" | "jobs.wait" | "jobs.stop" => Answer::Refused(
             "Background jobs run in Hook on a computer. Run the script in the foreground here, without `background`.",
         ),
-        "browser.tabs" | "browser.read" | "browser.find" | "browser.open" | "browser.switch"
-        | "browser.close" | "browser.navigate" | "browser.run" | "browser.cdp"
+        "browser.tabs" | "browser.read" | "browser.find" | "browser.waitForText"
+        | "browser.open" | "browser.show" | "browser.switch" | "browser.close" | "browser.navigate"
+        | "browser.run" | "browser.fill" | "browser.upload" | "browser.cdp"
         | "browser.screenshot" => {
             Answer::Refused(
                 "This machine has no browser to drive. Ask for a machine that runs Hook Browser.",
@@ -1000,12 +1001,12 @@ mod tests {
         let (backend, host) = host();
         online(&backend);
         let _ = call(&host, "browser.tabs", json!({ "machine": "BMO" })).expect("tabs");
-        let _ = call(&host, "browser.read", json!({ "machine": "BMO", "tab": 1 })).expect("page");
+        let _ = call(&host, "browser.read", json!({ "machine": "BMO", "tab": "t1" })).expect("page");
         let rpcs = backend.rpcs.lock().unwrap();
         assert_eq!(rpcs[0].1, "browser.tabs");
         assert_eq!(rpcs[0].2, json!({}));
         assert_eq!(rpcs[1].1, "browser.read");
-        assert_eq!(rpcs[1].2, json!({ "tab": 1 }));
+        assert_eq!(rpcs[1].2, json!({ "tab": "t1" }));
     }
 
     #[test]

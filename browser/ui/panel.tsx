@@ -151,13 +151,13 @@ function ReadNotice({ handler }: { handler: HookPageHandler }) {
         >
           <h2>Reading pages</h2>
           <p>
-            Every message carries the tab you are on: its number, title, address,
-            and anything you have highlighted.
+            Every message carries the tab you are on: its id, title, address, and
+            anything you have highlighted.
           </p>
           <p>
             The page&rsquo;s text is only read when the answer needs it — for
             example when you ask about &ldquo;this page&rdquo;. I read the tab as
-            it is at that moment, and I can read your other open tabs by number.
+            it is at that moment, and I can read your other open tabs by id.
           </p>
           <p className="read-notice-warn">
             Whatever I read stays in this conversation&rsquo;s history, and

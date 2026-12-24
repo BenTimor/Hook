@@ -2,8 +2,12 @@
 
 #include "hook/browser/tabs/hook_tabs.h"
 
+#include <map>
+#include <string>
 #include <utility>
 
+#include "base/no_destructor.h"
+#include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/ui/browser_window/public/browser_collection.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -44,11 +48,55 @@ BrowserWindowInterface* FindWindow(const content::WebContents* web_contents) {
   return browsers ? browsers->FindBrowserWithTab(web_contents) : nullptr;
 }
 
+// One short id per tab, from one monotonic counter. Visible tabs are mapped
+// by their TabInterface handle (which survives a discarded WebContents swap);
+// hidden WebContents are mapped by pointer until they enter a strip. The
+// counter never goes back, so a closed tab's id is never handed out again.
+struct TabIdRegistry {
+  int next_id = 0;
+  std::map<int32_t, std::string> visible_ids;
+  std::map<const content::WebContents*, std::string> hidden_ids;
+};
+
+TabIdRegistry& Ids() {
+  static base::NoDestructor<TabIdRegistry> ids;
+  return *ids;
+}
+
+std::string NextId() {
+  TabIdRegistry& ids = Ids();
+  return base::StringPrintf("t%d", ++ids.next_id);
+}
+
+std::string VisibleTabId(const tabs::TabInterface* tab,
+                         const content::WebContents* contents) {
+  TabIdRegistry& ids = Ids();
+  if (!tab) {
+    auto hidden = ids.hidden_ids.find(contents);
+    return hidden != ids.hidden_ids.end() ? hidden->second : std::string();
+  }
+  const int32_t handle = tab->GetHandle().raw_value();
+  auto known = ids.visible_ids.find(handle);
+  if (known != ids.visible_ids.end()) {
+    return known->second;
+  }
+  std::string id;
+  auto hidden = ids.hidden_ids.find(contents);
+  if (hidden != ids.hidden_ids.end()) {
+    id = hidden->second;
+    ids.hidden_ids.erase(hidden);
+  } else {
+    id = NextId();
+  }
+  ids.visible_ids.emplace(handle, id);
+  return id;
+}
+
 }  // namespace
 
 std::vector<HookTab> ReadAllTabs() {
   std::vector<HookTab> rows;
-  int number = 0;
+  int position = 0;
   const std::vector<BrowserWindowInterface*> windows = Windows();
   for (size_t w = 0; w < windows.size(); ++w) {
     const TabStripModel* model = windows[w]->GetTabStripModel();
@@ -57,22 +105,18 @@ std::vector<HookTab> ReadAllTabs() {
     }
     const int active_index = model->active_index();
     for (int i = 0; i < model->count(); ++i) {
-      content::WebContents* tab = model->GetWebContentsAt(i);
-      if (!tab) {
+      content::WebContents* contents = model->GetWebContentsAt(i);
+      tabs::TabInterface* tab = model->GetTabAtIndex(i);
+      if (!contents || !tab) {
         continue;
       }
-      ++number;
-      const GURL& url = tab->GetLastCommittedURL();
+      const GURL& url = contents->GetLastCommittedURL();
       HookTab row;
-      // A page read takes the number, so it starts at one rather than zero: it
-      // is read by a person and by a model, not by an index.
-      row.index = number - 1;
-      if (tabs::TabInterface* tab_interface = model->GetTabAtIndex(i)) {
-        row.id = tab_interface->GetHandle().raw_value();
-      }
+      row.index = position++;
+      row.id = VisibleTabId(tab, contents);
       row.window = static_cast<int>(w) + 1;
       row.active = (i == active_index);
-      row.title = base::UTF16ToUTF8(tab->GetTitle());
+      row.title = base::UTF16ToUTF8(contents->GetTitle());
       row.url = PageUrl(url);
       row.domain = std::string(url.host());
       rows.push_back(std::move(row));
@@ -81,27 +125,50 @@ std::vector<HookTab> ReadAllTabs() {
   return rows;
 }
 
-content::WebContents* FindTabByNumber(int number) {
-  if (number < 1) {
+content::WebContents* FindTabById(const std::string& id) {
+  if (id.empty()) {
     return nullptr;
   }
-  int seen = 0;
   for (BrowserWindowInterface* browser : Windows()) {
     const TabStripModel* model = browser->GetTabStripModel();
     if (!model) {
       continue;
     }
     for (int i = 0; i < model->count(); ++i) {
-      if (!model->GetWebContentsAt(i)) {
-        continue;
-      }
-      ++seen;
-      if (seen == number) {
-        return model->GetWebContentsAt(i);
+      tabs::TabInterface* tab = model->GetTabAtIndex(i);
+      content::WebContents* contents = model->GetWebContentsAt(i);
+      if (tab && contents && VisibleTabId(tab, contents) == id) {
+        return contents;
       }
     }
   }
   return nullptr;
+}
+
+std::string TabIdFor(const content::WebContents* contents) {
+  if (!contents) {
+    return std::string();
+  }
+  const tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(contents);
+  return VisibleTabId(tab, contents);
+}
+
+std::string RegisterHiddenContents(const content::WebContents* contents) {
+  if (!contents) {
+    return std::string();
+  }
+  TabIdRegistry& ids = Ids();
+  auto known = ids.hidden_ids.find(contents);
+  if (known != ids.hidden_ids.end()) {
+    return known->second;
+  }
+  std::string id = NextId();
+  ids.hidden_ids.emplace(contents, id);
+  return id;
+}
+
+void ForgetHiddenContents(const content::WebContents* contents) {
+  Ids().hidden_ids.erase(contents);
 }
 
 content::WebContents* ActiveTabIn(const content::WebContents* anchor) {

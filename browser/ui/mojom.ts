@@ -9,8 +9,10 @@
  */
 
 export interface Tab {
+  /** Position in the strip, for display only. */
   index: number;
-  id: number;
+  /** Short stable id assigned when the tab opens, like `t3`. */
+  id: string;
   active: boolean;
   title: string;
   /** The committed URL, without its fragment or credentials. */

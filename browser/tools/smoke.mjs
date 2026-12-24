@@ -872,6 +872,260 @@ export async function main(argv) {
 
     if (!report.title) failures.push("the page has no title");
 
+    // ---- stable short tab ids, across a tab opening and closing -------------
+    //
+    // The mojom list is what the message frame and every browser tool key on.
+    // Opening a tab used to renumber the whole strip; these ids must survive
+    // both a user opening one and closing it again.
+    const readTabIds = `(async () => {
+      const module = await import("./hook.mojom-webui.js");
+      const {tabs} = await module.PageHandler.getRemote().getTabs();
+      return tabs.map((tab) => ({id: tab.id, index: tab.index, active: tab.active}));
+    })()`;
+    const firstTabs = await client.evaluate(readTabIds);
+    const firstIds = (firstTabs ?? []).map((tab) => tab.id);
+    console.log(`    tab ids: ${JSON.stringify(firstTabs)}`);
+    if (!firstIds.length) {
+      failures.push("the tab id check saw no tabs");
+    } else {
+      if (!firstIds.every((id) => /^t[0-9]+$/.test(id))) {
+        failures.push(`tab ids are not short stable ids: ${JSON.stringify(firstIds)}`);
+      }
+      if (new Set(firstIds).size !== firstIds.length) {
+        failures.push(`two tabs have the same id: ${JSON.stringify(firstIds)}`);
+      }
+    }
+    let createdTab = null;
+    try {
+      const created = await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, {
+        method: "PUT",
+      });
+      createdTab = await created.json();
+      await sleep(700);
+      const opened = await client.evaluate(readTabIds);
+      const openedIds = (opened ?? []).map((tab) => tab.id);
+      if (!firstIds.every((id) => openedIds.includes(id))) {
+        failures.push(`opening a tab changed an existing id: ${JSON.stringify(firstIds)} → ${JSON.stringify(openedIds)}`);
+      }
+      const added = openedIds.filter((id) => !firstIds.includes(id));
+      if (added.length !== 1) {
+        failures.push(`opening one tab added ${added.length} ids: ${JSON.stringify(openedIds)}`);
+      }
+      await fetch(`http://127.0.0.1:${port}/json/close/${createdTab.id}`);
+      await sleep(700);
+      const closed = await client.evaluate(readTabIds);
+      const closedIds = (closed ?? []).map((tab) => tab.id);
+      if (!firstIds.every((id) => closedIds.includes(id))) {
+        failures.push(`closing another tab changed an existing id: ${JSON.stringify(firstIds)} → ${JSON.stringify(closedIds)}`);
+      }
+      if (closedIds.length !== firstIds.length) {
+        failures.push(`closing the new tab left ${closedIds.length} ids instead of ${firstIds.length}`);
+      }
+    } catch (failure) {
+      if (createdTab?.id) {
+        try {
+          await fetch(`http://127.0.0.1:${port}/json/close/${createdTab.id}`);
+        } catch {
+          // already gone
+        }
+      }
+      failures.push(`the stable tab id check could not open or close a tab: ${failure}`);
+    }
+
+
+    // ---- the page helpers on real shadow DOM and modal surfaces ------------
+    //
+    // Runs the runtime that browser.run installs against a small fixture:
+    // custom-element controls, an input inside a shadow root, slotted text, and
+    // a native modal dialog that opens and closes.
+    {
+      const agentRuntime = readFileSync(
+        join(repoRoot, "crates", "hook-core", "resources", "browser-agent.js"),
+        "utf8",
+      );
+      const fixture = `<!doctype html><meta charset="utf-8"><title>hook agent fixture</title>
+<x-card><span id="slotted">Slotted words</span></x-card>
+<dialog id="modal">
+  <h2>Send 3 changes for review?</h2>
+  <p>This modal only exists in the top layer.</p>
+  <button id="confirm">Confirm changes</button>
+  <input id="draft" value="draft">
+</dialog>
+<script>
+window.__events = [];
+class XCard extends HTMLElement {
+  constructor() {
+    super();
+    const root = this.attachShadow({mode: 'open'});
+    root.innerHTML = '<div><button id="shadow-btn">Shadow action</button>' +
+      '<input id="shadow-field" aria-label="Shadow field" name="shadowField">' +
+      '<slot></slot></div>';
+  }
+}
+customElements.define('x-card', XCard);
+customElements.whenDefined('x-card').then(() => {
+  const root = document.querySelector('x-card').shadowRoot;
+  root.getElementById('shadow-btn').addEventListener('click', () => window.__events.push('shadow-click'));
+  const field = root.getElementById('shadow-field');
+  field.addEventListener('input', () => window.__events.push('shadow-input:' + field.value.slice(0, 20)));
+  field.addEventListener('change', () => window.__events.push('shadow-change'));
+  document.getElementById('confirm').addEventListener('click', () => window.__events.push('confirm-click'));
+});
+</script>`;
+      const fixtureServer = createServer((request, response) => {
+        response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        response.end(fixture);
+      });
+      await new Promise((done) => fixtureServer.listen(0, "127.0.0.1", done));
+      const fixturePort = fixtureServer.address().port;
+      let helperTab = null;
+      let helperClient = null;
+      try {
+        const created = await fetch(
+          `http://127.0.0.1:${port}/json/new?${encodeURIComponent(`http://127.0.0.1:${fixturePort}/`)}`,
+          { method: "PUT" },
+        );
+        helperTab = await created.json();
+        helperClient = connect(helperTab.webSocketDebuggerUrl);
+        await helperClient.opened;
+        await helperClient.send("Runtime.enable");
+        for (let i = 0; i < 50; i++) {
+          if ((await helperClient.evaluate("document.readyState")) === "complete") break;
+          await sleep(100);
+        }
+        const expression = `(async () => {
+          ${agentRuntime}
+          const hook = globalThis.__hook;
+          await new Promise((done) => setTimeout(done, 0));
+          const before = hook.snapshot();
+          const shadowButton = before.elements.find((row) => row.name === "Shadow action");
+          const shadowInput = before.elements.find((row) => row.name === "Shadow field");
+          const closedText = hook.text();
+          const closedState = hook.state();
+          if (!shadowButton || !shadowInput) {
+            return {before, error: "shadow controls missing from snapshot"};
+          }
+          const clicked = hook.click(shadowButton.ref);
+          const typed = hook.type(shadowInput.ref, "secret");
+          const field = document.querySelector("x-card").shadowRoot.getElementById("shadow-field");
+          const fieldValueAfterType = field.value;
+          const eventsAfterShadow = window.__events.slice();
+          window.__events.length = 0;
+          const longText = "Long description ".repeat(800);
+          const filled = hook.fill(shadowInput.ref, longText);
+          const fillEvents = window.__events.slice();
+          const fill = {
+            expected: longText.length,
+            length: filled.length,
+            valueLength: field.value.length,
+            matches: field.value === longText,
+            events: fillEvents,
+          };
+          const dialog = document.getElementById("modal");
+          dialog.showModal();
+          const openText = hook.text();
+          const openSnap = hook.snapshot();
+          const confirm = openSnap.elements.find((row) => row.name === "Confirm changes");
+          const dialogRow = openSnap.elements.find((row) => row.dialog);
+          const openState = hook.state();
+          const openFind = hook.find("Send 3 changes");
+          if (!confirm) return {before, openSnap, error: "dialog button missing from snapshot"};
+          hook.click(confirm.ref);
+          dialog.close();
+          const afterText = hook.text();
+          const afterState = hook.state();
+          const afterSnap = hook.snapshot();
+          return {
+            before: {
+              count: before.count,
+              shadowButton: {ref: shadowButton.ref, tag: shadowButton.tag, role: shadowButton.role, visible: shadowButton.visible},
+              shadowInput: {ref: shadowInput.ref, tag: shadowInput.tag, role: shadowInput.role, field: shadowInput.field},
+              hasSlotted: before.elements.length > 0 && hook.text().includes("Slotted words"),
+            },
+            shadow: {
+              clicked: clicked.ok,
+              typed: typed.value,
+              fieldValue: fieldValueAfterType,
+              events: eventsAfterShadow,
+            },
+            fill,
+            closed: {
+              dialogText: closedText.includes("Send 3 changes for review?"),
+              dialogs: closedState.dialogs.length,
+              text: closedText.slice(0, 300),
+            },
+            open: {
+              hasTitle: openText.includes("Send 3 changes for review?"),
+              hasBody: openText.includes("This modal only exists in the top layer."),
+              dialogs: openState.dialogs.length,
+              dialogText: openState.dialogs[0]?.text ?? "",
+              confirmModal: !!confirm.modal,
+              dialogRow: dialogRow ? {role: dialogRow.role, dialog: dialogRow.dialog, modal: dialogRow.modal, visible: dialogRow.visible} : null,
+              findHits: openFind.hits.length,
+            },
+            after: {
+              hasTitle: afterText.includes("Send 3 changes for review?"),
+              dialogs: afterState.dialogs.length,
+              confirmStillThere: afterSnap.elements.some((row) => row.name === "Confirm changes"),
+              confirmClicked: window.__events.includes("confirm-click"),
+            },
+          };
+        })()`;
+        const outcome = await helperClient.evaluate(expression);
+        console.log(`    page helpers: ${JSON.stringify(outcome)}`);
+        if (outcome?.error) {
+          failures.push(`page helpers: ${outcome.error}`);
+        } else if (outcome) {
+          if (!outcome.before?.shadowButton || !outcome.before?.shadowInput) {
+            failures.push("a custom-element button or shadow input is missing from snapshot()");
+          }
+          if (!outcome.before?.hasSlotted) failures.push("slotted text is missing from __hook.text()");
+          if (!outcome.shadow?.clicked || !outcome.shadow?.events?.includes("shadow-click")) {
+            failures.push("click() on a custom-element/shadow ref did not run the handler");
+          }
+          if (outcome.shadow?.fieldValue !== "secret" || !outcome.shadow?.events?.includes("shadow-input:secret")) {
+            failures.push("type() into a shadow input did not update it or fire input");
+          }
+          if (!outcome.fill?.matches || outcome.fill?.length !== outcome.fill?.expected ||
+              outcome.fill?.valueLength !== outcome.fill?.expected) {
+            failures.push("fill() did not put the whole long text into the shadow input");
+          }
+          if (!outcome.fill?.events?.includes("shadow-change") ||
+              !outcome.fill?.events?.some((event) => event.startsWith("shadow-input:"))) {
+            failures.push("fill() did not fire input and change on the shadow input");
+          }
+          if (outcome.closed?.dialogText) failures.push("a closed dialog's text is in page text");
+          if (outcome.closed?.dialogs !== 0) failures.push("a closed dialog is listed in state().dialogs");
+          if (!outcome.open?.hasTitle || !outcome.open?.hasBody) {
+            failures.push("an open modal's text is missing from page text");
+          }
+          if (outcome.open?.dialogs !== 1 || !outcome.open?.dialogText?.includes("Send 3 changes")) {
+            failures.push("an open modal is missing from state().dialogs");
+          }
+          if (!outcome.open?.confirmModal || !outcome.open?.dialogRow?.dialog) {
+            failures.push("an open modal's button or dialog row is missing state from snapshot()");
+          }
+          if (!(outcome.open?.findHits > 0)) failures.push("find() did not see text inside the open modal");
+          if (outcome.after?.hasTitle) failures.push("a closed modal's text still appears in page text");
+          if (outcome.after?.dialogs !== 0) failures.push("state().dialogs did not clear after the modal closed");
+          if (outcome.after?.confirmStillThere) failures.push("a closed modal's button still appears in snapshot()");
+          if (!outcome.after?.confirmClicked) failures.push("click() on the modal button did not run its handler");
+        }
+      } catch (failure) {
+        failures.push(`the page helper check failed: ${failure}`);
+      } finally {
+        helperClient?.close();
+        if (helperTab?.id) {
+          try {
+            await fetch(`http://127.0.0.1:${port}/json/close/${helperTab.id}`);
+          } catch {
+            // already gone
+          }
+        }
+        fixtureServer.close();
+      }
+    }
+
     // ---- the sandbox, through a host that asked for a script ----------------
     if (codeCheck) {
       if (!(await code.waitForBooted(20000))) {

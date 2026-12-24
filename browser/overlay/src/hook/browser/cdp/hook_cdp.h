@@ -18,6 +18,7 @@
 #define HOOK_BROWSER_CDP_HOOK_CDP_H_
 
 #include <string>
+#include <vector>
 
 #include "base/functional/callback.h"
 #include "base/values.h"
@@ -49,6 +50,19 @@ void SendCdpCommand(content::WebContents* contents,
                     const std::string& method,
                     base::DictValue params,
                     base::OnceCallback<void(CdpReply)> done);
+
+// Sets local files on a page's <input type=file> in one attached CDP session:
+// resolve the target (snapshot ref or CSS selector, also through open shadow
+// roots), validate the input and files, run DOM.setFileInputFiles, then read
+// back the FileList. The reply's `result` carries the files that were set,
+// the input's accept string and whether it is multiple. Every failure (missing
+// path, folder, wrong element, accept mismatch, closed tab) is a sentence in
+// `error`.
+void SendUploadCommand(content::WebContents* contents,
+                       bool selector_mode,
+                       const std::string& target,
+                       std::vector<std::string> files,
+                       base::OnceCallback<void(CdpReply)> done);
 
 }  // namespace hook
 

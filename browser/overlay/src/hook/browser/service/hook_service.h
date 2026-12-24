@@ -18,6 +18,7 @@
 #ifndef HOOK_BROWSER_SERVICE_HOOK_SERVICE_H_
 #define HOOK_BROWSER_SERVICE_HOOK_SERVICE_H_
 
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -32,6 +33,10 @@
 #include "mojo/public/cpp/bindings/remote.h"
 
 class Profile;
+
+namespace content {
+class WebContents;
+}  // namespace content
 
 namespace hook {
 
@@ -92,7 +97,17 @@ class BrowserService : public base::SupportsUserData::Data {
   void Answer(const std::string& id, base::DictValue reply);
   void Schedule(base::TimeDelta delay);
 
+  // A visible tab id or a hidden tab owned by this profile.
+  content::WebContents* FindTab(const std::string& id);
+  content::WebContents* FindTaskTab(const base::DictValue& task,
+                                    std::string* error);
+  base::DictValue OpenHiddenTab(const std::string& url, std::string* error);
+  base::DictValue ShowHiddenTab(const std::string& id, std::string* error);
+  bool CloseHiddenTab(const std::string& id);
+
   raw_ptr<Profile> profile_;
+  // Tabs the agent opened out of the visible strip, by their stable id.
+  std::map<std::string, std::unique_ptr<content::WebContents>> hidden_tabs_;
   std::unique_ptr<HookChannel> channel_;
   std::unique_ptr<CodeRunnerDesk> code_;
   base::OneShotTimer timer_;

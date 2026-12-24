@@ -98,7 +98,9 @@ source_set("browser") {
     "//components/tabs:public",
     "//components/strings",
     "//third_party/blink/public/common:common",
-    "//third_party/blink/public/mojom:mojom_platform",
+    # mojom_platform headers come through //content/public/common; linking its
+    # C++ bindings directly as well duplicates the symbols already in
+    # blink_common.dll (the component build's chrome.dll link fails).
     "//third_party/zlib/google:compression_utils",
     "//content/public/common",
     "//hook/common:mojom",

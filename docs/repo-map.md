@@ -226,17 +226,22 @@ Contents:
   polls it, runs it in its own process and answers. Only what a tool asked for
   crosses the wire — never a whole page — and slicing and searching happen on the
   machine that owns the tab. `list_tabs`/`read_page`/`find_in_page` are the fixed
-  vocabulary for reading; `open_tab`/`switch_tab`/`close_tab`/`navigate` are the
-  strip, and they are protocol calls (`Target.createTarget`, `Page.close`,
-  `Page.bringToFront`, `Page.navigate`) rather than new browser code, because a
-  tab is the browser's to draw; `screenshot_tab` captures it with
-  `Page.captureScreenshot` and returns the PNG base64, which `turn::screenshot_tab`
-  saves into the conversation as a picture message (the model sees it, the user
-  sees what it looked at); `run_js` evaluates a script with `AGENT_RUNTIME`
-  (`resources/browser-agent.js`, installed into the page as `__hook`) and
-  `browser_cdp` sends one raw DevTools protocol command, so a new capability is
-  a change here and not a new tool. Both keep the relay's 60-second RPC budget in
-  mind: `CDP_WAIT` is 50s and a script is stopped at 40. `Capabilities::browser`
+  vocabulary for reading; `wait_for_text` waits in the page on the same composed
+  text; `browser_fill` and `browser_upload` fill long fields and file inputs
+  (upload through one attached CDP session); `open_tab`/`show_tab`/
+  `switch_tab`/`close_tab`/`navigate` are the strip, and normal open/close/switch
+  are protocol calls (`Target.createTarget`, `Page.close`, `Page.bringToFront`,
+  `Page.navigate`) because a tab is the browser's to draw — `hidden: true` keeps
+  a profile-owned WebContents out of the strip until `show_tab` inserts it;
+  `screenshot_tab` captures the named tab with `Page.captureScreenshot` and
+  returns the PNG base64, which `turn::screenshot_tab` saves into the
+  conversation as a picture message (the model sees it, the user sees what it
+  looked at); `run_js` evaluates a script with `AGENT_RUNTIME`
+  (`resources/browser-agent.js`, installed into the page as `__hook`: shadow-DOM
+  snapshots, top-layer dialogs, fill, wait, state) and `browser_cdp` sends one raw
+  DevTools protocol command, so a new capability is a change here and not a new
+  tool. Both keep the relay's 60-second RPC budget in mind: `CDP_WAIT` is 50s and
+  a script is stopped at 40. `Capabilities::browser`
   is what makes a read local; every other product reaches it over the relay
   (`browser.*`).
 - `crates/hook-core/src/subagents.rs` — sub-agents: the `agents.spawn/list/send/

@@ -208,10 +208,12 @@ over the bridge.
 
 What the user is looking at travels with each request and is appended as one
 trailing message by `context_frame` (`turn.rs`), the append-only-safe place for
-per-request state. The dock sends the active tab's title, index, URL and
-highlight with its message (`POST /chats/<id>/send`); the host records it for
-that message's turn only (`TurnContexts` in `state.rs`, taken by the turn when
-it starts), so it can never outlive the message. `set_chat_context`
+per-request state. The dock sends the active tab's short stable id (`t3`),
+title, URL and highlight with its message (`POST /chats/<id>/send`); the host
+records it for that message's turn only (`TurnContexts` in `state.rs`, taken by
+the turn when it starts), so it can never outlive the message. The id is a short
+monotonic counter kept with the tab, never reused, and unaffected by other tabs
+opening or closing; a hidden tab keeps it when later shown in the strip. `set_chat_context`
 (`commands.rs`) remains the product window's own slot on the computer (Hook
 Workspace's board, an open document), captured onto the turns that window
 starts — never written by the browser channel. Nothing about the prompt changes,

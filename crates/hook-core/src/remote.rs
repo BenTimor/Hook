@@ -295,8 +295,12 @@ pub async fn handle(
         // somewhere. They are answered by the browser that draws the strip.
         "browser.open" => browser(state, crate::browser::Op::OpenTab, &params).await,
         "browser.close" => browser(state, crate::browser::Op::CloseTab, &params).await,
+        "browser.show" => browser(state, crate::browser::Op::ShowTab, &params).await,
         "browser.focus" => browser(state, crate::browser::Op::FocusTab, &params).await,
         "browser.navigate" => browser(state, crate::browser::Op::Navigate, &params).await,
+        "browser.fill" => browser(state, crate::browser::Op::Fill, &params).await,
+        "browser.upload" => browser(state, crate::browser::Op::Upload, &params).await,
+        "browser.waitForText" => browser(state, crate::browser::Op::Wait, &params).await,
         // The picture a tab shows now, as base64 PNG: the caller turns it into a
         // picture in the conversation.
         "browser.screenshot" => browser(state, crate::browser::Op::Screenshot, &params).await,

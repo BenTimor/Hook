@@ -279,12 +279,12 @@ mod tests {
         // A browser call keeps its arguments and drops the machine.
         let (method, params, _) = forward_request(
             "browser.read",
-            &json!({ "machine": "BMO", "tab": 2, "offset": 0 }),
+            &json!({ "machine": "BMO", "tab": "t2", "offset": 0 }),
         )
         .unwrap()
         .expect("forwarded");
         assert_eq!(method, "browser.read");
-        assert_eq!(params, json!({ "tab": 2, "offset": 0 }));
+        assert_eq!(params, json!({ "tab": "t2", "offset": 0 }));
         // A call that stays here is not forwarded.
         assert!(forward_request("memory.remember", &json!({})).unwrap().is_none());
     }

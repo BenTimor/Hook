@@ -1325,6 +1325,11 @@ pub(crate) fn activity_label(name: &str, arguments: &str) -> Option<String> {
             Some(code) => format!("Running a script on the page — {}…", short(code, 40)),
             None => "Running a script on the page…".into(),
         },
+        "browser_fill" => match text("text") {
+            Some(value) => format!("Filling the field with {} characters…", value.chars().count()),
+            None => "Filling the field…".into(),
+        },
+        "browser_upload" => "Uploading files to the page…".into(),
         "browser_cdp" => match text("method") {
             Some(method) => format!("Asking the browser for {method}…"),
             None => "Talking to the browser…".into(),
@@ -1336,6 +1341,11 @@ pub(crate) fn activity_label(name: &str, arguments: &str) -> Option<String> {
         "open_tab" => match text("url") {
             Some(url) => format!("Opening {}…", short(url, 48)),
             None => "Opening a tab…".into(),
+        },
+        "show_tab" => "Showing the hidden tab…".into(),
+        "wait_for_text" => match text("text").or_else(|| text("regex")) {
+            Some(what) => format!("Waiting for “{}” on the page…", short(what, 42)),
+            None => "Waiting for the page to change…".into(),
         },
         "close_tab" => match text("tab") {
             Some(tab) => format!("Closing tab {tab}…"),

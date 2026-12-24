@@ -26,7 +26,7 @@
 //! command. They are the seam the rest of the tool set can be built on, which is
 //! why a new capability is a change here and not a change in Chromium.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -69,9 +69,10 @@ const CDP_WAIT: Duration = Duration::from_secs(50);
 const EVAL_BUDGET_MS: u64 = 20_000;
 const EVAL_MAX_MS: u64 = 40_000;
 
-/// A script is written by hand in a tool call: long enough for a real query,
-/// short enough that the request stays a message and not a file.
-const MAX_JS_CHARS: usize = 12_000;
+/// How long waitForText waits when the caller does not choose, and the cap
+/// that keeps the page's promise inside the browser's 50 s protocol budget.
+const WAIT_DEFAULT_MS: u64 = 10_000;
+const WAIT_MAX_MS: u64 = 30_000;
 
 /// How much of a script's answer the model reads. A whole document is a file,
 /// not a chat message.
@@ -81,6 +82,11 @@ const MAX_RESULT_CHARS: usize = 60_000;
 /// takes longer is answered as still loading, which is the truth and is the
 /// model's next question rather than a reason to hold the call open.
 const SETTLE_WAIT: Duration = Duration::from_secs(15);
+
+/// How long `browser.open` gives a new tab to appear, commit its real page and
+/// answer from its document. Slow SPAs still reach `complete` here; waiting for
+/// their content is `waitForText`'s job, not the tab command's.
+const OPEN_READY_WAIT: Duration = Duration::from_secs(20);
 
 /// How long after its last poll a browser still counts as attached. The poller
 /// asks every few seconds; this is what "it is running" means to a tool.
@@ -449,14 +455,22 @@ pub enum Op {
     Find,
     /// A script the model wrote, run with [`AGENT_RUNTIME`] installed.
     Eval,
+    /// Fill one text field through the native setter and input/change events.
+    Fill,
+    /// Put local files into a page's file input through one CDP session.
+    Upload,
     /// One raw DevTools protocol command.
     Cdp,
     /// A new foreground tab, beside the one the call names.
     OpenTab,
     CloseTab,
+    /// Move a hidden tab into the visible strip and select it.
+    ShowTab,
     /// Select a tab and bring its window forward.
     FocusTab,
     Navigate,
+    /// Wait until text/a pattern appears or disappears from the visible page.
+    Wait,
     /// What a tab looks like now, as a PNG the chat shows and the model sees.
     Screenshot,
 }
@@ -468,11 +482,15 @@ impl Op {
             "read_page" | "browser.read" => Some(Op::Read),
             "find_in_page" | "browser.find" => Some(Op::Find),
             "run_js" | "browser.eval" => Some(Op::Eval),
+            "browser_fill" | "browser.fill" => Some(Op::Fill),
+            "browser_upload" | "browser.upload" => Some(Op::Upload),
             "browser_cdp" | "browser.cdp" => Some(Op::Cdp),
             "open_tab" | "browser.open" => Some(Op::OpenTab),
             "close_tab" | "browser.close" => Some(Op::CloseTab),
+            "show_tab" | "browser.show" => Some(Op::ShowTab),
             "switch_tab" | "browser.focus" => Some(Op::FocusTab),
             "navigate" | "browser.navigate" => Some(Op::Navigate),
+            "wait_for_text" | "browser.waitForText" => Some(Op::Wait),
             "screenshot_tab" | "browser.screenshot" => Some(Op::Screenshot),
             _ => None,
         }
@@ -486,11 +504,15 @@ impl Op {
             Op::Read => "browser.read",
             Op::Find => "browser.find",
             Op::Eval => "browser.eval",
+            Op::Fill => "browser.fill",
+            Op::Upload => "browser.upload",
             Op::Cdp => "browser.cdp",
             Op::OpenTab => "browser.open",
             Op::CloseTab => "browser.close",
+            Op::ShowTab => "browser.show",
             Op::FocusTab => "browser.focus",
             Op::Navigate => "browser.navigate",
+            Op::Wait => "browser.waitForText",
             Op::Screenshot => "browser.screenshot",
         }
     }
@@ -500,19 +522,20 @@ impl Op {
     /// uses this to decide how long to hold its own request open.
     pub fn budget(self) -> Duration {
         match self {
-            Op::Tabs | Op::Read | Op::Find | Op::CloseTab | Op::FocusTab => ANSWER_WAIT,
-            Op::Eval | Op::Cdp | Op::OpenTab | Op::Navigate | Op::Screenshot => CDP_WAIT,
+            Op::Tabs | Op::Read | Op::Find | Op::CloseTab | Op::ShowTab | Op::FocusTab => ANSWER_WAIT,
+            Op::Eval | Op::Fill | Op::Upload | Op::Cdp | Op::OpenTab | Op::Navigate | Op::Wait | Op::Screenshot => CDP_WAIT,
         }
     }
 }
 
-/// One tab, as the model sees it: a number it can pass back, never a handle.
+/// One tab, as the model sees it: its short stable id plus the page identity.
 fn tab_row(row: &Value) -> Value {
     json!({
-        "tab": row.get("tab").cloned().unwrap_or(Value::Null),
+        "id": row.get("id").cloned().unwrap_or(Value::Null),
         "title": row.get("title").cloned().unwrap_or(Value::Null),
         "url": row.get("url").cloned().unwrap_or(Value::Null),
         "active": row.get("active").cloned().unwrap_or(json!(false)),
+        "hidden": row.get("hidden").and_then(Value::as_bool).unwrap_or(false),
     })
 }
 
@@ -538,23 +561,6 @@ pub async fn perform(state: &AppState, op: Op, params: &Value) -> Result<Value, 
                 .and_then(Value::as_array)
                 .map(|rows| rows.iter().map(tab_row).collect())
                 .unwrap_or_default();
-            let named = params.get("tab").and_then(Value::as_u64).filter(|n| *n > 0);
-            if let Some(tab) = named {
-                let row = rows
-                    .iter()
-                    .find(|row| row.get("tab").and_then(Value::as_u64) == Some(tab))
-                    .cloned()
-                    .ok_or_else(|| {
-                        format!("There is no tab {tab}. The browser has {} open.", rows.len())
-                    })?;
-                let mut out = row;
-                if let Some(selection) = answer.get("selection").and_then(Value::as_str) {
-                    if out.get("active").and_then(Value::as_bool) == Some(true) {
-                        out["selection"] = json!(selection);
-                    }
-                }
-                return Ok(out);
-            }
             if rows.is_empty() {
                 return Ok(json!({
                     "tabs": [],
@@ -564,23 +570,19 @@ pub async fn perform(state: &AppState, op: Op, params: &Value) -> Result<Value, 
             let active = rows
                 .iter()
                 .find(|row| row.get("active").and_then(Value::as_bool) == Some(true))
-                .and_then(|row| row.get("tab").cloned());
+                .and_then(|row| row.get("id").cloned());
             Ok(json!({
                 "tabs": rows,
                 "count": rows.len(),
                 "active": active,
-                "hint": "read_page reads one of these by number; find_in_page looks for words in one.",
+                "hint": "Pass a tab's id as `tab` to read_page, find_in_page, screenshot_tab, run_js, browser_cdp, navigate, open_tab, switch_tab, close_tab or browser.run. Opening or closing other tabs never changes an id.",
             }))
         }
         Op::Read | Op::Find => {
-            let tab = params
-                .get("tab")
-                .and_then(Value::as_u64)
-                .filter(|n| *n > 0)
-                .ok_or("Name the tab to read, by number from list_tabs.")?;
-            let answer = read(state, tab).await?;
+            let tab = tab_arg(params)?;
+            let answer = read(state, &tab).await?;
             match op {
-                Op::Read => Ok(slice_answer(&answer, tab, params)),
+                Op::Read => Ok(slice_answer(&answer, &tab, params)),
                 Op::Find => {
                     let query = params
                         .get("query")
@@ -593,17 +595,21 @@ pub async fn perform(state: &AppState, op: Op, params: &Value) -> Result<Value, 
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
                     let text = answer.get("text").and_then(Value::as_str).unwrap_or("");
-                    find_answer(&answer, tab, text, query, pattern)
+                    find_answer(&answer, &tab, text, query, pattern)
                 }
                 _ => unreachable!(),
             }
         }
         Op::Eval => eval(state, params).await,
+        Op::Fill => fill(state, params).await,
+        Op::Upload => upload(state, params).await,
         Op::Cdp => cdp(state, params).await,
         Op::OpenTab => open_tab(state, params).await,
         Op::CloseTab => close_tab(state, params).await,
+        Op::ShowTab => show_tab(state, params).await,
         Op::FocusTab => focus_tab(state, params).await,
         Op::Navigate => navigate(state, params).await,
+        Op::Wait => wait_text(state, params).await,
         Op::Screenshot => screenshot(state, params).await,
     }
 }
@@ -622,7 +628,7 @@ fn say(answer: &Value, fallback: &str) -> String {
 /// Reads one tab's text. No cache on purpose: the page may have changed since
 /// the last call (that is usually why the model is asking again), and an
 /// extraction costs a few milliseconds, not a round trip to a server.
-async fn read(state: &AppState, tab: u64) -> Result<Value, String> {
+async fn read(state: &AppState, tab: &str) -> Result<Value, String> {
     let answer = state
         .browser
         .ask(json!({ "op": "read", "tab": tab, "chars": MAX_PAGE_CHARS }))
@@ -633,7 +639,7 @@ async fn read(state: &AppState, tab: u64) -> Result<Value, String> {
     Ok(answer)
 }
 
-fn slice_answer(answer: &Value, tab: u64, params: &Value) -> Value {
+fn slice_answer(answer: &Value, tab: &str, params: &Value) -> Value {
     let text = answer.get("text").and_then(Value::as_str).unwrap_or("");
     let total = text.chars().count();
     let offset = params
@@ -665,7 +671,7 @@ fn slice_answer(answer: &Value, tab: u64, params: &Value) -> Value {
     })
 }
 
-fn find_answer(answer: &Value, tab: u64, text: &str, query: &str, pattern: bool) -> Result<Value, String> {
+fn find_answer(answer: &Value, tab: &str, text: &str, query: &str, pattern: bool) -> Result<Value, String> {
     let source = if pattern {
         query.to_string()
     } else {
@@ -727,16 +733,20 @@ pub const AGENT_RUNTIME: &str = include_str!("../resources/browser-agent.js");
 /// The version marker the runtime installs into `__hook.version`. A document
 /// that already carries an older copy is upgraded in place; the unit test below
 /// keeps this number and the file from drifting apart.
-const RUNTIME_VERSION: u32 = 1;
+const RUNTIME_VERSION: u32 = 3;
 
-/// The tab every page tool names: one numbering for a person, a model and a
-/// tool call (`hook_tabs.h`), and the reason a read is keyed on a number.
-fn tab_arg(params: &Value) -> Result<u64, String> {
+/// The short stable id every page tool names, from `browser.tabs` (for example
+/// `t3`). There is no implicit active tab: the caller has to say which one.
+fn tab_arg(params: &Value) -> Result<String, String> {
     params
         .get("tab")
-        .and_then(Value::as_u64)
-        .filter(|number| *number > 0)
-        .ok_or_else(|| "Name the tab to use, by number from list_tabs.".to_string())
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            "Name the tab id from browser.tabs (for example `t3`).".to_string()
+        })
 }
 
 /// What `run_js` actually evaluates: the helpers when this document has none,
@@ -765,12 +775,6 @@ async fn eval(state: &AppState, params: &Value) -> Result<Value, String> {
         .map(str::trim)
         .filter(|code| !code.is_empty())
         .ok_or("Pass the JavaScript to run in `code`.")?;
-    let chars = code.chars().count();
-    if chars > MAX_JS_CHARS {
-        return Err(format!(
-            "That script is {chars} characters; the limit is {MAX_JS_CHARS}. Send the part you need, and use read_page for the rest of the page."
-        ));
-    }
     let budget = params
         .get("timeout_ms")
         .and_then(Value::as_u64)
@@ -779,7 +783,7 @@ async fn eval(state: &AppState, params: &Value) -> Result<Value, String> {
 
     let answer = cdp_call(
         state,
-        tab,
+        &tab,
         "Runtime.evaluate",
         json!({
             "expression": eval_expression(code),
@@ -807,6 +811,127 @@ async fn eval(state: &AppState, params: &Value) -> Result<Value, String> {
     shape_eval(answer)
 }
 
+/// The expression `browser.fill` runs in the page: one long JSON string can
+/// carry a whole Store description without going through run_js's script path.
+fn fill_expression(target: &str, text: &str, options: &Value) -> String {
+    let target = serde_json::to_string(target).unwrap_or_default();
+    let text = serde_json::to_string(text).unwrap_or_default();
+    let options = serde_json::to_string(options).unwrap_or_else(|_| "{}".to_string());
+    eval_expression(&format!("return __hook.fill({target}, {text}, {options});"))
+}
+
+/// `browser.fill`: put a long string into a text input, textarea or
+/// contenteditable, with the native setter and input/change events the
+/// frameworks watch. Naming a field by snapshot ref resolves inside shadow DOM;
+/// naming it by selector searches there too.
+async fn fill(state: &AppState, params: &Value) -> Result<Value, String> {
+    let tab = tab_arg(params)?;
+    let text = params
+        .get("text")
+        .and_then(Value::as_str)
+        .ok_or("Pass the text to put in the field as `text`.")?;
+    let reference = params
+        .get("ref")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let selector = params
+        .get("selector")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|selector| !selector.is_empty());
+    let (target, options) = match (reference, selector) {
+        (Some(id), None) => (id, json!({ "refOnly": true })),
+        (None, Some(selector)) => (selector, json!({ "selectorOnly": true })),
+        (Some(_), Some(_)) => {
+            return Err("Pass either a snapshot `ref` or a CSS `selector` to fill, not both.".to_string())
+        }
+        (None, None) => {
+            return Err("Name the field to fill with a snapshot `ref` or a CSS `selector`.".to_string())
+        }
+    };
+    let answer = cdp_call(
+        state,
+        &tab,
+        "Runtime.evaluate",
+        json!({
+            "expression": fill_expression(target, text, &options),
+            "awaitPromise": true,
+            "returnByValue": true,
+            // Frameworks watch the user gesture too; a large paste into some
+            // custom widgets is ignored without it.
+            "userGesture": true,
+        }),
+        Op::Fill.budget(),
+    )
+    .await?;
+    let shaped = shape_eval(answer)?;
+    let value = shaped.get("value").cloned().unwrap_or(Value::Null);
+    if value.is_object() {
+        Ok(value)
+    } else {
+        Ok(json!({ "ok": true, "value": value }))
+    }
+}
+
+/// `browser.upload`: put local files into a page's file input. The browser
+/// process owns the paths and the one attached CDP session that resolves the
+/// input, validates accept/multiple, calls DOM.setFileInputFiles and reads the
+/// selected FileList back.
+async fn upload(state: &AppState, params: &Value) -> Result<Value, String> {
+    let tab = tab_arg(params)?;
+    let reference = params
+        .get("ref")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let selector = params
+        .get("selector")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|selector| !selector.is_empty());
+    let (target, field) = match (reference, selector) {
+        (Some(id), None) => (id, "ref"),
+        (None, Some(selector)) => (selector, "selector"),
+        (Some(_), Some(_)) => {
+            return Err("Pass either a snapshot `ref` or a CSS `selector` to upload, not both.".to_string())
+        }
+        (None, None) => {
+            return Err("Name the file input to upload into with a snapshot `ref` or a CSS `selector`.".to_string())
+        }
+    };
+    let given = params
+        .get("files")
+        .and_then(Value::as_array)
+        .ok_or("Pass the files to upload as an array of absolute paths in `files`.")?;
+    let mut files: Vec<&str> = Vec::new();
+    for item in given {
+        let path = item
+            .as_str()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .ok_or("Every entry in `files` must be a non-empty path string.")?;
+        files.push(path);
+    }
+    if files.is_empty() {
+        return Err("Pass at least one absolute file path in `files`.".to_string());
+    }
+    let mut task = serde_json::Map::new();
+    task.insert("op".into(), json!("upload"));
+    task.insert("tab".into(), json!(tab));
+    task.insert(field.into(), json!(target));
+    task.insert("files".into(), json!(files));
+    let answer = state.browser.ask(Value::Object(task)).await?;
+    if answer.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(say(&answer, "The browser could not upload those files."));
+    }
+    let mut out = answer.get("result").cloned().unwrap_or_else(|| json!({}));
+    if let Some(object) = out.as_object_mut() {
+        object.insert("tab".into(), json!(tab));
+    }
+    Ok(out)
+}
+
 /// `browser_cdp`: one raw protocol command, for the corners the tools above do
 /// not cover (pixels, emulation, downloads, trusted input events).
 async fn cdp(state: &AppState, params: &Value) -> Result<Value, String> {
@@ -824,69 +949,247 @@ async fn cdp(state: &AppState, params: &Value) -> Result<Value, String> {
     if !given.is_object() {
         return Err("`params` has to be an object of protocol parameters.".to_string());
     }
-    let result = cdp_call(state, tab, method, given, Op::Cdp.budget()).await?;
+    let result = cdp_call(state, &tab, method, given, Op::Cdp.budget()).await?;
     Ok(shape_cdp(result))
 }
 
-/// `open_tab`: a new foreground tab, beside the one the call names.
-///
-/// The browser creates it through the protocol's own `Target.createTarget`,
-/// which is the same thing the browser's "+" button does and the only way to
-/// open one from here without the overlay reaching into //chrome/browser. Its
-/// number is the strip's, so the answer waits for the strip to show it: the new
-/// tab is the selected one, and it carries the address that was asked for.
+/// The raw rows of `op: tabs`, each carrying {id,title,url,active,window}.
+async fn browser_tabs(state: &AppState) -> Result<Vec<Value>, String> {
+    let answer = state.browser.ask(json!({ "op": "tabs" })).await?;
+    if answer.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(say(&answer, "The browser could not list its tabs."));
+    }
+    Ok(answer
+        .get("tabs")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default())
+}
+
+fn row_id(row: &Value) -> &str {
+    row.get("id").and_then(Value::as_str).unwrap_or("")
+}
+
+fn row_text<'a>(row: &'a Value, key: &str) -> &'a str {
+    row.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+fn tab_gone(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("no longer open")
+        || lower.contains("went away")
+        || lower.contains("tab closed")
+        || lower.contains("target closed")
+}
+
+/// `open_tab`: a new tab. A normal open creates a foreground tab in the strip
+/// through the protocol's own `Target.createTarget`; `hidden: true` asks the
+/// browser service for a real WebContents with the same profile and sessions
+/// that stays out of every visible strip and never takes focus. Either way the
+/// answer waits for the id, a committed real address (or a blank one when none
+/// was asked for), and two stable ready probes before returning the title and
+/// final URL.
 async fn open_tab(state: &AppState, params: &Value) -> Result<Value, String> {
-    let tab = tab_arg(params)?;
+    let hidden = params
+        .get("hidden")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let url = params
         .get("url")
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("");
-    let created = cdp_call(
-        state,
-        tab,
-        "Target.createTarget",
-        json!({ "url": url, "background": false, "newWindow": false }),
-        Op::OpenTab.budget(),
-    )
-    .await?;
-    let target = created
-        .get("targetId")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    match opened_tab(state, url).await {
-        Some(row) => Ok(json!({
-            "tab": row.get("tab").cloned().unwrap_or(Value::Null),
-            "title": row.get("title").cloned().unwrap_or(Value::Null),
-            "url": row.get("url").cloned().unwrap_or(Value::Null),
-            "active": true,
-            "target": target,
-        })),
-        None => Ok(json!({
-            "target": target,
-            "opened": url,
-            "note": "The tab is open. list_tabs shows the number it was given if this answer arrived before the strip drew it.",
-        })),
+    let mut known: HashSet<String> = HashSet::new();
+    let mut opened: Option<String> = None;
+    let target;
+    if hidden {
+        let answer = state
+            .browser
+            .ask(json!({ "op": "open_hidden", "url": url }))
+            .await?;
+        if answer.get("ok").and_then(Value::as_bool) != Some(true) {
+            return Err(say(
+                &answer,
+                "The browser could not open a hidden tab.",
+            ));
+        }
+        let row = answer.get("result").cloned().unwrap_or(Value::Null);
+        let id = row
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or("The browser opened a hidden tab without returning its id.")?;
+        opened = Some(id.to_string());
+        target = String::new();
+    } else {
+        let tab = tab_arg(params)?;
+        known = browser_tabs(state)
+            .await?
+            .into_iter()
+            .filter_map(|row| {
+                let id = row_id(&row);
+                (!id.is_empty()).then(|| id.to_string())
+            })
+            .collect();
+        let created = cdp_call(
+            state,
+            &tab,
+            "Target.createTarget",
+            json!({ "url": url, "background": false, "newWindow": false }),
+            Op::OpenTab.budget(),
+        )
+        .await
+        .map_err(|error| {
+            let lower = error.to_ascii_lowercase();
+            if lower.contains("popup") || lower.contains("blocked") {
+                format!("The browser blocked opening the tab: {error}")
+            } else {
+                format!("The browser could not open a tab: {error}")
+            }
+        })?;
+        target = created
+            .get("targetId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
     }
-}
 
-/// The row of the tab that was just opened, once the strip has drawn it.
-async fn opened_tab(state: &AppState, url: &str) -> Option<Value> {
-    for _ in 0..20 {
-        if let Ok(answer) = state.browser.ask(json!({ "op": "tabs" })).await {
-            if let Some(rows) = answer.get("tabs").and_then(Value::as_array) {
-                let found = rows.iter().find(|row| {
-                    row.get("active").and_then(Value::as_bool) == Some(true)
-                        && same_page(row.get("url").and_then(Value::as_str).unwrap_or(""), url)
-                });
-                if let Some(row) = found {
-                    return Some(row.clone());
+    let deadline = Instant::now() + OPEN_READY_WAIT;
+    let blank = url.is_empty() || url == "about:blank";
+    let mut last_error = String::new();
+    let mut last_ready: Option<(String, String)> = None;
+    let mut stable_hits = 0u32;
+
+    loop {
+        let rows = match browser_tabs(state).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                last_error = error;
+                if Instant::now() >= deadline {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                continue;
+            }
+        };
+
+        if opened.is_none() {
+            let fresh: Vec<&Value> = rows
+                .iter()
+                .filter(|row| !known.contains(row_id(row)))
+                .collect();
+            if !fresh.is_empty() {
+                // Opening a foreground tab makes it the selected one. Other
+                // tabs may arrive in parallel only in the unrealistic case of
+                // a person opening one at the same millisecond; prefer the row
+                // whose address matches what was asked for.
+                let picked = fresh
+                    .iter()
+                    .find(|row| same_page(row_text(row, "url"), url))
+                    .or_else(|| {
+                        fresh
+                            .iter()
+                            .find(|row| row.get("active").and_then(Value::as_bool) == Some(true))
+                    })
+                    .or_else(|| fresh.first())
+                    .unwrap();
+                let id = row_id(picked);
+                if !id.is_empty() {
+                    opened = Some(id.to_string());
                 }
             }
         }
+
+        if let Some(id) = opened.as_deref() {
+            let row_exists = rows.iter().any(|row| row_id(row) == id);
+            if !row_exists {
+                return Err(format!(
+                    "Tab {id} closed or crashed while it was opening. Open it again with browser.open."
+                ));
+            }
+            match probe(state, id).await {
+                Ok(value) => {
+                    last_error.clear();
+                    let ready = value.get("ready").and_then(Value::as_str).unwrap_or("");
+                    let page_url = value.get("url").and_then(Value::as_str).unwrap_or("");
+                    let title = value.get("title").and_then(Value::as_str).unwrap_or("");
+                    let committed = blank || (!page_url.is_empty() && page_url != "about:blank");
+                    if ready == "complete" && committed {
+                        let state_now = (page_url.to_string(), title.to_string());
+                        if last_ready.as_ref() == Some(&state_now) {
+                            stable_hits += 1;
+                        } else {
+                            last_ready = Some(state_now);
+                            stable_hits = 1;
+                        }
+                        if stable_hits >= 2 {
+                            let returned_url = if blank && page_url.is_empty() {
+                                "about:blank"
+                            } else {
+                                page_url
+                            };
+                            let mut out = json!({
+                                "tab": id,
+                                "title": title,
+                                "url": returned_url,
+                                "hidden": hidden,
+                                "active": rows
+                                    .iter()
+                                    .find(|row| row_id(row) == id)
+                                    .and_then(|row| row.get("active").cloned())
+                                    .unwrap_or(json!(!hidden)),
+                            });
+                            if !hidden {
+                                out["target"] = json!(target);
+                            }
+                            return Ok(out);
+                        }
+                    } else {
+                        last_ready = None;
+                        stable_hits = 0;
+                    }
+                }
+                Err(error) => {
+                    if tab_gone(&error) {
+                        return Err(format!(
+                            "Tab {id} closed or crashed while it was opening. Open it again with browser.open."
+                        ));
+                    }
+                    last_error = error;
+                }
+            }
+        }
+
+        if Instant::now() >= deadline {
+            break;
+        }
         tokio::time::sleep(Duration::from_millis(150)).await;
     }
-    None
+
+    if let Some(id) = opened {
+        let why = if last_error.is_empty() {
+            last_ready
+                .as_ref()
+                .map(|(url, title)| format!("Last seen at {url} (“{title}”)."))
+                .unwrap_or_else(|| "The page never reported that it was ready.".to_string())
+        } else {
+            format!("Last browser error: {last_error}")
+        };
+        Err(format!(
+            "Tab {id} did not finish loading within {} seconds. {why}",
+            OPEN_READY_WAIT.as_secs()
+        ))
+    } else {
+        let why = if last_error.is_empty() {
+            "The tab strip never showed a new tab.".to_string()
+        } else {
+            format!("Last browser error: {last_error}")
+        };
+        Err(format!(
+            "The browser did not finish opening a new tab within {} seconds. {why}",
+            OPEN_READY_WAIT.as_secs()
+        ))
+    }
 }
 
 /// Whether a just-opened tab is already showing `wanted`. A tab that has not
@@ -909,7 +1212,7 @@ async fn focus_tab(state: &AppState, params: &Value) -> Result<Value, String> {
     let tab = tab_arg(params)?;
     cdp_call(
         state,
-        tab,
+        &tab,
         "Page.bringToFront",
         json!({}),
         Op::FocusTab.budget(),
@@ -918,14 +1221,45 @@ async fn focus_tab(state: &AppState, params: &Value) -> Result<Value, String> {
     Ok(json!({ "tab": tab, "active": true }))
 }
 
-/// `close_tab`: close one. A link that opened a second tab is not a reason to
-/// leave it behind.
+/// `show_tab`: move a hidden tab into the visible strip and select it. The
+/// browser process owns the hidden WebContents, and AddWebContents hands that
+/// same WebContents to the strip, so the id never changes.
+async fn show_tab(state: &AppState, params: &Value) -> Result<Value, String> {
+    let tab = tab_arg(params)?;
+    let answer = state
+        .browser
+        .ask(json!({ "op": "show", "tab": tab }))
+        .await?;
+    if answer.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(say(&answer, "The browser could not show that hidden tab."));
+    }
+    let mut out = answer.get("result").cloned().unwrap_or_else(|| json!({}));
+    if let Some(object) = out.as_object_mut() {
+        object.insert("tab".into(), json!(tab));
+    }
+    Ok(out)
+}
+
+/// `close_tab`: close one. A hidden tab is removed from the browser service's
+/// own registry; a visible one is closed through the strip's Page.close. A
+/// link that opened a second tab is not a reason to leave it behind.
 async fn close_tab(state: &AppState, params: &Value) -> Result<Value, String> {
     let tab = tab_arg(params)?;
-    cdp_call(state, tab, "Page.close", json!({}), Op::CloseTab.budget()).await?;
+    let hidden = state
+        .browser
+        .ask(json!({ "op": "close_hidden", "tab": tab }))
+        .await?;
+    if hidden.get("ok").and_then(Value::as_bool) == Some(true) {
+        return Ok(json!({
+            "closed": tab,
+            "hidden": true,
+            "note": "The hidden tab is closed. Other tabs keep their ids.",
+        }));
+    }
+    cdp_call(state, &tab, "Page.close", json!({}), Op::CloseTab.budget()).await?;
     Ok(json!({
         "closed": tab,
-        "note": "The strip has renumbered: list_tabs is the current numbering.",
+        "note": "The tab is closed. Other tabs keep their ids.",
     }))
 }
 
@@ -940,26 +1274,164 @@ async fn navigate(state: &AppState, params: &Value) -> Result<Value, String> {
         .ok_or("Pass the address to open in `url`.")?;
     cdp_call(
         state,
-        tab,
+        &tab,
         "Page.navigate",
         json!({ "url": url }),
         Op::Navigate.budget(),
     )
     .await?;
-    settle(state, tab).await
+    settle(state, &tab).await
+}
+
+/// How `wait_for_text` polls inside the page. The helper is installed by
+/// `eval_expression`, so this sees the same composed text as `__hook.text()`
+/// (shadow roots, slots and top-layer dialogs). It resolves with the match or
+/// timeout in one protocol call instead of a round trip every poll.
+const WAIT_TEXT_JS: &str = r#"
+var source = __SOURCE__;
+var isRegex = __IS_REGEX__;
+var gone = __GONE__;
+var timeout = __TIMEOUT__;
+var pattern = null;
+if (isRegex) {
+  try {
+    pattern = new RegExp(source, 'i');
+  } catch (error) {
+    return { ok: false, error: 'That regex is not valid in the browser: ' + error.message };
+  }
+}
+function matchIn(hay) {
+  if (!isRegex) {
+    var needle = source.toLowerCase();
+    var at = hay.toLowerCase().indexOf(needle);
+    if (at < 0) return null;
+    var end = at + needle.length;
+    return {
+      text: hay.slice(at, end),
+      offset: at,
+      snippet: hay.slice(Math.max(0, at - 100), Math.min(hay.length, end + 100)).replace(/\s+/g, ' ').trim()
+    };
+  }
+  var match = pattern.exec(hay);
+  if (!match) return null;
+  var start = match.index;
+  var finish = start + match[0].length;
+  return {
+    text: match[0],
+    offset: start,
+    snippet: hay.slice(Math.max(0, start - 100), Math.min(hay.length, finish + 100)).replace(/\s+/g, ' ').trim()
+  };
+}
+var started = Date.now();
+var lastText = '';
+var lastMatch = null;
+while (Date.now() - started <= timeout) {
+  lastText = __hook.text(document.body);
+  lastMatch = matchIn(lastText);
+  if (gone ? !lastMatch : !!lastMatch) {
+    return {
+      ok: true,
+      gone: gone,
+      matched: !!lastMatch,
+      waited_ms: Date.now() - started,
+      url: location.href,
+      title: document.title,
+      text: lastMatch ? lastMatch.text : null,
+      offset: lastMatch ? lastMatch.offset : null,
+      snippet: lastMatch ? lastMatch.snippet : ''
+    };
+  }
+  await __hook.sleep(100);
+}
+var current = lastMatch ? lastMatch.snippet : lastText.slice(0, 320).replace(/\s+/g, ' ').trim();
+return {
+  ok: false,
+  timed_out: true,
+  waited_ms: Date.now() - started,
+  error: 'Waited ' + timeout + 'ms for ' + (isRegex ? 'regex /' + source + '/i' : 'text ' + JSON.stringify(source)) +
+    (gone ? ' to disappear' : ' to appear') + '. The page at ' + location.href +
+    ' shows: ' + JSON.stringify(current || '(no visible text)')
+};
+"#;
+
+fn wait_expression(source: &str, is_regex: bool, gone: bool, timeout_ms: u64) -> String {
+    WAIT_TEXT_JS
+        .replace("__SOURCE__", &serde_json::to_string(source).unwrap_or_default())
+        .replace("__IS_REGEX__", if is_regex { "true" } else { "false" })
+        .replace("__GONE__", if gone { "true" } else { "false" })
+        .replace("__TIMEOUT__", &timeout_ms.to_string())
+}
+
+/// `wait_for_text`: stand on the page until literal text or a regex is visible
+/// (or, with `gone`, until it disappears). The wait lives in one script in the
+/// page, so a slow SPA does not cost a protocol attach on every poll.
+async fn wait_text(state: &AppState, params: &Value) -> Result<Value, String> {
+    let tab = tab_arg(params)?;
+    let text = params
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let regex = params
+        .get("regex")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|regex| !regex.is_empty());
+    let (source, is_regex) = match (text, regex) {
+        (Some(text), None) => (text, false),
+        (None, Some(regex)) => (regex, true),
+        (Some(_), Some(_)) => {
+            return Err("Pass either `text` or `regex` to wait_for_text, not both.".to_string())
+        }
+        (None, None) => {
+            return Err("Say what to wait for: pass `text` or `regex`.".to_string())
+        }
+    };
+    let gone = params
+        .get("gone")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let timeout_ms = params
+        .get("timeout_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(WAIT_DEFAULT_MS)
+        .clamp(50, WAIT_MAX_MS);
+    let answer = cdp_call(
+        state,
+        &tab,
+        "Runtime.evaluate",
+        json!({
+            "expression": eval_expression(&wait_expression(source, is_regex, gone, timeout_ms)),
+            "awaitPromise": true,
+            "returnByValue": true,
+            "timeout": timeout_ms + 5_000,
+        }),
+        Op::Wait.budget(),
+    )
+    .await?;
+    let shaped = shape_eval(answer)?;
+    let value = shaped.get("value").cloned().unwrap_or(Value::Null);
+    if value.get("ok").and_then(Value::as_bool) == Some(true) {
+        return Ok(value);
+    }
+    let error = value
+        .get("error")
+        .and_then(Value::as_str)
+        .unwrap_or("The wait finished without an answer.");
+    Err(error.to_string())
 }
 
 /// `screenshot_tab`: what a tab looks like right now, as a PNG a picture is
 /// made from (the caller saves it into the conversation — `run_tool` does, the
 /// same way it saves `look_at_picture`'s).
 ///
-/// `tab` is optional: without it the active tab is captured, because "look at
-/// my screen" is the common case and the number of the tab the user is on is
-/// work the tool can do itself. The answer carries the base64 PNG under
+/// `tab` is required: there is no implicit active tab, so the caller names the
+/// tab id from `browser.tabs`. The answer carries the base64 PNG under
 /// `data`; the relay adds it up and the receiver decodes it. A picture is
 /// capped by the browser's own body limit (8 MB) which a viewport PNG is far
 /// below.
 async fn screenshot(state: &AppState, params: &Value) -> Result<Value, String> {
+    let tab = tab_arg(params)?;
     let listed = state.browser.ask(json!({ "op": "tabs" })).await?;
     if listed.get("ok").and_then(Value::as_bool) != Some(true) {
         return Err(say(&listed, "The browser could not list its tabs."));
@@ -969,26 +1441,20 @@ async fn screenshot(state: &AppState, params: &Value) -> Result<Value, String> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    if rows.is_empty() {
-        return Err("The browser has no tab open.".into());
+    let row = rows
+        .iter()
+        .find(|row| row.get("id").and_then(Value::as_str) == Some(tab.as_str()))
+        .ok_or_else(|| {
+            format!("Tab {tab} is not open; it may have been closed. Call browser.tabs for a current tab id.")
+        })?;
+    if row.get("hidden").and_then(Value::as_bool) == Some(true) {
+        return Err(format!(
+            "Tab {tab} is hidden and has no visible surface to capture. Show it with browser.show first, or use browser.read or browser.run for its content."
+        ));
     }
-    let named = params.get("tab").and_then(Value::as_u64).filter(|n| *n > 0);
-    let row = match named {
-        Some(tab) => rows
-            .iter()
-            .find(|row| row.get("tab").and_then(Value::as_u64) == Some(tab))
-            .ok_or_else(|| {
-                format!("There is no tab {tab}. The browser has {} open.", rows.len())
-            })?,
-        None => rows
-            .iter()
-            .find(|row| row.get("active").and_then(Value::as_bool) == Some(true))
-            .ok_or("The browser has no active tab; name one from list_tabs.")?,
-    };
-    let tab = row.get("tab").and_then(Value::as_u64).unwrap_or(0);
     let answer = cdp_call(
         state,
-        tab,
+        &tab,
         "Page.captureScreenshot",
         json!({ "format": "png" }),
         Op::Screenshot.budget(),
@@ -1012,7 +1478,7 @@ async fn screenshot(state: &AppState, params: &Value) -> Result<Value, String> {
 ///
 /// A navigation destroys the page's execution context, so a probe that fails is a
 /// step of the loop and not an error.
-async fn settle(state: &AppState, tab: u64) -> Result<Value, String> {
+async fn settle(state: &AppState, tab: &str) -> Result<Value, String> {
     let deadline = Instant::now() + SETTLE_WAIT;
     let mut last = json!({});
     loop {
@@ -1041,7 +1507,7 @@ async fn settle(state: &AppState, tab: u64) -> Result<Value, String> {
 /// One plain protocol question about the page: where it is, and whether it is
 /// ready. No helpers are installed and no promise is awaited, so this still
 /// answers while a document is being replaced.
-async fn probe(state: &AppState, tab: u64) -> Result<Value, String> {
+async fn probe(state: &AppState, tab: &str) -> Result<Value, String> {
     let answer = cdp_call(
         state,
         tab,
@@ -1067,7 +1533,7 @@ async fn probe(state: &AppState, tab: u64) -> Result<Value, String> {
 /// One protocol command through the queue, answered with its `result` object.
 async fn cdp_call(
     state: &AppState,
-    tab: u64,
+    tab: &str,
     method: &str,
     params: Value,
     wait: Duration,
@@ -1192,22 +1658,40 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_row_carries_its_short_stable_id() {
+        let row = tab_row(&json!({
+            "id": "t3", "title": "Pricing", "url": "https://example.com", "active": true,
+        }));
+        assert_eq!(row["id"], "t3");
+        assert_eq!(row["title"], "Pricing");
+        assert_eq!(row["hidden"], false);
+        assert!(row.get("tab").is_none());
+
+        let hidden = tab_row(&json!({
+            "id": "t7", "title": "", "url": "", "active": false, "hidden": true,
+        }));
+        assert_eq!(hidden["id"], "t7");
+        assert_eq!(hidden["hidden"], true);
+        assert_eq!(hidden["active"], false);
+    }
+
+    #[test]
     fn a_read_is_a_slice_with_the_way_onward() {
-        let answer = slice_answer(&page(), 2, &json!({ "offset": 0, "limit": 10 }));
-        assert_eq!(answer["tab"], 2);
+        let answer = slice_answer(&page(), "t2", &json!({ "offset": 0, "limit": 10 }));
+        assert_eq!(answer["tab"], "t2");
         assert_eq!(answer["text"], "Intro line");
         assert_eq!(answer["total"], 71);
         assert_eq!(answer["next"], 10);
         assert_eq!(answer["title"], "Pricing — Example");
 
-        let middle = slice_answer(&page(), 2, &json!({ "offset": 60, "limit": 50 }));
+        let middle = slice_answer(&page(), "t2", &json!({ "offset": 60, "limit": 50 }));
         assert_eq!(middle["length"], 11);
         assert_eq!(middle["next"], Value::Null);
     }
 
     #[test]
     fn a_read_past_the_end_is_empty_rather_than_an_error() {
-        let answer = slice_answer(&page(), 1, &json!({ "offset": 9999 }));
+        let answer = slice_answer(&page(), "t1", &json!({ "offset": 9999 }));
         assert_eq!(answer["text"], "");
         assert_eq!(answer["offset"], 71);
     }
@@ -1215,12 +1699,12 @@ mod tests {
     #[test]
     fn find_returns_offsets_and_a_snippet_around_each_hit() {
         let text = page()["text"].as_str().unwrap().to_string();
-        let answer = find_answer(&page(), 1, &text, "pro", false).unwrap();
+        let answer = find_answer(&page(), "t1", &text, "pro", false).unwrap();
         assert_eq!(answer["total"], 1);
         assert_eq!(answer["hits"][0]["offset"], 13);
         assert!(answer["hits"][0]["text"].as_str().unwrap().contains("Pro plan"));
 
-        let none = find_answer(&page(), 1, &text, "zebra", false).unwrap();
+        let none = find_answer(&page(), "t1", &text, "zebra", false).unwrap();
         assert_eq!(none["total"], 0);
         assert!(none["message"].as_str().unwrap().contains("No match"));
     }
@@ -1228,11 +1712,11 @@ mod tests {
     #[test]
     fn find_can_be_a_pattern() {
         let text = page()["text"].as_str().unwrap().to_string();
-        let answer = find_answer(&page(), 1, &text, r"\d+ dollars", true).unwrap();
+        let answer = find_answer(&page(), "t1", &text, r"\d+ dollars", true).unwrap();
         assert_eq!(answer["total"], 1);
         assert_eq!(answer["regex"], true);
 
-        let bad = find_answer(&page(), 1, &text, "([", true);
+        let bad = find_answer(&page(), "t1", &text, "([", true);
         assert!(bad.is_err());
     }
 
@@ -1253,8 +1737,16 @@ mod tests {
         assert_eq!(Op::parse("browser.read"), Some(Op::Read));
         assert_eq!(Op::parse("find_in_page"), Some(Op::Find));
         assert_eq!(Op::parse("run_js"), Some(Op::Eval));
+        assert_eq!(Op::parse("browser_fill"), Some(Op::Fill));
+        assert_eq!(Op::parse("browser.fill"), Some(Op::Fill));
+        assert_eq!(Op::parse("browser_upload"), Some(Op::Upload));
+        assert_eq!(Op::parse("browser.upload"), Some(Op::Upload));
         assert_eq!(Op::parse("browser.cdp"), Some(Op::Cdp));
+        assert_eq!(Op::parse("wait_for_text"), Some(Op::Wait));
+        assert_eq!(Op::parse("browser.waitForText"), Some(Op::Wait));
         assert_eq!(Op::parse("open_tab"), Some(Op::OpenTab));
+        assert_eq!(Op::parse("show_tab"), Some(Op::ShowTab));
+        assert_eq!(Op::parse("browser.show"), Some(Op::ShowTab));
         assert_eq!(Op::parse("browser.navigate"), Some(Op::Navigate));
         assert_eq!(Op::parse("browser.screenshot"), Some(Op::Screenshot));
         assert_eq!(Op::parse("screenshot_tab"), Some(Op::Screenshot));
@@ -1268,11 +1760,15 @@ mod tests {
             Op::Read,
             Op::Find,
             Op::Eval,
+            Op::Fill,
+            Op::Upload,
             Op::Cdp,
             Op::OpenTab,
             Op::CloseTab,
+            Op::ShowTab,
             Op::FocusTab,
             Op::Navigate,
+            Op::Wait,
             Op::Screenshot,
         ] {
             assert_eq!(Op::parse(op.method()), Some(op));
@@ -1377,9 +1873,40 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_is_numbered_from_one() {
-        assert_eq!(tab_arg(&json!({ "tab": 2 })).unwrap(), 2);
-        assert!(tab_arg(&json!({ "tab": 0 })).is_err());
+    fn a_long_script_is_wrapped_without_a_character_cap() {
+        let code = "return 1;\n".repeat(2_000);
+        assert!(code.chars().count() >= 20_000);
+        let expression = eval_expression(&code);
+        assert!(expression.contains(&code));
+    }
+
+    #[test]
+    fn a_fill_expression_carries_the_full_long_text_and_target_mode() {
+        let text = "description ".repeat(1_500);
+        let expression = fill_expression("e7", &text, &json!({ "refOnly": true }));
+        assert!(expression.contains("return __hook.fill(\"e7\","));
+        assert!(expression.contains("\"refOnly\":true"));
+        assert!(expression.contains(&"description ".repeat(1_500)));
+        assert!(expression.contains("globalThis.__hook"));
+    }
+
+    #[test]
+    fn a_wait_script_carries_the_condition_mode_and_timeout() {
+        let js = wait_expression("Ready \"now\"", true, true, 2500);
+        assert!(js.contains("var source = \"Ready \\\"now\\\"\";"), "{js}");
+        assert!(js.contains("var isRegex = true;"));
+        assert!(js.contains("var gone = true;"));
+        assert!(js.contains("var timeout = 2500;"));
+        assert!(js.contains("__hook.text(document.body)"));
+    }
+
+    #[test]
+    fn a_tab_is_named_by_its_stable_short_id() {
+        assert_eq!(tab_arg(&json!({ "tab": "t3" })).unwrap(), "t3");
+        assert_eq!(tab_arg(&json!({ "tab": "  t12  " })).unwrap(), "t12");
+        // An old ordinal number, an empty id and a missing one are refused.
+        assert!(tab_arg(&json!({ "tab": 2 })).is_err());
+        assert!(tab_arg(&json!({ "tab": "" })).is_err());
         assert!(tab_arg(&json!({})).is_err());
     }
 
@@ -1403,4 +1930,372 @@ mod tests {
         tasks.answer(&id, json!({ "ok": true, "tabs": [] }));
         assert_eq!(waiting.await.unwrap().unwrap()["ok"], true);
     }
+    /// End-to-end over a real Hook Browser build: starts a browser host in
+    /// this process, launches Chrome against its channel, and exercises the
+    /// Rust wrappers plus the C++/JS implementations through perform.
+    ///
+    /// Ignored by default because it needs a built browser. Point
+    /// HOOK_BROWSER_BIN at it, or build out/Dev on Windows, and run:
+    ///   cargo test -p hook-core real_browser_tools -- --ignored --nocapture
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs a built Hook Browser (set HOOK_BROWSER_BIN)"]
+    async fn real_browser_tools_through_perform_end_to_end() {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::process::Command;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+        use futures_util::FutureExt;
+
+        let chrome = std::env::var("HOOK_BROWSER_BIN").unwrap_or_else(|_| {
+            r"C:\Dev\cr\src\out\Dev\chrome.exe".to_string()
+        });
+        if !std::path::Path::new(&chrome).exists() {
+            eprintln!("skipping: no Hook Browser build at {chrome}");
+            return;
+        }
+
+        let html = r#"<!doctype html><meta charset="utf-8"><title>Rust probe</title>
+<input id="plain">
+<input id="file" type="file" accept=".txt" multiple>
+<p id="late"></p><p id="second"></p>
+<script>
+setTimeout(function () { document.getElementById('late').textContent = 'Ready later'; }, 250);
+setTimeout(function () {
+  document.getElementById('late').textContent = '';
+  document.getElementById('second').textContent = 'Changed later';
+}, 800);
+</script>"#;
+        let fixture = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fixture_addr = fixture.local_addr().unwrap();
+        fixture.set_nonblocking(true).unwrap();
+        let stop_fixture = Arc::new(AtomicBool::new(false));
+        let stop_fixture_thread = stop_fixture.clone();
+        let fixture_thread = std::thread::spawn(move || {
+            while !stop_fixture_thread.load(Ordering::Relaxed) {
+                match fixture.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut buffer = [0u8; 2048];
+                        let _ = stream.read(&mut buffer);
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            html.len(),
+                            html
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir()
+            .join(format!("hook-core-e2e-{}-{stamp}", std::process::id()));
+        let shared = root.join(".hook");
+        let data = root.join("data");
+        let profile = root.join("profile");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&profile).unwrap();
+        let old_shared = std::env::var_os("HOOK_SHARED_DIR");
+        std::env::set_var("HOOK_SHARED_DIR", &shared);
+        // The channel's browser-task routes are gated on a signed-in session.
+        // A local fake session lets the test drive the real host without a
+        // network account; the browser page is forced signed-in too.
+        std::fs::write(
+            shared.join("account.json"),
+            r#"{"version":1,"session":{"token":"test-token","email":"test@example.com","name":"Test","subject":"test-subject","signedInAt":0}}"#,
+        )
+        .unwrap();
+
+        let state = crate::boot::start(crate::boot::StartOptions {
+            data_dir: data.clone(),
+            resource_dir: None,
+            product: crate::Product::Browser,
+            capabilities: crate::Capabilities::browser(),
+            events: Arc::new(crate::NoopSink),
+            version: "test",
+        })
+        .expect("the browser host starts");
+        // The background sync check would revoke this fake token against the
+        // real account service; keep a copy and restore it while the test runs.
+        let saved_session = state.auth.session();
+
+        let debug_port = {
+            let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+            probe.local_addr().unwrap().port()
+        };
+        let mut child = Command::new(&chrome)
+            .args([
+                format!("--user-data-dir={}", profile.display()),
+                "--no-default-browser-check".into(),
+                "--disable-breakpad".into(),
+                "--disable-backgrounding-occluded-windows".into(),
+                "--disable-renderer-backgrounding".into(),
+                "--disable-features=CalculateNativeWinOcclusion".into(),
+                format!("--remote-debugging-port={debug_port}"),
+                "--hook-no-host".into(),
+                "--hook-signin-state=in".into(),
+                "chrome://hook/".into(),
+            ])
+            .env("HOOK_SHARED_DIR", &shared)
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("Chrome starts");
+
+        let mut ready = false;
+        for _ in 0..100 {
+            if TcpStream::connect(("127.0.0.1", debug_port)).is_ok() {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(ready, "Chrome's debugging port never opened");
+        let new_tab_url =
+            format!("http://127.0.0.1:{debug_port}/json/new?chrome://hook/");
+        let mut attached = false;
+        for attempt in 0..250 {
+            if state.auth.token().is_none() {
+                if let Some(session) = &saved_session {
+                    let _ = state.auth.save_session(session);
+                }
+            }
+            if state.browser.attached() {
+                attached = true;
+                break;
+            }
+            // Open the signed-in Hook page as soon as DevTools answers. curl
+            // waits for the response and is present on every supported CI.
+            if attempt % 10 == 0 {
+                let _ = Command::new("curl")
+                    .args(["-s", "-X", "PUT", &new_tab_url])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if !attached {
+            let _ = child.kill();
+            #[cfg(windows)]
+            let _ = Command::new("taskkill")
+                .args(["/F", "/T", "/PID", &child.id().to_string()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            stop_fixture.store(true, Ordering::Relaxed);
+            let _ = fixture_thread.join();
+            crate::shutdown(&state);
+            let _ = std::fs::remove_dir_all(&root);
+            panic!("the browser never polled the host channel");
+        }
+
+        let outcome = std::panic::AssertUnwindSafe(async {
+            let fixture_url = format!("http://127.0.0.1:{}/", fixture_addr.port());
+            let listed = perform(&state, Op::Tabs, &json!({})).await?;
+            let source = listed["tabs"][0]["id"]
+                .as_str()
+                .expect("a listed tab has an id")
+                .to_string();
+
+            let opened = perform(
+                &state,
+                Op::OpenTab,
+                &json!({ "tab": source, "url": fixture_url }),
+            )
+            .await?;
+            assert_eq!(opened["url"], fixture_url, "open returns the final URL");
+            assert_eq!(opened["title"], "Rust probe");
+            let tab = opened["tab"].as_str().expect("opened tab id").to_string();
+            assert_eq!(opened["hidden"], false);
+
+            let appeared = perform(
+                &state,
+                Op::Wait,
+                &json!({ "tab": tab, "text": "Ready later", "timeout_ms": 3000 }),
+            )
+            .await?;
+            assert_eq!(appeared["ok"], true);
+            assert!(appeared["snippet"].as_str().unwrap().contains("Ready later"));
+            assert!(appeared["offset"].as_u64().is_some());
+
+            let gone = perform(
+                &state,
+                Op::Wait,
+                &json!({ "tab": tab, "text": "Ready later", "gone": true, "timeout_ms": 3000 }),
+            )
+            .await?;
+            assert_eq!(gone["gone"], true);
+
+            let regex = perform(
+                &state,
+                Op::Wait,
+                &json!({ "tab": tab, "regex": "Changed", "timeout_ms": 3000 }),
+            )
+            .await?;
+            assert_eq!(regex["matched"], true);
+
+            let timed_out = perform(
+                &state,
+                Op::Wait,
+                &json!({ "tab": tab, "text": "Never on this page", "timeout_ms": 150 }),
+            )
+            .await
+            .unwrap_err();
+            assert!(timed_out.contains("Waited 150ms"), "{timed_out}");
+            assert!(timed_out.contains("shows:"), "{timed_out}");
+
+            let long_text = "Long value ".repeat(1_300);
+            let filled = perform(
+                &state,
+                Op::Fill,
+                &json!({ "tab": tab, "selector": "#plain", "text": long_text }),
+            )
+            .await?;
+            assert_eq!(filled["length"], long_text.chars().count());
+            let mut long_script = " ".repeat(12_500);
+            long_script.push_str("return document.querySelector('#plain').value.length;");
+            let evaluated = perform(
+                &state,
+                Op::Eval,
+                &json!({ "tab": tab, "code": long_script }),
+            )
+            .await?;
+            assert_eq!(evaluated["value"], long_text.chars().count());
+
+            let upload_path = root.join("upload.txt");
+            std::fs::write(&upload_path, b"upload body").unwrap();
+            let uploaded = perform(
+                &state,
+                Op::Upload,
+                &json!({
+                    "tab": tab,
+                    "selector": "#file",
+                    "files": [upload_path.display().to_string()],
+                }),
+            )
+            .await?;
+            assert_eq!(uploaded["files"][0]["name"], "upload.txt");
+            assert_eq!(uploaded["files"][0]["size"].as_f64(), Some(11.0));
+            assert_eq!(uploaded["accept"], ".txt");
+            assert_eq!(uploaded["multiple"], true);
+
+            let before_hidden = perform(&state, Op::Tabs, &json!({})).await?;
+            let active_before = before_hidden["tabs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["active"] == true)
+                .and_then(|row| row["id"].as_str())
+                .unwrap()
+                .to_string();
+            let hidden = perform(
+                &state,
+                Op::OpenTab,
+                &json!({ "hidden": true, "url": format!("{fixture_url}?hidden=1") }),
+            )
+            .await?;
+            assert_eq!(hidden["hidden"], true);
+            assert_eq!(hidden["active"], false);
+            let hidden_id = hidden["tab"].as_str().unwrap().to_string();
+            let with_hidden = perform(&state, Op::Tabs, &json!({})).await?;
+            let hidden_row = with_hidden["tabs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == hidden_id)
+                .unwrap();
+            assert_eq!(hidden_row["hidden"], true);
+            assert_eq!(hidden_row["active"], false);
+            let hidden_shot = perform(
+                &state,
+                Op::Screenshot,
+                &json!({ "tab": hidden_id }),
+            )
+            .await
+            .unwrap_err();
+            assert!(hidden_shot.contains("hidden"), "{hidden_shot}");
+            let active_after_hidden = with_hidden["tabs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["active"] == true)
+                .and_then(|row| row["id"].as_str())
+                .unwrap()
+                .to_string();
+            assert_eq!(active_after_hidden, active_before);
+
+            let shown = perform(&state, Op::ShowTab, &json!({ "tab": hidden_id })).await?;
+            assert_eq!(shown["id"], hidden_id);
+            assert_eq!(shown["hidden"], false);
+            let with_shown = perform(&state, Op::Tabs, &json!({})).await?;
+            let shown_row = with_shown["tabs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == hidden_id)
+                .unwrap();
+            assert_eq!(shown_row["hidden"], false);
+            assert_eq!(shown_row["active"], true);
+
+            let hidden_two = perform(
+                &state,
+                Op::OpenTab,
+                &json!({ "hidden": true, "url": "about:blank" }),
+            )
+            .await?;
+            let hidden_two_id = hidden_two["tab"].as_str().unwrap().to_string();
+            let closed = perform(
+                &state,
+                Op::CloseTab,
+                &json!({ "tab": hidden_two_id }),
+            )
+            .await?;
+            assert_eq!(closed["closed"], hidden_two_id);
+            let after_close = perform(&state, Op::Tabs, &json!({})).await?;
+            assert!(!after_close["tabs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == hidden_two_id));
+
+            Ok::<Value, String>(json!({ "hidden": hidden_id }))
+        })
+        .catch_unwind()
+        .await;
+
+        let _ = child.kill();
+        #[cfg(windows)]
+        {
+            let _ = Command::new("taskkill")
+                .args(["/F", "/T", "/PID", &child.id().to_string()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+        stop_fixture.store(true, Ordering::Relaxed);
+        let _ = fixture_thread.join();
+        crate::shutdown(&state);
+        match old_shared {
+            Some(value) => std::env::set_var("HOOK_SHARED_DIR", value),
+            None => std::env::remove_var("HOOK_SHARED_DIR"),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        match outcome {
+            Ok(result) => {
+                result.expect("browser integration checks pass");
+            }
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    }
+
 }

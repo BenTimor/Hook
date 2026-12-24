@@ -1,32 +1,32 @@
-// Hook Browser: the helpers `run_js` gives an agent.
+// Hook Browser: the helpers run_js gives an agent.
 //
-// One file. It is embedded into `hook-core` with `include_str!`, prepended to
-// every `run_js` expression, and installed into the page as `globalThis.__hook`
+// One file. It is embedded into hook-core with include_str!, prepended to
+// every run_js expression, and installed into the page as globalThis.__hook
 // on first use. The point is that a model writes three lines against a
-// documented object instead of rebuilding a DOM recipe every turn — and that
+// documented object instead of rebuilding a DOM recipe every turn - and that
 // the recipes live here, where they can be read, reviewed and changed without
 // a Chromium rebuild.
 //
-// Nothing here is *trusted* input: `el.click()` dispatches an untrusted event,
-// and a page that checks `event.isTrusted` will ignore it. The trusted path is
-// `browser_cdp` with `Input.dispatchMouseEvent` / `Input.dispatchKeyEvent`, and
+// Nothing here is *trusted* input: el.click() dispatches an untrusted event,
+// and a page that checks event.isTrusted will ignore it. The trusted path is
+// browser_cdp with Input.dispatchMouseEvent / Input.dispatchKeyEvent, and
 // the tool description says so.
 //
-// Refs: `snapshot()` numbers the interactive elements it found (`e1`, `e2`, …)
-// and keeps the mapping here, so `click('e3')` in the *next* call finds the
+// Refs: snapshot() numbers the interactive elements it found (e1, e2, ...)
+// and keeps the mapping here, so click('e3') in the *next* call finds the
 // same element. A ref belongs to one document: after a navigation it is gone and
-// a fresh `snapshot()` is the answer.
+// a fresh snapshot() is the answer.
 
 (function () {
   'use strict';
 
-  var VERSION = 1;
+  var VERSION = 3;
   var MAX_ELEMENTS = 200;
   var MAX_NAME = 120;
   var MAX_HITS = 20;
   var MAX_ERRORS = 20;
 
-  // 'e12' -> Element, and Element -> 12. Both, so a snapshot keeps refs stable
+  // e12 -> Element, and Element -> 12. Both, so a snapshot keeps refs stable
   // across calls and a row can name the element it describes.
   var refs = new Map();
   var numbers = new WeakMap();
@@ -36,7 +36,90 @@
   var INTERACTIVE =
     'a[href],button,input,select,textarea,summary,[role],[onclick],' +
     '[contenteditable=""],[contenteditable="true"],' +
-    '[tabindex]:not([tabindex="-1"])';
+    '[tabindex]:not([tabindex="-1"]),dialog[open],' +
+    '[role="dialog"],[role="alertdialog"],[aria-modal="true"]';
+
+  var SKIP_TEXT = 'script,style,noscript,template,svg,canvas,iframe';
+  var BLOCK = /^(P|DIV|SECTION|ARTICLE|MAIN|HEADER|FOOTER|LI|UL|OL|DL|DT|DD|TR|TD|TH|TABLE|H[1-6]|BLOCKQUOTE|PRE|FIGURE|FIGCAPTION|ADDRESS|DETAILS|SUMMARY|DIALOG|FORM|FIELDSET)$/;
+
+  function computedHidden(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.hidden) return true;
+    if (el.getAttribute('aria-hidden') === 'true') return true;
+    if (el.tagName === 'DIALOG' && !el.hasAttribute('open')) return true;
+    var style;
+    try {
+      style = getComputedStyle(el);
+    } catch (error) {
+      return false;
+    }
+    if (!style) return false;
+    if (style.display === 'none' || style.visibility === 'hidden' ||
+        style.visibility === 'collapse' || style.contentVisibility === 'hidden') {
+      return true;
+    }
+    if (parseFloat(style.opacity) === 0) return true;
+    return false;
+  }
+
+  // Walk every DOM parent up and out of open shadow roots. A node hidden by a
+  // shadow host is hidden, even though closest() cannot see across the boundary.
+  function hiddenInTree(el) {
+    for (var node = el; node; ) {
+      if (node.nodeType === 1 && computedHidden(node)) return true;
+      if (node.parentNode) node = node.parentNode;
+      else if (node.host) node = node.host;
+      else break;
+    }
+    return false;
+  }
+
+  function visible(el) {
+    if (!el || el.nodeType !== 1 || !el.isConnected) return false;
+    if (hiddenInTree(el)) return false;
+    var rect = el.getBoundingClientRect();
+    if (rect.width < 1 && rect.height < 1) return false;
+    return true;
+  }
+
+  // The composed tree: open shadow roots and slot assigned nodes in their
+  // rendered order. The host's light children are reached through its slots,
+  // never walked twice.
+  function walkComposed(root, onElement, onText) {
+    var stop = false;
+    function walk(node) {
+      if (!node || stop) return;
+      if (node.nodeType === 3) {
+        if (onText && onText(node) === false) stop = true;
+        return;
+      }
+      if (node.nodeType === 9 || node.nodeType === 11) {
+        for (var f = node.firstChild; f && !stop; f = f.nextSibling) walk(f);
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      if (computedHidden(node)) return;
+      if (onElement && onElement(node) === false) {
+        stop = true;
+        return;
+      }
+      if (node.tagName === 'SLOT') {
+        var assigned = [];
+        try {
+          assigned = node.assignedNodes ? node.assignedNodes({flatten: true}) : [];
+        } catch (error) {}
+        var children = assigned && assigned.length ? assigned : node.childNodes;
+        for (var i = 0; i < children.length && !stop; i++) walk(children[i]);
+        return;
+      }
+      if (node.shadowRoot) {
+        for (var s = node.shadowRoot.firstChild; s && !stop; s = s.nextSibling) walk(s);
+        return;
+      }
+      for (var c = node.firstChild; c && !stop; c = c.nextSibling) walk(c);
+    }
+    walk(root);
+  }
 
   function number(el) {
     var known = numbers.get(el);
@@ -51,28 +134,37 @@
     return el ? 'e' + number(el) : null;
   }
 
-  // A ref, a CSS selector, an Element, or nothing. A string that looks like a
-  // ref is tried as one first; a page is allowed to have `#e3` as well.
+  function matches(el, selector) {
+    try {
+      return el.matches(selector);
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function queryDeep(selector, root) {
+    var found = null;
+    walkComposed(root || document, function (el) {
+      if (matches(el, selector)) {
+        found = el;
+        return false;
+      }
+    });
+    return found;
+  }
+
+  // A ref, a CSS selector (also inside open shadow roots), an Element, or
+  // nothing. A string that looks like a ref is tried as one first; a page is
+  // allowed to have #e3 as well.
   function resolve(target) {
     if (target === null || target === undefined || target === '') return null;
     if (typeof target !== 'string') return target;
     if (refs.has(target)) return refs.get(target);
-    try {
-      return document.querySelector(target);
-    } catch (error) {
-      return null;
-    }
+    return queryDeep(target);
   }
 
-  function visible(el) {
-    if (!el || el.nodeType !== 1 || !el.isConnected) return false;
-    var rect = el.getBoundingClientRect();
-    if (rect.width < 1 && rect.height < 1) return false;
-    var style = getComputedStyle(el);
-    if (style.visibility === 'hidden' || style.display === 'none') return false;
-    if (style.opacity === '0') return false;
-    if (el.closest('[aria-hidden="true"]')) return false;
-    return true;
+  function byRef(id) {
+    return typeof id === 'string' && refs.has(id) ? refs.get(id) : null;
   }
 
   function clean(text, limit) {
@@ -82,11 +174,104 @@
       .slice(0, limit);
   }
 
+  function renderedText(root) {
+    var out = [];
+    function walk(node) {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        var words = node.nodeValue;
+        if (words && words.trim()) out.push(words.replace(/\s+/g, ' '));
+        return;
+      }
+      if (node.nodeType === 9 || node.nodeType === 11) {
+        for (var f = node.firstChild; f; f = f.nextSibling) walk(f);
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      if (computedHidden(node)) return;
+      if (matches(node, SKIP_TEXT)) return;
+      if (node.tagName === 'BR') {
+        out.push('\n');
+        return;
+      }
+      var block = BLOCK.test(node.tagName);
+      if (block) out.push('\n');
+      if (node.tagName === 'SLOT') {
+        var assigned = [];
+        try {
+          assigned = node.assignedNodes ? node.assignedNodes({flatten: true}) : [];
+        } catch (error) {}
+        var children = assigned && assigned.length ? assigned : node.childNodes;
+        for (var i = 0; i < children.length; i++) walk(children[i]);
+      } else if (node.shadowRoot) {
+        for (var s = node.shadowRoot.firstChild; s; s = s.nextSibling) walk(s);
+      } else {
+        for (var c = node.firstChild; c; c = c.nextSibling) walk(c);
+      }
+      if (block) out.push('\n');
+    }
+    walk(root);
+    return out.join('')
+      .replace(/[ \t]+/g, ' ')
+      .replace(/ ?\n ?/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  function isDialog(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.tagName === 'DIALOG') return true;
+    var role = (el.getAttribute('role') || '').toLowerCase();
+    if (role === 'dialog' || role === 'alertdialog' ||
+        el.getAttribute('aria-modal') === 'true') {
+      return true;
+    }
+    try {
+      return el.matches(':popover-open');
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function isModal(el) {
+    try {
+      return el.matches(':modal');
+    } catch (error) {
+      return el.tagName === 'DIALOG' && el.hasAttribute('open');
+    }
+  }
+
+  function modalInTree(el) {
+    for (var node = el; node; ) {
+      if (node.nodeType === 1 && isDialog(node) && isModal(node)) return true;
+      if (node.parentNode) node = node.parentNode;
+      else if (node.host) node = node.host;
+      else break;
+    }
+    return false;
+  }
+
+  function visibleDialogs() {
+    var out = [];
+    walkComposed(document, function (el) {
+      if (!isDialog(el) || !visible(el)) return;
+      out.push({
+        tag: el.tagName.toLowerCase(),
+        role: roleOf(el),
+        name: nameOf(el),
+        modal: isModal(el),
+        text: clean(renderedText(el), 1000)
+      });
+    });
+    return out;
+  }
+
   function nameOf(el) {
     var label = el.getAttribute('aria-label') || el.getAttribute('alt') ||
       el.getAttribute('title');
-    if (!label && el.labels && el.labels.length) label = el.labels[0].innerText;
+    if (!label && el.labels && el.labels.length) label = renderedText(el.labels[0]);
     if (!label && el.innerText) label = el.innerText;
+    if (!label && el.shadowRoot) label = renderedText(el);
     if (!label && el.value !== null && el.value !== undefined) {
       label = String(el.value);
     }
@@ -103,12 +288,14 @@
     if (tag === 'SELECT') return 'select';
     if (tag === 'TEXTAREA') return 'textbox';
     if (tag === 'SUMMARY') return 'summary';
+    if (tag === 'DIALOG') return 'dialog';
     if (tag === 'INPUT') {
       var type = (el.type || 'text').toLowerCase();
       if (type === 'submit' || type === 'button' || type === 'reset') return 'button';
       if (type === 'checkbox' || type === 'radio') return 'checkbox';
       return 'textbox';
     }
+    if (el.isContentEditable) return 'textbox';
     return tag.toLowerCase();
   }
 
@@ -130,39 +317,60 @@
   }
 
   // What an agent needs to decide what to do next on a page it has not seen:
-  // the interactive elements, in reading order, with a stable ref each.
+  // the interactive elements in composed reading order, including open shadow
+  // roots, slots, custom elements and visible top-layer dialogs.
   function snapshot(options) {
     options = options || {};
     var limit = Math.min(options.limit || 120, MAX_ELEMENTS);
-    var nodes = document.querySelectorAll(options.selector || INTERACTIVE);
+    var selector = options.selector || INTERACTIVE;
     var elements = [];
     var seen = new Set();
-    for (var i = 0; i < nodes.length && elements.length < limit; i++) {
-      var el = nodes[i];
-      if (seen.has(el) || !visible(el)) continue;
+    walkComposed(document, function (el) {
+      if (!matches(el, selector) || seen.has(el) || !visible(el)) return;
       seen.add(el);
       var row = {
         ref: refOf(el),
         tag: el.tagName.toLowerCase(),
         role: roleOf(el),
-        name: nameOf(el)
+        name: nameOf(el),
+        visible: true
       };
+      var disabled = el.disabled || el.getAttribute('aria-disabled') === 'true';
+      if (disabled) row.disabled = true;
       if (el.tagName === 'A' && el.href) row.href = el.href;
+      if (isDialog(el)) {
+        row.dialog = true;
+      }
+      if (modalInTree(el)) row.modal = true;
+      var type = (el.type || '').toLowerCase();
+      var checkable = (el.tagName === 'INPUT' && (type === 'checkbox' || type === 'radio')) ||
+        roleOf(el) === 'checkbox' || roleOf(el) === 'radio' || roleOf(el) === 'switch';
+      if (checkable) {
+        row.checked = ('checked' in el) ? !!el.checked : el.getAttribute('aria-checked') === 'true';
+      }
       if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') {
-        var type = (el.type || el.tagName).toLowerCase();
-        row.input = type;
-        if (el.disabled) row.disabled = true;
+        row.input = type || el.tagName.toLowerCase();
         if (el.name) row.field = el.name;
-        if (type === 'checkbox' || type === 'radio') row.checked = !!el.checked;
-        else if (el.value) row.value = clean(el.value, 120);
+        if (el.value !== undefined && el.value !== null && el.value !== '') {
+          row.value = clean(el.value, 120);
+        }
         if (el.tagName === 'SELECT') {
           row.options = Array.prototype.slice.call(el.options, 0, 30).map(function (option) {
             return clean(option.text, 80);
           });
         }
+      } else if (el.isContentEditable) {
+        row.input = 'contenteditable';
+        var editable = clean(renderedText(el), 120);
+        if (editable) row.value = editable;
+      } else if (el.tagName !== 'BUTTON' && el.value !== undefined &&
+                 el.value !== null && el.value !== '') {
+        row.value = clean(el.value, 120);
       }
+      if (!row.href && el.href) row.href = el.href;
       elements.push(row);
-    }
+      if (elements.length >= limit) return false;
+    });
     return {
       url: location.href,
       title: document.title,
@@ -174,8 +382,8 @@
     };
   }
 
-  // Where the words are, with the element that holds them — the thing a
-  // character offset cannot say.
+  // Where the words are, with the element that holds them - the thing a
+  // character offset cannot say. Walks shadow roots, slots and visible dialogs.
   function find(needle, options) {
     options = options || {};
     var pattern;
@@ -187,32 +395,29 @@
       var escaped = String(needle).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       pattern = new RegExp(escaped, 'i');
     }
-    var limit = options.limit || 10;
+    var limit = Math.min(options.limit || 10, MAX_HITS);
     var hits = [];
-    var root = document.body || document.documentElement;
-    if (!root) return { query: String(needle), hits: hits, count: 0 };
-    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    var node;
-    while ((node = walker.nextNode()) && hits.length < Math.min(limit, MAX_HITS)) {
+    walkComposed(document, null, function (node) {
       var text = node.nodeValue;
-      if (!text || !pattern.test(text)) continue;
+      if (!text || !pattern.test(text)) return;
       var parent = node.parentElement;
-      if (!parent || parent.closest('script,style,noscript,template')) continue;
+      if (!parent || !visible(parent)) return;
+      if (matches(parent, 'script,style,noscript,template')) return;
       hits.push({
-        ref: visible(parent) ? refOf(parent) : null,
+        ref: refOf(parent),
         tag: parent.tagName.toLowerCase(),
         text: clean(text, 200),
-        context: clean(parent.innerText, 300)
+        context: clean(renderedText(parent), 300)
       });
-    }
+      if (hits.length >= limit) return false;
+    });
     return { query: String(needle), hits: hits, count: hits.length };
   }
 
   function text(target) {
     var el = target === undefined || target === null ? document.body : resolve(target);
     if (!el) return '';
-    var body = el.innerText || el.textContent || '';
-    return String(body).replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+    return renderedText(el);
   }
 
   function scrollIntoView(el) {
@@ -239,7 +444,7 @@
     }
     if (options.double) {
       el.dispatchEvent(new MouseEvent('dblclick', {
-        bubbles: true, cancelable: true, view: window
+        bubbles: true, cancelable: true, composed: true, view: window
       }));
     } else {
       el.click();
@@ -254,7 +459,7 @@
   }
 
   // A value a framework actually notices: the native setter, then the events
-  // React and Vue listen for. `el.value = x` alone leaves half the web unchanged.
+  // React and Vue listen for. el.value = x alone leaves half the web unchanged.
   function setValue(el, value) {
     var tag = el.tagName;
     if (tag === 'SELECT') {
@@ -285,20 +490,82 @@
     if (el.isContentEditable) {
       el.textContent = text;
       el.dispatchEvent(new InputEvent('input', {
-        bubbles: true, data: text, inputType: 'insertText'
+        bubbles: true, composed: true, data: text, inputType: 'insertText'
       }));
     } else if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') {
       setValue(el, text);
       el.dispatchEvent(new InputEvent('input', {
-        bubbles: true, data: text, inputType: 'insertText'
+        bubbles: true, composed: true, data: text, inputType: 'insertText'
       }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
     } else {
       el.textContent = text;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     }
     var value_now = el.value !== undefined && el.value !== null ? el.value : el.textContent;
     return { ok: true, ref: refOf(el), value: String(value_now) };
+  }
+
+  // Fill a text field the way typing or pasting would: the native value
+  // setter, then input and change events that React/Angular controls see. This
+  // is also what makes a long description one call instead of a huge run_js.
+  function fill(target, value, options) {
+    options = options || {};
+    var el;
+    if (options.refOnly) {
+      el = typeof target === 'string' && refs.has(target) ? refs.get(target) : null;
+    } else if (options.selectorOnly) {
+      el = queryDeep(String(target));
+    } else {
+      el = resolve(target);
+    }
+    if (!el) {
+      throw new Error('Nothing on the page matches ' + JSON.stringify(String(target)) + '.');
+    }
+    scrollIntoView(el);
+    if (el.focus) {
+      try {
+        el.focus({ preventScroll: true });
+      } catch (error) {
+        el.focus();
+      }
+    }
+    var text = value === null || value === undefined ? '' : String(value);
+    var tag = el.tagName;
+    if (el.isContentEditable) {
+      el.textContent = text;
+      el.dispatchEvent(new InputEvent('input', {
+        bubbles: true, composed: true, data: text, inputType: 'insertText'
+      }));
+      el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+      return {
+        ok: true,
+        ref: refOf(el),
+        tag: tag.toLowerCase(),
+        input: 'contenteditable',
+        length: String(el.textContent || '').length
+      };
+    }
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+      throw new Error('That element is a ' + tag.toLowerCase() +
+        ', not a text input, textarea or contenteditable field.');
+    }
+    var type = tag === 'INPUT' ? (el.type || 'text').toLowerCase() : 'textarea';
+    if (tag === 'INPUT' && /^(file|checkbox|radio|submit|button|reset|hidden|image|range|color)$/.test(type)) {
+      throw new Error('That input is type "' + type + '" and cannot be filled as text.');
+    }
+    setValue(el, text);
+    el.dispatchEvent(new InputEvent('input', {
+      bubbles: true, composed: true, data: text, inputType: 'insertText'
+    }));
+    el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+    return {
+      ok: true,
+      ref: refOf(el),
+      tag: tag.toLowerCase(),
+      input: type,
+      length: String(el.value === undefined || el.value === null ? '' : el.value).length
+    };
   }
 
   var KEY_CODES = {
@@ -307,11 +574,11 @@
   };
 
   // Untrusted keys do not type text, but they do drive the handlers pages
-  // install (`keydown` for Enter, Escape to close a dialog), which is what an
+  // install (keydown for Enter, Escape to close a dialog), which is what an
   // agent reaching for this wants.
   function press(key, options) {
     options = options || {};
-    var el = resolve(options.on) || document.activeElement || document.body;
+    var el = resolve(options.on) || activeElementDeep() || document.body;
     if (!el) throw new Error('There is nothing on the page to send a key to.');
     var init = { key: key, bubbles: true, cancelable: true, composed: true };
     init.code = key;
@@ -370,13 +637,13 @@
       var value = String(what);
       if (/^(sel|css):/.test(value)) {
         var selector = value.replace(/^(sel|css):/, '');
-        check = function () { return !!document.querySelector(selector); };
+        check = function () { return !!queryDeep(selector); };
       } else if (/^(url|href):/.test(value)) {
         var fragment = value.replace(/^(url|href):/, '');
         check = function () { return location.href.indexOf(fragment) !== -1; };
       } else {
         check = function () {
-          return (document.body ? document.body.innerText : '').indexOf(value) !== -1;
+          return renderedText(document.body).indexOf(value) !== -1;
         };
       }
     }
@@ -398,8 +665,16 @@
     );
   }
 
-  function state() {
+  function activeElementDeep() {
     var active = document.activeElement;
+    while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+      active = active.shadowRoot.activeElement;
+    }
+    return active;
+  }
+
+  function state() {
+    var active = activeElementDeep();
     return {
       url: location.href,
       title: document.title,
@@ -408,7 +683,8 @@
       viewport: viewport(),
       focused: active
         ? { tag: active.tagName.toLowerCase(), name: nameOf(active), ref: visible(active) ? refOf(active) : null }
-        : null
+        : null,
+      dialogs: visibleDialogs()
     };
   }
 
@@ -448,14 +724,15 @@
   }
 
   globalThis.__hook = {
-    // Keep this line in step with RUNTIME_VERSION in `browser.rs`; the test
+    // Keep this line in step with RUNTIME_VERSION in browser.rs; the test
     // there fails when the two drift apart.
-    version: 1,
+    version: 3,
     snapshot: snapshot,
     find: find,
     text: text,
     click: click,
     type: type,
+    fill: fill,
     press: press,
     scroll: scroll,
     waitFor: waitFor,
@@ -463,6 +740,7 @@
     frames: frames,
     errors: function () { return errors.slice(); },
     resolve: resolve,
+    byRef: byRef,
     ref: refOf,
     sleep: function (ms) {
       return new Promise(function (done) {

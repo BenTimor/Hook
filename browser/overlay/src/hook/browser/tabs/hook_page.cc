@@ -29,53 +29,166 @@ constexpr char kReadScript[] = R"JS(
 (function () {
   var skip = 'script,style,noscript,template,svg,canvas,iframe,nav,aside,footer,form,' +
              '[role="navigation"],[role="banner"],[role="contentinfo"],[aria-hidden="true"]';
+  var overlaySkip = 'script,style,noscript,template,svg,canvas,iframe,[aria-hidden="true"]';
+  var blocks = /^(P|DIV|SECTION|ARTICLE|MAIN|HEADER|FOOTER|LI|UL|OL|DL|DT|DD|TR|TD|TH|TABLE|H[1-6]|BLOCKQUOTE|PRE|FIGURE|FIGCAPTION|ADDRESS|DETAILS|SUMMARY|DIALOG|FORM|FIELDSET)$/;
+
+  function styleHidden(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.hidden) return true;
+    if (el.getAttribute('aria-hidden') === 'true') return true;
+    if (el.tagName === 'DIALOG' && !el.hasAttribute('open')) return true;
+    var style;
+    try { style = getComputedStyle(el); } catch (error) { return false; }
+    if (!style) return false;
+    if (style.display === 'none' || style.visibility === 'hidden' ||
+        style.visibility === 'collapse' || style.contentVisibility === 'hidden') {
+      return true;
+    }
+    return parseFloat(style.opacity) === 0;
+  }
+
+  function visible(el) {
+    if (!el || el.nodeType !== 1 || !el.isConnected) return false;
+    if (styleHidden(el)) return false;
+    var rect = el.getBoundingClientRect();
+    return rect.width >= 1 || rect.height >= 1;
+  }
+
+  function matches(el, selector) {
+    try { return el.matches(selector); } catch (error) { return false; }
+  }
+
+  function childNodesFor(node) {
+    if (node.tagName === 'SLOT') {
+      var assigned = [];
+      try {
+        assigned = node.assignedNodes ? node.assignedNodes({flatten: true}) : [];
+      } catch (error) {}
+      return assigned && assigned.length ? assigned : node.childNodes;
+    }
+    if (node.shadowRoot) return node.shadowRoot.childNodes;
+    return node.childNodes;
+  }
+
+  function clean(text, limit) {
+    return String(text === null || text === undefined ? '' : text)
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, limit);
+  }
+
+  // The composed tree: open shadow roots, slots, custom elements and visible
+  // top-layer dialogs. Hidden and closed descendants never contribute.
+  function textOf(root, wantHeadings, skipSelector) {
+    var out = [];
+    var headings = [];
+    function walk(node, depth) {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        var words = node.nodeValue;
+        if (words && words.trim()) out.push(words.replace(/\s+/g, ' '));
+        return;
+      }
+      if (node.nodeType === 9 || node.nodeType === 11) {
+        for (var f = node.firstChild; f; f = f.nextSibling) walk(f, depth);
+        return;
+      }
+      if (node.nodeType !== 1 || depth > 120) return;
+      if (styleHidden(node)) return;
+      if (matches(node, skipSelector)) return;
+      if (node.tagName === 'BR') {
+        out.push('\n');
+        return;
+      }
+      var block = blocks.test(node.tagName);
+      if (block) out.push('\n');
+      if (wantHeadings && /^H[1-6]$/.test(node.tagName) && visible(node)) {
+        var label = clean(node.textContent || '', 160);
+        if (label) {
+          headings.push({
+            level: parseInt(node.tagName.substring(1), 10),
+            text: label
+          });
+        }
+      }
+      var children = childNodesFor(node);
+      for (var i = 0; i < children.length; i++) walk(children[i], depth + 1);
+      if (block) out.push('\n');
+    }
+    walk(root, 0);
+    var text = out.join('')
+        .replace(/[ \t]+/g, ' ')
+        .replace(/ ?\n ?/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+    return { text: text, headings: headings };
+  }
+
+  function isDialog(el) {
+    if (el.tagName === 'DIALOG') return el.hasAttribute('open');
+    var role = (el.getAttribute('role') || '').toLowerCase();
+    if (role === 'dialog' || role === 'alertdialog' ||
+        el.getAttribute('aria-modal') === 'true') {
+      return true;
+    }
+    try { return el.matches(':popover-open'); } catch (error) { return false; }
+  }
+
+  var overlays = [];
+  function collect(node) {
+    if (!node) return;
+    if (node.nodeType === 9 || node.nodeType === 11) {
+      for (var f = node.firstChild; f; f = f.nextSibling) collect(f);
+      return;
+    }
+    if (node.nodeType !== 1 || styleHidden(node)) return;
+    if (isDialog(node) && visible(node)) overlays.push(node);
+    var children = childNodesFor(node);
+    for (var i = 0; i < children.length; i++) collect(children[i]);
+  }
+  collect(document);
+
+  try { if (document.getAnimations) { /* layout is current enough for the extraction */ } } catch (error) {}
+
+  if (!document.body) return JSON.stringify({ text: '', headings: [] });
   var candidates = ['article', 'main', '[role="main"]'];
   var root = null, best = 0;
-  for (var i = 0; i < candidates.length; i++) {
-    var nodes = document.querySelectorAll(candidates[i]);
-    for (var j = 0; j < nodes.length; j++) {
-      var len = (nodes[j].innerText || '').length;
-      if (len > best) { root = nodes[j]; best = len; }
+  if (overlays.length) {
+    // A modal dims the page behind it; read the modal rather than the page.
+    for (var o = 0; o < overlays.length; o++) {
+      var overlay = overlays[o];
+      if (overlay.matches(':modal')) {
+        root = overlay;
+        break;
+      }
+    }
+  }
+  if (!root) {
+    for (var i = 0; i < candidates.length; i++) {
+      var nodes = document.querySelectorAll(candidates[i]);
+      for (var j = 0; j < nodes.length; j++) {
+        if (styleHidden(nodes[j])) continue;
+        var len = textOf(nodes[j], false, skip).text.length;
+        if (len > best) { root = nodes[j]; best = len; }
+      }
     }
   }
   if (!root) { root = document.body; }
-  if (!root) { return JSON.stringify({ text: '', headings: [] }); }
+  var main = textOf(root, true, skip);
+  var text = main.text;
+  var headings = main.headings;
 
-  var blocks = /^(P|DIV|SECTION|ARTICLE|MAIN|HEADER|FOOTER|LI|UL|OL|DL|DT|DD|TR|TD|TH|TABLE|H[1-6]|BLOCKQUOTE|PRE|FIGURE|FIGCAPTION|ADDRESS|DETAILS|SUMMARY)$/;
-  var out = [];
-  function walk(node, depth) {
-    if (node.nodeType === 3) {
-      var words = node.nodeValue;
-      if (words && words.trim()) { out.push(words.replace(/\s+/g, ' ')); }
-      return;
-    }
-    if (node.nodeType !== 1 || depth > 80) { return; }
-    if (node.matches(skip)) { return; }
-    if (node.tagName === 'BR') { out.push('\n'); return; }
-    var block = blocks.test(node.tagName);
-    if (block) { out.push('\n'); }
-    for (var child = node.firstChild; child; child = child.nextSibling) {
-      walk(child, depth + 1);
-    }
-    if (block) { out.push('\n'); }
-  }
-  walk(root, 0);
-
-  var text = out.join('')
-      .replace(/[ \t]+/g, ' ')
-      .replace(/ ?\n ?/g, '\n')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim();
-
-  var headings = [];
-  var all = document.querySelectorAll('h1,h2,h3,h4,h5,h6');
-  for (var k = 0; k < all.length && headings.length < 300; k++) {
-    var label = (all[k].innerText || '').replace(/\s+/g, ' ').trim();
-    if (label) {
-      headings.push({ level: parseInt(all[k].tagName.substring(1), 10),
-                      text: label.substring(0, 160) });
+  // A top-layer dialog can live outside the main container (or inside a form
+  // the main pass drops). Add any visible dialog whose text is not already in
+  // the page text, and stop when it closes.
+  for (var k = 0; k < overlays.length; k++) {
+    var part = textOf(overlays[k], true, overlaySkip);
+    if (part.text && text.indexOf(part.text) === -1) {
+      text = text ? text + '\n\n' + part.text : part.text;
+      for (var h = 0; h < part.headings.length; h++) headings.push(part.headings[h]);
     }
   }
+
   return JSON.stringify({ text: text, headings: headings });
 })()
 )JS";

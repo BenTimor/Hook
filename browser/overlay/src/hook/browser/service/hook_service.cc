@@ -2,18 +2,31 @@
 
 #include "hook/browser/service/hook_service.h"
 
+#include <map>
+#include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "base/functional/bind.h"
 #include "base/json/json_writer.h"
 #include "base/strings/stringprintf.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_window/public/browser_collection.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/web_contents.h"
 #include "hook/browser/cdp/hook_cdp.h"
 #include "hook/browser/channel/hook_channel.h"
 #include "hook/browser/tabs/hook_page.h"
 #include "hook/browser/tabs/hook_tabs.h"
+#include "ui/base/base_window.h"
+#include "ui/base/page_transition_types.h"
 
 namespace hook {
 
@@ -27,16 +40,32 @@ constexpr char kBrowserServiceKey[] = "hook.browser.service";
 constexpr base::TimeDelta kIdleRetry = base::Seconds(10);
 constexpr base::TimeDelta kFirstRetry = base::Seconds(2);
 
-base::DictValue TabsAnswer() {
+base::DictValue TabsAnswer(
+    const std::map<std::string, std::unique_ptr<content::WebContents>>&
+        hidden_tabs) {
   base::ListValue rows;
   for (const HookTab& tab : ReadAllTabs()) {
     base::DictValue row;
-    // One based: the number the model passes back, and what the frame prints.
-    row.Set("tab", tab.index + 1);
+    // The stable short id the model passes back. The strip position is not
+    // part of the agent's identity for a tab: it changes as tabs open and close.
+    row.Set("id", tab.id);
     row.Set("window", tab.window);
     row.Set("title", tab.title);
     row.Set("url", tab.url);
     row.Set("active", tab.active);
+    row.Set("hidden", false);
+    rows.Append(std::move(row));
+  }
+  for (const auto& entry : hidden_tabs) {
+    content::WebContents* contents = entry.second.get();
+    base::DictValue row;
+    row.Set("id", entry.first);
+    row.Set("window", 0);
+    row.Set("title", base::UTF16ToUTF8(contents->GetTitle()));
+    row.Set("url", PageUrl(contents->GetLastCommittedURL()));
+    row.Set("domain", std::string(contents->GetLastCommittedURL().host()));
+    row.Set("active", false);
+    row.Set("hidden", true);
     rows.Append(std::move(row));
   }
 
@@ -44,6 +73,27 @@ base::DictValue TabsAnswer() {
   answer.Set("ok", true);
   answer.Set("tabs", std::move(rows));
   return answer;
+}
+
+BrowserWindowInterface* WindowForProfile(Profile* profile) {
+  GlobalBrowserCollection* browsers = GlobalBrowserCollection::GetInstance();
+  if (!browsers) {
+    return nullptr;
+  }
+  BrowserWindowInterface* active = browsers->GetActiveBrowser();
+  if (active && active->GetProfile() == profile) {
+    return active;
+  }
+  BrowserWindowInterface* any = nullptr;
+  browsers->ForEach(
+      [&](BrowserWindowInterface* browser) {
+        if (browser && browser->GetProfile() == profile && !any) {
+          any = browser;
+        }
+        return true;
+      },
+      BrowserCollection::Order::kCreation);
+  return any;
 }
 
 // The answer a host gets when the browser is running but no Hook page is open:
@@ -112,7 +162,115 @@ BrowserService* BrowserService::For(Profile* profile) {
 
 BrowserService::BrowserService(Profile* profile) : profile_(profile) {}
 
-BrowserService::~BrowserService() = default;
+BrowserService::~BrowserService() {
+  for (const auto& entry : hidden_tabs_) {
+    ForgetHiddenContents(entry.second.get());
+  }
+  hidden_tabs_.clear();
+}
+
+content::WebContents* BrowserService::FindTab(const std::string& id) {
+  auto hidden = hidden_tabs_.find(id);
+  if (hidden != hidden_tabs_.end()) {
+    return hidden->second.get();
+  }
+  return hook::FindTabById(id);
+}
+
+content::WebContents* BrowserService::FindTaskTab(const base::DictValue& task,
+                                                  std::string* error) {
+  const std::string* id = task.FindString("tab");
+  if (!id || id->empty()) {
+    *error = "No tab id was named. Call browser.tabs for the current ids.";
+    return nullptr;
+  }
+  content::WebContents* contents = FindTab(*id);
+  if (!contents) {
+    *error = base::StringPrintf(
+        "Tab %s is no longer open; it may have been closed. Call browser.tabs "
+        "for a current tab id.",
+        id->c_str());
+  }
+  return contents;
+}
+
+base::DictValue BrowserService::OpenHiddenTab(const std::string& url,
+                                               std::string* error) {
+  content::WebContents::CreateParams create(profile_);
+  // Same profile, cookies and sessions; just outside every tab strip and never
+  // selected, so it cannot take focus from what the person is doing.
+  create.initially_hidden = true;
+  std::unique_ptr<content::WebContents> contents =
+      content::WebContents::Create(create);
+  if (!contents) {
+    *error = "The browser could not create a hidden tab.";
+    return base::DictValue();
+  }
+  if (!url.empty()) {
+    const GURL target(url);
+    if (!target.is_valid()) {
+      *error = "That is not a valid address: " + url;
+      return base::DictValue();
+    }
+    contents->GetController().LoadURL(target, content::Referrer(),
+                                      ui::PAGE_TRANSITION_TYPED, std::string());
+  }
+  const std::string id = RegisterHiddenContents(contents.get());
+  base::DictValue row;
+  row.Set("id", id);
+  row.Set("title", base::UTF16ToUTF8(contents->GetTitle()));
+  row.Set("url", PageUrl(contents->GetLastCommittedURL()));
+  row.Set("hidden", true);
+  row.Set("active", false);
+  hidden_tabs_.emplace(id, std::move(contents));
+  return row;
+}
+
+base::DictValue BrowserService::ShowHiddenTab(const std::string& id,
+                                               std::string* error) {
+  auto hidden = hidden_tabs_.find(id);
+  if (hidden == hidden_tabs_.end()) {
+    *error = base::StringPrintf(
+        "Tab %s is not a hidden tab. browser.tabs lists the current tabs.",
+        id.c_str());
+    return base::DictValue();
+  }
+  BrowserWindowInterface* browser = WindowForProfile(profile_);
+  TabStripModel* strip = browser ? browser->GetTabStripModel() : nullptr;
+  if (!browser || !strip) {
+    *error = "No visible browser window is open to show a hidden tab in.";
+    return base::DictValue();
+  }
+  content::WebContents* raw = hidden->second.get();
+  std::unique_ptr<content::WebContents> contents = std::move(hidden->second);
+  hidden_tabs_.erase(hidden);
+  strip->AddWebContents(std::move(contents), -1, ui::PAGE_TRANSITION_TYPED,
+                        ADD_ACTIVE);
+  // The same WebContents carries its id from the hidden registry into the
+  // strip; this maps its new TabInterface handle to that id.
+  TabIdFor(raw);
+  if (ui::BaseWindow* window = browser->GetWindow()) {
+    window->Show();
+    window->Activate();
+  }
+  base::DictValue row;
+  row.Set("id", id);
+  row.Set("title", base::UTF16ToUTF8(raw->GetTitle()));
+  row.Set("url", PageUrl(raw->GetLastCommittedURL()));
+  row.Set("hidden", false);
+  row.Set("active", true);
+  return row;
+}
+
+bool BrowserService::CloseHiddenTab(const std::string& id) {
+  auto hidden = hidden_tabs_.find(id);
+  if (hidden == hidden_tabs_.end()) {
+    return false;
+  }
+  ForgetHiddenContents(hidden->second.get());
+  hidden_tabs_.erase(hidden);
+  return true;
+}
 
 CodeRunnerDesk* BrowserService::code() {
   if (!code_) {
@@ -210,7 +368,7 @@ void BrowserService::RunTask(const base::DictValue& task) {
   }
 
   if (*op == "tabs") {
-    base::DictValue answer = TabsAnswer();
+    base::DictValue answer = TabsAnswer(hidden_tabs_);
     // The highlight is part of "what is on screen", and a tool asking about the
     // active tab should see it.
     content::WebContents* active = ActiveTab();
@@ -233,16 +391,60 @@ void BrowserService::RunTask(const base::DictValue& task) {
     return;
   }
 
+  if (*op == "open_hidden") {
+    const std::string* url = task.FindString("url");
+    std::string error;
+    base::DictValue row = OpenHiddenTab(url ? *url : std::string(), &error);
+    base::DictValue answer;
+    answer.Set("ok", error.empty());
+    if (!error.empty()) {
+      answer.Set("error", error);
+    } else {
+      answer.Set("result", std::move(row));
+    }
+    Answer(*id, std::move(answer));
+    return;
+  }
+
+  if (*op == "show") {
+    const std::string* tab = task.FindString("tab");
+    std::string error;
+    base::DictValue row =
+        ShowHiddenTab(tab ? *tab : std::string(), &error);
+    base::DictValue answer;
+    answer.Set("ok", error.empty());
+    if (!error.empty()) {
+      answer.Set("error", error);
+    } else {
+      answer.Set("result", std::move(row));
+    }
+    Answer(*id, std::move(answer));
+    return;
+  }
+
+  if (*op == "close_hidden") {
+    const std::string* tab = task.FindString("tab");
+    base::DictValue answer;
+    if (tab && CloseHiddenTab(*tab)) {
+      answer.Set("ok", true);
+      base::DictValue result;
+      result.Set("closed", *tab);
+      answer.Set("result", std::move(result));
+    } else {
+      answer.Set("ok", false);
+      answer.Set("not_hidden", true);
+    }
+    Answer(*id, std::move(answer));
+    return;
+  }
+
   if (*op == "read") {
-    const int number = task.FindInt("tab").value_or(0);
-    content::WebContents* contents = FindTabByNumber(number);
+    std::string error;
+    content::WebContents* contents = FindTaskTab(task, &error);
     if (!contents) {
       base::DictValue answer;
       answer.Set("ok", false);
-      answer.Set("error",
-                 base::StringPrintf(
-                     "There is no tab %d. It was closed, or the strip changed.",
-                     number));
+      answer.Set("error", error);
       Answer(*id, std::move(answer));
       return;
     }
@@ -272,15 +474,12 @@ void BrowserService::RunTask(const base::DictValue& task) {
   }
 
   if (*op == "cdp") {
-    const int number = task.FindInt("tab").value_or(0);
-    content::WebContents* contents = FindTabByNumber(number);
+    std::string error;
+    content::WebContents* contents = FindTaskTab(task, &error);
     if (!contents) {
       base::DictValue answer;
       answer.Set("ok", false);
-      answer.Set("error",
-                 base::StringPrintf(
-                     "There is no tab %d. It was closed, or the strip changed.",
-                     number));
+      answer.Set("error", error);
       Answer(*id, std::move(answer));
       return;
     }
@@ -300,6 +499,64 @@ void BrowserService::RunTask(const base::DictValue& task) {
     base::WeakPtr<BrowserService> self = weak_factory_.GetWeakPtr();
     SendCdpCommand(
         contents, *method, std::move(params),
+        base::BindOnce(
+            [](base::WeakPtr<BrowserService> service, std::string task_id,
+               CdpReply reply) {
+              base::DictValue answer;
+              answer.Set("ok", reply.ok);
+              if (reply.ok) {
+                answer.Set("result", std::move(reply.result));
+              } else {
+                answer.Set("error", reply.error);
+              }
+              if (service) {
+                service->Answer(task_id, std::move(answer));
+              }
+            },
+            self, task_id));
+    return;
+  }
+
+  if (*op == "upload") {
+    std::string error;
+    content::WebContents* contents = FindTaskTab(task, &error);
+    if (!contents) {
+      base::DictValue answer;
+      answer.Set("ok", false);
+      answer.Set("error", error);
+      Answer(*id, std::move(answer));
+      return;
+    }
+    const std::string* ref = task.FindString("ref");
+    const std::string* selector = task.FindString("selector");
+    if ((!ref && !selector) || (ref && selector)) {
+      base::DictValue answer;
+      answer.Set("ok", false);
+      answer.Set("error", "Name the file input by one ref or one selector.");
+      Answer(*id, std::move(answer));
+      return;
+    }
+    const base::ListValue* raw_files = task.FindList("files");
+    std::vector<std::string> files;
+    if (raw_files) {
+      for (const base::Value& item : *raw_files) {
+        if (const std::string* path = item.GetIfString()) {
+          files.push_back(*path);
+        }
+      }
+    }
+    if (files.empty()) {
+      base::DictValue answer;
+      answer.Set("ok", false);
+      answer.Set("error", "Pass at least one file path to upload.");
+      Answer(*id, std::move(answer));
+      return;
+    }
+    const std::string task_id = *id;
+    base::WeakPtr<BrowserService> self = weak_factory_.GetWeakPtr();
+    SendUploadCommand(
+        contents, selector != nullptr, ref ? *ref : *selector,
+        std::move(files),
         base::BindOnce(
             [](base::WeakPtr<BrowserService> service, std::string task_id,
                CdpReply reply) {

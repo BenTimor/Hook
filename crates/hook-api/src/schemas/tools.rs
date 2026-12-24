@@ -265,12 +265,11 @@ pub fn browser_definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "list_tabs",
-                "description": "List the tabs open in Hook Browser on a machine: number, title, address and which one is selected. On a machine whose user is browsing, this is how you find out what they are looking at. Pass `tab` to read one tab's row instead of the whole list.",
+                "description": "List the tabs open in Hook Browser on a machine: each tab's short stable id (like `t3`), title, address and whether it is selected. On a machine whose user is browsing, this is how you find out what they are looking at. Pass that id as `tab` to every other browser tool; opening or closing other tabs never changes it.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "machine": { "type": "string", "description": "The machine with the browser, by name from list_machines. Always required, even for this computer: the conversation has to say where the browser is." },
-                        "tab": { "type": "integer", "minimum": 1, "description": "One tab, numbered as list_tabs numbers it." }
+                        "machine": { "type": "string", "description": "The machine with the browser, by name from list_machines. Always required, even for this computer: the conversation has to say where the browser is." }
                     },
                     "required": ["machine"],
                     "additionalProperties": false
@@ -281,12 +280,12 @@ pub fn browser_definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "read_page",
-                "description": "Read a tab's text. Returns one slice and the page's headings; a long page is read in pieces, so pass `offset` (the `next` value from the previous read) instead of asking again. The numbers in `headings` are not offsets - to find a section, use find_in_page on its words.",
+                "description": "Read a tab's visible text, including open shadow roots, slots and visible top-layer dialogs. Returns one slice and the page's headings; a long page is read in pieces, so pass `offset` (the `next` value from the previous read) instead of asking again. The numbers in `headings` are not offsets - to find a section, use find_in_page on its words.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "machine": { "type": "string", "description": "The machine with the browser, by name from list_machines." },
-                        "tab": { "type": "integer", "minimum": 1, "description": "Which tab to read, as list_tabs numbers it." },
+                        "tab": { "type": "string", "description": "The tab id from list_tabs, like `t3`." },
                         "offset": { "type": "integer", "minimum": 0, "description": "Characters to skip. Default 0; use the `next` value from the last read." },
                         "limit": { "type": "integer", "minimum": 1, "maximum": 40000, "description": "How many characters to return. Default 8000, which is usually enough to answer from." }
                     },
@@ -299,12 +298,12 @@ pub fn browser_definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "find_in_page",
-                "description": "Search inside a tab for words or a pattern, without reading the whole page: returns up to ten short snippets with the character offset of each, which read_page can start from. Faster and cheaper than paging through a long page.",
+                "description": "Search inside a tab for words or a pattern, without reading the whole page: returns up to ten short snippets with the character offset of each, which read_page can start from. Sees open shadow DOM, slots and visible top-layer dialogs. Faster and cheaper than paging through a long page.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "machine": { "type": "string", "description": "The machine with the browser, by name from list_machines." },
-                        "tab": { "type": "integer", "minimum": 1, "description": "Which tab to search, as list_tabs numbers it." },
+                        "tab": { "type": "string", "description": "The tab id from list_tabs, like `t3`." },
                         "query": { "type": "string", "description": "The words to look for, case-insensitive. With `regex` set, a regular expression." },
                         "regex": { "type": "boolean", "description": "Treat `query` as a regular expression. Default false." }
                     },
@@ -316,13 +315,51 @@ pub fn browser_definitions() -> Vec<Value> {
         {
             "type": "function",
             "function": {
+                "name": "wait_for_text",
+                "description": "Wait until literal text or a regular expression is visible in a tab, or with `gone: true` until it disappears. Resolves as soon as the condition is true and returns where it matched (snippet and character offset); on timeout it returns an error naming the condition, how long it waited and a snippet of what the page actually shows. Reads the same visible text as run_js's __hook.text(), including open shadow roots and top-layer dialogs. Use it instead of sleep loops after an SPA action or while a dialog closes.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "machine": { "type": "string", "description": "The machine with the browser, by name from list_machines." },
+                        "tab": { "type": "string", "description": "The tab id from list_tabs, like `t3`." },
+                        "text": { "type": "string", "description": "Literal text to wait for (case-insensitive). Pass this or regex, not both." },
+                        "regex": { "type": "string", "description": "Regular expression (case-insensitive) to wait for. Pass this or text, not both." },
+                        "gone": { "type": "boolean", "description": "Wait until the text or pattern is no longer visible. Default false (wait for it to appear)." },
+                        "timeout_ms": { "type": "integer", "minimum": 50, "maximum": 30000, "description": "How long to wait before failing. Default 10000." }
+                    },
+                    "required": ["machine", "tab"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "screenshot_tab",
-                "description": "Look at a tab: capture what it shows now as a picture in this conversation, which you can see and the user sees too. Use it when how the page looks matters - a rendering bug, a chart or image, a layout, a game, a visual check after your change - and the page's text is not enough. The active tab is captured when `tab` is omitted. A picture costs tokens like any other, so take one when you need it rather than after every step.",
+                "description": "Look at a tab: capture what it shows now as a picture in this conversation, which you can see and the user sees too. Use it when how the page looks matters - a rendering bug, a chart or image, a layout, a game, a visual check after your change - and the page's text is not enough. A picture costs tokens like any other, so take one when you need it rather than after every step.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "machine": { "type": "string", "description": "The machine with the browser, by name from list_machines. Always required, even for this computer: the conversation has to say where the browser is." },
-                        "tab": { "type": "integer", "minimum": 1, "description": "Which tab to capture, as list_tabs numbers it. Omit for the tab the user is looking at." }
+                        "tab": { "type": "string", "description": "The tab id from list_tabs, like `t3`. Required: name the tab to capture." }
+                    },
+                    "required": ["machine", "tab"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "open_tab",
+                "description": "Open a new tab and resolve only once it is attached, its real page has loaded and it is answering; returns its short stable id, final title and URL so the next call can act on it. Normally it opens as the selected tab in the visible strip (name the source tab with `tab`). With `hidden: true` it opens out of the strip in the same browser profile and signed-in session, takes no focus and never becomes active, and can be revealed later with browser.show. Use this instead of window.open in a script: a popup is blocked and leaves no id to use.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "machine": { "type": "string", "description": "The machine with the browser, by name from list_machines." },
+                        "tab": { "type": "string", "description": "The source tab id, like `t3`. Required for a visible tab; optional when hidden is true." },
+                        "url": { "type": "string", "description": "The address to open. Omit it for an empty tab." },
+                        "hidden": { "type": "boolean", "description": "Open a hidden background tab: full profile and cookies, absent from the visible tab strip, no focus or active state. Default false." }
                     },
                     "required": ["machine"],
                     "additionalProperties": false
@@ -332,14 +369,13 @@ pub fn browser_definitions() -> Vec<Value> {
         {
             "type": "function",
             "function": {
-                "name": "open_tab",
-                "description": "Open a link in a new foreground tab and return the new tab's number, title and address so the next call can act on it. Use this instead of window.open in a script: a popup is blocked, and the tab it opens has no number to give back.",
+                "name": "show_tab",
+                "description": "Move a hidden tab into the user's visible tab strip and select it, bringing its window forward. Its stable id stays the same. Use browser.tabs to see which tabs are hidden; browser.open with hidden: true creates one.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "machine": { "type": "string", "description": "The machine with the browser, by name from list_machines." },
-                        "tab": { "type": "integer", "minimum": 1, "description": "The tab this request is sent from, as list_tabs numbers it. The new tab opens as the selected one." },
-                        "url": { "type": "string", "description": "The address to open. Omit it for an empty tab." }
+                        "tab": { "type": "string", "description": "The id of the hidden tab to show, from list_tabs." }
                     },
                     "required": ["machine", "tab"],
                     "additionalProperties": false
@@ -355,7 +391,7 @@ pub fn browser_definitions() -> Vec<Value> {
                     "type": "object",
                     "properties": {
                         "machine": { "type": "string", "description": "The machine with the browser, by name from list_machines." },
-                        "tab": { "type": "integer", "minimum": 1, "description": "Which tab to select, as list_tabs numbers it." }
+                        "tab": { "type": "string", "description": "The tab id to select, from list_tabs." }
                     },
                     "required": ["machine", "tab"],
                     "additionalProperties": false
@@ -366,12 +402,12 @@ pub fn browser_definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "close_tab",
-                "description": "Close one tab. The strip renumbers afterwards, so take the next number from list_tabs rather than counting down.",
+                "description": "Close one tab. Other tabs keep their ids, so a saved id stays valid unless that tab itself is closed or gone.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "machine": { "type": "string", "description": "The machine with the browser, by name from list_machines." },
-                        "tab": { "type": "integer", "minimum": 1, "description": "Which tab to close, as list_tabs numbers it." }
+                        "tab": { "type": "string", "description": "The id of the tab to close, from list_tabs." }
                     },
                     "required": ["machine", "tab"],
                     "additionalProperties": false
@@ -387,7 +423,7 @@ pub fn browser_definitions() -> Vec<Value> {
                     "type": "object",
                     "properties": {
                         "machine": { "type": "string", "description": "The machine with the browser, by name from list_machines." },
-                        "tab": { "type": "integer", "minimum": 1, "description": "Which tab to navigate, as list_tabs numbers it." },
+                        "tab": { "type": "string", "description": "The id of the tab to navigate, from list_tabs." },
                         "url": { "type": "string", "description": "The address to open in that tab." }
                     },
                     "required": ["machine", "tab", "url"],
@@ -399,16 +435,54 @@ pub fn browser_definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "run_js",
-                "description": "Run JavaScript in a tab and return what it evaluates to. `await` and `return` both work at the top level, and the page's own globals are in scope. A `__hook` helper is installed for you: snapshot() lists the interactive elements in reading order with a stable ref each; find(text) says where the words are and which element holds them; text(selector?) is the visible text; click(ref), type(ref, value), press(key), scroll({to:'bottom'|by:600|target:ref}) and waitFor('text'|'sel:css'|'url:fragment', {timeout_ms}) each act and return what happened; state(), frames(), errors() and sleep(ms) are there too. A ref belongs to the document that made it, so take a fresh snapshot after a navigation. Throw instead of guessing: the error comes back to you. Return a JSON-able value - the answer is capped at 60,000 characters. Use browser_cdp for trusted clicks and keys, downloads and emulation, and screenshot_tab to look at the page.",
+                "description": "Run JavaScript in a tab and return what it evaluates to. `await` and `return` both work at the top level, and the page's own globals are in scope. A `__hook` helper is installed for you: snapshot() lists the interactive elements in composed reading order with a stable ref each, including open shadow roots, slots, custom elements and visible top-layer dialogs; find(text) says where the words are and which element holds them; text(selector?) is the visible text; click(ref), type(ref, value), fill(ref, value), press(key), scroll({to:'bottom'|by:600|target:ref}) and waitFor('text'|'sel:css'|'url:fragment', {timeout_ms}) each act and return what happened; state() includes the visible dialogs, and frames(), errors() and sleep(ms) are there too. A ref belongs to the document that made it, so take a fresh snapshot after a navigation. Throw instead of guessing: the error comes back to you. Return a JSON-able value - the answer is capped at 60,000 characters. Use browser_cdp for trusted clicks and keys, downloads and emulation, and screenshot_tab to look at the page.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "machine": { "type": "string", "description": "The machine with the browser, by name from list_machines." },
-                        "tab": { "type": "integer", "minimum": 1, "description": "Which tab to run it in, as list_tabs numbers it." },
+                        "tab": { "type": "string", "description": "The id of the tab to run it in, from list_tabs." },
                         "code": { "type": "string", "description": "The JavaScript. A short script that returns JSON beats a long one that console.logs." },
                         "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 40000, "description": "How long the script may run before the browser stops it. Default 20000." }
                     },
                     "required": ["machine", "tab", "code"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "browser_fill",
+                "description": "Fill a text field in a tab like typing or pasting: an <input> (text-like), <textarea> or contenteditable, including framework-controlled fields and fields inside open shadow DOM. Replaces the value with the native setter and fires input and change events. Name it by a snapshot ref or a CSS selector. Returns the field's new length, so a long Store description fits in one call instead of a huge run_js.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "machine": { "type": "string", "description": "The machine with the browser, by name from list_machines." },
+                        "tab": { "type": "string", "description": "The tab id from list_tabs, like `t3`." },
+                        "ref": { "type": "string", "description": "An element ref from run_js's __hook.snapshot(), like `e4`." },
+                        "selector": { "type": "string", "description": "A CSS selector for the field, also searched inside open shadow roots." },
+                        "text": { "type": "string", "description": "The complete text to put in the field. Replaces its current value; empty clears it." }
+                    },
+                    "required": ["machine", "tab", "text"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "browser_upload",
+                "description": "Put local files into a page's <input type=file> in one call — hidden or off-screen inputs, custom-styled uploaders and inputs inside open shadow DOM included. Name the input by a snapshot ref or CSS selector; pass absolute paths on the machine running Hook Browser. Works with multiple files when the input has the multiple attribute, fires the native input and change events frameworks listen for, and rejects missing paths, folders, non-file targets and accept mismatches with a clear error. Returns the selected files' names, sizes and the input's accept.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "machine": { "type": "string", "description": "The machine with the browser, by name from list_machines." },
+                        "tab": { "type": "string", "description": "The tab id from list_tabs, like `t3`." },
+                        "ref": { "type": "string", "description": "An element ref for the file input from run_js's __hook.snapshot(), like `e4`." },
+                        "selector": { "type": "string", "description": "A CSS selector for the file input, searched through open shadow roots too." },
+                        "files": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Absolute paths of local files on the machine running the browser." }
+                    },
+                    "required": ["machine", "tab", "files"],
                     "additionalProperties": false
                 }
             }
@@ -422,7 +496,7 @@ pub fn browser_definitions() -> Vec<Value> {
                     "type": "object",
                     "properties": {
                         "machine": { "type": "string", "description": "The machine with the browser, by name from list_machines." },
-                        "tab": { "type": "integer", "minimum": 1, "description": "Which tab to send it to, as list_tabs numbers it." },
+                        "tab": { "type": "string", "description": "The id of the tab to send it to, from list_tabs." },
                         "method": { "type": "string", "description": "The protocol method, like `Page.captureScreenshot` or `Input.dispatchMouseEvent`." },
                         "params": { "type": "object", "description": "The command's own parameters, exactly as the protocol defines them." }
                     },

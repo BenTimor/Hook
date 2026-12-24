@@ -10,10 +10,11 @@ module hook.mojom;
 
 // One row of the live tab list.
 struct Tab {
-  // Position in the tabstrip, zero based.
+  // Position in the tabstrip, zero based. For display only; never an identity.
   int32 index;
-  // The tab's handle, stable for the life of the tab (not across restarts).
-  int32 id;
+  // Short stable id (e.g. "t3"), assigned when the tab opens and never reused
+  // for the life of the browser process.
+  string id;
   // Whether this tab is the selected one.
   bool active;
   // The tab's title as WebContents reports it, possibly empty.

@@ -26,11 +26,15 @@ pub const MACHINE_TOOLS: [&str; 6] = [
 /// first runs a script with [`crate::browser::AGENT_RUNTIME`] installed, the
 /// second sends one raw protocol command. Everything a page can do is behind
 /// one of them, which is why a new capability does not need a new tool here.
-pub const BROWSER_TOOLS: [&str; 9] = [
+pub const BROWSER_TOOLS: [&str; 13] = [
     "list_tabs",
     "read_page",
     "find_in_page",
+    "wait_for_text",
+    "browser_fill",
+    "browser_upload",
     "open_tab",
+    "show_tab",
     "switch_tab",
     "close_tab",
     "navigate",
@@ -242,7 +246,7 @@ async fn run_browser(env: &ToolEnv<'_>, name: &str, args: &Value) -> Result<Valu
 /// base64. The turn saves it into the conversation (`turn::screenshot_tab`) —
 /// this half is only the machine operation.
 pub(crate) struct Screenshot {
-    pub tab: u64,
+    pub tab: String,
     pub title: String,
     pub url: String,
     pub data: String,
@@ -285,7 +289,11 @@ pub(crate) async fn screenshot_tab(
         .ok_or("The browser returned no screenshot.")?
         .to_string();
     Ok(Screenshot {
-        tab: answer.get("tab").and_then(Value::as_u64).unwrap_or(0),
+        tab: answer
+            .get("tab")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
         title: answer
             .get("title")
             .and_then(Value::as_str)

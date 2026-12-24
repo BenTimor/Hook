@@ -54,6 +54,12 @@ base::FilePath DataDir() {
 }
 
 base::FilePath SharedDir() {
+  // The same override hook-core's shared_dir honors, so a test or a portable
+  // launch can give the browser its own descriptor without touching ~/.hook.
+  const char* override_dir = std::getenv("HOOK_SHARED_DIR");
+  if (override_dir && *override_dir) {
+    return base::FilePath::FromUTF8Unsafe(override_dir);
+  }
 #if BUILDFLAG(IS_WIN)
   // Not `DataDir()`: `%APPDATA%` is the folder MSIX virtualizes.
   base::FilePath home;
