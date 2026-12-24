@@ -597,9 +597,11 @@ Contents:
   `generate_handler!` → each product's `bridge.ts`/`api.ts` → `types.ts` →
   `mock.ts`/`demo.ts` → the login screen's second button and the Settings
   account row → the store's `useLocally` and its `signedIn || local` guards
-  (`inApp`). The backend already behaves: sync, the relay and analytics are
-  gated on a token there is none of, and the update check takes a `local_only`
-  flag. `AuthStore::account_available` is what hides the account-only tools
+  (`inApp`). The backend already behaves: sync and the relay are gated on a
+  token there is none of, and the update check takes a `local_only` flag.
+  Anonymous analytics is the one request a local window makes, keyed by a
+  random install id and governed by the device-local Settings › Data & Sync
+  switch. `AuthStore::account_available` is what hides the account-only tools
   (pictures) — add a tool that needs the account and it must ask that, not
   `cfg.auth.required`.
 - **Deleting an account:** `server/auth.mjs` (`DELETE /api/auth/account`) →
@@ -616,13 +618,24 @@ Contents:
   `SettingsSheet.tsx` → `public/privacy.html` (Removing your data). Keep
   `DELETE /api/sync/account` as the non-destructive data reset; the two are not
   interchangeable.
-- **New analytics event:** a kind in `KINDS` (`crates/hook-core/src/analytics.rs`)
-  *and* in `server/events.mjs` (the server rejects anything else), then
-  `analytics::track(state, kind)` at the call site. Only the kind, plan, product
-  and app version travel: no message, path, endpoint or key. `--events` in
-  `scripts/waitlist-admin.sh` reads them. Unknown kinds are silently dropped,
-  including in debug builds: analytics must never panic inside an IPC command.
-  The analytics tests check both server compatibility and call-site registration.
+- **New analytics event:** a kind in `KINDS` (`crates/hook-core/src/analytics.rs`),
+  `server/events.mjs` (the server rejects anything else) and `AnalyticsKind`
+  (`apps/web/src/lib/analytics.ts`), then `analytics::track(state, kind)` — or
+  `track(kind)` in the tab — at the call site. Signed in, it goes to
+  `POST /api/events` and `client_events` with the account and plan label.
+  Without an account (mode `local` from `hook-core`, `guest` from Hook Web)
+  it goes to `POST /api/events/anonymous` and `anonymous_events` with the
+  product, app version and a random install id (`settings.analytics_id` on a
+  computer, `hook.analytics.id` in a browser) — no account row, and no IP
+  stored in the record. Only the kind, product, version, plan (signed in) and
+  mode travel: no message, path, endpoint, model name or key. Every report
+  first checks the device-local `settings.analytics_enabled` switch (default
+  on; Settings › Data & Sync asks for confirmation before turning it off), and
+  a local preview build with no account service sends nothing. `--events` in
+  `scripts/waitlist-admin.sh` reads both tables. Unknown kinds are silently
+  dropped, including in debug builds: analytics must never panic inside an IPC
+  command. The analytics tests check server compatibility and call-site
+  registration.
 
 ## Agent functions, questions and memory
 

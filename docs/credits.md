@@ -47,12 +47,21 @@ In local mode:
   account, which is why the model form in Settings is the first thing a local
   window needs. The error a turn gives without one says exactly that
   (`provider.rs::ProviderTarget::resolve`).
+- **Anonymous usage analytics is the one thing sent** unless turned off in
+  Settings › Data & Sync. It is a fixed event kind (`app_opened`,
+  `local_chosen`, `byok_saved`, `byok_turn`, …), the product, the app version,
+  mode `local` and a random per-install id in this product's `settings.json`
+  (`analyticsId`) — never a message, file, folder path, endpoint, model name or
+  key. The server keeps it in `anonymous_events`, with no account row. The
+  switch is device-local and on by default; turning it off makes
+  `analytics::track` return before it builds a request.
 - If the person signs in later, their chats are adopted by that account: the
   first sync on a machine claims the local folders (`sync.rs::ensure_owner`), so
   local work is not stranded.
 
-The one connection that remains is nothing: no analytics (`analytics::track`
-returns before it builds a request), no device registration, no account check.
+There is no device registration and no account check in local mode. The only
+request a local-only computer makes is the anonymous analytics event above,
+and only while the switch is on.
 
 ## Credits
 

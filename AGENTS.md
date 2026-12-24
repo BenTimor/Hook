@@ -28,8 +28,9 @@ It is built for people who run open models: **an account is optional**, and the
 models are either your own provider's key or the ones Hook serves against
 **prepaid credits**. There are no plans or subscriptions any more — a request is
 served only when the balance covers it, and `credits.mjs` is the ledger. A
-computer that never signs in keeps everything local and sends nothing to
-hookcode.io. `docs/credits.md` is the whole rule.
+computer that never signs in keeps its conversations and files local; it sends
+only anonymous usage analytics (on by default, opt-out in Settings › Data &
+Sync) to hookcode.io and nothing else. `docs/credits.md` is the whole rule.
 
 | Product | Code | Dev | Build | Deploy |
 | --- | --- | --- | --- | --- |

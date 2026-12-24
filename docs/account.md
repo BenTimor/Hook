@@ -16,6 +16,8 @@ one whose account service is asleep:
   local process, so they work;
 - sync and the relay idle on their own — both are gated on a token that is not
   there, so a local window has no way to upload anything;
+- anonymous usage analytics is on by default and opt-out in Settings › Data &
+  Sync; turning it off stops the one request a local window otherwise makes;
 - the update check is skipped (the release index is on hookcode.io), the picture
   tools are not offered (pictures are made by Hook's service), and Workspace
   inside the chat window and the machines list are empty (they are account

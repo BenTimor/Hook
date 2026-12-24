@@ -29,8 +29,8 @@ resource (`https://hookcode.io/privacy#removing`); answer those questions as
 | Photos and videos → Photos | Yes (only when the person attaches one) | Yes — only if sent, to the model provider chosen for that request | Optional | App functionality | The composer's Camera/Photos actions use the system picker; no storage or camera permission is requested. A model that cannot see pictures receives a note instead. | No |
 | Messages → Other in-app messages | Yes | Yes — with the model provider chosen for that request | Required for AI chat | App functionality | The chat text, prompts, tool results and any Workspace context are sent so a model can answer. | No |
 | Files and docs → Documents or other files | Yes (only when a Workspace preview or task/document context is used) | Yes — with the model provider when the person asks the agent about it | Optional | App functionality | A document is displayed from the account; a Workspace tool can read account data for the agent. The phone does not upload a document from the device. | No |
-| App activity → Other actions in the app | Yes | No | Optional — only when signed in; no analytics without an account | Analytics | Seven fixed event kinds: personal provider saved, removed, used for a turn, its model list loaded; a model chosen; Cloud Sync enabled/disabled. No message, path, endpoint, key or model name is sent. | No |
-| Device or other IDs → Device or other IDs | Yes | No | Optional — only when signed in; the app works locally without an account | Account management, app functionality | The account's machine list stores a device id, name, platform and app version, so a phone can start work on a computer. | No |
+| App activity → Other actions in the app | Yes | No | Optional — collected without an account too, on by default and off from Settings → Data & Sync → Usage analytics | Analytics | A fixed set of event kinds: opening the product, choosing local-only use, personal provider saved, removed, its model list loaded or used for a turn, a model or thinking level chosen, Cloud Sync enabled/disabled. Signed in, the account and plan label are stored with it; without an account, mode local/guest and a random per-install id. No message, path, endpoint, key, model name or IP address is stored in this record. | No |
+| Device or other IDs → Device or other IDs | Yes | No | Optional — the machine registry id when signed in, and the random install id when no-account analytics is on | Account management, app functionality, analytics | The account's machine list stores a device id, name, platform and app version, so a phone can start work on a computer. Without an account a random per-install id in this product's settings lets repeat use count as one install. | No |
 | App info and performance → Crash logs / diagnostics | No | No | — | — | `panic.log` stays in the app's data folder and is not uploaded. | — |
 | Location | No | No | — | — | The app does not request location. | — |
 | Contacts, calendar, SMS, call logs | No | No | — | — | No such permission or API. | — |
@@ -48,12 +48,15 @@ model provider may process a request transiently under its own policy, but
 Hook's copy in the conversation is stored, so **Messages** and **Photos** are
 not ephemeral either. Uncollected categories are marked `—`.
 
-**Required or optional.** Email address, name, device ID and app-activity
-analytics are only collected for a signed-in account; a person can use Hook
-locally without signing in, so declare them **optional** in Play Console. The
-message text is part of the chat's primary functionality and is **required**
-when a person uses chat. Photos and Workspace documents are **optional**
-because the person chooses whether to attach or use them.
+**Required or optional.** Email address, name and the account's machine
+registry id are only collected for a signed-in account; a person can use Hook
+locally without signing in, so declare them **optional** in Play Console.
+App-activity analytics and the random install id are collected without an
+account too, but on by default and switchable off in Settings → Data & Sync →
+Usage analytics, so they are **optional** as well. The message text is part of
+the chat's primary functionality and is **required** when a person uses chat.
+Photos and Workspace documents are **optional** because the person chooses
+whether to attach or use them.
 
 ### Sharing detail
 
@@ -66,15 +69,18 @@ because the person chooses whether to attach or use them.
 - **Google.** Google processes the sign-in and returns the email, name and
   stable subject. Hook does not send Google the chat.
 - **No sale, no advertising, no third-party analytics.** The only analytics
-  endpoint is Hook's own `/api/events`; it is described above.
+  endpoints are Hook's own `/api/events` (signed in) and
+  `/api/events/anonymous` (no account, random install id); both are described
+  above.
 
 ### Retention and deletion
 
 - Chats, pictures, memory, project metadata and Workspace content stay in the
   account until the person deletes them or asks for the account to be deleted.
 - A signed-out, local-only phone keeps its data on the device. Uninstalling the
-  app removes the app's private storage; the person can also delete individual
-  chats in the drawer.
+  app removes the app's private storage, including its random analytics install
+  id; the person can also delete individual chats in the drawer. The Usage
+  analytics switch stops further no-account events.
 - The privacy policy's **Removing your data** section
   (`https://hookcode.io/privacy#removing`) lists both the in-app path and the
   support address. The server then removes the account's chats, pictures,

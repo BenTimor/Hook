@@ -293,6 +293,9 @@ impl ChannelBackend for LiveBackend {
             if let Some(theme) = patch.get("theme").and_then(Value::as_str) {
                 crate::preferences::set_theme(state, theme)?;
             }
+            if let Some(enabled) = patch.get("analyticsEnabled").and_then(Value::as_bool) {
+                crate::preferences::set_analytics_enabled(state, enabled)?;
+            }
             if let Some(enabled) = patch.get("advancedMode").and_then(Value::as_bool) {
                 crate::preferences::set_advanced_mode(state, enabled).await?;
             }

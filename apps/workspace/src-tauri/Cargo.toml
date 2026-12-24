@@ -1,6 +1,6 @@
 [package]
 name = "hook-workspace"
-version = "0.1.12"
+version = "0.1.13"
 description = "Hook Workspace — projects, boards, tasks and documents"
 authors = ["Ben Timor"]
 license = "AGPL-3.0-only"

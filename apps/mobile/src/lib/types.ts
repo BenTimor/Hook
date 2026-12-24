@@ -121,9 +121,10 @@ export interface AuthView {
   /** The account-wide cloud-sync switch. */
   cloudSync: boolean | null;
   /**
-   * This phone runs without an account: nothing is synced and nothing reaches
-   * hookcode.io. `signedIn` stays false and every screen reads this instead of
-   * sending the person back to a sign-in screen they skipped.
+   * This phone runs without an account: nothing is synced; its only request
+   * to hookcode.io is the anonymous usage-analytics event, unless switched off
+   * in Settings › Data & Sync. `signedIn` stays false and every screen reads
+   * this instead of sending the person back to a sign-in screen they skipped.
    */
   local: boolean;
 }
@@ -182,6 +183,7 @@ export interface SettingsView {
   /** The agent may fold its own context during a long run. */
   compactSelf: boolean;
   theme: "light" | "dark";
+  analyticsEnabled: boolean;
   plan: string | null;
   cloudSync: boolean;
   customProvider: CustomProvider | null;

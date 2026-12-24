@@ -786,7 +786,27 @@ function openWaitlist(dbPath = "waitlist-data/signups.sqlite") {
     CREATE INDEX IF NOT EXISTS client_event_owner
       ON client_events (google_subject, created_at);
     CREATE INDEX IF NOT EXISTS client_event_kind
-      ON client_events (kind, created_at);`);
+      ON client_events (kind, created_at);
+
+    -- The same facts for a computer or tab that has no account: local-only
+    -- use and a signed-out browser guest. No account row is referenced and no
+    -- content is stored — only the fixed kind, product, version, mode and a
+    -- random per-install id so one person's repeat use can be counted. An
+    -- install that opted out sends nothing here. Read by
+    -- scripts/waitlist-admin.sh --events.
+    CREATE TABLE IF NOT EXISTS anonymous_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      anonymous_id TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      product TEXT NOT NULL DEFAULT 'unknown',
+      app_version TEXT,
+      created_at TEXT NOT NULL DEFAULT (${NOW})
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS anonymous_event_owner
+      ON anonymous_events (anonymous_id, created_at);
+    CREATE INDEX IF NOT EXISTS anonymous_event_kind
+      ON anonymous_events (kind, created_at);`);
 
     // Scoped tokens: the desktop's app token can mint a git-only token, so a
     // repository (or an agent reading one) never holds a credential that can

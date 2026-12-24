@@ -122,6 +122,15 @@ pub fn slugify(raw: &str) -> String {
     out.trim_matches('-').chars().take(32).collect()
 }
 
+/// A per-install analytics id as `server/events.mjs` accepts it: 16–64
+/// letters, digits, underscores or dashes.
+fn valid_analytics_id(id: &str) -> bool {
+    (16..=64).contains(&id.len())
+        && id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+}
+
 /// Trim and check a base URL. `http` is accepted for a provider on this
 /// machine; anything else is refused rather than silently ignored.
 pub fn validate_base_url(raw: &str) -> Result<String, String> {
@@ -190,10 +199,23 @@ pub struct Settings {
     /// dark one in another are both reasonable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
-    /// This computer runs Hook on its own: no account, no sync, no call to
-    /// hookcode.io of any kind. It is the answer someone gave at the login
-    /// screen by choosing "Continue without an account", and it is this
-    /// product's own answer rather than account state — there is no account.
+    /// Share anonymous usage analytics with Hook. `None` means on, which is
+    /// what a `settings.json` written before the switch existed says. It is
+    /// device-local and applies to account and no-account use alike; turning
+    /// it off stops before any request is built.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analytics_enabled: Option<bool>,
+    /// A random id generated on first anonymous analytics and stored only in
+    /// this product's settings. It lets repeated use count as one install
+    /// without naming the computer, the account or anything the person typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analytics_id: Option<String>,
+    /// This computer runs Hook on its own: no account and no sync. The only
+    /// request it can make is the anonymous analytics event, which the
+    /// Settings › Data & Sync switch can stop. It is the answer someone gave
+    /// at the login screen by choosing "Continue without an account", and it
+    /// is this product's own answer rather than account state — there is no
+    /// account.
     ///
     /// Signing in clears it, so signing out shows the login screen again
     /// instead of quietly dropping the user into local use.
@@ -587,6 +609,41 @@ impl SettingsStore {
         }
         data.theme = Some(theme.to_string());
         self.save_locked(&data)
+    }
+
+    /// Whether this product may send anonymous usage analytics. On by default.
+    pub fn analytics_enabled(&self) -> bool {
+        lock(&self.data).analytics_enabled.unwrap_or(true)
+    }
+
+    pub fn set_analytics_enabled(&self, enabled: bool) -> Result<(), String> {
+        let mut data = lock(&self.data);
+        if data.analytics_enabled == Some(enabled) {
+            return Ok(());
+        }
+        data.analytics_enabled = Some(enabled);
+        self.save_locked(&data)
+    }
+
+    /// The random per-install id anonymous analytics counts by. Generated on
+    /// first use and stored in this product's settings, never shared with the
+    /// account or any other product. A corrupted value is replaced.
+    pub fn analytics_id(&self) -> String {
+        let mut data = lock(&self.data);
+        if let Some(existing) = data
+            .analytics_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| valid_analytics_id(id))
+        {
+            return existing.to_string();
+        }
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        data.analytics_id = Some(id.clone());
+        if let Err(error) = self.save_locked(&data) {
+            eprintln!("hook: could not save the analytics id: {error}");
+        }
+        id
     }
 
     /// Every endpoint this product knows, ready for the picker.
@@ -1187,6 +1244,30 @@ mod tests {
         assert!(store.set_theme("sepia").is_err());
         store.set_theme("light").unwrap();
         assert_eq!(SettingsStore::new(&tmp).theme(), "light");
+    }
+
+    #[test]
+    fn usage_analytics_is_on_until_turned_off_and_keeps_one_anonymous_id() {
+        let tmp = std::env::temp_dir().join(format!("hook-settings-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let store = SettingsStore::new(&tmp);
+        assert!(store.analytics_enabled(), "analytics is on by default");
+        // A file written before the switch existed is on, not off.
+        fs::write(tmp.join("settings.json"), r#"{ "projectsDir": null }"#).unwrap();
+        assert!(SettingsStore::new(&tmp).analytics_enabled());
+        store.set_analytics_enabled(false).unwrap();
+        assert!(!store.analytics_enabled());
+        assert!(!SettingsStore::new(&tmp).analytics_enabled());
+        store.set_analytics_enabled(true).unwrap();
+        assert!(SettingsStore::new(&tmp).analytics_enabled());
+
+        let id = store.analytics_id();
+        assert!(valid_analytics_id(&id), "a generated id is accepted by the server");
+        assert_eq!(SettingsStore::new(&tmp).analytics_id(), id, "one install keeps its id");
+        fs::write(tmp.join("settings.json"), r#"{ "analyticsId": "bad" }"#).unwrap();
+        let replaced = SettingsStore::new(&tmp).analytics_id();
+        assert!(valid_analytics_id(&replaced));
+        assert_ne!(replaced, "bad");
     }
 
     #[test]

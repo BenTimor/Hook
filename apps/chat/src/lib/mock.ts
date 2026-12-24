@@ -558,6 +558,7 @@ let MOCK_ADVANCED =
 let MOCK_COMPACT_AUTO = true;
 let MOCK_COMPACT_AT = 70;
 let MOCK_COMPACT_SELF = true;
+let MOCK_ANALYTICS_ENABLED = true;
 let MOCK_THEME: "light" | "dark" =
   new URLSearchParams(window.location.search).get("theme") === "dark"
     ? "dark"
@@ -1253,6 +1254,7 @@ export const mock = {
       compactAtPercent: MOCK_COMPACT_AT,
       compactSelf: MOCK_COMPACT_SELF,
       theme: MOCK_THEME,
+      analyticsEnabled: MOCK_ANALYTICS_ENABLED,
       plan: "free",
       cloudSync: MOCK_CLOUD_SYNC,
       customProvider: MOCK_PROVIDER,
@@ -1361,6 +1363,11 @@ export const mock = {
 
   async setTheme(theme: "light" | "dark"): Promise<SettingsView> {
     MOCK_THEME = theme;
+    return mock.getSettings();
+  },
+
+  async setAnalyticsEnabled(enabled: boolean): Promise<SettingsView> {
+    MOCK_ANALYTICS_ENABLED = enabled;
     return mock.getSettings();
   },
 

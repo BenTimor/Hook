@@ -122,6 +122,16 @@ async function providerEntry(): Promise<ProviderEntry | null> {
   return (await providerEntries())[0] ?? null;
 }
 
+const ANALYTICS_ENABLED_KEY = "hook.workspace.web.analytics.enabled";
+
+function analyticsEnabled(): boolean {
+  try {
+    return localStorage.getItem(ANALYTICS_ENABLED_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
 async function settings(): Promise<SettingsView> {
   const user = await account();
   const entries = user ? await providerEntries() : [];
@@ -143,6 +153,7 @@ async function settings(): Promise<SettingsView> {
     compactAtPercent: user?.compactAt ?? 70,
     compactSelf: user?.compactSelf ?? true,
     theme: cachedTheme(),
+    analyticsEnabled: analyticsEnabled(),
     plan: user?.plan ?? null,
     cloudSync: user ? user.cloudSync !== false : false,
     localOnly: false,
@@ -680,6 +691,14 @@ export function installWebWorkspace(): void {
     getSettings: settings,
     async setTheme(theme) {
       applyTheme(theme);
+      return settings();
+    },
+    async setAnalyticsEnabled(enabled) {
+      try {
+        localStorage.setItem(ANALYTICS_ENABLED_KEY, enabled ? "on" : "off");
+      } catch {
+        // A browser refusing storage keeps the answer for this page only.
+      }
       return settings();
     },
     async setAdvancedMode(enabled) {

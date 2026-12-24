@@ -271,6 +271,12 @@ export const mobile = {
   setTheme: (theme: "light" | "dark"): Promise<SettingsView> =>
     isTauri() ? invoke<SettingsView>("set_theme", { theme }) : demo.setTheme(theme),
 
+  /** Share anonymous usage analytics, or stop this phone sending them. */
+  setAnalyticsEnabled: (enabled: boolean): Promise<SettingsView> =>
+    isTauri()
+      ? invoke<SettingsView>("set_analytics_enabled", { enabled })
+      : demo.setAnalyticsEnabled(enabled),
+
   /** Commands the composer may offer. Empty unless advanced mode is on. */
   slashCommands: (): Promise<SlashCommand[]> =>
     isTauri() ? invoke<SlashCommand[]>("slash_commands") : demo.slashCommands(),

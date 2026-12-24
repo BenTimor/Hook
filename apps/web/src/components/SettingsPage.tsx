@@ -14,6 +14,7 @@ import { SettingsLayout } from "@hook/ui";
 import {
   AboutSection,
   AccountSection,
+  AnalyticsSettingsSection,
   CloudSyncSettings,
   CompactionSection,
   CreditsSection,
@@ -34,6 +35,7 @@ import {
 
 import type { Endpoint, Settings } from "../lib/engine";
 import { byokRoot, request } from "../lib/api";
+import { track } from "../lib/analytics";
 import { view as relayView } from "../lib/relay";
 import { version as webVersion } from "../../package.json";
 
@@ -302,6 +304,7 @@ function ModelsPage({ settings, account, onEndpoint }: SettingsHandlers) {
           .filter((id): id is string => Boolean(id && id.trim()))
           .map((id) => (id as string).trim());
         if (!ids.length) throw new Error("That endpoint listed no models.");
+        track("byok_models_loaded");
         return [...new Set(ids)];
       },
     }),
@@ -348,15 +351,26 @@ function DataPage({
         state={state}
         pending={0}
         message={sync.phase === "failed" ? sync.note : null}
-        onToggle={(next) =>
-          void onSave({ ...(settings ?? {}), cloud_sync: next })
-        }
+        onToggle={(next) => {
+          void onSave({ ...(settings ?? {}), cloud_sync: next }).then(() => {
+            if (account.signedIn) {
+              track(next ? "sync_enabled" : "sync_disabled");
+            }
+          });
+        }}
         onSyncNow={onSync}
         busy={sync.phase === "syncing"}
       />
 
       <ImportHistorySection
         unavailable="Importing a ChatGPT or Claude export runs in Hook on your computer, not in this browser tab."
+      />
+
+      <AnalyticsSettingsSection
+        enabled={settings?.analytics_enabled !== false}
+        onChange={async (next) => {
+          await onSave({ ...(settings ?? {}), analytics_enabled: next });
+        }}
       />
 
       <section className="sheet-section">

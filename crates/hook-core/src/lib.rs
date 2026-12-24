@@ -322,6 +322,7 @@ pub fn builder(
             commands::pick_folder,
             commands::set_compaction,
             commands::set_theme,
+            commands::set_analytics_enabled,
             commands::set_custom_provider,
             commands::save_provider,
             commands::delete_provider,

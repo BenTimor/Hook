@@ -278,6 +278,7 @@ let compactAuto = true;
 let compactAtPercent = 70;
 let compactSelf = true;
 let theme: Theme = cachedTheme();
+let analyticsEnabled = true;
 
 /** Design-time account state. `?sync=off` previews the switch turned off. */
 const demoParams = new URLSearchParams(window.location.search);
@@ -663,6 +664,7 @@ export const demo = {
       compactAtPercent,
       compactSelf,
       theme,
+      analyticsEnabled,
       plan: "free",
       cloudSync: demoCloudSync,
       customProvider: demoProviders[0] ?? null,
@@ -754,6 +756,11 @@ export const demo = {
 
   async setTheme(value: Theme): Promise<SettingsView> {
     theme = value;
+    return this.getSettings();
+  },
+
+  async setAnalyticsEnabled(enabled: boolean): Promise<SettingsView> {
+    analyticsEnabled = enabled;
     return this.getSettings();
   },
 

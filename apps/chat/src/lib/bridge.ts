@@ -531,6 +531,12 @@ export const api = {
       ? invoke<SettingsView>("set_theme", { theme })
       : mock.setTheme(theme),
 
+  /** Share anonymous usage analytics, or stop this product sending them. */
+  setAnalyticsEnabled: (enabled: boolean): Promise<SettingsView> =>
+    isTauri()
+      ? invoke<SettingsView>("set_analytics_enabled", { enabled })
+      : mock.setAnalyticsEnabled(enabled),
+
   /**
    * How long conversations are folded. All three travel together because they
    * only mean something as a set, and it is account state: the phone folds a

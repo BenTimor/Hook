@@ -111,6 +111,8 @@ interface MobileState {
     selfCompact: boolean,
   ) => Promise<void>;
   setTheme: (theme: Theme) => Promise<void>;
+  /** Share anonymous usage analytics, or stop this phone sending them. */
+  setAnalyticsEnabled: (enabled: boolean) => Promise<void>;
   /** Reload Hook's catalogue and the credit balance. */
   loadModels: () => Promise<void>;
   /** Answer this chat with `ref`, and remember it for the next one. */
@@ -572,6 +574,11 @@ export const useMobileChat = create<MobileState>((set, get) => ({
   async setTheme(theme) {
     const settings = await mobile.setTheme(theme);
     applyTheme(settings.theme);
+    set({ settings });
+  },
+
+  async setAnalyticsEnabled(enabled) {
+    const settings = await mobile.setAnalyticsEnabled(enabled);
     set({ settings });
   },
 

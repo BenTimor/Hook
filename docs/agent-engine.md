@@ -1031,7 +1031,7 @@ the same merge rule the desktop and `server/sync.mjs` follow.
   cancellation, a connect failure, the host's routing table (every API path has
   an answer), the refused filesystem, memory, the title rule, one turn through
   the real `Engine`, a stored conversation round-tripping its tool call ids and
-  the desktop fields it does not draw, and sync: a signed-out tab sends nothing,
+  the desktop fields it does not draw, and sync: a signed-out tab's sync sends nothing,
   a push adopts the merged copy, a newer local chat is queued instead of being
   replaced, a deletion travels as a tombstone, and the account's settings are
   adopted without overwriting the key typed in this browser.

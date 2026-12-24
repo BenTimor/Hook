@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import {
   AccountSection,
+  AnalyticsSettingsSection,
   CloudSyncSettings,
   CompactionSection,
   CreditsSection,
@@ -82,6 +83,7 @@ export function SettingsSheet() {
   const setAdvancedMode = useChatStore((s) => s.setAdvancedMode);
   const setCompaction = useChatStore((s) => s.setCompaction);
   const setTheme = useChatStore((s) => s.setTheme);
+  const setAnalyticsEnabled = useChatStore((s) => s.setAnalyticsEnabled);
   const deleteProject = useChatStore((s) => s.deleteProject);
   const restoreProject = useChatStore((s) => s.restoreProject);
   const loadModels = useChatStore((s) => s.loadModels);
@@ -151,6 +153,10 @@ export function SettingsSheet() {
       <>
         <ChatSyncSettings />
         <ImportSection />
+        <AnalyticsSettingsSection
+          enabled={settings?.analyticsEnabled !== false}
+          onChange={(enabled) => setAnalyticsEnabled(enabled)}
+        />
       </>
     ),
     devices: (

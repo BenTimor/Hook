@@ -153,6 +153,7 @@ export interface Settings {
   model?: string | null;
   endpoint?: Endpoint | null;
   theme?: string | null;
+  analytics_enabled?: boolean | null;
   advanced?: boolean;
   cloud_sync?: boolean | null;
   compact_auto?: boolean | null;

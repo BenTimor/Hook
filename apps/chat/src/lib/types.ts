@@ -355,10 +355,11 @@ export interface AuthView {
   /** The account-wide cloud-sync switch. Null until the first account check. */
   cloudSync: boolean | null;
   /**
-   * This computer runs without an account: no sync, no relay, and nothing sent
-   * to hookcode.io. `signedIn` stays false — there is nobody to sign in — and
-   * every surface reads this to say "sign in to sync" instead of showing a
-   * login screen the user already skipped.
+   * This computer runs without an account: no sync and no relay. Its only
+   * request to hookcode.io is the anonymous usage-analytics event, unless that
+   * is switched off in Settings › Data & Sync. `signedIn` stays false — there
+   * is nobody to sign in — and every surface reads this to say "sign in to
+   * sync" instead of showing a login screen the user already skipped.
    */
   local: boolean;
 }
@@ -498,6 +499,8 @@ export interface SettingsView {
   compactSelf: boolean;
   /** This product's palette: `light` or `dark`. */
   theme: "light" | "dark";
+  /** Share anonymous usage analytics with Hook. Device-local; on by default. */
+  analyticsEnabled: boolean;
   /** `free`, `plus` or `pro`. Null on a local preview build. */
   plan: string | null;
   /** The account-wide cloud-sync switch. */

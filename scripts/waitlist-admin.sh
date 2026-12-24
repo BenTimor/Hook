@@ -348,7 +348,9 @@ if (command === "--approve") {
 } else if (command === "--events") {
   // What the app did that the model proxy never sees: personal endpoints,
   // the free limit, and the cloud-sync switch. No text, endpoint or key is
-  // stored, so there is nothing else to print.
+  // stored, so there is nothing else to print. The second half is the same
+  // kinds from computers and tabs with no account (local-only and guests),
+  // keyed by a random install id rather than an email.
   const counts = db
     .prepare(
       `SELECT kind, plan, COUNT(*) AS events,
@@ -391,6 +393,55 @@ if (command === "--approve") {
       utc(row.created_at),
     ]),
   );
+
+  // Local-only accounts and signed-out browser guests: no account row exists,
+  // so "people" is distinct random install ids. No message, endpoint or key is
+  // stored.
+  const anonymous = db
+    .prepare(
+      `SELECT kind, mode, product, COUNT(*) AS events,
+              COUNT(DISTINCT anonymous_id) AS devices,
+              MAX(created_at) AS last_seen
+       FROM anonymous_events
+       WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days')
+       GROUP BY kind, mode, product
+       ORDER BY events DESC`,
+    )
+    .all();
+  console.log("\nWithout an account (last 30 days):");
+  table(
+    ["MODE", "PRODUCT", "EVENT", "EVENTS", "DEVICES", "LAST SEEN (IL)"],
+    anonymous.map((row) => [
+      row.mode,
+      row.product,
+      row.kind,
+      num(row.events),
+      num(row.devices),
+      utc(row.last_seen),
+    ]),
+  );
+  const recentAnonymous = db
+    .prepare(
+      `SELECT anonymous_id, mode, kind, product, app_version, created_at
+       FROM anonymous_events
+       ORDER BY created_at DESC
+       LIMIT 20`,
+    )
+    .all();
+  if (recentAnonymous.length) {
+    console.log("\nMost recent without an account:");
+    table(
+      ["ANON ID", "MODE", "PRODUCT", "EVENT", "VERSION", "WHEN (IL)"],
+      recentAnonymous.map((row) => [
+        String(row.anonymous_id).slice(0, 8) + "…",
+        row.mode,
+        row.product,
+        row.kind,
+        row.app_version || "—",
+        utc(row.created_at),
+      ]),
+    );
+  }
 } else if (command === "--usage") {
   const rows = db
     .prepare(

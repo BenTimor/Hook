@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AboutSection,
   AccountSection,
+  AnalyticsSettingsSection,
   CloudSyncSettings,
   CompactionSection,
   CreditsSection,
@@ -372,6 +373,17 @@ export function WorkspaceSettings({
               : "Importing a ChatGPT or Claude export runs in Hook on a computer, not in this browser tab."
           }
           onOpenUrl={(url) => void openExternal(url)}
+        />
+        <AnalyticsSettingsSection
+          enabled={settings?.analyticsEnabled !== false}
+          onChange={(enabled) =>
+            api
+              .setAnalyticsEnabled(enabled)
+              .then(setSettings)
+              .catch((caught) => {
+                throw new Error(textOf(caught));
+              })
+          }
         />
       </>
     ),

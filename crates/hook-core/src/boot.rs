@@ -294,6 +294,11 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
         });
     }
 
+    // One event per product launch: a signed-in account reports it to
+    // `client_events`, a local-only computer to `anonymous_events`. A signed-out
+    // login screen and a build without an account service send nothing.
+    crate::analytics::track(&state, "app_opened");
+
     Ok(state)
 }
 

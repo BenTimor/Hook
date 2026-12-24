@@ -100,8 +100,10 @@ export function SignIn() {
         note={
           pending ? undefined : (
             <span>
-              No account? Then nothing is synced and nothing leaves this phone:
-              add your own model provider in Settings to chat.
+              No account? Then nothing is synced and your chats stay on this
+              phone; anonymous usage analytics is sent unless you turn it off in
+              Settings → Data & Sync. Add your own model provider in Settings
+              to chat.
             </span>
           )
         }

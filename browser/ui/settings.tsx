@@ -17,6 +17,7 @@ import { createRoot } from "react-dom/client";
 import {
   AboutSection,
   AccountSection,
+  AnalyticsSettingsSection,
   CloudSyncSettings,
   CompactionSection,
   CreditsSection,
@@ -47,6 +48,7 @@ interface ProviderInfo {
 
 interface Preferences {
   theme?: string;
+  analyticsEnabled?: boolean;
   advancedMode?: boolean;
   compactAuto?: boolean;
   compactAtPercent?: number;
@@ -314,32 +316,38 @@ function SettingsPage({ handler }: { handler: HookPageHandler }) {
       />
     ),
     data: (
-      <CloudSyncSettings
-        signedIn={signedIn}
-        enabled={prefs.cloudSync !== false}
-        local={local}
-        available={sync?.available ?? true}
-        state={sync?.state ?? "idle"}
-        pending={sync?.pending ?? 0}
-        message={sync?.message ?? null}
-        busy={busy}
-        onToggle={(enabled) => {
-          setBusy(true);
-          setError(null);
-          void action(handler, "sync-set", { enabled })
-            .then((reply) => {
-              setSync((reply as { sync: SyncState }).sync);
-              return load();
-            })
-            .catch((failure) =>
-              setError(String(failure instanceof Error ? failure.message : failure)),
-            )
-            .finally(() => setBusy(false));
-        }}
-        onSyncNow={() => {
-          void action(handler, "sync-now").then(() => loadSync());
-        }}
-      />
+      <>
+        <CloudSyncSettings
+          signedIn={signedIn}
+          enabled={prefs.cloudSync !== false}
+          local={local}
+          available={sync?.available ?? true}
+          state={sync?.state ?? "idle"}
+          pending={sync?.pending ?? 0}
+          message={sync?.message ?? null}
+          busy={busy}
+          onToggle={(enabled) => {
+            setBusy(true);
+            setError(null);
+            void action(handler, "sync-set", { enabled })
+              .then((reply) => {
+                setSync((reply as { sync: SyncState }).sync);
+                return load();
+              })
+              .catch((failure) =>
+                setError(String(failure instanceof Error ? failure.message : failure)),
+              )
+              .finally(() => setBusy(false));
+          }}
+          onSyncNow={() => {
+            void action(handler, "sync-now").then(() => loadSync());
+          }}
+        />
+        <AnalyticsSettingsSection
+          enabled={prefs.analyticsEnabled !== false}
+          onChange={(enabled) => save({ analyticsEnabled: enabled })}
+        />
+      </>
     ),
     extensions: (
       <ExtensionsSettingsSection

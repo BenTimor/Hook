@@ -18,7 +18,7 @@ import {
   UserRound,
   X,
 } from "lucide-react";
-import { Switch, ThemeChoice, type Theme } from "@hook/ui";
+import { Dialog, Switch, ThemeChoice, type Theme } from "@hook/ui";
 
 import { MachinesSection } from "../MachinesSection";
 import "./settings.css";
@@ -1066,6 +1066,121 @@ export function ImportHistorySection({
           {error}
         </p>
       )}
+    </section>
+  );
+}
+
+// ---- Usage analytics -----------------------------------------------------
+
+const ANALYTICS_HELP =
+  "Sends a small, anonymous record of how Hook is used — which product and version you open, and actions such as adding a provider, loading its models or starting a turn — so we can improve it. It never includes your messages, files, folder paths, provider address, model name or API key.";
+
+/**
+ * Whether this product may send anonymous usage analytics.
+ *
+ * On by default, for a signed-in account and for local-only/guest use alike,
+ * and device-local. Turning it off is a two-step choice: the switch opens a
+ * dialog that says what is sent and why, and only its second, deliberate press
+ * stops the events. Cancelling leaves the switch on.
+ */
+export function AnalyticsSettingsSection({
+  enabled,
+  onChange,
+}: {
+  enabled: boolean;
+  onChange: (enabled: boolean) => Promise<void> | void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const apply = async (next: boolean): Promise<boolean> => {
+    setBusy(true);
+    setError(null);
+    try {
+      await onChange(next);
+      return true;
+    } catch (cause) {
+      setError(textOf(cause));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="sheet-section">
+      <div className="sheet-label">
+        <span>Usage analytics</span>
+        <span className="status" data-on={enabled}>
+          {enabled ? "On" : "Off"}
+        </span>
+      </div>
+      <label className="settings-toggle-row">
+        <span className="settings-toggle-copy">Share anonymous usage data</span>
+        <Switch
+          label="Share anonymous usage data"
+          checked={enabled}
+          disabled={busy}
+          onChange={(checked) => {
+            if (checked) void apply(true);
+            else setConfirming(true);
+          }}
+        />
+      </label>
+      <p className="sheet-help">{ANALYTICS_HELP}</p>
+      {error ? (
+        <p className="sheet-help bad" role="alert">
+          {error}
+        </p>
+      ) : null}
+
+      <Dialog
+        open={confirming}
+        title="Turn off usage analytics?"
+        onClose={() => {
+          if (!busy) setConfirming(false);
+        }}
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={busy}
+              onClick={() => setConfirming(false)}
+            >
+              Keep analytics on
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={busy}
+              onClick={() => {
+                void apply(false).then((ok) => {
+                  if (ok) setConfirming(false);
+                });
+              }}
+            >
+              {busy ? "Turning off…" : "Turn off analytics"}
+            </button>
+          </>
+        }
+      >
+        <p>
+          Hook uses this data internally, only to improve the product. It is
+          anonymous usage counts — it never includes your messages, files,
+          folder paths, provider address, model name or API key.
+        </p>
+        <p>
+          If you turn it off, this device stops sending analytics until you turn
+          it back on.
+        </p>
+        {error ? (
+          <p className="sheet-help bad" role="alert">
+            {error}
+          </p>
+        ) : null}
+      </Dialog>
     </section>
   );
 }

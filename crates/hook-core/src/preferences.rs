@@ -50,6 +50,8 @@ pub struct SettingsView {
     pub compact_self: bool,
     /// This product's colour palette: `light` or `dark`.
     pub theme: String,
+    /// Share anonymous usage analytics with Hook (on by default, device-local).
+    pub analytics_enabled: bool,
     /// `free`, `plus` or `pro`; `None` on a local preview build.
     pub plan: Option<String>,
     /// The account-level cloud-sync switch. Free accounts never sync whatever
@@ -90,6 +92,7 @@ pub(crate) fn settings_view(state: &AppState) -> SettingsView {
         compact_at_percent: (rules.at * 100.0).round().clamp(1.0, 100.0) as u8,
         compact_self: rules.self_compact,
         theme: state.settings.theme(),
+        analytics_enabled: state.settings.analytics_enabled(),
         plan: state.auth.plan(),
         cloud_sync: state.auth.cloud_sync().unwrap_or(true),
         local_only: state.settings.local_only(),
@@ -125,6 +128,7 @@ pub(crate) fn settings_json(state: &AppState) -> serde_json::Value {
         "compactAtPercent": view.compact_at_percent,
         "compactSelf": view.compact_self,
         "theme": view.theme,
+        "analyticsEnabled": view.analytics_enabled,
         "plan": view.plan,
         "cloudSync": view.cloud_sync,
         "localOnly": view.local_only,
@@ -157,6 +161,12 @@ pub(crate) async fn set_advanced_mode(state: &Arc<AppState>, enabled: bool) -> R
 /// window on one computer does not turn the phone dark.
 pub(crate) fn set_theme(state: &AppState, theme: &str) -> Result<(), String> {
     state.settings.set_theme(theme)
+}
+
+/// Share anonymous usage analytics with Hook, or stop sending them from this
+/// product. Device-local: one computer's choice does not change another's.
+pub(crate) fn set_analytics_enabled(state: &AppState, enabled: bool) -> Result<(), String> {
+    state.settings.set_analytics_enabled(enabled)
 }
 
 /// How long conversations are folded: automatically or not, at what share of the

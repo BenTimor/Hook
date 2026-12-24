@@ -771,6 +771,56 @@ test("approved users can sign in a device, use the proxy, see usage, download an
       assert.equal(bad.status, 400);
     });
 
+    await t.test("a computer or tab with no account can report the same small events", async () => {
+      const local = await request("/events/anonymous", {
+        method: "POST",
+        body: {
+          kind: "app_opened",
+          product: "chat",
+          mode: "local",
+          anonymousId: "anon_local_test_0001",
+          appVersion: "1.2.3",
+        },
+      });
+      assert.equal(local.status, 204);
+      const localRow = db
+        .prepare("SELECT * FROM anonymous_events ORDER BY id DESC LIMIT 1")
+        .get();
+      assert.equal(localRow.anonymous_id, "anon_local_test_0001");
+      assert.equal(localRow.mode, "local");
+      assert.equal(localRow.kind, "app_opened");
+      assert.equal(localRow.product, "chat");
+      assert.equal(localRow.app_version, "1.2.3");
+
+      const guest = await request("/events/anonymous", {
+        method: "POST",
+        body: {
+          kind: "byok_turn",
+          product: "web",
+          mode: "guest",
+          anonymousId: "anon_guest_test_0001",
+        },
+        headers: { "x-hook-app-version": "1.2.3" },
+      });
+      assert.equal(guest.status, 204);
+      const guestRow = db
+        .prepare("SELECT * FROM anonymous_events ORDER BY id DESC LIMIT 1")
+        .get();
+      assert.equal(guestRow.mode, "guest");
+      assert.equal(guestRow.product, "web");
+      assert.equal(guestRow.kind, "byok_turn");
+      assert.equal(guestRow.app_version, "1.2.3");
+
+      for (const body of [
+        { kind: "the user's message was ...", product: "chat", mode: "local", anonymousId: "anon_local_test_0001" },
+        { kind: "app_opened", product: "chat", mode: "account", anonymousId: "anon_local_test_0001" },
+        { kind: "app_opened", product: "chat", mode: "guest", anonymousId: "short" },
+      ]) {
+        const refused = await request("/events/anonymous", { method: "POST", body });
+        assert.equal(refused.status, 400);
+      }
+    });
+
     await t.test("the release index is public and names the supported floor", async () => {
       const response = await request("/releases");
       assert.equal(response.status, 200);

@@ -209,6 +209,8 @@ interface ChatStore {
   ) => Promise<void>;
   /** This product's palette; it applies at once and is then saved. */
   setTheme: (theme: "light" | "dark") => Promise<void>;
+  /** Share anonymous usage analytics, or stop this product sending them. */
+  setAnalyticsEnabled: (enabled: boolean) => Promise<void>;
   /** Turn the account-wide cloud sync on or off. Every account may. */
   setCloudSync: (enabled: boolean) => Promise<void>;
   /** Re-read whether data is moving; Settings polls it while open. */
@@ -1550,6 +1552,18 @@ export const useChatStore = create<ChatStore>((set, get) => {
         set({ settings });
       } catch (error) {
         applyTheme(previous?.theme ?? "light");
+        set({ settings: previous });
+        toast.error(textOf(error));
+      }
+    },
+
+    setAnalyticsEnabled: async (enabled) => {
+      const previous = get().settings;
+      if (previous) set({ settings: { ...previous, analyticsEnabled: enabled } });
+      try {
+        const settings = await api.setAnalyticsEnabled(enabled);
+        set({ settings });
+      } catch (error) {
         set({ settings: previous });
         toast.error(textOf(error));
       }

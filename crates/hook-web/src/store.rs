@@ -240,6 +240,10 @@ pub struct Settings {
     pub endpoint: Option<Endpoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
+    /// Share anonymous usage analytics from this tab. Absent means on; the
+    /// choice is device-local and never an account preference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analytics_enabled: Option<bool>,
     /// Thinking and tool calls drawn in the conversation. Signed in, this is the
     /// account's answer (`sync.rs` adopts it); signed out it is this device's.
     #[serde(default)]

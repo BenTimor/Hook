@@ -58,8 +58,9 @@ theirs in the application-data root, which nothing virtualizes.
   extensions.json          which extensions are enabled, their settings,
                            scoped storage and last status text
   settings.json            projects folder, memory switch, the light/dark
-                           palette, the advanced-mode fallback, and a personal
-                           model endpoint and key if
+                           palette, the advanced-mode fallback, the device-local
+                           usage-analytics switch and its random install id,
+                           and a personal model endpoint and key if
                            one was entered (0600 on Unix). An account with
                            cloud sync on also has one encrypted copy on the
                            account, so the other products adopt it.
@@ -136,12 +137,16 @@ IndexedDB, and only these keys:
 | `__Host-hook_joined` | the HttpOnly session cookie on `hookcode.io`; Chat and Workspace exchange it for an in-memory API token |
 | `hook.web.legacy-owner` | verified owner of the old Chat database, when migrating from a legacy browser sign-in |
 | `hook.theme` | the last palette, written by `applyTheme` so the first frame is painted before the settings read answers |
+| `hook.analytics.id` | the random per-browser id anonymous analytics counts a guest by; "Delete everything in this browser" forgets it |
+| `hook.analytics.enabled` | the browser's usage-analytics opt-out (`on`/`off`), shared by a guest and any account signed in here; absent means on |
 | `hook.web.open` | the chat tab's last open conversation, so a refresh lands where the person was (never the newest chat) |
 | IndexedDB `hook-web` and account-specific databases | the chat tab keeps chats, drafts, memories and sync cursors separate by account. A signed-out tab keeps its data local. Inside: `chats` (the sidebar index — each conversation's `meta`), `chat/<id>` (one conversation with its messages), `chat/<id>/title`, `settings`, `memory`, `drafts`, `sync`. The Workspace tab reads its data from `/api/ws` |
 | `hook.workspace.*` | Workspace's device-local view state: per-project shortcuts and history, the Settings page last open, board column widths, a brainstorm's layout. The shared things — saved views, filters, the default view — are account rows (`ws_board_prefs`), not these |
 
-Nothing else is written, no cookie is read or written, and a signed-out page
-sends nothing anywhere.
+Nothing else is written and no cookie is read or written. A signed-out page
+sends nothing except the anonymous guest analytics event (on by default, off
+from Settings › Data & Sync), which carries no conversation, file, endpoint or
+key.
 
 ---
 

@@ -61,6 +61,14 @@ import {
 } from "./lib/engine";
 import { boot, readOpen, rememberOpen } from "./lib/session";
 import { byokRoot, token } from "./lib/api";
+import {
+  forgetAnalyticsId,
+  rememberAnalyticsEnabled,
+  setAnalyticsEnabled,
+  storedAnalyticsEnabled,
+  track,
+  trackAppOpened,
+} from "./lib/analytics";
 import { erase } from "./lib/storage";
 import { applyTheme } from "@hook/ui";
 
@@ -69,6 +77,12 @@ import { SignInButton } from "./components/SignInButton";
 import { SyncLoop, syncNote, type SyncStatus } from "./lib/sync";
 
 type Engine = Awaited<ReturnType<typeof boot>>["engine"];
+
+/** The device's analytics answer wins over the per-account settings document. */
+function withAnalyticsPreference(stored: Settings): Settings {
+  const preference = storedAnalyticsEnabled();
+  return preference === null ? stored : { ...stored, analytics_enabled: preference };
+}
 
 interface State {
   chatId: string | null;
@@ -144,6 +158,8 @@ export function App({ account, authError }: { account: AccountUser | null; authE
   const [openingChat, setOpeningChat] = useState(Boolean(startId && account));
   const claimed = useRef(false);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const settingsRef = useRef<Settings | null>(settings);
+  settingsRef.current = settings;
   const [panel, setPanel] = useState<"none" | "settings">("none");
   const [fatal, setFatal] = useState<string | null>(null);
   // Why signing in did not happen: a refused callback, or a Google sheet that
@@ -163,6 +179,14 @@ export function App({ account, authError }: { account: AccountUser | null; authE
   const [sync, setSync] = useState<SyncStatus>({ phase: token() ? "idle" : "off", at: 0 });
   const searchRef = useRef<HTMLInputElement>(null);
   const signedIn = Boolean(token());
+
+  // Settings carries the device-local analytics choice; app_opened waits for
+  // it so an opt-out sends nothing, not even the launch.
+  useEffect(() => {
+    if (!settings) return;
+    setAnalyticsEnabled(settings.analytics_enabled !== false);
+    trackAppOpened();
+  }, [settings]);
 
   // The turn's deltas arrive as window events, because Rust calls one function
   // and has no idea React exists. A ref keeps the handler from re-subscribing
@@ -251,7 +275,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
         setChats(session.chats);
         void engine.settings().then((json) => {
           if (cancelled) return;
-          const stored = parse<Settings>(json);
+          const stored = withAnalyticsPreference(parse<Settings>(json));
           setSettings(stored);
           applyTheme(stored.theme);
         });
@@ -469,6 +493,17 @@ export function App({ account, authError }: { account: AccountUser | null; authE
     setDraft("");
     if (chatId) void current.setDraft(chatId, "");
 
+    // The desktop sends `byok_turn` as its message commits; a tab has only
+    // the endpoint path, so say so when one will answer this message.
+    const endpoint = settingsRef.current?.endpoint;
+    if (
+      endpoint &&
+      endpoint.base_url.trim() &&
+      endpoint.models.some((model) => model.trim())
+    ) {
+      track("byok_turn");
+    }
+
     let sent = false;
     try {
       const summary = parse<TurnSummary>(await current.send(chatId, text));
@@ -568,11 +603,13 @@ export function App({ account, authError }: { account: AccountUser | null; authE
         await current.setChatModel(state.chatId, ref);
         setChatModel(ref);
         kick();
+        track("model_chosen");
         return;
       }
       const next = { ...(settings ?? {}), model: ref };
       await current.saveSettings(JSON.stringify(next));
       setSettings(next);
+      track("model_chosen");
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [state.chatId, settings],
@@ -679,7 +716,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
       // over a stale copy of advanced mode, and told the account so.
       if (report.changed) void refreshFootprint(current);
       if (report.changed) void refreshCredits(current);
-      const stored = parse<Settings>(await current.settings());
+      const stored = withAnalyticsPreference(parse<Settings>(await current.settings()));
       setSettings((now) => (JSON.stringify(now) === JSON.stringify(stored) ? now : stored));
       applyTheme(stored.theme);
       if (report.changed) {
@@ -725,7 +762,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
         } finally {
           clearLandingStart();
         }
-        let stored = parse<Settings>(await current.settings());
+        let stored = withAnalyticsPreference(parse<Settings>(await current.settings()));
         // Look for a synced provider before choosing a model for a fresh browser.
         if (!stored.endpoint && !stored.model) {
           await cycle().catch(() => {});
@@ -854,7 +891,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
               ? "Paid from credits, or free with your own key."
               : relayed
                 ? "Signed out, the conversation stays in this browser."
-                : "Your own endpoint — nothing leaves this browser."}
+                : "Your own endpoint — conversations stay in this browser."}
           </>
         }
       />
@@ -1014,6 +1051,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
               }}
               onSave={async (next) => {
                 await engineRef.current?.saveSettings(JSON.stringify(next));
+                rememberAnalyticsEnabled(next.analytics_enabled !== false);
                 // The palette is this window's, so it changes now; the rest of
                 // the document is what the next read sees.
                 applyTheme(next.theme);
@@ -1021,7 +1059,12 @@ export function App({ account, authError }: { account: AccountUser | null; authE
               }}
               onEndpoint={async (endpoint) => {
                 await engineRef.current?.setEndpoint(endpoint ? JSON.stringify(endpoint) : "null");
-                setSettings(parse<Settings>(await engineRef.current!.settings()));
+                setSettings(
+                  withAnalyticsPreference(
+                    parse<Settings>(await engineRef.current!.settings()),
+                  ),
+                );
+                track(endpoint ? "byok_saved" : "byok_removed");
               }}
               authError={authError}
               onSignOut={async () => {
@@ -1033,6 +1076,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
                 void (async () => {
                   await engineRef.current?.wipe();
                   await erase();
+                  forgetAnalyticsId();
                   location.reload();
                 })();
               }}

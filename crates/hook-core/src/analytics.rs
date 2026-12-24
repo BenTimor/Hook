@@ -6,6 +6,12 @@
 //! flipped. Those are reported as one of a small, fixed set of kinds — never a
 //! message, a path, an endpoint or a key.
 //!
+//! A computer that never signs in ("Continue without an account") uses the
+//! same kinds through `/api/events/anonymous`: no account, no plan, only the
+//! product, version, mode and a random per-install id. Nothing about the
+//! conversation travels. Analytics is on by default and the Settings › Data &
+//! Sync switch stops it before any request is built.
+//!
 //! Reporting is best effort and silent: a dropped event must never interrupt a
 //! conversation, and a local preview build must not call hookcode.io at all.
 
@@ -13,7 +19,9 @@ use crate::state::AppState;
 
 /// The kinds `server/events.mjs` accepts. Kept here as well so a typo in a call
 /// site is caught by `hook-core`'s own tests rather than silently stored.
-pub const KINDS: [&str; 8] = [
+pub const KINDS: [&str; 10] = [
+    "app_opened",
+    "local_chosen",
     "byok_saved",
     "byok_removed",
     "byok_turn",
@@ -31,16 +39,47 @@ pub fn track(state: &AppState, kind: &str) {
         // below catch missing registrations without taking a user's chat down.
         return;
     }
+    if !state.settings.analytics_enabled() {
+        return;
+    }
+    // A build with no account service is a local preview: it never calls
+    // hookcode.io. A production build has one even when this computer chooses
+    // not to sign in.
     if !state.auth.required() {
         return;
     }
-    let Some(token) = state.auth.token() else {
-        return;
-    };
+
     let base = state.cfg.auth.base_url.trim_end_matches('/').to_string();
     let product = state.product.slug();
     let version = crate::version::current().to_string();
     let kind = kind.to_string();
+
+    let request = if let Some(token) = state.auth.token() {
+        // Signed in: the account endpoint, carrying the session and the plan.
+        AnalyticsRequest {
+            url: format!("{base}/api/events"),
+            token: Some(token),
+            body: serde_json::json!({ "kind": kind, "product": product }),
+        }
+    } else if state.auth.local() {
+        // Local-only: the same fixed event with no account, no plan and only a
+        // random per-install id. The id lives in this product's settings.json.
+        let anonymous_id = state.settings.analytics_id();
+        AnalyticsRequest {
+            url: format!("{base}/api/events/anonymous"),
+            token: None,
+            body: serde_json::json!({
+                "kind": kind,
+                "product": product,
+                "mode": "local",
+                "anonymousId": anonymous_id,
+            }),
+        }
+    } else {
+        // The signed-out login screen or a half-finished sign-in: nothing.
+        return;
+    };
+
     // `rt::spawn` on purpose: this is called from synchronous commands (a sent
     // message), where a bare `tokio::spawn` has no reactor and panics the
     // window. `Handle::spawn` does not need one.
@@ -52,14 +91,21 @@ pub fn track(state: &AppState, kind: &str) {
         else {
             return;
         };
-        let _ = client
-            .post(format!("{base}/api/events"))
-            .bearer_auth(token)
+        let mut send = client
+            .post(&request.url)
             .header("x-hook-app-version", version)
-            .json(&serde_json::json!({ "kind": kind, "product": product }))
-            .send()
-            .await;
+            .json(&request.body);
+        if let Some(token) = request.token {
+            send = send.bearer_auth(token);
+        }
+        let _ = send.send().await;
     });
+}
+
+struct AnalyticsRequest {
+    url: String,
+    token: Option<String>,
+    body: serde_json::Value,
 }
 
 #[cfg(test)]

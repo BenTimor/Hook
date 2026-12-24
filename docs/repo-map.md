@@ -714,7 +714,9 @@ the roles; the tokens below are the values.
   off-peak and cache rates). A model with no published price is refused for
   metered use rather than billed at a guess. `server/events.mjs` accepts the
   client-side analytics kinds the proxy cannot see (personal endpoint, quota
-  refusal, sync switch).
+  refusal, sync switch), for signed-in accounts and — through
+  `POST /api/events/anonymous` into `anonymous_events` — local-only computers
+  and browser guests, with no account row.
 - `server/cors.mjs` — cross-origin access for the web product, which is the only
   client that lives in a browser: `WAITLIST_ORIGIN`, `https://chat.<site>` (where
   the tab is served, so a deployment need not repeat its own domain),

@@ -76,6 +76,7 @@ export type { Machine, MachinesSectionProps } from "./MachinesSection";
 export {
   AboutSection,
   AccountSection,
+  AnalyticsSettingsSection,
   CloudSyncSettings,
   CompactionSection,
   CreditsSection,

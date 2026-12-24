@@ -75,6 +75,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
   const setAdvanced = useMobileChat((s) => s.setAdvanced);
   const setCompaction = useMobileChat((s) => s.setCompaction);
   const setTheme = useMobileChat((s) => s.setTheme);
+  const setAnalyticsEnabled = useMobileChat((s) => s.setAnalyticsEnabled);
   // The slider paints at once and the backend persists it on release: a
   // percentage that fired an account request per pixel would be a hundred
   // writes for one choice.
@@ -105,6 +106,9 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
   const deleteAccount = useMobileChat((s) => s.deleteAccount);
   const [version, setVersion] = useState("");
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [analyticsConfirmOpen, setAnalyticsConfirmOpen] = useState(false);
+  const [analyticsBusy, setAnalyticsBusy] = useState(false);
+  const [analyticsError, setAnalyticsError] = useState<string | null>(null);
   const [deleteText, setDeleteText] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -115,6 +119,9 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
   });
   useBackHandler(BACK_LAYER.dialog, deleteOpen, () => {
     if (!deleting) setDeleteOpen(false);
+  });
+  useBackHandler(BACK_LAYER.dialog, analyticsConfirmOpen, () => {
+    if (!analyticsBusy) setAnalyticsConfirmOpen(false);
   });
 
   useEffect(() => {
@@ -426,36 +433,121 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
     }
 
     if (page === "sync") {
+      const analyticsOn = settings?.analyticsEnabled !== false;
       return (
-        <div className="settings-block">
-          <div className="settings-label">
-            <span>Cloud sync</span>
-            {settings?.cloudSync === false ? <CloudOff strokeWidth={1.8} /> : null}
+        <>
+          <div className="settings-block">
+            <div className="settings-label">
+              <span>Cloud sync</span>
+              {settings?.cloudSync === false ? <CloudOff strokeWidth={1.8} /> : null}
+            </div>
+            <label className="setting-row">
+              <span className="setting-copy">
+                <strong>Sync my chats to the cloud</strong>
+                <em>
+                  {settings?.cloudSync === false
+                    ? "Off - new changes stay on this phone."
+                    : sync?.message ??
+                      (sync?.state === "syncing"
+                        ? "Syncing..."
+                        : `${sync?.cursor ?? 0} changes up to date`)}
+                </em>
+              </span>
+              <input
+                type="checkbox"
+                className="switch"
+                checked={settings?.cloudSync !== false}
+                onChange={(event) => void setCloudSync(event.target.checked)}
+              />
+            </label>
+            <p className="settings-help">
+              The switch belongs to the account, so turning it off here also
+              turns it off on your computers.
+            </p>
           </div>
-          <label className="setting-row">
-            <span className="setting-copy">
-              <strong>Sync my chats to the cloud</strong>
-              <em>
-                {settings?.cloudSync === false
-                  ? "Off - new changes stay on this phone."
-                  : sync?.message ??
-                    (sync?.state === "syncing"
-                      ? "Syncing..."
-                      : `${sync?.cursor ?? 0} changes up to date`)}
-              </em>
-            </span>
-            <input
-              type="checkbox"
-              className="switch"
-              checked={settings?.cloudSync !== false}
-              onChange={(event) => void setCloudSync(event.target.checked)}
-            />
-          </label>
-          <p className="settings-help">
-            The switch belongs to the account, so turning it off here also
-            turns it off on your computers.
-          </p>
-        </div>
+
+          <div className="settings-block">
+            <div className="settings-label">
+              <span>Usage analytics</span>
+              <span className="settings-tag">{analyticsOn ? "On" : "Off"}</span>
+            </div>
+            <label className="setting-row">
+              <span className="setting-copy">
+                <strong>Share anonymous usage data</strong>
+                <em>
+                  Sends anonymous usage counts — which version you open and
+                  actions like adding a provider or starting a turn — so we can
+                  improve Hook. No messages, files, folder paths, provider
+                  address, model name or API key.
+                </em>
+              </span>
+              <input
+                type="checkbox"
+                className="switch"
+                checked={analyticsOn}
+                disabled={analyticsBusy}
+                onChange={(event) => {
+                  setAnalyticsError(null);
+                  if (event.target.checked) {
+                    void setAnalyticsEnabled(true).catch((error) =>
+                      setAnalyticsError(textOf(error)),
+                    );
+                  } else {
+                    setAnalyticsConfirmOpen(true);
+                  }
+                }}
+              />
+            </label>
+            {analyticsError && (
+              <p className="settings-help" role="alert">
+                {analyticsError}
+              </p>
+            )}
+          </div>
+
+          <Dialog
+            open={analyticsConfirmOpen}
+            title="Turn off usage analytics?"
+            description="Hook uses this data internally, only to improve the product. It is anonymous usage counts — it never includes your messages, files, folder paths, provider address, model name or API key."
+            onClose={() => {
+              if (!analyticsBusy) setAnalyticsConfirmOpen(false);
+            }}
+            footer={
+              <>
+                <button
+                  className="btn btn-ghost"
+                  disabled={analyticsBusy}
+                  onClick={() => setAnalyticsConfirmOpen(false)}
+                >
+                  Keep analytics on
+                </button>
+                <button
+                  className="btn btn-danger"
+                  disabled={analyticsBusy}
+                  onClick={() => {
+                    setAnalyticsBusy(true);
+                    void setAnalyticsEnabled(false)
+                      .then(() => setAnalyticsConfirmOpen(false))
+                      .catch((error) => setAnalyticsError(textOf(error)))
+                      .finally(() => setAnalyticsBusy(false));
+                  }}
+                >
+                  {analyticsBusy ? "Turning off…" : "Turn off analytics"}
+                </button>
+              </>
+            }
+          >
+            <p className="dlg-hint">
+              If you turn it off, this phone stops sending analytics until you
+              turn it back on.
+            </p>
+            {analyticsError && (
+              <p className="settings-help" role="alert">
+                {analyticsError}
+              </p>
+            )}
+          </Dialog>
+        </>
       );
     }
 

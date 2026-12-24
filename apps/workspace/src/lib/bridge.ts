@@ -78,6 +78,7 @@ export interface SettingsView {
   compactAtPercent: number;
   compactSelf: boolean;
   theme: "light" | "dark";
+  analyticsEnabled: boolean;
   plan: string | null;
   cloudSync: boolean;
   localOnly?: boolean;
@@ -109,6 +110,7 @@ export interface CreditBalance {
 
 /** The browser preview's account, for the Settings dialog. */
 let demoCloudSync = true;
+let demoAnalyticsEnabled = true;
 let demoTheme: "light" | "dark" = cachedTheme();
 let demoProvider: CustomProvider | null = null;
 let demoAdvancedMode = false;
@@ -149,6 +151,7 @@ function demoSettingsView(): SettingsView {
     compactAtPercent: demoCompactAt,
     compactSelf: demoCompactSelf,
     theme: demoTheme,
+    analyticsEnabled: demoAnalyticsEnabled,
     plan: "pro",
     cloudSync: demoCloudSync,
     localOnly: false,
@@ -1216,6 +1219,14 @@ const desktopApi = {
     if (!isTauri()) demoTheme = theme;
     return isTauri()
       ? invoke<SettingsView>("set_theme", { theme })
+      : Promise.resolve(demoSettingsView());
+  },
+
+  /** Share anonymous usage analytics, or stop this product sending them. */
+  setAnalyticsEnabled: (enabled: boolean): Promise<SettingsView> => {
+    if (!isTauri()) demoAnalyticsEnabled = enabled;
+    return isTauri()
+      ? invoke<SettingsView>("set_analytics_enabled", { enabled })
       : Promise.resolve(demoSettingsView());
   },
 

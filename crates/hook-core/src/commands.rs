@@ -420,8 +420,10 @@ pub fn auth_status(state: State<'_, Arc<AppState>>) -> AuthView {
 /// It is a setting, not a session: nothing about an account is created, and the
 /// window that opens from it behaves exactly like a signed-in one whose account
 /// service is asleep — chats, memory, projects and coding agents on this
-/// computer, no sync, no relay, no call to hookcode.io. Passing `false` is the
-/// way back to the login screen, which is where both choices are made.
+/// computer, no sync and no relay. The only request it makes is the anonymous
+/// analytics event, unless turned off in Settings › Data & Sync. Passing
+/// `false` is the way back to the login screen, which is where both choices
+/// are made.
 #[tauri::command]
 pub fn auth_use_locally(
     state: State<'_, Arc<AppState>>,
@@ -434,6 +436,7 @@ pub fn auth_use_locally(
         // Abandon a half-finished sign-in: the user just said they do not want
         // one, and a poll loop that lands afterwards would sign them in anyway.
         state.auth.cancel();
+        crate::analytics::track(&state, "local_chosen");
     }
     let view = state.auth.view();
     crate::auth::emit(&state.events, &view);
@@ -1510,6 +1513,17 @@ pub async fn set_advanced_mode(
 #[tauri::command]
 pub fn set_theme(state: State<'_, Arc<AppState>>, theme: String) -> Result<SettingsView, String> {
     preferences::set_theme(state.inner(), &theme)?;
+    Ok(settings_view(&state))
+}
+
+/// Share anonymous usage analytics with Hook, or stop sending them from this
+/// product. Device-local and available with or without an account.
+#[tauri::command]
+pub fn set_analytics_enabled(
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> Result<SettingsView, String> {
+    preferences::set_analytics_enabled(state.inner(), enabled)?;
     Ok(settings_view(&state))
 }
 /// How long conversations are folded: automatically or not, at what share of the
