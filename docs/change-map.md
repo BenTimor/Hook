@@ -394,6 +394,17 @@ Contents:
   `chats.find`/`chats.list`/`chats.read` are the other half: they are why the
   fold is safe, and they must keep reading the store rather than the request —
   a compaction hides messages from the request, never from the file.
+  The automatic fold mid-run rides the same rebuild: `engine_turn.rs` gives
+  `hook-engine` a `TurnInput::before_round` hook (`RoundHook` / `RoundUpdate`)
+  that checks `compact::wanted_at` against `EngineSink`'s live meter, runs
+  `compact::run` with `announce = false`, and returns `reload: true`; the
+  engine rebuilds from `TurnInput::reload`, drops the accumulated rounds and
+  emits a fresh `Round`, where `EngineSink::checkpoint` re-anchors after the
+  marker, keeps the rows the plan kept and reseeds the meter. A turn whose last
+  answer crossed the mark calls `turn::kick_auto_compact` after `finish`. The
+  near-threshold reminder is `compact::ReminderState` (ten points before the
+  fold, once per crossing, silent when auto or self compaction is off) sent as
+  `RoundUpdate::trailing` for one request only — never stored.
 - **Sub-agents (the replacement for the direct coding-agent chat):**
   `subagents.rs` (`SubAgentManager`, `spawn/send/wait/stop`, `turn_finished`,
   `parent_turn_finished`, `overview`/`transcript`) → `engine_turn::run` (the same

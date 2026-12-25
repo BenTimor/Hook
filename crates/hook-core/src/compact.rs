@@ -50,6 +50,10 @@ const MIN_WINDOW: u64 = 8_192;
 /// itself. A turn below it starts quietly; the decision stays the agent's.
 pub const CONSIDER_PERCENT: u8 = 30;
 
+/// How many percentage points before the automatic fold the near-threshold
+/// reminder begins. Ten points before 70% is 60%.
+pub const REMIND_BEFORE_POINTS: u8 = 10;
+
 /// What the Settings slider offers. A narrower range is not a preference, and a
 /// wider one would let a chat compact itself into uselessness (or never).
 pub const MIN_AT_PERCENT: u8 = 40;
@@ -169,9 +173,22 @@ impl Rules {
         }
     }
 
-    /// The number of tokens at which a turn folds the older turns first.
+    /// The number of tokens at which a turn folds the older turns first. It is
+    /// the displayed whole percentage of the window, so the mark in Settings
+    /// and the meter and the trigger are the same number.
     pub fn threshold(&self) -> u64 {
-        (self.window as f64 * self.at as f64) as u64
+        (self.window as u128 * self.threshold_percent() as u128 / 100) as u64
+    }
+
+    /// The fold mark as the whole percentage the Settings sheet and the
+    /// context meter show.
+    pub fn threshold_percent(&self) -> u8 {
+        (self.at * 100.0).round().clamp(0.0, 100.0) as u8
+    }
+
+    /// The whole percentage where the near-threshold reminder begins.
+    pub fn reminder_percent(&self) -> u8 {
+        self.threshold_percent().saturating_sub(REMIND_BEFORE_POINTS)
     }
 }
 
@@ -240,6 +257,63 @@ fn estimate_message(message: &Message) -> u64 {
     }
     chars += message.attachments.len() as u64 * IMAGE_CHARS;
     chars / CHARS_PER_TOKEN + 4
+}
+
+/// Remembers whether the near-threshold reminder has already been delivered
+/// for the crossing the live context is in. It fires once per crossing: a
+/// compaction (or usage dropping below the band) starts it again, and a
+/// changed threshold in Settings is a new band.
+#[derive(Debug, Default)]
+pub struct ReminderState {
+    sent: bool,
+    band: Option<u8>,
+}
+
+impl ReminderState {
+    /// Forget a warning already delivered, so the next crossing reminds again.
+    pub fn reset(&mut self) {
+        self.sent = false;
+    }
+
+    /// The reminder for this reading, when the context has just entered the
+    /// warning band and self-compaction can still help. `None` when it is too
+    /// early, already sent for this crossing, or when either automatic folding
+    /// or the agent's own fold is turned off.
+    pub fn check(&mut self, rules: &Rules, used: u64) -> Option<String> {
+        if !rules.enabled || !rules.self_compact {
+            self.sent = false;
+            return None;
+        }
+        let warn = rules.reminder_percent();
+        if self.band != Some(warn) {
+            self.sent = false;
+            self.band = Some(warn);
+        }
+        let percent = percent_of(used, rules);
+        if percent < warn {
+            self.sent = false;
+            return None;
+        }
+        if self.sent {
+            return None;
+        }
+        self.sent = true;
+        Some(reminder_text(rules, percent, used))
+    }
+}
+
+/// The trailing line a running turn gets once when it enters the warning band
+/// before automatic compaction. It names the reading, the threshold and what
+/// the agent can do; the decision is the agent's, not a forced fold.
+pub fn reminder_text(rules: &Rules, percent: u8, used: u64) -> String {
+    let threshold = rules.threshold_percent();
+    let remaining = threshold.saturating_sub(percent);
+    format!(
+        "## Reminder: automatic compaction is coming\nThis conversation is at {percent}% of the window (~{} of {} tokens). This is a reminder to compact: Hook enforces an automatic compaction at {threshold}% ({} tokens) — in about {remaining} percentage points. If a good moment comes — after a finished step, never between a script and the result it is waiting for — wrap up the current step, write your own summary and call `context.compact` with it. This is your call and nothing forces you to fold now; if you do not, Hook folds the older turns automatically at the threshold.",
+        thousands(used),
+        thousands(rules.window),
+        thousands(rules.threshold())
+    )
 }
 
 /// What a compaction would fold: everything before the cut, which always lands
@@ -333,17 +407,32 @@ pub fn plan_self(chat: &Chat, after: Option<&str>) -> Option<Plan> {
 /// fold. `None` when the chat is small enough, has nothing to fold, or the build
 /// or the person turned compaction off.
 pub fn wanted(chat: &Chat, rules: &Rules) -> Option<Plan> {
+    wanted_at(chat, rules, estimate(chat))
+}
+
+/// Whether a conversation at `tokens` should compact now, and what it would
+/// fold. The caller that already knows the live request size (a running turn's
+/// meter) passes it so the threshold is measured by the same count the meter
+/// shows, instead of a store estimate that lags behind the turn.
+pub fn wanted_at(chat: &Chat, rules: &Rules, tokens: u64) -> Option<Plan> {
     if !rules.enabled {
         return None;
     }
-    let plan = plan(chat, rules.keep_turns)?;
-    (plan.tokens_before >= rules.threshold()).then_some(plan)
+    if percent_of(tokens, rules) < rules.threshold_percent() {
+        return None;
+    }
+    let mut plan = plan(chat, rules.keep_turns)?;
+    plan.tokens_before = tokens;
+    Some(plan)
 }
 
-/// How full a request is, as a whole percentage of the window.
+/// How full a request is, as a whole percentage of the window. Rounded the
+/// same way the meter rounds it, so "70%" on screen and the fold mark are the
+/// same reading.
 pub fn percent_of(tokens: u64, rules: &Rules) -> u8 {
-    let window = rules.window.max(1);
-    ((tokens.saturating_mul(100) / window).min(100)) as u8
+    let window = rules.window.max(1) as u128;
+    let percent = (tokens as u128).saturating_mul(100).saturating_add(window / 2) / window;
+    percent.min(100) as u8
 }
 
 /// How full this conversation is, as a whole percentage of the window.
@@ -365,6 +454,11 @@ pub fn consider_hint(chat: &Chat, rules: &Rules) -> Option<String> {
         return None;
     }
     let percent = percent(chat, rules);
+    // Once the conversation is in the near-threshold band, the stronger
+    // reminder takes over from this general suggestion.
+    if rules.enabled && percent >= rules.reminder_percent() {
+        return None;
+    }
     (percent > CONSIDER_PERCENT).then(|| consider_text(rules, percent))
 }
 
@@ -458,6 +552,11 @@ pub fn looks_like_overflow(error: &str) -> bool {
 /// long turn triggered: it is marked `by: user` so the thread can show the
 /// reader where the context was cut, and its activity line says what it is
 /// doing — the person who typed the command already knows the mechanism.
+///
+/// `tokens_before` overrides the request size recorded in the marker when the
+/// caller measured a running turn's live meter. `announce` is false for silent
+/// automatic folds (mid-turn or right after a turn): the caller's own turn
+/// events show the result, and no "Thinking…" activity is pushed.
 pub async fn run(
     state: &Arc<AppState>,
     chat_id: &str,
@@ -468,14 +567,19 @@ pub async fn run(
     message_id: Option<String>,
     instructions: Option<&str>,
     requested: bool,
+    tokens_before: Option<u64>,
+    announce: bool,
     cancel: CancelToken,
 ) -> Result<bool, String> {
     let chat = state
         .store
         .load(chat_id)
         .map_err(|_| "This chat could not be read.".to_string())?;
-    let plan = plan(&chat, rules.keep_turns)
+    let mut plan = plan(&chat, rules.keep_turns)
         .ok_or("There is nothing to fold yet: this conversation is one exchange.")?;
+    if let Some(tokens) = tokens_before {
+        plan.tokens_before = tokens;
+    }
 
     let mut marker = Message::compaction("");
     marker.status = "streaming".into();
@@ -494,28 +598,30 @@ pub async fn run(
         stored.messages.insert(cut, marker);
         stored.meta.updated_at = now_ms();
     })?;
-    turn::emit(
-        state,
-        chat_id,
-        StreamEvent::Started {
-            messages: chat.messages.clone(),
-            meta: chat.meta.clone(),
-        },
-    );
-    // The simple view draws the activity line while there is no reply to show;
-    // an automatic fold must not say "compacting" or the user would see the
-    // mechanism. A fold they asked for says what it is.
-    turn::emit(
-        state,
-        chat_id,
-        StreamEvent::Activity {
-            label: Some(if requested {
-                "Compacting the conversation…".into()
-            } else {
-                "Thinking…".into()
-            }),
-        },
-    );
+    if announce {
+        turn::emit(
+            state,
+            chat_id,
+            StreamEvent::Started {
+                messages: chat.messages.clone(),
+                meta: chat.meta.clone(),
+            },
+        );
+        // The simple view draws the activity line while there is no reply to
+        // show; an automatic fold must not say "compacting" or the user would
+        // see the mechanism. A fold they asked for says what it is.
+        turn::emit(
+            state,
+            chat_id,
+            StreamEvent::Activity {
+                label: Some(if requested {
+                    "Compacting the conversation…".into()
+                } else {
+                    "Thinking…".into()
+                }),
+            },
+        );
+    }
 
     let context = RequestContext::chat(chat_id.to_string())
         .for_message(message_id)
@@ -582,14 +688,16 @@ pub async fn run(
         }
         stored.meta.updated_at = now_ms();
     })?;
-    turn::emit(
-        state,
-        chat_id,
-        StreamEvent::Started {
-            messages: chat.messages.clone(),
-            meta: chat.meta.clone(),
-        },
-    );
+    if announce {
+        turn::emit(
+            state,
+            chat_id,
+            StreamEvent::Started {
+                messages: chat.messages.clone(),
+                meta: chat.meta.clone(),
+            },
+        );
+    }
     Ok(true)
 }
 
@@ -1100,6 +1208,87 @@ mod tests {
         assert!(hint.contains("consider"));
         // The numbers are readable, not a wall of digits.
         assert!(hint.contains("100 000"), "{hint}");
+    }
+
+    /// A turn that started below the fold mark and grew past it inside the
+    /// same turn: the live meter crosses the mark even when the stored chat's
+    /// character estimate is still below it.
+    #[test]
+    fn a_turn_that_crosses_the_threshold_mid_run_wants_compaction() {
+        let mut cfg = cfg();
+        cfg.compact.at = 0.70;
+        cfg.coding.context_window = 10_000;
+        let rules = Rules::resolve(&cfg, Preference::default(), None);
+        let mut chat = chat(&[
+            ("user", "one"),
+            ("assistant", "answer one"),
+            ("user", "two"),
+            ("assistant", "answer two"),
+        ]);
+        let small = estimate(&chat);
+        assert!(wanted_at(&chat, &rules, small).is_none(), "below the mark");
+        let live = rules.threshold() + 1;
+        let plan = wanted_at(&chat, &rules, live).expect("the live meter crosses the mark");
+        assert_eq!(plan.tokens_before, live);
+        assert_eq!(plan.cut, 2);
+        // The same chat once its own stored size is over the mark wants the
+        // fold as well, so the turn-start path and the in-turn check agree.
+        chat.messages[1].content = "x".repeat(32_000);
+        assert!(wanted(&chat, &rules).is_some());
+    }
+
+    /// The near-threshold reminder fires once when the reading enters the
+    /// band, stops nagging, and starts again after a fold or a drop below it.
+    #[test]
+    fn the_near_threshold_reminder_fires_once_per_crossing_then_resets() {
+        let mut cfg = cfg();
+        cfg.compact.at = 0.70;
+        cfg.coding.context_window = 10_000;
+        let rules = Rules::resolve(&cfg, Preference::default(), None);
+        let mut reminder = ReminderState::default();
+        assert!(reminder.check(&rules, 5_900).is_none(), "below the band");
+        let text = reminder.check(&rules, 6_000).expect("the band starts at 60%");
+        assert!(text.contains("60%"), "{text}");
+        assert!(text.contains("70%"), "{text}");
+        assert!(text.contains("10 percentage points"), "{text}");
+        assert!(text.contains("context.compact"), "{text}");
+        assert!(text.contains("enforces"), "{text}");
+        assert!(reminder.check(&rules, 6_500).is_none(), "no nagging in the band");
+        assert!(reminder.check(&rules, 4_000).is_none(), "a fold drops it below");
+        assert!(reminder.check(&rules, 6_100).is_some(), "the next crossing reminds");
+        reminder.reset();
+        assert!(reminder.check(&rules, 6_100).is_some(), "reset remembers again");
+    }
+
+    /// A reminder cannot help when self-compaction is off or automatic folding
+    /// is off; a changed threshold in Settings is a new band.
+    #[test]
+    fn the_near_threshold_reminder_stays_quiet_when_it_cannot_help() {
+        let mut cfg = cfg();
+        cfg.compact.at = 0.70;
+        cfg.coding.context_window = 10_000;
+        let rules = Rules::resolve(&cfg, Preference::default(), None);
+        let no_self = Rules {
+            self_compact: false,
+            ..rules
+        };
+        assert!(ReminderState::default().check(&no_self, 7_000).is_none());
+        let no_auto = Rules {
+            enabled: false,
+            ..rules
+        };
+        assert!(ReminderState::default().check(&no_auto, 7_000).is_none());
+
+        let mut reminder = ReminderState::default();
+        assert!(reminder.check(&rules, 6_100).is_some());
+        let later = Rules {
+            at: 0.80,
+            ..rules
+        };
+        // 61% is below the new 70% band: the old crossing is forgotten, and
+        // entering the new band reminds again.
+        assert!(reminder.check(&later, 6_100).is_none());
+        assert!(reminder.check(&later, 7_000).is_some());
     }
 
     fn rules() -> Rules {

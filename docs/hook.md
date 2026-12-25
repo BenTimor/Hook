@@ -226,6 +226,12 @@ Web and the phone.
     `GET /chats/<id>/events`; Hook Web adds streamed characters to its own count
     and adopts each round's usage. The completed answer's `contextTokens` plus the
     reply itself is what a reopened chat reads back (`compact::estimate_from`).
+    The meter and the fold share one rounding rule (`compact::percent_of`), so
+    the 70% the meter shows is the mark `compact::wanted_at` fires at. A turn
+    that crosses the mark between rounds folds before its next request
+    (`TurnInput::before_round`), and one whose final answer crosses it folds
+    right after the turn; ten points before the mark the agent gets one trailing
+    reminder to wrap up and call `context.compact` itself.
     A conversation last answered before that field existed carries only the
     turn's spend (`promptTokens`), summed over its rounds; that is not a request
     size, so the reading is cut to the estimate of the conversation before that

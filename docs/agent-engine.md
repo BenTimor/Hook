@@ -458,12 +458,13 @@ that can change twice in a minute.
 ### Compacting from inside a turn
 
 The history a turn runs on is built once, at its start. That is what keeps the
-prefix stable and the cache warm, and it is also why a long *run* could not be
-freed by anything: `compact::wanted` decides between turns, and `/compact`
-refuses while a turn is busy. A 40-round task would therefore hit the end of the
-window with no way out.
+prefix stable and the cache warm, and it is also why a long *run* used to hit the
+end of the window with no way out: `compact::wanted` ran only between turns,
+and `/compact` refuses while a turn is busy. The per-round hook below now folds
+automatically at the threshold, and the agent's own `context.compact` lets it
+fold itself first.
 
-The way out is one new thing in the host contract: `Host::take_rewrite`, read by
+The self-fold is one new thing in the host contract: `Host::take_rewrite`, read by
 the engine after every execution. When the agent calls `context.compact`, the
 host first cuts the round that asked into its own row (`EngineSink::cut_round`),
 so the thought that decided to fold and the scripts before it become rows in the
@@ -501,7 +502,41 @@ rewritten the conversation, and nothing about compaction, models or summaries.
 A host that cannot rebuild (the browser tab, today) passes `reload: None` and
 refuses `context.compact`.
 
-### The turn-start hint
+### Automatic folding during a turn
+
+`compact::wanted` still runs at the turn start, before the engine sees the
+conversation. A turn that starts below the threshold used to grow past it inside
+the same turn and keep going with nothing folding it until some later turn —
+which is why a long chat could sit above 70% with the meter climbing and no
+compaction. `engine_turn` now installs a per-round `TurnInput::before_round`
+hook (`hook-engine` awaits it before every request). On each round after the
+first it re-resolves `state.compact_rules(chat_id)` (so a Settings change is
+obeyed mid-turn), reads the same live meter the window shows
+(`EngineSink::used_tokens`), and asks `compact::wanted_at` whether the fold
+mark is reached. `compact::wanted_at` measures with the same whole-percent
+rounding the meter uses and records the live count as `tokens_before`.
+
+When it fires, `compact::run` is called with `announce = false` (no
+"Compacting" line and no started event from the summary call), and the hook
+answers `RoundUpdate { reload: true }`. The engine rebuilds the history from
+`TurnInput::reload`, drops the accumulated rounds, adds one system line saying
+Hook folded the conversation, and emits a fresh `Round` checkpoint.
+`EngineSink::checkpoint` re-anchors after the new marker, keeps any rows the
+plan kept after it, and reseeds the live meter from the store. A fold can keep
+the current turn's recent rounds, so `reload` removes only streaming
+placeholders from the rows this turn owns — never completed rows the plan chose
+to keep.
+
+If the turn's final answer is what crosses the mark, there is no next round to
+check at: after `turn::finish`, `engine_turn` checks `compact::wanted` and
+runs `turn::kick_auto_compact` (the same `compact::run` with
+`requested = false`, silent; it never shows the user-requested marker).
+A compaction failure is no longer only a debug trace: it is written to stderr,
+shown on the turn's status note, and retried on the next round (or the next
+turn start). The marker is removed on failure exactly as before, so the
+conversation is never damaged by a failed attempt.
+
+### The turn-start hint and the near-threshold reminder
 
 A new turn whose conversation is over 30% of the window opens with one trailing
 frame saying how full it is and suggesting the agent consider folding itself
@@ -510,11 +545,27 @@ and it is added once when the turn's history is built (and rebuilt after the
 agent folds itself), not on every round. Nothing is remembered between turns —
 the next turn that starts above 30% carries it again. It is a trailing frame,
 never the prefix, so it is cache-safe and switching the feature off changes no
-cached byte. It exists because the automatic fold only runs between turns and a
-long run would otherwise not know it is filling the window until the endpoint
-refuses the request. When it refuses anyway, the turn ends with that answer and
-Hook folds the conversation once it is over — not a silent retry, because the
-script the failed request carried may already have run.
+cached byte.
+
+Ten percentage points before the fold mark (`compact::REMIND_BEFORE_POINTS`,
+60% at the default 70%) the stronger near-threshold reminder takes over from
+that general hint: `compact::consider_hint` returns `None` inside the band,
+so the two never stack. The same per-round hook calls
+`compact::ReminderState::check` with the live meter and returns the text as
+`RoundUpdate::trailing`, which the engine appends to that one request only —
+it is never added to the history, the chat or the outcome, so earlier messages
+are not rewritten and the prefix cache stays intact. The text states the
+current percentage and tokens, the threshold and how many points away it is,
+that Hook will enforce an automatic compaction at the threshold if the agent
+does not, and that the agent can wrap up the current step and call
+`context.compact` if appropriate. It fires once per crossing: it resets after a
+compaction or when usage drops below the band, a changed threshold in Settings
+starts a new band, and it is silent when either automatic folding or
+self-compaction is turned off. It never forces a fold; the automatic fold at
+the threshold still happens if the agent ignores it. When an endpoint refuses
+the request as too long anyway, the turn ends with that answer and Hook folds
+the conversation once it is over — not a silent retry, because the script the
+failed request carried may already have run.
 
 There is no "attach a folder" event in Hook and there will not be one. The
 device either has a filesystem or it does not; where it is working is the

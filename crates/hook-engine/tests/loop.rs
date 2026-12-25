@@ -9,8 +9,8 @@ use hook_code::{
 use hook_code::{BackgroundSpec, ExecutionFuture};
 use hook_engine::{
     Completion, Engine, EngineConfig, EngineError, EngineEvent, EventSink, FixedRuntime, Message,
-    Model, ModelError, NoopSink, Request, ScriptedModel, Steer, SteerHandle, StopReason, TurnInput,
-    TurnStop, Usage,
+    Model, ModelError, NoopSink, Request, RoundFuture, RoundHook, RoundUpdate, ScriptedModel, Steer,
+    SteerHandle, StopReason, TurnInput, TurnStop, Usage,
 };
 use serde_json::{json, Value};
 
@@ -71,6 +71,7 @@ fn input() -> TurnInput {
         cancel: Cancellation::new(),
         reload: None,
         steer: None,
+        before_round: None,
     }
 }
 
@@ -80,6 +81,7 @@ fn steered_input(steer: SteerHandle) -> TurnInput {
         cancel: Cancellation::new(),
         reload: None,
         steer: Some(steer),
+        before_round: None,
     }
 }
 
@@ -264,6 +266,7 @@ fn a_script_stopped_mid_run_keeps_what_happened() {
         cancel,
         reload: None,
         steer: None,
+        before_round: None,
     };
     let outcome = futures::executor::block_on(engine.run(input, host(), &NoopSink)).unwrap();
 
@@ -542,6 +545,120 @@ impl CodeRuntime for FoldingRuntime {
         }
         Execution::ok(None, String::new(), String::new())
     }
+}
+
+/// A host's per-round hook can fold the conversation and attach a notice or
+/// reminder for the request it is about to send; the engine rebuilds from the
+/// store, drops the absorbed rounds, and still returns only what happened after.
+#[test]
+fn a_round_hook_can_reload_and_attach_a_trailing_message() {
+    let model = Arc::new(ScriptedModel::new(vec![
+        call("call-1", "return 1"),
+        Completion::text("Done."),
+    ]));
+    let runtime = Arc::new(MockRuntime::new(vec![Execution::ok(
+        None,
+        String::new(),
+        String::new(),
+    )]));
+    let engine = engine(model.clone(), runtime);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = calls.clone();
+    let before_round: RoundHook = Arc::new(move || {
+        let round = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let future: RoundFuture = Box::pin(async move {
+            if round == 0 {
+                RoundUpdate::default()
+            } else {
+                RoundUpdate {
+                    reload: true,
+                    trailing: Some(Message::system("near threshold")),
+                }
+            }
+        });
+        future
+    });
+    let mut input = input();
+    input.reload = Some(Arc::new(|| {
+        vec![
+            Message::system("the summary"),
+            Message::user("do the thing"),
+        ]
+    }));
+    input.before_round = Some(before_round);
+    let events = Events::default();
+
+    let outcome = futures::executor::block_on(engine.run(input, host(), &events)).unwrap();
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].messages.len(), 1);
+    assert_eq!(requests[1].messages.len(), 4, "{:?}", requests[1].messages);
+    assert_eq!(requests[1].messages[0], Message::system("the summary"));
+    assert_eq!(requests[1].messages[1], Message::user("do the thing"));
+    assert!(
+        requests[1].messages[2].content.contains("automatic compaction threshold"),
+        "{:?}",
+        requests[1].messages[2]
+    );
+    assert_eq!(requests[1].messages[3], Message::system("near threshold"));
+    assert_eq!(outcome.stop, TurnStop::End);
+    assert_eq!(outcome.messages.len(), 1);
+    assert_eq!(outcome.messages[0].content, "Done.");
+    let fresh = events
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| matches!(event, EngineEvent::Round { messages, fresh: true } if messages.is_empty()));
+    assert!(fresh, "the fold is announced as a fresh checkpoint");
+}
+
+/// The trailing message rides on that one request only: it is never stored in
+/// the engine's history and does not reappear on the next round.
+#[test]
+fn a_trailing_message_is_not_replayed_on_the_next_round() {
+    let model = Arc::new(ScriptedModel::new(vec![
+        call("call-1", "return 1"),
+        Completion::text("Done."),
+    ]));
+    let runtime = Arc::new(MockRuntime::new(vec![Execution::ok(
+        None,
+        String::new(),
+        String::new(),
+    )]));
+    let engine = engine(model.clone(), runtime);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = calls.clone();
+    let before_round: RoundHook = Arc::new(move || {
+        let round = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let future: RoundFuture = Box::pin(async move {
+            RoundUpdate {
+                reload: false,
+                trailing: (round == 0).then(|| Message::system("reminder")),
+            }
+        });
+        future
+    });
+    let mut input = input();
+    input.before_round = Some(before_round);
+
+    let outcome = futures::executor::block_on(engine.run(input, host(), &NoopSink)).unwrap();
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].messages.len(), 2);
+    assert_eq!(requests[0].messages[1], Message::system("reminder"));
+    assert_eq!(requests[1].messages.len(), 3, "{:?}", requests[1].messages);
+    assert!(
+        !requests[1]
+            .messages
+            .iter()
+            .any(|message| message.content == "reminder"),
+        "{:?}",
+        requests[1].messages
+    );
+    assert_eq!(outcome.messages.len(), 3);
 }
 
 /// A finished round is reported to the host as the whole list so far: the

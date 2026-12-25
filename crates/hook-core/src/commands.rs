@@ -694,7 +694,7 @@ pub fn chat_context(
     Ok(ChatContextView {
         used_tokens: crate::compact::estimate(&chat),
         window_tokens: rules.window,
-        threshold_percent: (rules.at * 100.0).round().clamp(0.0, 100.0) as u8,
+        threshold_percent: rules.threshold_percent(),
         auto: rules.enabled,
     })
 }

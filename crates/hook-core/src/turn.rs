@@ -603,6 +603,22 @@ pub fn kick_compact(
     chat_id: String,
     instructions: Option<String>,
 ) -> Result<(), String> {
+    spawn_compact(state, chat_id, instructions, true)
+}
+
+/// Fold a conversation the automatic threshold just crossed, now that its
+/// turn is over. It runs like any other automatic fold: no "compacting" line
+/// and no user-requested marker.
+pub fn kick_auto_compact(state: Arc<AppState>, chat_id: String) -> Result<(), String> {
+    spawn_compact(state, chat_id, None, false)
+}
+
+fn spawn_compact(
+    state: Arc<AppState>,
+    chat_id: String,
+    instructions: Option<String>,
+    requested: bool,
+) -> Result<(), String> {
     if state.turns.is_busy(&chat_id) {
         return Err("Wait for this reply to finish before compacting.".into());
     }
@@ -612,6 +628,7 @@ pub fn kick_compact(
             state.clone(),
             chat_id.clone(),
             instructions,
+            requested,
         ))
         .catch_unwind()
         .await;
@@ -626,6 +643,7 @@ async fn compact_turn(
     state: Arc<AppState>,
     chat_id: String,
     instructions: Option<String>,
+    requested: bool,
 ) {
     // A turn that is somehow already running is not queued the way a message is:
     // the chat has nothing new to answer, it just cannot be compacted now.
@@ -675,7 +693,9 @@ async fn compact_turn(
         target.byok,
         message_id,
         instructions.as_deref(),
-        true,
+        requested,
+        None,
+        requested,
         cancel,
     )
     .await

@@ -18,7 +18,8 @@ pub mod tool;
 pub mod request;
 
 pub use engine::{
-    format_execution, Engine, EngineConfig, EngineError, Reload, TurnInput, TurnOutcome, TurnStop,
+    format_execution, Engine, EngineConfig, EngineError, Reload, RoundFuture, RoundHook,
+    RoundUpdate, TurnInput, TurnOutcome, TurnStop,
 };
 pub use events::{EngineEvent, EventSink, NoopSink};
 pub use history::ReasoningEcho;

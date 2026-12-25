@@ -9,6 +9,7 @@
 //! it; phase 5 of `docs/agent-engine.md` deletes it.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,8 +19,8 @@ use hook_engine::machines::{self, Relay, RelayFailure, RemoteCodeRuntime, Unavai
 use hook_engine::{
     Completion, Engine, EngineConfig as RunConfig, EngineError, EngineEvent, EventSink,
     ImagePart,
-    Message as EngineMessage, Model, ModelError, Request, Role, RuntimeBook, StopReason, ToolCall,
-    TurnInput, TurnStop, Usage as EngineUsage,
+    Message as EngineMessage, Model, ModelError, Request, Role, RoundHook, RoundUpdate,
+    RuntimeBook, StopReason, ToolCall, TurnInput, TurnStop, Usage as EngineUsage,
 };
 use serde_json::{json, Value};
 
@@ -250,6 +251,8 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
             turn_message_id.clone(),
             None,
             false,
+            None,
+            true,
             cancel.clone(),
         )
         .await
@@ -259,7 +262,19 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
                     chat = fresh;
                 }
             }
-            Err(error) => turn::trace(&format!("compaction skipped: {error}")),
+            Err(error) => {
+                eprintln!("hook: automatic compaction failed: {error}");
+                turn::emit(
+                    &state,
+                    &chat_id,
+                    StreamEvent::Note {
+                        text: Some(one_line(
+                            &format!("Automatic compaction failed: {error}"),
+                            240,
+                        )),
+                    },
+                );
+            }
         }
     }
 
@@ -372,7 +387,6 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     let reload: hook_engine::Reload = {
         let state = state.clone();
         let chat_id = chat_id.clone();
-        let exclude = assistant_id.clone();
         let images = send_images.clone();
         let owned = owned_rows.clone();
         let turn_context = turn_context.clone();
@@ -382,8 +396,15 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
             };
             {
                 let owned = owned.lock().unwrap_or_else(|error| error.into_inner());
-                chat.messages
-                    .retain(|message| !owned.contains(&message.id) && message.id != exclude);
+                // The streaming placeholder is not part of the rebuilt history.
+                // Completed rows this turn wrote stay when the fold kept them:
+                // an automatic fold can keep the current turn's recent rounds
+                // after the summary, and those are still this turn's context —
+                // including the first row, which took the original placeholder's
+                // id when the turn checkpointed.
+                chat.messages.retain(|message| {
+                    !(owned.contains(&message.id) && message.status == "streaming")
+                });
             }
             let read = |attachment: &Attachment| -> Option<String> {
                 if !images.contains(&attachment.id) {
@@ -391,7 +412,7 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
                 }
                 state.store.read_image(&chat_id, &attachment.id).ok()
             };
-            let mut history = engine_history(&chat, &exclude, vision, &images, &read);
+            let mut history = engine_history(&chat, "", vision, &images, &read);
             // The frame is part of the request, not of the chat: rebuild it, or
             // the request after a fold would quietly lose who is signed in and
             // what the window is showing.
@@ -403,7 +424,8 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
                     EngineMessage::system(fragment)
                 });
             }
-            if let Some(hint) = crate::compact::consider_hint(&chat, &rules) {
+            let current = state.compact_rules(&chat_id);
+            if let Some(hint) = crate::compact::consider_hint(&chat, &current) {
                 let role = turn::trailing_role(&state, &state.cfg);
                 history.push(if role == "user" {
                     EngineMessage::user(hint)
@@ -536,6 +558,23 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     // The meter starts from the conversation's own estimate; each round's
     // reported usage then replaces it with the provider's true count.
     sink.seed_context(crate::compact::estimate(&chat));
+    // Between model rounds the turn checks the live size itself: a long run
+    // that crosses the fold mark is compacted before its next request instead
+    // of waiting for a later turn, and a run entering the warning band is
+    // reminded once. Both read the same rules and meter the UI shows.
+    let auto_round = Arc::new(AutoRound {
+        state: state.clone(),
+        chat_id: chat_id.clone(),
+        sink: sink.clone(),
+        cancel: cancel.clone(),
+        reminder: Mutex::new(crate::compact::ReminderState::default()),
+        rounds: AtomicUsize::new(0),
+    });
+    let before_round: RoundHook = Arc::new(move || {
+        let auto = auto_round.clone();
+        let future: hook_engine::RoundFuture = Box::pin(async move { auto.prepare().await });
+        future
+    });
 
     let engine = Engine::new(
         model,
@@ -562,6 +601,7 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
                 cancel: engine_cancel,
                 reload: Some(reload),
                 steer: Some(inbox.clone()),
+                before_round: Some(before_round),
             },
             host,
             sink.as_ref(),
@@ -807,6 +847,20 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     if overflow {
         if let Err(error) = turn::kick_compact(state.clone(), chat_id.clone(), None) {
             turn::trace(&format!("compaction after an overflow was refused: {error}"));
+        }
+    } else if result.error.is_none() && !result.stopped {
+        // The turn's final answer can be what pushed the conversation over the
+        // fold mark: with no next round to check at, fold it now instead of
+        // leaving it above the threshold until somebody writes again.
+        if let Ok(chat) = state.store.load(&chat_id) {
+            let rules = state.compact_rules(&chat_id);
+            if crate::compact::wanted(&chat, &rules).is_some() {
+                if let Err(error) = turn::kick_auto_compact(state.clone(), chat_id.clone()) {
+                    turn::trace(&format!(
+                        "automatic compaction after the turn was refused: {error}"
+                    ));
+                }
+            }
         }
     }
     crate::subagents::turn_finished(&state, &chat_id, result.clone());
@@ -1560,8 +1614,9 @@ struct EngineSink {
     /// handful of reading a second instead of one per delta.
     last_context: Mutex<Instant>,
     /// The compaction rules this turn obeys: the window and the fold mark the
-    /// meter shows.
-    rules: crate::compact::Rules,
+    /// meter shows. Re-resolved between rounds so a Settings change is obeyed
+    /// while the turn runs.
+    rules: Mutex<crate::compact::Rules>,
     /// The row the turn's rows go back after: the message it started after,
     /// until a fold re-anchors them to the row the round that asked was cut
     /// into. A fold moves it mid-turn, hence the lock.
@@ -1609,7 +1664,43 @@ impl EngineSink {
                 pending_chars: 0,
             }),
             last_context: Mutex::new(Instant::now()),
-            rules,
+            rules: Mutex::new(rules),
+        }
+    }
+
+    fn used_tokens(&self) -> u64 {
+        self.live
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .used()
+    }
+
+    fn set_rules(&self, rules: crate::compact::Rules) {
+        *self
+            .rules
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = rules;
+    }
+
+    fn current_rules(&self) -> crate::compact::Rules {
+        *self
+            .rules
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Put the live meter back on the stored conversation's estimate after a
+    /// fold: the request it measured is gone, and the next round starts from
+    /// the summary the chat now holds.
+    fn reseed_context_from_store(&self) {
+        if let Ok(chat) = self.state.store.load(&self.chat_id) {
+            let used = crate::compact::estimate(&chat);
+            {
+                let mut live = self.live.lock().unwrap_or_else(|error| error.into_inner());
+                live.base_tokens = used;
+                live.pending_chars = 0;
+            }
+            self.emit_context(true);
         }
     }
 
@@ -1680,14 +1771,15 @@ impl EngineSink {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = Instant::now();
         }
+        let rules = self.current_rules();
         turn::emit(
             &self.state,
             &self.chat_id,
             StreamEvent::Context {
                 used_tokens,
-                window_tokens: self.rules.window,
-                threshold_percent: (self.rules.at * 100.0).round().clamp(0.0, 100.0) as u8,
-                auto: self.rules.enabled,
+                window_tokens: rules.window,
+                threshold_percent: rules.threshold_percent(),
+                auto: rules.enabled,
             },
         );
     }
@@ -1810,6 +1902,7 @@ impl EngineSink {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .clear();
+            self.reseed_context_from_store();
             self.announce();
             return;
         }
@@ -2080,6 +2173,121 @@ impl EventSink for EngineSink {
                 self.checkpoint(&messages, fresh);
             }
         }
+    }
+}
+
+/// What a running turn checks between model rounds: whether the context has
+/// reached the automatic fold point (and, if so, compacting it before the next
+/// request is built), and whether the near-threshold reminder should ride on
+/// the next request.
+struct AutoRound {
+    state: Arc<AppState>,
+    chat_id: String,
+    sink: Arc<EngineSink>,
+    cancel: CancelToken,
+    reminder: Mutex<crate::compact::ReminderState>,
+    /// How many requests this turn has already started. The first request was
+    /// checked by the turn-start path before the placeholder existed.
+    rounds: AtomicUsize,
+}
+
+impl AutoRound {
+    async fn prepare(&self) -> RoundUpdate {
+        let rules = self.state.compact_rules(&self.chat_id);
+        self.sink.set_rules(rules);
+        let round = self.rounds.fetch_add(1, Ordering::SeqCst);
+        if round > 0 && rules.enabled && !self.cancel.is_cancelled() {
+            let Ok(chat) = self.state.store.load(&self.chat_id) else {
+                return RoundUpdate::default();
+            };
+            let used = self.sink.used_tokens();
+            if crate::compact::wanted_at(&chat, &rules, used).is_some() {
+                match self.compact(&chat, &rules, used).await {
+                    Ok(true) => {
+                        self.reminder
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .reset();
+                        return RoundUpdate {
+                            reload: true,
+                            trailing: None,
+                        };
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        eprintln!("hook: automatic compaction failed: {error}");
+                        turn::emit(
+                            &self.state,
+                            &self.chat_id,
+                            StreamEvent::Note {
+                                text: Some(one_line(
+                                    &format!("Automatic compaction failed: {error}"),
+                                    240,
+                                )),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        if self.cancel.is_cancelled() {
+            return RoundUpdate::default();
+        }
+        let trailing = self.reminder_message(&rules);
+        RoundUpdate {
+            reload: false,
+            trailing,
+        }
+    }
+
+    async fn compact(
+        &self,
+        chat: &Chat,
+        rules: &crate::compact::Rules,
+        used: u64,
+    ) -> Result<bool, String> {
+        let target = self
+            .state
+            .target_for(&self.chat_id)
+            .ok_or_else(|| "No model endpoint is available for this conversation.".to_string())?;
+        let message_id = chat
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.role == "user")
+            .map(|message| message.id.clone());
+        crate::compact::run(
+            &self.state,
+            &self.chat_id,
+            &target.cfg,
+            rules,
+            &target.token,
+            target.byok,
+            message_id,
+            None,
+            false,
+            Some(used),
+            false,
+            self.cancel.clone(),
+        )
+        .await
+    }
+
+    fn reminder_message(&self, rules: &crate::compact::Rules) -> Option<EngineMessage> {
+        let used = self.sink.used_tokens();
+        let text = {
+            let mut reminder = self
+                .reminder
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            reminder.check(rules, used)?
+        };
+        let role = turn::trailing_role(&self.state, &self.state.cfg);
+        Some(if role == "user" {
+            EngineMessage::user(text)
+        } else {
+            EngineMessage::system(text)
+        })
     }
 }
 
@@ -3164,6 +3372,62 @@ mod tests {
         );
     }
 
+    /// An automatic fold can cut before the current turn and keep its rounds
+    /// after the marker: re-anchoring must keep those rows in order and put the
+    /// next round's rows after them, not drop them as if the agent had folded
+    /// the whole turn itself.
+    #[test]
+    fn an_automatic_fold_keeps_the_turns_kept_rounds_after_the_marker() {
+        let mut chat = Chat::new();
+        chat.messages = vec![
+            row("older", "user"),
+            {
+                let mut marker = row("marker", "compaction");
+                marker.status = "complete".into();
+                marker.content = "the summary".into();
+                marker
+            },
+            row("current", "user"),
+            row("row-1", "assistant"),
+            row("row-2", "tool"),
+        ];
+        let mut placeholder = row("placeholder", "assistant");
+        placeholder.status = "streaming".into();
+        chat.messages.push(placeholder);
+
+        let mut anchor = Some("older".to_string());
+        let mut marks = reanchor_after_fold(&mut chat, "placeholder", &mut anchor, &[]);
+        assert_eq!(anchor.as_deref(), Some("marker"));
+        assert_eq!(
+            ids(&chat),
+            vec!["older", "marker", "current", "row-1", "row-2", "placeholder"]
+        );
+        assert_eq!(
+            marks,
+            vec![
+                (0usize, "current".to_string()),
+                (0usize, "row-1".to_string()),
+                (0usize, "row-2".to_string())
+            ]
+        );
+
+        let set = owned(&["placeholder", "row-3", "placeholder-2"]);
+        restore_turn(
+            &mut chat,
+            &set,
+            vec![row("row-3", "assistant")],
+            &mut marks,
+            &[],
+            "placeholder",
+            Some(row("placeholder-2", "assistant")),
+            anchor.as_deref(),
+        );
+        assert_eq!(
+            ids(&chat),
+            vec!["older", "marker", "current", "row-1", "row-2", "row-3", "placeholder-2"]
+        );
+    }
+
     #[test]
     fn a_message_that_arrived_without_a_mark_keeps_its_place() {
         let mut chat = Chat::new();
@@ -3508,6 +3772,7 @@ mod integration_tests {
                     cancel: Cancellation::new(),
                     reload: None,
                     steer: None,
+                    before_round: None,
                 },
                 Arc::new(TestHost),
                 &NoopSink,

@@ -147,8 +147,9 @@ advanced mode, so the phone and every computer agree; `enabled = false` here is
 a build that never folds on its own whatever the account says, and `at` is what
 an account that has never chosen a share gets. The resolved values reach a turn
 through `compact::Rules::resolve`, which is the only place they are decided —
-`/compact`, the automatic fold, the agent's `context.compact` and the turn-start hint
-sent to the model all read the same rules.
+`/compact`, the automatic fold at turn start and between rounds, the agent's
+`context.compact`, the turn-start hint and the near-threshold reminder all read
+the same rules.
 
 The share is an estimate of the window, and a model can be smaller than the
 number this build was told. When an endpoint answers "too long" anyway, the turn

@@ -489,7 +489,7 @@ impl ChannelBackend for LiveBackend {
         Ok(Some(json!({
             "usedTokens": crate::compact::estimate(&chat),
             "windowTokens": rules.window,
-            "thresholdPercent": (rules.at * 100.0).round().clamp(0.0, 100.0) as u64,
+            "thresholdPercent": rules.threshold_percent() as u64,
             "auto": rules.enabled,
         })))
     }

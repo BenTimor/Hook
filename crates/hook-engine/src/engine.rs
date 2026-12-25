@@ -5,6 +5,8 @@
 //! Nothing else happens here.
 
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use hook_code::{
@@ -140,11 +142,46 @@ impl Engine {
                     stop: TurnStop::StepLimit,
                 });
             }
+
+            // The host may look at the conversation between rounds: fold it
+            // after it crossed the automatic threshold, or attach a trailing
+            // reminder for this request only. A rewrite rebuilds the history
+            // from the store the same way a self-compaction does, so the next
+            // request starts from the summary and drops the accumulated rounds.
+            let mut trailing = None;
+            if let Some(before_round) = &input.before_round {
+                let update = before_round().await;
+                if input.cancel.is_cancelled() {
+                    return Ok(TurnOutcome {
+                        messages: appended,
+                        usage,
+                        context_tokens,
+                        stream_ms,
+                        stop: TurnStop::Cancelled,
+                    });
+                }
+                if update.reload {
+                    if let Some(reload) = &input.reload {
+                        history = reload();
+                        appended.clear();
+                        history.push(Message::system(AUTO_COMPACTED));
+                        events.event(EngineEvent::Round {
+                            messages: Vec::new(),
+                            fresh: true,
+                        });
+                    }
+                }
+                trailing = update.trailing;
+            }
             round += 1;
 
+            let mut messages = history.clone();
+            if let Some(trailing) = trailing {
+                messages.push(trailing);
+            }
             let request = Request {
                 system: self.system.clone(),
-                messages: history.clone(),
+                messages,
                 tools: vec![tool::schema()],
             };
 
@@ -632,6 +669,33 @@ impl Engine {
     }
 }
 
+/// What the host decided just before a model round.
+#[derive(Clone, Debug, Default)]
+pub struct RoundUpdate {
+    /// The host folded the conversation in the store: rebuild the history from
+    /// `TurnInput::reload` and drop the rounds accumulated since the last
+    /// rebuild.
+    pub reload: bool,
+    /// A trailing message for this one request, such as the near-threshold
+    /// compaction reminder. It is never stored and never replayed next round.
+    pub trailing: Option<Message>,
+}
+
+/// A future returned by a host's per-round check.
+#[cfg(not(target_arch = "wasm32"))]
+pub type RoundFuture = Pin<Box<dyn Future<Output = RoundUpdate> + Send + 'static>>;
+#[cfg(target_arch = "wasm32")]
+pub type RoundFuture = Pin<Box<dyn Future<Output = RoundUpdate> + 'static>>;
+
+/// Called at the top of every model round, before the request is built. The
+/// host can fold a conversation that reached the automatic threshold (async,
+/// because the summary is its own model call) and attach one ephemeral trailing
+/// message for the request.
+#[cfg(not(target_arch = "wasm32"))]
+pub type RoundHook = Arc<dyn Fn() -> RoundFuture + Send + Sync>;
+#[cfg(target_arch = "wasm32")]
+pub type RoundHook = Arc<dyn Fn() -> RoundFuture>;
+
 pub struct TurnInput {
     pub messages: Vec<Message>,
     pub cancel: Cancellation,
@@ -651,6 +715,10 @@ pub struct TurnInput {
     /// history between steps. `None` on a host that cannot steer a running
     /// turn: the message then waits for the next turn.
     pub steer: Option<SteerHandle>,
+    /// Host check run at the top of every round, after steering messages are
+    /// taken and before the request is built. `None` on a host with nothing
+    /// to do between rounds.
+    pub before_round: Option<RoundHook>,
 }
 
 /// The conversation as the stored chat now reads it.
@@ -800,6 +868,7 @@ fn background_on_stop(job_id: &str, title: &str) -> String {
 /// What a rebuilt history starts with when a call folded the conversation. It is
 /// engine-only: it is not stored, so the next turn begins from the summary itself.
 const COMPACTED: &str = "Your conversation was folded into a summary at your request. The messages before it are no longer in this request; they are still stored, and `chats.read` on this conversation returns them. Carry on with the work.";
+const AUTO_COMPACTED: &str = "Hook folded the older turns of this conversation into the summary above because it reached the automatic compaction threshold. Carry on with the work from the summary; the messages it replaced are still stored, and `chats.read` on this conversation returns them.";
 
 fn refused(error: ToolError) -> Executed {
     Executed {

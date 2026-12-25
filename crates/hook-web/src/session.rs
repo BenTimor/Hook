@@ -587,6 +587,7 @@ impl WebSession {
             // A tab has no background runner, so nothing interrupts a running
             // step: a second message waits for the turn to end, as before.
             steer: None,
+            before_round: None,
         };
         let outcome = engine.run(input, host, &sink).await;
         *self.running.lock().expect("session poisoned") = None;
