@@ -769,6 +769,32 @@ test("approved users can sign in a device, use the proxy, see usage, download an
         body: { kind: "the user's message was ..." },
       });
       assert.equal(bad.status, 400);
+
+      // A kind may carry one detail from its own closed list.
+      const detailed = await request("/events", {
+        method: "POST",
+        token: freeToken,
+        body: { kind: "turn_refused", detail: "no_provider", product: "mobile" },
+      });
+      assert.equal(detailed.status, 204);
+      const detailRow = db
+        .prepare("SELECT * FROM client_events ORDER BY id DESC LIMIT 1")
+        .get();
+      assert.equal(detailRow.kind, "turn_refused");
+      assert.equal(detailRow.detail, "no_provider");
+
+      for (const body of [
+        { kind: "turn_refused", detail: "the message the person typed" },
+        { kind: "byok_turn", detail: "no_provider" },
+      ]) {
+        const refused = await request("/events", {
+          method: "POST",
+          token: freeToken,
+          body,
+        });
+        assert.equal(refused.status, 400);
+        assert.equal((await refused.json()).error, "invalid_detail");
+      }
     });
 
     await t.test("a computer or tab with no account can report the same small events", async () => {
@@ -810,6 +836,22 @@ test("approved users can sign in a device, use the proxy, see usage, download an
       assert.equal(guestRow.product, "web");
       assert.equal(guestRow.kind, "byok_turn");
       assert.equal(guestRow.app_version, "1.2.3");
+
+      const guestDetailed = await request("/events/anonymous", {
+        method: "POST",
+        body: {
+          kind: "sign_in_failed",
+          detail: "cancelled",
+          product: "mobile",
+          mode: "guest",
+          anonymousId: "anon_guest_test_0001",
+        },
+      });
+      assert.equal(guestDetailed.status, 204);
+      const detailedRow = db
+        .prepare("SELECT * FROM anonymous_events ORDER BY id DESC LIMIT 1")
+        .get();
+      assert.equal(detailedRow.detail, "cancelled");
 
       for (const body of [
         { kind: "the user's message was ...", product: "chat", mode: "local", anonymousId: "anon_local_test_0001" },

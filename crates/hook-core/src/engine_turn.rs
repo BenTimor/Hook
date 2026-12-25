@@ -75,6 +75,15 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     ) {
         Ok(target) => target,
         Err(error) => {
+            // Only the two refusals resolve_for answers with: nothing is
+            // configured at all, or the chat names a provider this computer
+            // does not have. The message itself stays in the chat.
+            let detail = if error.contains("not one of your providers") {
+                "provider_missing"
+            } else {
+                "no_provider"
+            };
+            crate::analytics::track_detail(&state, "turn_refused", Some(detail));
             return error_turn(&state, &chat_id, error);
         }
     };
@@ -827,6 +836,17 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
             }
         }
     };
+
+    // A turn that ended with an answer (not stopped, not failed) is the one
+    // outcome `turn_refused` cannot describe: the reply came back, through
+    // Hook's service or the person's own endpoint.
+    if result.error.is_none() && !result.stopped {
+        crate::analytics::track_detail(
+            &state,
+            "turn_replied",
+            Some(if byok { "own" } else { "hook" }),
+        );
+    }
 
     // The reply is written and its closing events are out: the status line and
     // the lease go now, and the chat is free for whatever was queued behind it.

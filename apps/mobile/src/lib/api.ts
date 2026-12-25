@@ -112,10 +112,22 @@ export const mobile = {
     if (!clientId) {
       throw new Error("This build has no Google sign-in configured.");
     }
-    const { idToken } = await invoke<{ idToken: string }>(
-      "plugin:google-signin|sign_in",
-      { serverClientId: clientId },
-    );
+    void mobile.trackEvent("sign_in_started");
+    let idToken: string;
+    try {
+      ({ idToken } = await invoke<{ idToken: string }>(
+        "plugin:google-signin|sign_in",
+        { serverClientId: clientId },
+      ));
+    } catch (error) {
+      // Closing the account sheet is a decision; any other failure is the
+      // sheet itself. The exchange's own failures are reported by auth_google.
+      void mobile.trackEvent(
+        "sign_in_failed",
+        /cancel/i.test(String(error)) ? "cancelled" : "google",
+      );
+      throw error;
+    }
     return invoke<AuthView>("auth_google", { idToken });
   },
 
@@ -276,6 +288,12 @@ export const mobile = {
     isTauri()
       ? invoke<SettingsView>("set_analytics_enabled", { enabled })
       : demo.setAnalyticsEnabled(enabled),
+
+  /** One fixed analytics event from the window; the backend checks the pair. */
+  trackEvent: (kind: string, detail?: string): Promise<void> =>
+    isTauri()
+      ? invoke<void>("track_event", { kind, detail: detail ?? null })
+      : Promise.resolve(),
 
   /** Commands the composer may offer. Empty unless advanced mode is on. */
   slashCommands: (): Promise<SlashCommand[]> =>

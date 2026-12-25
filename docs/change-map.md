@@ -642,20 +642,25 @@ Contents:
 - **New analytics event:** a kind in `KINDS` (`crates/hook-core/src/analytics.rs`),
   `server/events.mjs` (the server rejects anything else) and `AnalyticsKind`
   (`apps/web/src/lib/analytics.ts`), then `analytics::track(state, kind)` — or
-  `track(kind)` in the tab — at the call site. `app_opened` is the exception:
-  it is reported through `analytics::app_opened(state)`, which reports the
-  launch once — at boot, then again after a sign-in (`auth_login`,
-  `auth_google`, `session::begin_browser_sign_in`) or a local choice
-  (`auth_use_locally`) when the launch began on the login screen, because
-  those calls are the first moment it has an identity to report as. Signed in,
-  it goes to
+  `track(kind)` in the tab — at the call site. A kind that needs one qualifier
+  takes a `detail` from its closed list in `DETAILS` on both sides
+  (`analytics::track_detail(state, kind, Some(detail))`; the server answers
+  `invalid_detail` outside the list); it lands in the `detail` column of both
+  event tables. A window-driven event (the onboarding steps in `useChatStore`)
+  reaches the same registry through the `track_event` command. `app_opened`
+  and `app_resumed` have helpers of their own: `analytics::app_opened(state)`
+  reports one launch — at boot as the account, the local install, or, on the
+  sign-in screen, an anonymous `guest` — and `app_resumed` (called from the
+  phone's run loop) reports a later foreground return, skipping the cold
+  start's own first resume. Signed in, an event goes to
   `POST /api/events` and `client_events` with the account and plan label.
-  Without an account (mode `local` from `hook-core`, `guest` from Hook Web)
-  it goes to `POST /api/events/anonymous` and `anonymous_events` with the
-  product, app version and a random install id (`settings.analytics_id` on a
-  computer, `hook.analytics.id` in a browser) — no account row, and no IP
-  stored in the record. Only the kind, product, version, plan (signed in) and
-  mode travel: no message, path, endpoint, model name or key. Every report
+  Without an account (mode `local` from a local-only window, `guest` from Hook
+  Web or from a window that has not signed in) it goes to
+  `POST /api/events/anonymous` and `anonymous_events` with the product, app
+  version and a random install id (`settings.analytics_id` on a computer,
+  `hook.analytics.id` in a browser) — no account row, and no IP stored in the
+  record. Only the kind, detail, product, version, plan (signed in) and mode
+  travel: no message, path, endpoint, model name or key. Every report
   first checks the device-local `settings.analytics_enabled` switch (default
   on; Settings › Data & Sync asks for confirmation before turning it off), and
   a local preview build with no account service sends nothing. `--events` in

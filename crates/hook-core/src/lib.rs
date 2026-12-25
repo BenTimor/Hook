@@ -324,6 +324,7 @@ pub fn builder(
             commands::set_compaction,
             commands::set_theme,
             commands::set_analytics_enabled,
+            commands::track_event,
             commands::set_custom_provider,
             commands::save_provider,
             commands::delete_provider,
@@ -672,6 +673,16 @@ fn setup(
 pub fn on_exit(app: &tauri::AppHandle) {
     if let Some(state) = app.try_state::<Arc<AppState>>() {
         shutdown(&state);
+    }
+}
+
+/// A phone window resumed in the foreground: report `app_resumed` unless this
+/// is the cold start's own first resume, which the launch's `app_opened`
+/// already covers. Called by the phone's run loop.
+#[cfg(feature = "desktop")]
+pub fn app_resumed(app: &tauri::AppHandle) {
+    if let Some(state) = app.try_state::<Arc<AppState>>() {
+        crate::analytics::app_resumed(&state);
     }
 }
 

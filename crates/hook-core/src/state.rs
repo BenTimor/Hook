@@ -90,6 +90,9 @@ pub struct AppState {
     /// (`analytics::app_opened`). A launch that starts on the signed-out login
     /// screen owes it until a sign-in or a local choice gives it an identity.
     pub app_opened_reported: std::sync::atomic::AtomicBool,
+    /// When this process reported its launch event: a phone window's first
+    /// resume right after boot belongs to that launch, not to a return visit.
+    pub app_opened_at: std::sync::Mutex<Option<std::time::Instant>>,
     /// Scanned ChatGPT / Claude exports, kept between the preview and the
     /// confirmation so a large archive is parsed once.
     pub imports: Arc<crate::import::Importer>,

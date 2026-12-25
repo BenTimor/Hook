@@ -39,6 +39,15 @@ import type { StreamStep } from "@hook/chat";
 import { sortMetas, upsertMeta, isCodingChat } from "../lib/utils";
 import { connectedProvider, onboardingSettings, type OnboardingState } from "../lib/onboarding";
 
+/** The last onboarding step this process reported: one event per step reached. */
+let reportedOnboardingStep: string | null = null;
+
+function reportOnboardingStep(step: "welcome" | "provider" | "complete") {
+  if (reportedOnboardingStep === step) return;
+  reportedOnboardingStep = step;
+  void api.trackEvent("onboarding_step", step);
+}
+
 type StreamState = {
   messageId: string;
   text: string;
@@ -400,6 +409,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
     // the account, so its half of the window stays empty.
     if (!view.signedIn && !view.local) {
       clearWorkspace();
+      reportOnboardingStep("welcome");
       return;
     }
     if (!wasActive || previous?.signedIn !== view.signedIn || previous?.email !== view.email) {
@@ -864,6 +874,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
           if (!current()) return;
         }
         set({ settings, onboarding: provider ? "complete" : "provider" });
+        reportOnboardingStep(provider ? "complete" : "provider");
       } catch (error) {
         if (current()) set({ onboarding: "error", onboardingError: textOf(error) });
       }
@@ -878,6 +889,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
       const settings = await api.setModel(`${provider.id}/${provider.model}`);
       if (generation !== authGeneration) return;
       set({ settings, onboarding: "complete", onboardingError: null });
+      reportOnboardingStep("complete");
     },
 
     bootstrap: async () => {
@@ -986,6 +998,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
         set({ auth, authBusy: auth.state === "pending" });
         if (!auth.signedIn && !auth.local) {
           set({ ready: true });
+          reportOnboardingStep("welcome");
           return;
         }
         await get().prepareOnboarding();

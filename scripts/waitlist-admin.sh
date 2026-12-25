@@ -353,19 +353,20 @@ if (command === "--approve") {
   // keyed by a random install id rather than an email.
   const counts = db
     .prepare(
-      `SELECT kind, plan, COUNT(*) AS events,
+      `SELECT kind, plan, detail, COUNT(*) AS events,
               COUNT(DISTINCT google_subject) AS people,
               MAX(created_at) AS last_seen
        FROM client_events
        WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days')
-       GROUP BY kind, plan
+       GROUP BY kind, plan, detail
        ORDER BY events DESC`,
     )
     .all();
   table(
-    ["EVENT", "PLAN", "EVENTS", "PEOPLE", "LAST SEEN (IL)"],
+    ["EVENT", "DETAIL", "PLAN", "EVENTS", "PEOPLE", "LAST SEEN (IL)"],
     counts.map((row) => [
       row.kind,
+      row.detail || "—",
       row.plan,
       num(row.events),
       num(row.people),
@@ -374,7 +375,7 @@ if (command === "--approve") {
   );
   const recent = db
     .prepare(
-      `SELECT s.email, e.kind, e.plan, e.product, e.app_version, e.created_at
+      `SELECT s.email, e.kind, e.detail, e.plan, e.product, e.app_version, e.created_at
        FROM client_events e
        JOIN waitlist_signups s USING (google_subject)
        ORDER BY e.created_at DESC
@@ -383,10 +384,11 @@ if (command === "--approve") {
     .all();
   console.log("\nMost recent:");
   table(
-    ["EMAIL", "EVENT", "PLAN", "PRODUCT", "VERSION", "WHEN (IL)"],
+    ["EMAIL", "EVENT", "DETAIL", "PLAN", "PRODUCT", "VERSION", "WHEN (IL)"],
     recent.map((row) => [
       row.email,
       row.kind,
+      row.detail || "—",
       row.plan,
       row.product,
       row.app_version || "—",
@@ -399,22 +401,23 @@ if (command === "--approve") {
   // stored.
   const anonymous = db
     .prepare(
-      `SELECT kind, mode, product, COUNT(*) AS events,
+      `SELECT kind, mode, product, detail, COUNT(*) AS events,
               COUNT(DISTINCT anonymous_id) AS devices,
               MAX(created_at) AS last_seen
        FROM anonymous_events
        WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days')
-       GROUP BY kind, mode, product
+       GROUP BY kind, mode, product, detail
        ORDER BY events DESC`,
     )
     .all();
   console.log("\nWithout an account (last 30 days):");
   table(
-    ["MODE", "PRODUCT", "EVENT", "EVENTS", "DEVICES", "LAST SEEN (IL)"],
+    ["MODE", "PRODUCT", "EVENT", "DETAIL", "EVENTS", "DEVICES", "LAST SEEN (IL)"],
     anonymous.map((row) => [
       row.mode,
       row.product,
       row.kind,
+      row.detail || "—",
       num(row.events),
       num(row.devices),
       utc(row.last_seen),
@@ -422,7 +425,7 @@ if (command === "--approve") {
   );
   const recentAnonymous = db
     .prepare(
-      `SELECT anonymous_id, mode, kind, product, app_version, created_at
+      `SELECT anonymous_id, mode, kind, detail, product, app_version, created_at
        FROM anonymous_events
        ORDER BY created_at DESC
        LIMIT 20`,
@@ -431,12 +434,13 @@ if (command === "--approve") {
   if (recentAnonymous.length) {
     console.log("\nMost recent without an account:");
     table(
-      ["ANON ID", "MODE", "PRODUCT", "EVENT", "VERSION", "WHEN (IL)"],
+      ["ANON ID", "MODE", "PRODUCT", "EVENT", "DETAIL", "VERSION", "WHEN (IL)"],
       recentAnonymous.map((row) => [
         String(row.anonymous_id).slice(0, 8) + "…",
         row.mode,
         row.product,
         row.kind,
+        row.detail || "—",
         row.app_version || "—",
         utc(row.created_at),
       ]),

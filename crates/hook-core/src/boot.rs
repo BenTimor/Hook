@@ -249,6 +249,7 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
         cards: cards.clone(),
         context_role_off: Arc::new(Default::default()),
         app_opened_reported: Default::default(),
+        app_opened_at: Mutex::new(None),
         imports: Arc::new(crate::import::Importer::new()),
         workspace,
         context: Arc::new(Mutex::new(None)),

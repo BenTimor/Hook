@@ -1,5 +1,6 @@
 import { basename } from "node:path";
 import { json, Router } from "express";
+import { createAdminRouter } from "./admin.mjs";
 import { createWaitlistApi } from "./api.mjs";
 import { createAuthRouter } from "./auth.mjs";
 import { createByokRouter } from "./byok.mjs";
@@ -138,6 +139,7 @@ export function createPlatform(env, { verifyGoogle } = {}) {
     router.use("/provider", unavailable);
     router.use("/credits", unavailable);
     router.use("/providers", unavailable);
+    router.use("/admin", unavailable);
     router.use("/v1", unavailable);
   } else {
     router.use(
@@ -238,6 +240,11 @@ export function createPlatform(env, { verifyGoogle } = {}) {
     // The facts the proxy cannot see: personal-endpoint turns, the free limit
     // refusing one, and the account's cloud-sync switch.
     router.use("/events", createEventsRouter({ db: waitlist.db }));
+    // The private analytics view, limited to its two owner accounts.
+    router.use(
+      "/admin",
+      createAdminRouter({ db: waitlist.db, auth: waitlist.auth }),
+    );
   }
 
   router.use((_req, res) => res.status(404).json({ error: "not_found" }));

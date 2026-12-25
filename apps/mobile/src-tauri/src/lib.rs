@@ -23,6 +23,17 @@ pub fn run() {
     .build(tauri::generate_context!())
     .expect("error while building Hook")
     .run(|app, event| {
+        // A phone came back to the foreground without a new process: a return
+        // visit, unless it is the cold start's own first resume (see
+        // `hook_core::app_resumed`).
+        #[cfg(mobile)]
+        if let tauri::RunEvent::WindowEvent {
+            event: tauri::WindowEvent::Resumed,
+            ..
+        } = &event
+        {
+            hook_core::app_resumed(app);
+        }
         // A phone suspends rather than closes; the only exit we get is the one
         // the user makes. Clean up the same way the desktop does.
         if matches!(

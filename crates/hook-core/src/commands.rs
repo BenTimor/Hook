@@ -453,6 +453,7 @@ fn leave_local_only(state: &AppState) {
     state.auth.set_local(false);
 }
 
+
 /// Start the browser half of device sign-in. Returns the pending view (with the
 /// short code and URL) immediately; the poll loop reports the result over
 /// `hook://auth`.
@@ -462,7 +463,19 @@ pub async fn auth_login(
     state: State<'_, Arc<AppState>>,
 ) -> Result<AuthView, String> {
     let state = state.inner().clone();
-    let (generation, _device_code, _interval) = state.auth.begin().await?;
+    crate::analytics::track(&state, "sign_in_started");
+    let (generation, _device_code, _interval) = match state.auth.begin().await {
+        Ok(started) => started,
+        Err(error) => {
+            let detail = if error.starts_with("Could not reach") {
+                "network"
+            } else {
+                "failed"
+            };
+            crate::analytics::track_detail(&state, "sign_in_failed", Some(detail));
+            return Err(error);
+        }
+    };
     let mut view = state.auth.view();
     if let Some(url) = view.verification_url.clone() {
         if let Err(error) = open_url_inner(&app, &url) {
@@ -480,22 +493,30 @@ pub async fn auth_login(
     crate::rt::spawn(async move {
         match poll_state.auth.wait_for_approval(generation).await {
             LoginOutcome::Approved => {
+                let was_local = poll_state.auth.local();
                 // Show the app as soon as the token is stored; the model-card
                 // probe can finish in the background.
                 leave_local_only(&poll_state);
                 crate::auth::emit(&poll_state.events, &poll_state.auth.view());
                 poll_state.sync.wake();
                 poll_state.relay.wake();
+                crate::analytics::track(&poll_state, "sign_in_finished");
+                if was_local {
+                    crate::analytics::track(&poll_state, "local_signed_in");
+                }
                 // A launch that began on the login screen reports its one
-                // `app_opened` now, as the account.
+                // `app_opened` now if boot could not send it.
                 crate::analytics::app_opened(&poll_state);
                 crate::provider::refresh_capabilities(&poll_state).await;
             }
             LoginOutcome::Cancelled => {
+                crate::analytics::track_detail(&poll_state, "sign_in_failed", Some("cancelled"));
                 crate::auth::emit(&poll_state.events, &poll_state.auth.view());
             }
             LoginOutcome::Failed(message) => {
                 poll_state.auth.cancel();
+                let detail = crate::analytics::sign_in_failure_detail(&message);
+                crate::analytics::track_detail(&poll_state, "sign_in_failed", Some(detail));
                 let mut view = poll_state.auth.view();
                 view.message = Some(message);
                 crate::auth::emit(&poll_state.events, &view);
@@ -541,12 +562,28 @@ pub async fn auth_google(
     id_token: String,
 ) -> Result<AuthView, String> {
     let state = state.inner().clone();
-    let view = state.auth.login_with_google(&id_token).await?;
+    let was_local = state.auth.local();
+    let view = match state.auth.login_with_google(&id_token).await {
+        Ok(view) => view,
+        Err(error) => {
+            let detail = if error.starts_with("Could not reach") {
+                "network"
+            } else {
+                "refused"
+            };
+            crate::analytics::track_detail(&state, "sign_in_failed", Some(detail));
+            return Err(error);
+        }
+    };
     leave_local_only(&state);
     crate::auth::emit(&state.events, &view);
     // A finished sign-in is when the account's conversations start arriving.
     state.sync.wake();
     state.relay.wake();
+    crate::analytics::track(&state, "sign_in_finished");
+    if was_local {
+        crate::analytics::track(&state, "local_signed_in");
+    }
     // The launch's one `app_opened`, if it began on the login screen.
     crate::analytics::app_opened(&state);
     let ready = state.clone();
@@ -1542,6 +1579,19 @@ pub fn set_analytics_enabled(
 ) -> Result<SettingsView, String> {
     preferences::set_analytics_enabled(state.inner(), enabled)?;
     Ok(settings_view(&state))
+}
+
+/// One fixed analytics event chosen by the window: the onboarding steps it
+/// reached, or a phone's Google sheet closed before the exchange. The kind and
+/// optional detail are checked against the closed lists; an unknown one is
+/// dropped without an error.
+#[tauri::command]
+pub fn track_event(
+    state: State<'_, Arc<AppState>>,
+    kind: String,
+    detail: Option<String>,
+) {
+    crate::analytics::track_detail(state.inner(), &kind, detail.as_deref());
 }
 /// How long conversations are folded: automatically or not, at what share of the
 /// window, and whether the agent may fold its own context.

@@ -250,6 +250,21 @@ pub(crate) fn clear_custom_provider(state: &Arc<AppState>) -> Result<(), String>
     Ok(())
 }
 
+/// The closed detail a model-list failure reports: the endpoint could not be
+/// reached, refused the key, answered with another status, or gave no usable
+/// list. Never the URL, key or response body.
+fn model_list_failure_detail(message: &str) -> &'static str {
+    if message.starts_with("Could not reach") || message.starts_with("Could not prepare") {
+        "unreachable"
+    } else if message.contains("answered 401") || message.contains("answered 403") {
+        "auth"
+    } else if message.contains("answered ") {
+        "http"
+    } else {
+        "bad_response"
+    }
+}
+
 /// Ask a personal endpoint which models it offers. Errors are shown beside the
 /// field; the window always accepts a typed model name as well.
 pub(crate) async fn custom_models(
@@ -282,7 +297,14 @@ pub(crate) async fn custom_models(
         .map(str::to_string)
         .or_else(|| saved.map(|provider| provider.api_key))
         .ok_or("Enter the API key first.")?;
-    let models = crate::provider::fetch_models(&endpoint, &key).await?;
+    let models = match crate::provider::fetch_models(&endpoint, &key).await {
+        Ok(models) => models,
+        Err(error) => {
+            let detail = model_list_failure_detail(&error);
+            crate::analytics::track_detail(state, "byok_connect_failed", Some(detail));
+            return Err(error);
+        }
+    };
     crate::analytics::track(state, "byok_models_loaded");
     Ok(models)
 }
@@ -341,7 +363,14 @@ pub(crate) async fn provider_models(state: &Arc<AppState>, id: &str) -> Result<V
         .settings
         .provider(id)
         .ok_or("That model provider is no longer here.")?;
-    let models = crate::provider::fetch_models(&provider.base_url, &provider.api_key).await?;
+    let models = match crate::provider::fetch_models(&provider.base_url, &provider.api_key).await {
+        Ok(models) => models,
+        Err(error) => {
+            let detail = model_list_failure_detail(&error);
+            crate::analytics::track_detail(state, "byok_connect_failed", Some(detail));
+            return Err(error);
+        }
+    };
     // Remember the list so the picker opens with choices, and so the form shows
     // them without asking again.
     state.settings.set_provider(

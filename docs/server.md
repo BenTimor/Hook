@@ -219,6 +219,18 @@ floor and the Store listing, and the bytes come from the Store. A shared link
 therefore cannot bypass the approval check, because there is nothing to link to
 (see [Releasing](releasing.md)).
 
+### Private analytics page
+
+`https://hookcode.io/admin` is a small read-only view for the two owner
+accounts (the Google subjects in `server/admin.mjs::ADMIN_SUBJECTS`). Sign in
+with the same Google account there; `GET /api/admin/overview` answers
+aggregates of accounts, devices, synced data, Hook-served usage, client and
+anonymous events, and the newest accounts. Any other signed-in account gets
+`403 not_admin`; a request with no account is refused like any API route. The
+page is `public/admin.html` with `admin.js` and `admin.css` (copied into the
+site build by Vite) and is not linked from the site; `robots.txt` disallows
+`/admin`. The funnel in that view excludes the two owner accounts.
+
 **The relay for a browser tab.** A native product opens the relay WebSocket with
 the bearer token and its device id in headers; a page cannot. Hook Web posts
 `{deviceId}` to `POST /api/relay/ticket` with its bearer token and gets

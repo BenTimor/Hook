@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex,nofollow" />
+    <title>Hook analytics — internal</title>
+    <link rel="icon" href="/favicon.svg" />
+    <link rel="stylesheet" href="/admin.css" />
+  </head>
+  <body>
+    <main class="wrap">
+      <header class="top">
+        <div>
+          <p class="eyebrow">Hook · internal</p>
+          <h1>Analytics</h1>
+        </div>
+        <div id="account" class="account"></div>
+      </header>
+
+      <p id="note" class="note" role="status" hidden></p>
+
+      <section id="signin" class="card signin" hidden>
+        <h2>Owners only</h2>
+        <p>Sign in with the Google account of Ben or Lidor. Nothing on this page is public.</p>
+        <button id="google" type="button" class="button">Sign in with Google</button>
+      </section>
+
+      <div id="app" hidden>
+        <section id="tiles" class="tiles"></section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2>Other users</h2>
+            <span class="hint">Everyone except the two owner accounts</span>
+          </div>
+          <ul id="funnel" class="funnel"></ul>
+        </section>
+
+        <div class="two">
+          <section class="card">
+            <div class="card-head">
+              <h2>Signups</h2>
+              <span class="hint">Last 14 days · accounts</span>
+            </div>
+            <div id="signups"></div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <h2>Hook-served usage</h2>
+              <span class="hint">usage_events, all time</span>
+            </div>
+            <div id="usage"></div>
+          </section>
+        </div>
+
+        <section class="card">
+          <div class="card-head">
+            <h2>Client events</h2>
+            <span class="hint">Signed in · last 30 days</span>
+          </div>
+          <div id="client-events"></div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2>Anonymous events</h2>
+            <span class="hint">No account · last 30 days</span>
+          </div>
+          <div id="anonymous-events"></div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2>Newest accounts</h2>
+            <span class="hint">Most recent 15</span>
+          </div>
+          <div id="recent"></div>
+        </section>
+      </div>
+    </main>
+    <script src="/admin.js" type="module"></script>
+  </body>
+</html>

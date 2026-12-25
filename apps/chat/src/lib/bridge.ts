@@ -538,6 +538,16 @@ export const api = {
       : mock.setAnalyticsEnabled(enabled),
 
   /**
+   * One fixed analytics event from the window — the onboarding steps it
+   * reached. The kind and optional detail are closed lists the backend checks;
+   * an unknown pair is dropped silently.
+   */
+  trackEvent: (kind: string, detail?: string): Promise<void> =>
+    isTauri()
+      ? invoke<void>("track_event", { kind, detail: detail ?? null })
+      : Promise.resolve(),
+
+  /**
    * How long conversations are folded. All three travel together because they
    * only mean something as a set, and it is account state: the phone folds a
    * conversation the way this computer did.

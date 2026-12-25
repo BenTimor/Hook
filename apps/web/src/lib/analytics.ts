@@ -14,15 +14,24 @@ import { authHeaders, serviceRoot, token } from "./api";
 
 export type AnalyticsKind =
   | "app_opened"
+  | "app_resumed"
+  | "sign_in_started"
+  | "sign_in_finished"
+  | "sign_in_failed"
   | "local_chosen"
+  | "local_signed_in"
+  | "onboarding_step"
   | "byok_saved"
   | "byok_removed"
+  | "byok_connect_failed"
   | "byok_turn"
   | "byok_models_loaded"
   | "model_chosen"
   | "thinking_chosen"
   | "sync_enabled"
-  | "sync_disabled";
+  | "sync_disabled"
+  | "turn_refused"
+  | "turn_replied";
 
 const ANONYMOUS_KEY = "hook.analytics.id";
 const ENABLED_KEY = "hook.analytics.enabled";

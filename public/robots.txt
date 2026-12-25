@@ -15,6 +15,7 @@ Allow: /
 
 User-agent: *
 Disallow: /api/
+Disallow: /admin
 Allow: /
 
 Sitemap: https://hookcode.io/sitemap.xml

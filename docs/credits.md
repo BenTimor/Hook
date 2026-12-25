@@ -50,8 +50,9 @@ In local mode:
   (`provider.rs::ProviderTarget::resolve`).
 - **Anonymous usage analytics is the one thing sent** unless turned off in
   Settings › Data & Sync. It is a fixed event kind (`app_opened`,
-  `local_chosen`, `byok_saved`, `byok_turn`, …), the product, the app version,
-  mode `local` and a random per-install id in this product's `settings.json`
+  `local_chosen`, `byok_turn`, `turn_refused`, …), sometimes with one word
+  from a closed list (`detail`), the product, the app version, mode `local`
+  and a random per-install id in this product's `settings.json`
   (`analyticsId`) — never a message, file, folder path, endpoint, model name or
   key. The server keeps it in `anonymous_events`, with no account row. The
   switch is device-local and on by default; turning it off makes

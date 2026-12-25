@@ -15,24 +15,43 @@ import { requireApiUser } from "./tokens.mjs";
  * credentials is sent: the kind, the product, the app version and the plan in
  * force. Anything else is refused, and the client treats a failure as silence.
  *
- * A computer that never signs in or a signed-out browser guest has no plan and
- * no account, so it uses `POST /api/events/anonymous`: the same fixed kinds,
- * plus which kind of no-account use it is (`local` or `guest`) and a random
- * per-install id. Nothing is linked to an account and nothing about the
- * conversation travels. Both endpoints share one event registry.
+ * A computer that never signs in, a launch that has not signed in, or a
+ * signed-out browser guest has no plan and no account, so it uses
+ * `POST /api/events/anonymous`: the same fixed kinds, plus which kind of
+ * no-account use it is (`local` or `guest`) and a random per-install id.
+ * Nothing is linked to an account and nothing about the conversation travels.
+ * Both endpoints share one event registry.
+ *
+ * Some kinds name one more thing: a `detail` from a closed list
+ * (`DETAILS`). It is an enum, never free text — a sign-in's failure kind, the
+ * onboarding step reached, the turn's route or refusal. A detail outside the
+ * kind's list is refused like an unknown kind.
  */
 const KINDS = new Set([
   // The product was opened (desktop/mobile launch or a web page load).
   "app_opened",
+  // The product came back to the foreground (a phone resumed its window).
+  "app_resumed",
+  // A sign-in the person started, and how it ended. The failure's detail is
+  // cancelled, expired, refused, network, google or failed.
+  "sign_in_started",
+  "sign_in_finished",
+  "sign_in_failed",
   // This computer was set up without an account ("Continue without an account").
   "local_chosen",
+  // A local-only window later signed in to an account.
+  "local_signed_in",
+  // A step the desktop welcome/onboarding screen reached: welcome, provider or
+  // complete. No interests, fields or settings travel.
+  "onboarding_step",
   // A personal OpenAI-compatible endpoint was saved or removed in this product.
   "byok_saved",
   "byok_removed",
+  // The endpoint could not be listed: unreachable, auth, http or bad_response.
+  "byok_connect_failed",
   // A user message was answered by that endpoint rather than by Hook.
   "byok_turn",
-  // The model list was fetched from a personal endpoint (whether or not it
-  // returned anything; the app also records failures as this kind).
+  // The model list was fetched from a personal endpoint.
   "byok_models_loaded",
   // The user chose a chat model. The model name itself is never sent.
   "model_chosen",
@@ -41,7 +60,28 @@ const KINDS = new Set([
   // The account-level cloud-sync switch.
   "sync_enabled",
   "sync_disabled",
+  // A send could not start a turn: no_provider or provider_missing.
+  "turn_refused",
+  // A turn ended with a reply — Hook's service (hook) or the user's endpoint (own).
+  "turn_replied",
 ]);
+
+/** The closed values a kind's `detail` may carry. Kinds absent here take none. */
+const DETAILS = new Map([
+  ["sign_in_failed", new Set(["cancelled", "expired", "refused", "network", "google", "failed"])],
+  ["onboarding_step", new Set(["welcome", "provider", "complete"])],
+  ["byok_connect_failed", new Set(["unreachable", "auth", "http", "bad_response"])],
+  ["turn_refused", new Set(["no_provider", "provider_missing"])],
+  ["turn_replied", new Set(["hook", "own"])],
+]);
+
+function detailOf(kind, body) {
+  const raw = typeof body?.detail === "string" ? body.detail.trim() : "";
+  if (!raw) return { ok: true, detail: null };
+  const allowed = DETAILS.get(kind);
+  if (!allowed || !allowed.has(raw)) return { ok: false, detail: null };
+  return { ok: true, detail: raw };
+}
 
 const PRODUCTS = new Set(["chat", "workspace", "mobile", "browser", "web"]);
 const MODES = new Set(["local", "guest"]);
@@ -102,14 +142,16 @@ export function createEventsRouter({ db }) {
     const kind = typeof req.body?.kind === "string" ? req.body.kind.trim() : "";
     if (!KINDS.has(kind))
       return res.status(400).json({ error: "invalid_kind" });
+    const detail = detailOf(kind, req.body);
+    if (!detail.ok) return res.status(400).json({ error: "invalid_detail" });
     const product = PRODUCTS.has(req.body?.product)
       ? req.body.product
       : "unknown";
     const version = appVersionOf(req, req.body);
     db.prepare(
-      `INSERT INTO client_events (google_subject, kind, plan, product, app_version)
-       VALUES (?, ?, ?, ?, ?)`,
-    ).run(row.google_subject, kind, planOf(row), product, version);
+      `INSERT INTO client_events (google_subject, kind, plan, product, app_version, detail)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(row.google_subject, kind, planOf(row), product, version, detail.detail);
     res.status(204).end();
   });
 
@@ -121,6 +163,8 @@ export function createEventsRouter({ db }) {
     const kind = typeof req.body?.kind === "string" ? req.body.kind.trim() : "";
     if (!KINDS.has(kind))
       return res.status(400).json({ error: "invalid_kind" });
+    const detail = detailOf(kind, req.body);
+    if (!detail.ok) return res.status(400).json({ error: "invalid_detail" });
     const mode = typeof req.body?.mode === "string" ? req.body.mode.trim() : "";
     if (!MODES.has(mode))
       return res.status(400).json({ error: "invalid_mode" });
@@ -136,9 +180,9 @@ export function createEventsRouter({ db }) {
     const version = appVersionOf(req, req.body);
     db.prepare(
       `INSERT INTO anonymous_events
-         (anonymous_id, mode, kind, product, app_version)
-       VALUES (?, ?, ?, ?, ?)`,
-    ).run(anonymousId, mode, kind, product, version);
+         (anonymous_id, mode, kind, product, app_version, detail)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(anonymousId, mode, kind, product, version, detail.detail);
     res.status(204).end();
   });
 

@@ -6,43 +6,100 @@
 //! flipped. Those are reported as one of a small, fixed set of kinds — never a
 //! message, a path, an endpoint or a key.
 //!
-//! A computer that never signs in ("Continue without an account") uses the
-//! same kinds through `/api/events/anonymous`: no account, no plan, only the
-//! product, version, mode and a random per-install id. Nothing about the
-//! conversation travels. Analytics is on by default and the Settings › Data &
-//! Sync switch stops it before any request is built.
+//! A computer that never signs in ("Continue without an account"), a window
+//! that has not signed in yet, and a signed-out browser guest use the same
+//! kinds through `/api/events/anonymous`: no account, no plan, only the
+//! product, version, mode (`local` or `guest`) and a random per-install id.
+//! Nothing about the conversation travels. Analytics is on by default and the
+//! Settings › Data & Sync switch stops it before any request is built.
+//!
+//! Some kinds carry a `detail` from a closed list in `DETAILS` — a failure
+//! reason, an onboarding step, a turn's route. It is an enum, never free text.
 //!
 //! Reporting is best effort and silent: a dropped event must never interrupt a
 //! conversation, and a local preview build must not call hookcode.io at all.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::state::AppState;
 
 /// The kinds `server/events.mjs` accepts. Kept here as well so a typo in a call
 /// site is caught by `hook-core`'s own tests rather than silently stored.
-pub const KINDS: [&str; 10] = [
+pub const KINDS: [&str; 19] = [
     "app_opened",
+    "app_resumed",
+    "sign_in_started",
+    "sign_in_finished",
+    "sign_in_failed",
     "local_chosen",
+    "local_signed_in",
+    "onboarding_step",
     "byok_saved",
     "byok_removed",
+    "byok_connect_failed",
     "byok_turn",
     "byok_models_loaded",
     "model_chosen",
     "thinking_chosen",
     "sync_enabled",
     "sync_disabled",
+    "turn_refused",
+    "turn_replied",
 ];
 
-/// Report one fixed event, signed in or local-only. Returns whether it was
-/// handed off to be sent: false when there was nobody to report it as (the
-/// signed-out login screen), or analytics is off, or this is a preview build.
+/// The closed values a kind's `detail` may carry; kept in step with
+/// `server/events.mjs::DETAILS`. A kind absent here takes no detail.
+const DETAILS: [(&str, &[&str]); 5] = [
+    ("sign_in_failed", &["cancelled", "expired", "refused", "network", "google", "failed"]),
+    ("onboarding_step", &["welcome", "provider", "complete"]),
+    ("byok_connect_failed", &["unreachable", "auth", "http", "bad_response"]),
+    ("turn_refused", &["no_provider", "provider_missing"]),
+    ("turn_replied", &["hook", "own"]),
+];
+
+/// The closed detail a failed sign-in reports, from the message the auth
+/// store produced: a code that expired or was reused, a refusal from the
+/// account service, a network failure, or anything else.
+pub(crate) fn sign_in_failure_detail(message: &str) -> &'static str {
+    if message.contains("Could not reach") {
+        "network"
+    } else if message.contains("expired") || message.contains("already used") {
+        "expired"
+    } else if message.contains("not enabled") {
+        "refused"
+    } else {
+        "failed"
+    }
+}
+
+fn detail_allowed(kind: &str, detail: &str) -> bool {
+    DETAILS
+        .iter()
+        .any(|(name, values)| *name == kind && values.contains(&detail))
+}
+
+/// Report one fixed event, signed in or without an account. Returns whether
+/// it was handed off to be sent: false when analytics is off, this is a
+/// preview build, or the kind (or a detail outside its list) is unknown.
 pub fn track(state: &AppState, kind: &str) -> bool {
+    track_detail(state, kind, None)
+}
+
+/// Report one fixed event with an optional `detail` from the kind's closed
+/// list. An unknown kind or detail is dropped silently, like every analytics
+/// problem: reporting must never panic inside a command or take a chat down.
+pub fn track_detail(state: &AppState, kind: &str, detail: Option<&str>) -> bool {
     if !KINDS.contains(&kind) {
         // Reporting must never panic, even in a debug build: synchronous IPC
         // commands cannot unwind through the window's native callback. Tests
         // below catch missing registrations without taking a user's chat down.
         return false;
+    }
+    if let Some(value) = detail {
+        if !detail_allowed(kind, value) {
+            return false;
+        }
     }
     if !state.settings.analytics_enabled() {
         return false;
@@ -58,33 +115,40 @@ pub fn track(state: &AppState, kind: &str) -> bool {
     let product = state.product.slug();
     let version = crate::version::current().to_string();
     let kind = kind.to_string();
+    let detail = detail.map(str::to_string);
 
     let request = if let Some(token) = state.auth.token() {
         // Signed in: the account endpoint, carrying the session and the plan.
+        let mut body = serde_json::json!({ "kind": kind, "product": product });
+        if let Some(detail) = &detail {
+            body["detail"] = serde_json::json!(detail);
+        }
         AnalyticsRequest {
             url: format!("{base}/api/events"),
             token: Some(token),
-            body: serde_json::json!({ "kind": kind, "product": product }),
+            body,
         }
-    } else if state.auth.local() {
-        // Local-only: the same fixed event with no account, no plan and only a
-        // random per-install id. The id lives in this product's settings.json.
+    } else {
+        // Without an account: local-only is `local`; a window that has not
+        // signed in (the sign-in screen) and a guest are `guest`. Both carry
+        // only the fixed event, the product, version and this install's random
+        // id — no plan.
         let anonymous_id = state.settings.analytics_id();
+        let mode = if state.auth.local() { "local" } else { "guest" };
+        let mut body = serde_json::json!({
+            "kind": kind,
+            "product": product,
+            "mode": mode,
+            "anonymousId": anonymous_id,
+        });
+        if let Some(detail) = &detail {
+            body["detail"] = serde_json::json!(detail);
+        }
         AnalyticsRequest {
             url: format!("{base}/api/events/anonymous"),
             token: None,
-            body: serde_json::json!({
-                "kind": kind,
-                "product": product,
-                "mode": "local",
-                "anonymousId": anonymous_id,
-            }),
+            body,
         }
-    } else {
-        // The signed-out login screen or a half-finished sign-in: nothing.
-        // `app_opened` is reported by `app_opened` below once a sign-in or a
-        // local choice gives the launch an identity.
-        return false;
     };
 
     // `rt::spawn` on purpose: this is called from synchronous commands (a sent
@@ -110,14 +174,36 @@ pub fn track(state: &AppState, kind: &str) -> bool {
     true
 }
 
-/// Report this process's launch once, whenever it first has an identity to
-/// report it under: the account after a sign-in that began on the login screen,
-/// or this install when the window chooses to run locally. A call that had
-/// nobody to report as (a launch that is still on the login screen) leaves the
-/// launch owing its event, so the next call can send it. `app_opened` is one
-/// event per launch, never one per sign-in.
+/// Report this process's launch once per launch: at boot as the account, the
+/// local install or (on the sign-in screen) an anonymous guest. If that first
+/// report could not go out, the launch still owes it, and the next call that
+/// can send it does — a sign-in or a local choice. Never one per sign-in.
 pub fn app_opened(state: &AppState) {
-    report_launch(&state.app_opened_reported, || track(state, "app_opened"));
+    if report_launch(&state.app_opened_reported, || track(state, "app_opened")) {
+        *crate::state::lock(&state.app_opened_at) = Some(Instant::now());
+    }
+}
+
+/// How long after a launch's `app_opened` the window's first resume still
+/// belongs to that launch: a phone cold start emits one Resumed right after
+/// setup, and counting it as a return would double every launch.
+const COLD_START_RESUME: Duration = Duration::from_secs(10);
+
+/// A phone window came back to the foreground without a new process. The cold
+/// start's own resume is the launch `app_opened` already reported; later ones
+/// are visits.
+pub fn app_resumed(state: &AppState) {
+    let opened_at = *crate::state::lock(&state.app_opened_at);
+    if !resumed_is_a_return(state.app_opened_reported.load(Ordering::Relaxed), opened_at) {
+        return;
+    }
+    track(state, "app_resumed");
+}
+
+fn resumed_is_a_return(reported: bool, opened_at: Option<Instant>) -> bool {
+    !(reported
+        && opened_at
+            .is_some_and(|at| at.elapsed() < COLD_START_RESUME))
 }
 
 /// Whether this call is the one that owes the launch event, and records it once
@@ -187,8 +273,9 @@ mod tests {
     fn every_reported_kind_is_registered() {
         // Inspect call sites too: comparing the two registries alone missed
         // `set_chat_model` reporting model_chosen while both lists omitted it.
-        let calls = regex::Regex::new(r"(?s)analytics::track\((.*?)\);").unwrap();
-        let quoted = regex::Regex::new(r#""([a-z_]+)""#).unwrap();
+        // The kind is the first string literal after the call; a detail comes
+        // later and is not a kind.
+        let calls = regex::Regex::new(r#"analytics::track(?:_detail)?\([^;]*?"([a-z_]+)""#).unwrap();
         let source_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut checked = 0;
         for entry in std::fs::read_dir(source_dir).unwrap() {
@@ -198,17 +285,44 @@ mod tests {
             }
             let source = std::fs::read_to_string(&path).unwrap();
             for call in calls.captures_iter(&source) {
-                for kind in quoted.captures_iter(&call[1]) {
-                    assert!(
-                        KINDS.contains(&&kind[1]),
-                        "unregistered event {} in {}",
-                        &kind[1],
-                        path.display(),
-                    );
-                    checked += 1;
-                }
+                assert!(
+                    KINDS.contains(&&call[1]),
+                    "unregistered event {} in {}",
+                    &call[1],
+                    path.display(),
+                );
+                checked += 1;
             }
         }
         assert!(checked > 0, "analytics call sites must be checked");
+    }
+
+    #[test]
+    fn a_detail_must_come_from_its_kinds_closed_list() {
+        assert!(detail_allowed("turn_replied", "hook"));
+        assert!(detail_allowed("turn_replied", "own"));
+        assert!(!detail_allowed("turn_replied", "deepseek/deepseek-flash"));
+        assert!(!detail_allowed("turn_replied", "HOOK"));
+        assert!(!detail_allowed("byok_turn", "hook"));
+        for (kind, values) in DETAILS {
+            assert!(KINDS.contains(&kind), "{kind} must be a registered kind");
+            for value in values {
+                assert!(detail_allowed(kind, value));
+            }
+        }
+    }
+
+    #[test]
+    fn a_cold_starts_first_resume_is_not_a_return_visit() {
+        // No launch event was reported to time it against: a resume counts.
+        assert!(resumed_is_a_return(false, None));
+        assert!(resumed_is_a_return(false, Some(Instant::now())));
+        // Just reported at launch: the phone's first resume is the launch.
+        assert!(!resumed_is_a_return(true, Some(Instant::now())));
+        assert!(resumed_is_a_return(true, None));
+        assert!(resumed_is_a_return(
+            true,
+            Some(Instant::now() - COLD_START_RESUME - Duration::from_secs(1))
+        ));
     }
 }

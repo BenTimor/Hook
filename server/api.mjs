@@ -781,6 +781,7 @@ function openWaitlist(dbPath = "waitlist-data/signups.sqlite") {
       plan TEXT NOT NULL DEFAULT 'free',
       product TEXT NOT NULL DEFAULT 'unknown',
       app_version TEXT,
+      detail TEXT,
       created_at TEXT NOT NULL DEFAULT (${NOW})
     ) STRICT;
     CREATE INDEX IF NOT EXISTS client_event_owner
@@ -801,6 +802,7 @@ function openWaitlist(dbPath = "waitlist-data/signups.sqlite") {
       kind TEXT NOT NULL,
       product TEXT NOT NULL DEFAULT 'unknown',
       app_version TEXT,
+      detail TEXT,
       created_at TEXT NOT NULL DEFAULT (${NOW})
     ) STRICT;
     CREATE INDEX IF NOT EXISTS anonymous_event_owner
@@ -854,6 +856,19 @@ function openWaitlist(dbPath = "waitlist-data/signups.sqlite") {
       db.exec("ALTER TABLE usage_events ADD COLUMN plan TEXT NOT NULL DEFAULT 'free'");
     if (!usageColumns.has("message_id"))
       db.exec("ALTER TABLE usage_events ADD COLUMN message_id TEXT");
+
+    // A database written before event kinds could carry a closed `detail`
+    // (a failure reason, an onboarding step) predates the column on both tables.
+    for (const table of ["client_events", "anonymous_events"]) {
+      const columns = new Set(
+        db
+          .prepare(`PRAGMA table_info(${table})`)
+          .all()
+          .map((column) => column.name),
+      );
+      if (!columns.has("detail"))
+        db.exec(`ALTER TABLE ${table} ADD COLUMN detail TEXT`);
+    }
     // The index names a migrated column, so it cannot live in the CREATE block
     // above: on an existing database that block is a no-op and the column is
     // only added here.

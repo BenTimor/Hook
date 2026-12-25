@@ -38,7 +38,19 @@ pub(crate) fn delete_local_chat(state: &Arc<AppState>, chat_id: &str) -> Result<
 /// because `auth.rs` is what writes the shared account file, and the browser only
 /// reads it.
 pub(crate) async fn begin_browser_sign_in(state: &Arc<AppState>) -> Result<AuthView, String> {
-    let (generation, _device_code, _interval) = state.auth.begin().await?;
+    crate::analytics::track(state, "sign_in_started");
+    let (generation, _device_code, _interval) = match state.auth.begin().await {
+        Ok(started) => started,
+        Err(error) => {
+            let detail = if error.starts_with("Could not reach") {
+                "network"
+            } else {
+                "failed"
+            };
+            crate::analytics::track_detail(state, "sign_in_failed", Some(detail));
+            return Err(error);
+        }
+    };
     let view = state.auth.view();
 
     let poll_state = state.clone();
@@ -50,16 +62,20 @@ pub(crate) async fn begin_browser_sign_in(state: &Arc<AppState>) -> Result<AuthV
                 crate::auth::emit(&poll_state.events, &poll_state.auth.view());
                 poll_state.sync.wake();
                 poll_state.relay.wake();
+                crate::analytics::track(&poll_state, "sign_in_finished");
                 // A launch that began on the login screen reports its one
                 // `app_opened` now, as the account.
                 crate::analytics::app_opened(&poll_state);
                 crate::provider::refresh_capabilities(&poll_state).await;
             }
             LoginOutcome::Cancelled => {
+                crate::analytics::track_detail(&poll_state, "sign_in_failed", Some("cancelled"));
                 crate::auth::emit(&poll_state.events, &poll_state.auth.view());
             }
             LoginOutcome::Failed(message) => {
                 poll_state.auth.cancel();
+                let detail = crate::analytics::sign_in_failure_detail(&message);
+                crate::analytics::track_detail(&poll_state, "sign_in_failed", Some(detail));
                 let mut view = poll_state.auth.view();
                 view.message = Some(message);
                 crate::auth::emit(&poll_state.events, &view);
