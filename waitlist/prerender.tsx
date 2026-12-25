@@ -3,7 +3,7 @@ import { GuidePage } from "./GuidePage";
 import { Waitlist } from "./Waitlist";
 import { WorkspacePage } from "./WorkspacePage";
 import { MobilePage } from "./MobilePage";
-import { browser, chatWeb, guidePaths, installCommand, mobile, mobilePath, origin, pages, product, questions, repository, setupSteps, storeLinks, workspace, workspaceInstallCommand, workspacePath, workspaceWeb, type GuidePath } from "./publicContent";
+import { browser, chatWeb, guidePaths, installCommand, mobile, mobilePath, origin, pages, product, questions, repository, setupSteps, social, storeLinks, workspace, workspaceInstallCommand, workspacePath, workspaceWeb, type GuidePath } from "./publicContent";
 
 const schema = "https://schema.org";
 const organizationId = `${origin}/#organization`;
@@ -38,12 +38,36 @@ const software = {
   },
 };
 
-function metadata(title: string, description: string, path: string) {
+function socialTags(title: string, description: string, path: string) {
+  const image = origin + social.image.path;
+  return (
+    <>
+      <meta property="og:type" content="website" />
+      <meta property="og:site_name" content={product.name} />
+      <meta property="og:title" content={title} />
+      <meta property="og:description" content={description} />
+      <meta property="og:url" content={origin + path} />
+      <meta property="og:image" content={image} />
+      <meta property="og:image:type" content={social.image.type} />
+      <meta property="og:image:width" content={String(social.image.width)} />
+      <meta property="og:image:height" content={String(social.image.height)} />
+      <meta property="og:image:alt" content={social.image.alt} />
+      <meta name="twitter:card" content="summary_large_image" />
+      <meta name="twitter:title" content={title} />
+      <meta name="twitter:description" content={description} />
+      <meta name="twitter:image" content={image} />
+      <meta name="twitter:image:alt" content={social.image.alt} />
+    </>
+  );
+}
+
+function metadata(title: string, description: string, path: string, shareTitle = title, shareDescription = description) {
   return renderToStaticMarkup(
     <>
       <title>{title}</title>
       <meta name="description" content={description} />
       <link rel="canonical" href={origin + path} />
+      {socialTags(shareTitle, shareDescription, path)}
     </>,
   );
 }
@@ -59,7 +83,7 @@ export function renderHome(template: string, prerender = true) {
     { "@type": "WebSite", "@id": `${origin}/#website`, name: product.name, url: origin, publisher: { "@id": organizationId } },
     software,
   ]);
-  const html = template.replace("<!-- public-metadata -->", () => metadata(product.title, product.description, "/") + structuredData);
+  const html = template.replace("<!-- public-metadata -->", () => metadata(product.title, product.description, "/", social.title, social.description) + structuredData);
   if (!prerender) return html;
   return html.replace('<div id="root"></div>', () => `<div id="root">${renderToString(<Waitlist />)}</div>`);
 }
@@ -126,6 +150,7 @@ export function renderGuide(path: GuidePath) {
         <title>{`${page.title} · Hook`}</title>
         <meta name="description" content={page.description} />
         <link rel="canonical" href={origin + path} />
+        {socialTags(`${page.title} · Hook`, page.description, path)}
         <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
         <link rel="stylesheet" href="/legal.css" />
       </head>

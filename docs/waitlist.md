@@ -98,6 +98,16 @@ it. The models shown are examples for users connecting their own provider.
   and shows the completed comparison with reduced motion.
   The HTML template links `waitlist/site.css` in its head so the first paint
   gets the site styles even before the app script runs.
+- Every indexable page carries Open Graph and Twitter card metadata, so a
+  shared hookcode.io link gets a picture and an ecosystem description on Discord,
+  WhatsApp, Facebook, Slack and Telegram. The homepage's social title and
+  description live in `social` in `waitlist/publicContent.ts`; other pages reuse
+  their own title and description. The shared 1200×630 JPEG is
+  `public/og-image.jpg` (kept under 300 KB for WhatsApp), drawn from
+  `scripts/og-image.html` with the real product screens and the site's Inter
+  font. Regenerate it with `node scripts/build-og-image.mjs` in Chrome or Edge.
+  `apps/web/index.html` and `apps/workspace-web/index.html` point their link
+  cards at the same picture on hookcode.io.
 - Edit public product facts, setup steps, and FAQs in `waitlist/publicContent.ts`.
   The page copy, JSON-LD, `llms.txt`, and sitemap are generated from those facts.
   Release pricing changes only after the offers are available. The current

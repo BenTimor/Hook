@@ -49,6 +49,20 @@ export const product = {
   sync: "You can use Hook on desktop without signing in. An eligible Hook account with cloud sync enabled can sync conversations and compatible model settings across devices.",
 };
 
+// The link-preview card every public page shares. The picture is rendered by
+// scripts/build-og-image.mjs; keep title, description and alt in step with it.
+export const social = {
+  title: "Hook · One AI, every screen",
+  description: "Open-source AI chat, coding and projects on desktop, web, phone and browser — one ecosystem, everything stays in sync.",
+  image: {
+    path: "/og-image.jpg",
+    type: "image/jpeg",
+    width: 1200,
+    height: 630,
+    alt: "Hook on desktop, web, phone and browser, connected through one sync: “One AI. Every screen.”",
+  },
+};
+
 export const pages = {
   [mobilePath]: mobile,
   [workspacePath]: {

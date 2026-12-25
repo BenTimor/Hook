@@ -7,7 +7,7 @@ const workspaceInstall = "irm https://hookcode.io/install-workspace.ps1 | iex";
 const pages = new Map([
   ["/", "Hook is open source. Bring your own API key or connect a local model server."],
   ["/workspace", "Track tasks on boards, write shared docs, map milestones"],
-  ["/mobile", "Hook for iOS and Android is coming soon."],
+  ["/mobile", "Available on Android, with iOS coming soon."],
   ["/getting-started", "Add provider"],
   ["/pricing", "Any usage charges come from that provider."],
   ["/faq", "How is Hook different from an AI browser extension?"],
@@ -44,6 +44,40 @@ for (const [path, phrase] of pages) {
   received.set(path, html);
 }
 
+function meta(html, attr, name) {
+  const match = html.match(new RegExp(`<meta ${attr}="${name}" content="([^"]*)"`));
+  assert.ok(match, `missing ${name}`);
+  return match[1];
+}
+
+const socialImage = `${origin}/og-image.jpg`;
+for (const path of ["/", "/workspace", "/mobile", "/getting-started", "/pricing", "/faq"]) {
+  const html = received.get(path);
+  assert.equal(meta(html, "property", "og:type"), "website", path);
+  assert.equal(meta(html, "property", "og:site_name"), "Hook", path);
+  assert.equal(meta(html, "property", "og:url"), origin + path, path);
+  assert.equal(meta(html, "property", "og:image"), socialImage, path);
+  assert.equal(meta(html, "property", "og:image:width"), "1200", path);
+  assert.equal(meta(html, "property", "og:image:height"), "630", path);
+  assert.ok(meta(html, "property", "og:title").includes("Hook"), path);
+  assert.ok(meta(html, "property", "og:description").length > 60, path);
+  const alt = meta(html, "property", "og:image:alt");
+  assert.ok(alt.length > 20, path);
+  assert.equal(meta(html, "name", "twitter:image:alt"), alt, path);
+  assert.equal(meta(html, "name", "twitter:card"), "summary_large_image", path);
+  assert.equal(meta(html, "name", "twitter:image"), socialImage, path);
+  assert.equal(meta(html, "name", "twitter:title"), meta(html, "property", "og:title"), path);
+  assert.equal(meta(html, "name", "twitter:description"), meta(html, "property", "og:description"), path);
+}
+assert.equal(meta(received.get("/"), "property", "og:title"), "Hook · One AI, every screen");
+assert.match(meta(received.get("/"), "property", "og:description"), /ecosystem/);
+const socialPicture = await fetch(new URL("/og-image.jpg", base));
+assert.equal(socialPicture.status, 200);
+assert.ok(socialPicture.headers.get("content-type")?.includes("image/jpeg"));
+const socialBytes =
+  socialPicture.headers.get("content-length") ?? ((await socialPicture.arrayBuffer()).byteLength);
+assert.ok(Number(socialBytes) > 20_000 && Number(socialBytes) < 300_000, `og-image.jpg is ${socialBytes} bytes`);
+
 const home = schema(received.get("/"));
 for (const type of ["Organization", "WebSite", "SoftwareApplication"]) assert.ok(home[type], type);
 const workspace = received.get("/workspace");
@@ -67,17 +101,17 @@ assert.match(received.get("/mobile").replaceAll("<!-- -->", ""), /Start it here\
 assert.match(received.get("/"), /aria-label="Start a new Hook chat"/);
 assert.match(homeHtml, /class="sync-scene"/);
 assert.match(received.get("/mobile"), /class="sync-scene"/);
-// The website installs with a command, not a Store listing: no page links the
-// Microsoft Store while the chat listing is still being certified.
+// The website offers both the Store listing and the PowerShell install command.
 assert.ok(homeHtml.includes(install), "the home page carries the install command");
 assert.ok(homeHtml.includes(workspaceInstall), "the home page carries the Workspace install command");
 assert.ok(homeHtml.includes('href="https://chat.hookcode.io/"'), "the home page links the web app");
 assert.ok(workspace.includes(workspaceInstall), "the Workspace page carries its install command");
 assert.ok(workspace.includes("Open Workspace"), "the Workspace page links the web app");
-for (const html of [homeHtml, workspace, received.get("/mobile")]) {
-  assert.doesNotMatch(html, /apps\.microsoft\.com|ms-windows-store:/);
+for (const html of [homeHtml, workspace]) {
+  assert.match(html, /apps\.microsoft\.com\/store\/detail\//, "the page links a Microsoft Store listing");
 }
-assert.equal(schema(workspace).SoftwareApplication.installUrl, "https://workspace.hookcode.io/");
+assert.match(received.get("/mobile"), /play\.google\.com\/store\/apps\/details\?id=app\.hook\.mobile/, "the mobile page links Google Play");
+assert.equal(schema(workspace).SoftwareApplication.installUrl, "https://apps.microsoft.com/store/detail/9P8M5Z8NPQNJ?cid=DevShareMCLPCS");
 assert.equal(schema(workspace).SoftwareApplication.downloadUrl, undefined);
 const guide = schema(received.get("/getting-started"));
 assert.ok(guide.BreadcrumbList);

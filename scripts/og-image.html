@@ -1,0 +1,549 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Hook — social preview</title>
+<style>
+  @font-face {
+    font-family: "Inter";
+    src: url("{{INTER_FONT}}") format("woff2");
+    font-weight: 100 900;
+    font-style: normal;
+    font-display: block;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; background: #192c23; }
+  body {
+    font-family: "Inter", system-ui, sans-serif;
+    color: #f7f5eb;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: geometricPrecision;
+  }
+  .stage {
+    position: relative;
+    isolation: isolate;
+    width: 1200px;
+    height: 630px;
+    overflow: hidden;
+    background:
+      radial-gradient(ellipse 46% 74% at 79% 45%, #2f4c3b 0%, rgba(47, 76, 59, 0) 72%),
+      radial-gradient(ellipse 46% 72% at 2% 102%, #223b2d 0%, rgba(34, 59, 45, 0) 70%),
+      #192c23;
+  }
+  .stage::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background-image:
+      linear-gradient(to right, rgba(231, 242, 222, .06) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(231, 242, 222, .06) 1px, transparent 1px);
+    background-size: 52px 52px;
+    background-position: center top;
+    mask-image: radial-gradient(ellipse 74% 74% at 72% 50%, #000 18%, transparent 80%);
+    -webkit-mask-image: radial-gradient(ellipse 74% 74% at 72% 50%, #000 18%, transparent 80%);
+  }
+
+  /* ---------- Brand and copy ---------- */
+  .brand {
+    position: absolute;
+    left: 62px;
+    top: 48px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .brand svg { display: block; width: 44px; height: 44px; }
+  .brand .word {
+    font-size: 35px;
+    font-weight: 660;
+    letter-spacing: -.055em;
+    color: #f7f5eb;
+  }
+  .brand .divider {
+    width: 1px;
+    height: 26px;
+    margin-left: 8px;
+    background: rgba(207, 223, 204, .28);
+  }
+  .brand .domain {
+    margin-left: 4px;
+    font-size: 19px;
+    font-weight: 520;
+    letter-spacing: .005em;
+    color: #a9c1ae;
+  }
+
+  .copy {
+    position: absolute;
+    left: 62px;
+    top: 146px;
+    width: 520px;
+  }
+  .eyebrow {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 15px;
+    font-weight: 650;
+    letter-spacing: .145em;
+    text-transform: uppercase;
+    color: #b7cdb9;
+  }
+  .eyebrow::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #cfdfcc;
+    box-shadow: 0 0 0 4px rgba(207, 223, 204, .12);
+  }
+  h1 {
+    margin: 18px 0 0;
+    font-size: 86px;
+    font-weight: 590;
+    line-height: .97;
+    letter-spacing: -.058em;
+    color: #f7f5eb;
+  }
+  h1 em {
+    display: block;
+    margin-top: .07em;
+    font: inherit;
+    letter-spacing: inherit;
+    color: inherit;
+  }
+  .lede {
+    margin: 24px 0 0;
+    max-width: 480px;
+    font-size: 25px;
+    font-weight: 430;
+    line-height: 1.43;
+    letter-spacing: -.008em;
+    color: #dae5d7;
+  }
+
+  .platforms {
+    position: absolute;
+    left: 62px;
+    bottom: 44px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 43px;
+    padding: 0 13px 0 11px;
+    border: 1px solid rgba(207, 223, 204, .24);
+    border-radius: 999px;
+    background: rgba(247, 245, 238, .07);
+    color: #f1f4ea;
+    font-size: 19px;
+    font-weight: 560;
+    letter-spacing: -.015em;
+    white-space: nowrap;
+  }
+  .chip svg { width: 18px; height: 18px; flex: none; color: #cfdfcc; }
+
+  /* ---------- Ecosystem grid ---------- */
+  .rings { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
+  .links { position: absolute; inset: 0; z-index: 6; pointer-events: none; }
+  .surface { position: absolute; width: 278px; }
+  .surface-label {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 22px;
+    margin-bottom: 6px;
+    color: #b7cdb9;
+    font-size: 13px;
+    font-weight: 660;
+    letter-spacing: .135em;
+    text-transform: uppercase;
+  }
+  .surface-label svg { width: 15px; height: 15px; color: #cfdfcc; }
+  .soon {
+    margin-left: 2px;
+    padding: 2px 7px;
+    border: 1px solid rgba(207, 223, 204, .34);
+    border-radius: 999px;
+    color: #cfdfcc;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: .03em;
+    text-transform: none;
+  }
+  .surface-desktop { left: 608px; top: 72px; }
+  .surface-web { left: 904px; top: 72px; }
+  .surface-browser { left: 608px; top: 326px; }
+  .surface-mobile { left: 969px; top: 326px; width: 148px; }
+  .surface-mobile .surface-label { justify-content: center; }
+
+  .win, .phone { overflow: hidden; }
+  .win {
+    border: 1px solid rgba(247, 245, 238, .18);
+    border-radius: 14px;
+    background: #f4f2e9;
+    box-shadow: 0 24px 42px -20px rgba(2, 8, 5, .82), 0 5px 14px -8px rgba(2, 8, 5, .5);
+  }
+  .surface-desktop img { display: block; width: 100%; height: auto; }
+
+  .hook-browser {
+    background: #e9e5d8;
+    color: #13231a;
+  }
+  .bt-tabs {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    padding: 5px 8px 0;
+    font-size: 8.8px;
+    color: #4f5e52;
+  }
+  .bt-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 7px;
+    border-radius: 5px 5px 0 0;
+  }
+  .bt-tab.active { background: #f9f5ea; color: #13231a; }
+  .bt-tab svg { width: 10px; height: 10px; }
+  .bt-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 9px;
+    background: #f9f5ea;
+    box-shadow: inset 0 -1px rgba(63, 57, 43, .16);
+    color: #54604f;
+  }
+  .bt-bar svg { width: 11px; height: 11px; flex: none; }
+  .bt-url {
+    flex: 1;
+    min-width: 0;
+    padding: 3px 7px;
+    border-radius: 5px;
+    background: #eeebdf;
+    color: #4f5e52;
+    font-size: 8.4px;
+    white-space: nowrap;
+  }
+  .bt-content {
+    display: grid;
+    grid-template-columns: minmax(0, 1.04fr) minmax(0, .96fr);
+    background: #fffaf0;
+    min-height: 130px;
+  }
+  .bt-article { padding: 11px 8px 9px 12px; }
+  .bt-article strong {
+    display: block;
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 17px;
+    font-weight: 400;
+    line-height: 1.05;
+    color: #1d2a22;
+    white-space: nowrap;
+  }
+  .bt-article p { margin: 9px 0 3px; font-size: 8px; color: #54604f; }
+  .bt-select {
+    display: inline-block;
+    padding: 1px 4px;
+    border-radius: 3px;
+    background: #c5ddcd;
+    font-size: 10.5px;
+    font-weight: 620;
+    letter-spacing: -.01em;
+    white-space: nowrap;
+  }
+  .bt-ask {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: max-content;
+    margin-top: 7px;
+    padding: 3px 5px;
+    border: 1px solid #bcc9bd;
+    border-radius: 5px;
+    background: #fffdf9;
+    box-shadow: 0 3px 9px rgba(32, 57, 46, .13);
+    font-size: 8px;
+    font-weight: 570;
+    color: #1d2a22;
+    white-space: nowrap;
+  }
+  .bt-ask svg, .bt-assistant svg { width: 11px; height: 11px; flex: none; }
+  .bt-panel {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 5px;
+    padding: 9px 8px;
+    border-left: 1px solid rgba(63, 57, 43, .16);
+    background: #e1e8d9;
+    line-height: 1.33;
+  }
+  .bt-assistant {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 8.8px;
+    font-weight: 650;
+    color: #1d2a22;
+  }
+  .bt-q {
+    margin: 0;
+    padding: 4px 6px;
+    border-radius: 6px 6px 2px 6px;
+    background: #314a3a;
+    color: #fffdf9;
+    font-size: 8px;
+    line-height: 1.3;
+  }
+  .bt-a {
+    width: 100%;
+    padding: 4px 6px;
+    border: 1px solid #c5d1c3;
+    border-radius: 5px;
+    background: #f6f7f0;
+    color: #1d2a22;
+    font-size: 8px;
+    line-height: 1.3;
+  }
+  .bt-a b { display: inline; font-weight: 650; }
+  .bt-a span { display: block; margin-top: 2px; color: #54604f; font-size: 7.2px; }
+
+  .hook-web {
+    background: #e9e5d8;
+    color: #13231a;
+  }
+  .wt-tabs {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    padding: 5px 8px 0;
+    font-size: 8.8px;
+    color: #4f5e52;
+  }
+  .wt-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 7px;
+    border-radius: 5px 5px 0 0;
+  }
+  .wt-tab.active { background: #f9f5ea; color: #13231a; }
+  .wt-tab svg { width: 10px; height: 10px; }
+  .wt-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 9px;
+    background: #f9f5ea;
+    box-shadow: inset 0 -1px rgba(63, 57, 43, .16);
+    color: #54604f;
+  }
+  .wt-bar svg { width: 11px; height: 11px; flex: none; }
+  .wt-url {
+    flex: 1;
+    min-width: 0;
+    padding: 3px 7px;
+    border-radius: 5px;
+    background: #eeebdf;
+    color: #4f5e52;
+    font-size: 8.4px;
+    white-space: nowrap;
+  }
+  .hook-web img { display: block; width: 100%; height: auto; }
+
+  .phone {
+    width: 148px;
+    padding: 7px;
+    border: 1px solid rgba(247, 245, 238, .24);
+    border-radius: 28px;
+    background: linear-gradient(150deg, #2b2f28, #0a0c09 58%);
+    box-shadow: 0 24px 40px -16px rgba(2, 8, 5, .88), inset 0 1px 0 rgba(255, 255, 255, .14);
+  }
+  .phone img { display: block; width: 100%; height: auto; border-radius: 21px; }
+  .phone::after {
+    content: "";
+    position: absolute;
+    top: 72px;
+    right: -3px;
+    width: 3px;
+    height: 32px;
+    border-radius: 0 2px 2px 0;
+    background: #1b1e18;
+  }
+
+  .hub {
+    position: absolute;
+    left: 895px;
+    top: 329px;
+    z-index: 8;
+    display: grid;
+    width: 48px;
+    height: 48px;
+    place-items: center;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    background: #f4f2e9;
+    color: #1c3327;
+    box-shadow: 0 12px 26px -10px rgba(2, 8, 5, .85), 0 0 0 6px rgba(244, 242, 233, .09), 0 0 0 12px rgba(244, 242, 233, .045);
+  }
+  .hub svg { width: 23px; height: 23px; }
+
+</style>
+</head>
+<body>
+<div class="stage">
+  <svg class="rings" viewBox="0 0 1200 630" fill="none" aria-hidden="true">
+    <circle cx="895" cy="329" r="272" stroke="rgba(207,223,204,.09)" stroke-width="1.4" />
+    <circle cx="895" cy="329" r="352" stroke="rgba(207,223,204,.055)" stroke-width="1.4" />
+    <circle cx="895" cy="329" r="272" stroke="rgba(207,223,204,.3)" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="2 132" stroke-dashoffset="40" />
+    <circle cx="895" cy="329" r="352" stroke="rgba(207,223,204,.22)" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="2 180" stroke-dashoffset="-140" />
+  </svg>
+
+  <div class="brand">
+    <svg viewBox="0 0 256 256" aria-hidden="true">
+      <rect width="256" height="256" rx="58" fill="#191817" />
+      <path d="M100 78V160C100 176 86 181 72 170M167 78V175M100 126H167" stroke="#fdf4df" stroke-width="22" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+    </svg>
+    <span class="word">Hook</span>
+    <span class="divider"></span>
+    <span class="domain">hookcode.io</span>
+  </div>
+
+  <div class="copy">
+    <div class="eyebrow">Open source · your own models</div>
+    <h1>One AI.<em>Every screen.</em></h1>
+    <p class="lede">Chat, code and run projects across desktop, web, phone and browser — everything stays in sync.</p>
+  </div>
+
+  <ul class="platforms">
+    <li class="chip">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>
+      Desktop
+    </li>
+    <li class="chip">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
+      Web
+    </li>
+    <li class="chip">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></svg>
+      Mobile
+    </li>
+    <li class="chip">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z"/></svg>
+      Browser
+    </li>
+  </ul>
+
+  <!-- Desktop -->
+  <div class="surface surface-desktop">
+    <div class="surface-label">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>
+      Desktop
+    </div>
+    <figure class="win desktop">
+      <img src="{{HOOK_DESKTOP}}" alt="" />
+    </figure>
+  </div>
+
+  <!-- Web -->
+  <div class="surface surface-web">
+    <div class="surface-label">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
+      Web
+    </div>
+    <div class="win hook-web">
+      <div class="wt-tabs">
+        <span class="wt-tab active">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
+          Hook Workspace
+        </span>
+        <span class="wt-tab">Hook Chat</span>
+      </div>
+      <div class="wt-bar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+        <span class="wt-url">workspace.hookcode.io</span>
+      </div>
+      <img src="{{WORKSPACE_BOARDS}}" alt="" />
+    </div>
+  </div>
+
+  <!-- Browser -->
+  <div class="surface surface-browser">
+    <div class="surface-label">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z"/></svg>
+      Browser <span class="soon">Soon</span>
+    </div>
+    <div class="win hook-browser">
+      <div class="bt-tabs">
+        <span class="bt-tab active">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
+          Bag details
+        </span>
+        <span class="bt-tab">Carry-on rules</span>
+      </div>
+      <div class="bt-bar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+        <span class="bt-url">Travel gear / Cabin bags</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>
+      </div>
+      <div class="bt-content">
+        <div class="bt-article">
+          <strong>The Weekender</strong>
+          <p>Dimensions</p>
+          <span class="bt-select">54 × 35 × 21 cm</span>
+          <span class="bt-ask">
+            <svg viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="58" fill="#191817"/><path d="M100 78V160C100 176 86 181 72 170M167 78V175M100 126H167" stroke="#fdf4df" stroke-width="22" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+            Ask Hook
+          </span>
+        </div>
+        <div class="bt-panel">
+          <span class="bt-assistant">
+            <svg viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="58" fill="#191817"/><path d="M100 78V160C100 176 86 181 72 170M167 78V175M100 126H167" stroke="#fdf4df" stroke-width="22" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+            Ask Hook
+          </span>
+          <p class="bt-q">Does this fit the carry-on limit?</p>
+          <div class="bt-a"><b>✓ Yes, it fits.</b><span>Limit 55 × 40 × 23 cm</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mobile -->
+  <div class="surface surface-mobile">
+    <div class="surface-label">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></svg>
+      Mobile
+    </div>
+    <div class="phone">
+      <img src="{{HOOK_PHONE}}" alt="" />
+    </div>
+  </div>
+
+  <svg class="links" viewBox="0 0 1200 630" fill="none" aria-hidden="true">
+    <path d="M886 278 C 886 290, 889 298, 894 305" stroke="rgba(207,223,204,.6)" stroke-width="1.6" stroke-dasharray="2 5" stroke-linecap="round" />
+    <path d="M904 308 C 909 310, 913 312, 918 315" stroke="rgba(207,223,204,.6)" stroke-width="1.6" stroke-dasharray="2 5" stroke-linecap="round" />
+    <path d="M886 351 C 886 347, 889 345, 893 343" stroke="rgba(207,223,204,.6)" stroke-width="1.6" stroke-dasharray="2 5" stroke-linecap="round" />
+    <path d="M964 352 C 946 345, 932 339, 922 333" stroke="rgba(207,223,204,.6)" stroke-width="1.6" stroke-dasharray="2 5" stroke-linecap="round" />
+  </svg>
+
+  <div class="hub" aria-hidden="true">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M3 21v-5h5"/></svg>
+  </div>
+</div>
+</body>
+</html>
