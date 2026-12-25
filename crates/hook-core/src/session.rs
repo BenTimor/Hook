@@ -50,6 +50,9 @@ pub(crate) async fn begin_browser_sign_in(state: &Arc<AppState>) -> Result<AuthV
                 crate::auth::emit(&poll_state.events, &poll_state.auth.view());
                 poll_state.sync.wake();
                 poll_state.relay.wake();
+                // A launch that began on the login screen reports its one
+                // `app_opened` now, as the account.
+                crate::analytics::app_opened(&poll_state);
                 crate::provider::refresh_capabilities(&poll_state).await;
             }
             LoginOutcome::Cancelled => {

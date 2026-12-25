@@ -437,6 +437,8 @@ pub fn auth_use_locally(
         // one, and a poll loop that lands afterwards would sign them in anyway.
         state.auth.cancel();
         crate::analytics::track(&state, "local_chosen");
+        // This launch now has an identity to report its `app_opened` as.
+        crate::analytics::app_opened(&state);
     }
     let view = state.auth.view();
     crate::auth::emit(&state.events, &view);
@@ -484,6 +486,9 @@ pub async fn auth_login(
                 crate::auth::emit(&poll_state.events, &poll_state.auth.view());
                 poll_state.sync.wake();
                 poll_state.relay.wake();
+                // A launch that began on the login screen reports its one
+                // `app_opened` now, as the account.
+                crate::analytics::app_opened(&poll_state);
                 crate::provider::refresh_capabilities(&poll_state).await;
             }
             LoginOutcome::Cancelled => {
@@ -542,6 +547,8 @@ pub async fn auth_google(
     // A finished sign-in is when the account's conversations start arriving.
     state.sync.wake();
     state.relay.wake();
+    // The launch's one `app_opened`, if it began on the login screen.
+    crate::analytics::app_opened(&state);
     let ready = state.clone();
     crate::rt::spawn(async move {
         crate::provider::refresh_capabilities(&ready).await;
@@ -1692,6 +1699,7 @@ pub fn set_model(
     model: Option<String>,
 ) -> Result<SettingsView, String> {
     state.settings.set_model(model.as_deref())?;
+    crate::analytics::track(state.inner(), "model_chosen");
     Ok(settings_view(&state))
 }
 

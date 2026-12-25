@@ -248,6 +248,7 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
         mirror: Default::default(),
         cards: cards.clone(),
         context_role_off: Arc::new(Default::default()),
+        app_opened_reported: Default::default(),
         imports: Arc::new(crate::import::Importer::new()),
         workspace,
         context: Arc::new(Mutex::new(None)),
@@ -295,9 +296,11 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
     }
 
     // One event per product launch: a signed-in account reports it to
-    // `client_events`, a local-only computer to `anonymous_events`. A signed-out
-    // login screen and a build without an account service send nothing.
-    crate::analytics::track(&state, "app_opened");
+    // `client_events`, a local-only computer to `anonymous_events`, and a launch
+    // that began on the login screen reports it when someone signs in there (see
+    // `commands::auth_login`, `auth_google`, `auth_use_locally`). A launch that
+    // stays signed out and a build without an account service send nothing.
+    crate::analytics::app_opened(&state);
 
     Ok(state)
 }

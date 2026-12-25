@@ -631,7 +631,13 @@ Contents:
 - **New analytics event:** a kind in `KINDS` (`crates/hook-core/src/analytics.rs`),
   `server/events.mjs` (the server rejects anything else) and `AnalyticsKind`
   (`apps/web/src/lib/analytics.ts`), then `analytics::track(state, kind)` — or
-  `track(kind)` in the tab — at the call site. Signed in, it goes to
+  `track(kind)` in the tab — at the call site. `app_opened` is the exception:
+  it is reported through `analytics::app_opened(state)`, which reports the
+  launch once — at boot, then again after a sign-in (`auth_login`,
+  `auth_google`, `session::begin_browser_sign_in`) or a local choice
+  (`auth_use_locally`) when the launch began on the login screen, because
+  those calls are the first moment it has an identity to report as. Signed in,
+  it goes to
   `POST /api/events` and `client_events` with the account and plan label.
   Without an account (mode `local` from `hook-core`, `guest` from Hook Web)
   it goes to `POST /api/events/anonymous` and `anonymous_events` with the

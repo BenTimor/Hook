@@ -545,6 +545,7 @@ impl ChannelBackend for LiveBackend {
             }
             None => {
                 self.state.settings.set_model(chosen.as_deref())?;
+                crate::analytics::track(&self.state, "model_chosen");
             }
         }
         Ok(())

@@ -86,6 +86,10 @@ pub struct AppState {
     /// `system` message, so later turns send it as `user` instead. A card can
     /// promise more than the endpoint delivers; so can a config.
     pub context_role_off: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether this process reported its one launch analytics event
+    /// (`analytics::app_opened`). A launch that starts on the signed-out login
+    /// screen owes it until a sign-in or a local choice gives it an identity.
+    pub app_opened_reported: std::sync::atomic::AtomicBool,
     /// Scanned ChatGPT / Claude exports, kept between the preview and the
     /// confirmation so a large archive is parsed once.
     pub imports: Arc<crate::import::Importer>,

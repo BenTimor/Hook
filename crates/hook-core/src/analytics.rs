@@ -15,6 +15,8 @@
 //! Reporting is best effort and silent: a dropped event must never interrupt a
 //! conversation, and a local preview build must not call hookcode.io at all.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::state::AppState;
 
 /// The kinds `server/events.mjs` accepts. Kept here as well so a typo in a call
@@ -32,21 +34,24 @@ pub const KINDS: [&str; 10] = [
     "sync_disabled",
 ];
 
-pub fn track(state: &AppState, kind: &str) {
+/// Report one fixed event, signed in or local-only. Returns whether it was
+/// handed off to be sent: false when there was nobody to report it as (the
+/// signed-out login screen), or analytics is off, or this is a preview build.
+pub fn track(state: &AppState, kind: &str) -> bool {
     if !KINDS.contains(&kind) {
         // Reporting must never panic, even in a debug build: synchronous IPC
         // commands cannot unwind through the window's native callback. Tests
         // below catch missing registrations without taking a user's chat down.
-        return;
+        return false;
     }
     if !state.settings.analytics_enabled() {
-        return;
+        return false;
     }
     // A build with no account service is a local preview: it never calls
     // hookcode.io. A production build has one even when this computer chooses
     // not to sign in.
     if !state.auth.required() {
-        return;
+        return false;
     }
 
     let base = state.cfg.auth.base_url.trim_end_matches('/').to_string();
@@ -77,7 +82,9 @@ pub fn track(state: &AppState, kind: &str) {
         }
     } else {
         // The signed-out login screen or a half-finished sign-in: nothing.
-        return;
+        // `app_opened` is reported by `app_opened` below once a sign-in or a
+        // local choice gives the launch an identity.
+        return false;
     };
 
     // `rt::spawn` on purpose: this is called from synchronous commands (a sent
@@ -100,6 +107,31 @@ pub fn track(state: &AppState, kind: &str) {
         }
         let _ = send.send().await;
     });
+    true
+}
+
+/// Report this process's launch once, whenever it first has an identity to
+/// report it under: the account after a sign-in that began on the login screen,
+/// or this install when the window chooses to run locally. A call that had
+/// nobody to report as (a launch that is still on the login screen) leaves the
+/// launch owing its event, so the next call can send it. `app_opened` is one
+/// event per launch, never one per sign-in.
+pub fn app_opened(state: &AppState) {
+    report_launch(&state.app_opened_reported, || track(state, "app_opened"));
+}
+
+/// Whether this call is the one that owes the launch event, and records it once
+/// the report went out. Split out so the one-per-launch rule is testable
+/// without an account service.
+fn report_launch(flag: &AtomicBool, report: impl FnOnce() -> bool) -> bool {
+    if flag.load(Ordering::Relaxed) {
+        return false;
+    }
+    let sent = report();
+    if sent {
+        flag.store(true, Ordering::Relaxed);
+    }
+    sent
 }
 
 struct AnalyticsRequest {
@@ -133,6 +165,22 @@ mod tests {
                 .collect::<std::collections::BTreeSet<_>>(),
             server_kinds,
         );
+    }
+
+    #[test]
+    fn a_launch_reports_app_opened_once_it_has_someone_to_report_it_as() {
+        let flag = AtomicBool::new(false);
+        // A launch that begins on the login screen has no identity: nothing is
+        // sent, and the launch still owes its `app_opened`.
+        assert!(!report_launch(&flag, || false));
+        assert!(!flag.load(Ordering::Relaxed));
+        // Signing in (or choosing to run locally) gives it one.
+        assert!(report_launch(&flag, || true));
+        // The rest of the launch — a local choice after signing in, a sign-out
+        // and back in — does not report the same launch again.
+        assert!(!report_launch(&flag, || {
+            panic!("a launch that already reported asked to report again");
+        }));
     }
 
     #[test]
