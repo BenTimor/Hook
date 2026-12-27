@@ -252,6 +252,7 @@ Four patches, each one small and independently revertable, all applied by
 | `0023-windows-decodes-aac` | `MediaFoundationAudioDecoder` maps `AudioCodec::kAAC` to `MFAudioFormat_AAC` for every profile (xHE-AAC still needs Windows 11 22H2), publishes AAC-LC/HE-AAC whenever Media Foundation starts, admits float output for AAC, builds the `HEAACWAVEINFO` input type (`GetAacAudioType`, `mf_helpers`) and fills `sample_fmt` for a stream no FFmpeg decoder described |
 | `0024-describe-an-h264-stream` | `ffmpeg_common.cc` builds an H.264 decoder config in every build — describing a stream is not decoding it |
 | `0025-parsing-is-not-decoding` | the MP4 sample-entry parsers, the AVC record, and the Annex-B/ADTS converters compile in every build, and the demuxer converts unconditionally (the *call*, which is the half that was missing); the MSE stream-parser codec list and the Dolby Vision boxes are un-gated with them, because the un-gated H.264 path parses DoVi and the stream parser's list is what `MediaSource.isTypeSupported` reads |
+| `0030-adts-is-not-raw-aac` | the MP4/MSE stream parser feeds every AAC sample with an ADTS header; `MediaFoundationAudioDecoder` skips it (syncword check, as FFmpeg's AAC decoder does) before handing the frame to the in-box decoder, which is configured for raw AAC |
 
 Verified on a non-component, `dcheck_always_on=false`, `proprietary_codecs=false`
 build (`out/NoComp`, 2026-11-26):
@@ -354,6 +355,50 @@ The patches that carry it: `0023` (the AAC type, the sample format, the float
 output), `0025` (the packet conversion, the MP4 parsers, the MSE codec list and
 the Dolby Vision boxes). `docs/browser-os-decoders.md`'s licensing position is
 unchanged — none of this ships FFmpeg's decoders.
+
+### 2026-12-27 — the audio that never started
+
+Found from a report that video on X and Facebook sat on a spinner in the shipped
+build while some videos played. The pattern was the audio track: a silent video
+played, any AAC stream through MediaSource stalled.
+
+**The MSE path feeds the decoder ADTS, and the decoder was told raw.** The MP4
+stream parser wraps every AAC sample in an ADTS header (`PrepareAACBuffer`,
+`mp4_stream_parser.cc`); the progressive FFmpeg demuxer feeds raw AAC frames.
+`GetAacAudioType` builds the AAC input type with payload type 0 (raw) — the
+in-box decoder accepts each ADTS frame as if it were raw, returns `S_OK` from
+`ProcessInput` and then `MF_E_TRANSFORM_NEED_MORE_INPUT` from `ProcessOutput`
+for every frame, producing no output at all. `AudioRendererImpl` never reaches
+`HAVE_ENOUGH`, the pipeline never prerolls, and the player spins. Patch
+`0030-adts-is-not-raw-aac` skips the header by its syncword (the check FFmpeg's
+AAC decoder makes) before the frame goes to the MFT.
+
+Reproduced locally with the exact X audio segments through a `MediaSource` in
+this build (same bytes, same order, same two SourceBuffers): before the patch
+`readyState 1`, `currentTime 0`, 390 inputs and zero outputs; after it the
+media time advances and the pipeline is in HAVE_ENOUGH with the source still
+open. The progressive path is unchanged (raw AAC, no header to skip) and the
+Dev build's FFmpeg decoder was never affected.
+
+Two checks let this through, and both are fixed in `smoke.mjs`:
+
+- **Decoded bytes are not output.** `webkitAudioDecodedByteCount` is
+  `audio_bytes_decoded` from `DecoderStream`, which counts **compressed input
+  bytes whose Decode call completed** — the MFT reported success on every frame
+  it threw away. The `.m4a` result above (33,615 decoded audio bytes) is that
+  counter; it was not proof of sound.
+- **endOfStream forced HAVE_ENOUGH.** `--mse` appended the file and called
+  `endOfStream()` before playing; EOS sets the buffering state on its own
+  (`received_end_of_stream_`), so the video played while the audio path was
+  dead. `--mse` now plays with the source open and requires the media time to
+  move: with the 0030 hunk reverted it fails (`frames 1, currentTime 0,
+  readyState 1`) and with it passes (79 frames, 2.65 s). The probe also no
+  longer awaits `play()`: a stalled stream leaves that promise pending and
+  hung the check instead of failing it.
+
+The patches that carry it: `0023` (the AAC type, the sample format, the float
+output), `0025` (the packet conversion, the MP4 parsers, the MSE codec list and
+the Dolby Vision boxes), `0030` (ADTS headers on MSE AAC samples).
 
 ## What this does not solve
 

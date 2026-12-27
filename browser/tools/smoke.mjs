@@ -1393,9 +1393,15 @@ window.__mse = async (ms) => {
     result.error = "append failed: " + String(error);
     return result;
   }
-  try { source.endOfStream(); } catch (error) { result.error = "endOfStream: " + String(error); }
-  try { await element.play(); } catch (error) { result.playError = String(error); }
+  // No endOfStream() before playing: a site that streams never signals the
+  // end while it plays, and endOfStream() is what let this check pass while
+  // the audio decoder produced nothing -- EOS forces the buffering state to
+  // HAVE_ENOUGH on its own, so the video ran even though audio never started
+  // (0030-adts-is-not-raw-aac). A wait without EOS is the streaming case: the
+  // audio pipeline has to reach HAVE_ENOUGH by itself.
+  element.play().catch((error) => { result.playError = String(error); });
   await new Promise((done) => setTimeout(done, ms));
+  try { source.endOfStream(); } catch (error) { /* not part of the measurement */ }
   result.readyState = element.readyState;
   result.currentTime = Number(element.currentTime.toFixed(3));
   if (!result.error && element.error) result.error = element.error.message;
@@ -1459,10 +1465,13 @@ window.__play = async (ms) => {
           await sleep(800);
           const appended = await client.evaluate("window.__mse(3000)");
           console.log(`    mse append: ${JSON.stringify(appended)}`);
-          if (!(appended?.frames > 0)) {
+          // A frame is painted once even when the stream then stalls on its
+          // audio (0030-adts-is-not-raw-aac), so a frame count is not enough:
+          // the media time has to be moving.
+          if (!(appended?.frames > 0) || !(appended?.currentTime > 0)) {
             failures.push(
-              `a fragmented MP4 appended to a MediaSource produced no frame (${JSON.stringify(appended)}): ` +
-                "isTypeSupported may be claiming a stream the parser cannot take",
+              `a fragmented MP4 appended to a MediaSource did not play (${JSON.stringify(appended)}): ` +
+                "isTypeSupported may be claiming a stream the parser cannot take, or the audio never started",
             );
           }
         }

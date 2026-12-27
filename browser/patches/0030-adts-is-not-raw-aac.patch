@@ -1,0 +1,77 @@
+diff --git a/media/filters/win/media_foundation_audio_decoder.cc b/media/filters/win/media_foundation_audio_decoder.cc
+--- a/media/filters/win/media_foundation_audio_decoder.cc
++++ b/media/filters/win/media_foundation_audio_decoder.cc
+@@ -118,7 +118,26 @@ std::optional<MFT_REGISTER_TYPE_INFO> GetTypeInfo(
+   }
+ }
+ 
+-bool PopulateInputSample(IMFSample* sample, const DecoderBuffer& input) {
++// The MP4/MSE path feeds an AAC decoder ADTS frames: every sample the parser
++// hands over gets an ADTS header (media/formats/mp4/mp4_stream_parser.cc,
++// PrepareAACBuffer). The in-box AAC decoder MFT is configured here for raw AAC
++// (payload type 0), and fed an ADTS frame as if it were raw it accepts the
++// input and produces no output at all -- the audio renderer never reaches
++// HAVE_ENOUGH and a streaming page spins on its player forever. Skip the
++// header by its syncword, the same check FFmpeg's AAC decoder makes.
++size_t SkipAdtsHeader(const DecoderBuffer& input) {
++  base::span<const uint8_t> bytes(input);
++  if (bytes.size() < 7 || bytes[0] != 0xFF || (bytes[1] & 0xF6) != 0xF0)
++    return 0;
++  // protection_absent (the low bit of byte 1) clear means a 2-byte CRC follows
++  // the 7-byte header.
++  const size_t header_size = (bytes[1] & 0x01) ? 7 : 9;
++  return bytes.size() > header_size ? header_size : 0;
++}
++
++bool PopulateInputSample(IMFSample* sample,
++                         const DecoderBuffer& input,
++                         size_t offset) {
+   Microsoft::WRL::ComPtr<IMFMediaBuffer> buffer;
+   HRESULT hr = sample->GetBufferByIndex(0, &buffer);
+   RETURN_ON_HR_FAILURE(hr, "Failed to get buffer from sample", false);
+@@ -132,13 +151,14 @@ bool PopulateInputSample(IMFSample* sample, const DecoderBuffer& input) {
+   // `max_length` many bytes.
+   // https://learn.microsoft.com/en-us/windows/win32/api/mfobjects/nf-mfobjects-imfmediabuffer-lock
+   auto destination = UNSAFE_BUFFERS(base::span(destination_ptr, max_length));
++  const base::span<const uint8_t> payload = base::span(input).subspan(offset);
+ 
+   RETURN_ON_FAILURE(!current_length, "Input length is zero", false);
+-  RETURN_ON_FAILURE(input.size() <= max_length, "Input length is too long",
++  RETURN_ON_FAILURE(payload.size() <= max_length, "Input length is too long",
+                     false);
+-  destination.copy_prefix_from(input);
++  destination.copy_prefix_from(payload);
+ 
+-  hr = buffer->SetCurrentLength(input.size());
++  hr = buffer->SetCurrentLength(payload.size());
+   RETURN_ON_HR_FAILURE(hr, "Failed to set buffer length", false);
+ 
+   hr = buffer->Unlock();
+@@ -254,7 +274,10 @@ void MediaFoundationAudioDecoder::Decode(scoped_refptr<DecoderBuffer> buffer,
+     return;
+   }
+ 
+-  if (buffer->size() == 0) {
++  const size_t payload_offset =
++      config_.codec() == AudioCodec::kAAC ? SkipAdtsHeader(*buffer) : 0;
++  const size_t payload_size = buffer->size() - payload_offset;
++  if (payload_size == 0) {
+     discard_helper_->ProcessBuffers(
+         AudioDiscardHelper::TimeInfo::FromBuffer(*buffer), nullptr);
+     std::move(decode_cb_bound).Run(OkStatus());
+@@ -266,13 +289,13 @@ void MediaFoundationAudioDecoder::Decode(scoped_refptr<DecoderBuffer> buffer,
+     has_reset_ = false;
+   }
+ 
+-  auto sample = CreateEmptySampleWithBuffer(buffer->size(), 0);
++  auto sample = CreateEmptySampleWithBuffer(payload_size, 0);
+   if (!sample) {
+     std::move(decode_cb_bound).Run(DecoderStatus::Codes::kFailed);
+     return;
+   }
+ 
+-  if (!PopulateInputSample(sample.Get(), *buffer)) {
++  if (!PopulateInputSample(sample.Get(), *buffer, payload_offset)) {
+     std::move(decode_cb_bound).Run(DecoderStatus::Codes::kFailed);
+     return;
+   }
