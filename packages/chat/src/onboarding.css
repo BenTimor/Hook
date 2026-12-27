@@ -1,3 +1,8 @@
+.onboarding-screen { position: relative; display: flex; height: 100%; flex-direction: column; overflow: hidden; border-radius: var(--radius-shell); isolation: isolate; }
+.onboarding-screen[data-maximized="true"] { border-radius: 0; }
+.onboarding-screen .login-head { display: flex; height: 44px; flex: 0 0 44px; align-items: center; justify-content: space-between; padding-left: 16px; -webkit-app-region: drag; }
+[data-platform="mac"] .onboarding-screen .login-head { padding-left: 80px; }
+.onboarding-skip { margin-top: 12px; }
 .onboarding-screen { background: var(--canvas); }
 .onboarding-drag-space { flex: 1; align-self: stretch; }
 .onboarding-main { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable both-edges; padding: 0 28px 44px; }

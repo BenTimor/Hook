@@ -1,6 +1,8 @@
 import { Workspace } from "../../workspace/src/App";
 import type { AuthView } from "../../workspace/src/lib/bridge";
 
+import { useChatStore } from "./store/useChatStore";
+import { connectedProvider } from "./lib/onboarding";
 import { isMac } from "./lib/utils";
 import type { AuthView as ChatAuthView } from "./lib/types";
 
@@ -28,9 +30,12 @@ export function WorkspaceView({
   initialOpen?: { projectId: string; documentId: string } | null;
   onInitialOpenDone?: () => void;
 }) {
+  const hasProvider = useChatStore((s) => Boolean(connectedProvider(s.settings)));
+  const addProvider = useChatStore((s) => s.openProviderOnboarding);
   return (
     <Workspace
       auth={auth}
+      onAddProvider={!hasProvider ? addProvider : undefined}
       setAuth={(view: AuthView) => onAuth(view as ChatAuthView)}
       maximized={maximized}
       windowControls={!isMac}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { CloudOff, List, Search, SquarePen, X } from "lucide-react";
 import { HookMark } from "@hook/ui";
 
+import { ProviderRequired } from "./ProviderRequired";
 import { Composer } from "./Composer";
 import { greeting } from "./greeting";
 import { ReportDialog } from "./ReportDialog";
@@ -163,6 +164,7 @@ export function ChatDock({
   suggestions = [],
   blurb = "Ask anything. Hook can read what you are looking at.",
   notice,
+  onAddProvider,
   className,
 }: {
   transport: ChatTransport;
@@ -188,6 +190,8 @@ export function ChatDock({
    * something the dock can decide for it.
    */
   notice?: ReactNode;
+  /** Present when the host has no provider; reopens the welcome form. */
+  onAddProvider?: () => void;
 }) {
   const [chats, setChats] = useState<DockChat[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -621,6 +625,7 @@ export function ChatDock({
     const paths = draftPaths;
     // A message typed while the agent works steers the running turn: the
     // backend cuts the step in flight short and answers it next.
+    if (onAddProvider) return;
     if ((!text && !images.length && !paths.length) || sending.current || modelWrite.current || chatLoading) return;
     sending.current = true;
     stoppingRef.current = false;
@@ -679,7 +684,7 @@ export function ChatDock({
     message.role === "assistant" || message.role === "user",
   );
   const canRetry = Boolean(
-    transport.regenerate && activeId && !busy && !chatLoading &&
+    !onAddProvider && transport.regenerate && activeId && !busy && !chatLoading &&
     lastExchangeMessage?.role === "assistant" && messages.some((message) => message.role === "user"),
   );
   const retry = async () => {
@@ -940,19 +945,21 @@ export function ChatDock({
             value={draft}
             onChange={setDraft}
             images={draftImages}
-            onAddImages={transport.readImage ? (images) => setDraftImages((current) => [...current, ...images].slice(0, 6)) : undefined}
+            onAddImages={!onAddProvider && transport.readImage ? (images) => setDraftImages((current) => [...current, ...images].slice(0, 6)) : undefined}
             onRemoveImage={(id) => setDraftImages((current) => current.filter((image) => image.id !== id))}
             paths={draftPaths}
             onRemovePath={(path) => setDraftPaths((current) => current.filter((item) => item.path !== path))}
-            onPickPath={open && transport.pickPaths ? pickPaths : undefined}
+            onPickPath={!onAddProvider && open && transport.pickPaths ? pickPaths : undefined}
             onSend={() => void send()}
             onStop={() => void stop()}
             busy={busy}
             stopping={stopping}
             steer={busy}
-            ready={!choosingModel && !choosingThinking && !chatLoading}
+            ready={!onAddProvider && !choosingModel && !choosingThinking && !chatLoading}
+            disabled={Boolean(onAddProvider)}
+            hint={onAddProvider ? <ProviderRequired onAddProvider={onAddProvider} /> : undefined}
             layout={models && transport.chooseModel ? "stacked" : "inline"}
-            modelControl={models && transport.chooseModel ? <>
+            modelControl={!onAddProvider && models && transport.chooseModel ? <>
               <ModelPicker
                 value={chosenModel}
                 fallbackLabel={

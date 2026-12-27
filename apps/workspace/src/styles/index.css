@@ -4541,3 +4541,5 @@
   .ws-board-tabs [role="tab"] { transition: none; }
 }
 #board-results > .ws-board-no-matches { flex: 0 0 auto; min-height: 240px; padding: 28px 16px; }
+
+.ws-local-mark { display: block; width: 48px; height: 48px; margin-bottom: 20px; }

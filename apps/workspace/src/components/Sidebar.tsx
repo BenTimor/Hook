@@ -62,6 +62,7 @@ function readExpanded(): Record<string, boolean> {
  * can do; the plus on a project or folder creates something inside it.
  */
 export function Sidebar({
+  accountAvailable = true,
   homeActive,
   invitesActive,
   onHome,
@@ -73,6 +74,7 @@ export function Sidebar({
   hookButtonRef,
   onChat,
 }: {
+  accountAvailable?: boolean;
   homeActive: boolean;
   invitesActive: boolean;
   onHome: () => void;
@@ -90,9 +92,10 @@ export function Sidebar({
   /** Present only when Workspace lives inside the chat window. */
   onChat?: () => void;
 }) {
-  const projects = useWorkspaceStore((state) => state.projects);
+  const accountProjects = useWorkspaceStore((state) => state.projects);
+  const projects = accountAvailable ? accountProjects : [];
   const invites = useWorkspaceStore((state) => state.invites);
-  const pendingInviteCount = invites.filter((invite) => invite.status === "pending").length;
+  const pendingInviteCount = accountAvailable ? invites.filter((invite) => invite.status === "pending").length : 0;
   const boards = useWorkspaceStore((state) => state.boards);
   const documents = useWorkspaceStore((state) => state.documents);
   const roadmaps = useWorkspaceStore((state) => state.roadmaps);

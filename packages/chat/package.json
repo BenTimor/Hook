@@ -7,6 +7,7 @@
   "description": "Hook's chat surface: Markdown, code blocks and the dock every Hook product embeds",
   "exports": {
     ".": "./src/index.ts",
+    "./onboarding": "./src/onboarding.ts",
     "./window.css": "./src/window.css",
     "./tailwind.css": "./src/tailwind.css"
   },
@@ -18,6 +19,7 @@
     "@hook/ui": "workspace:*",
     "@tauri-apps/api": "catalog:",
     "lucide-react": "catalog:",
+    "motion": "catalog:",
     "react-markdown": "catalog:",
     "remark-gfm": "catalog:",
     "shiki": "catalog:",

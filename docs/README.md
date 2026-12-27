@@ -13,14 +13,14 @@ behind it are [the repository map](repo-map.md) and [the change map](change-map.
 | --- | --- |
 | [Getting started](getting-started.md) | Prerequisites, `pnpm app`, the mock provider, a build, and the outputs it leaves |
 | [Configure](configure.md) | `harness.config.toml`: the provider, the model, `[engine]`, `[coding]` (context window), `[memory]`, `[compact]` |
-| [Using Hook](hook.md) | The first-launch welcome and inline provider setup, Settings, advanced mode (thinking, tool calls, commands), the compaction switches, the keyboard |
+| [Using Hook](hook.md) | The shared desktop welcome, optional provider setup and disabled-chat recovery, Settings, advanced mode (thinking, tool calls, commands), the compaction switches, the keyboard |
 | [Hook appearance](design.md) | The palette's roles, dark mode, states and rendering. `packages/ui/src/tokens.css` is the source of truth |
 
 ## Products
 
 | Document | What it answers |
 | --- | --- |
-| [Hook Workspace](workspace.md) | Projects, boards, tasks, documents, roadmaps, roles, the service behind them, and the same product in a browser tab |
+| [Hook Workspace](workspace.md) | Desktop onboarding and local chat, projects, boards, tasks, documents, roadmaps, roles, the service behind them, and the same product in a browser tab |
 | [Hook on a phone](mobile.md) | The same account and chat surface, account-only code on the phone, no folder |
 | [Your machines](machines.md) | Running work on another computer of the same account, and reading a page through Hook Browser |
 | [Pictures](pictures.md) | One id per picture: where the bytes live, how a document references one, and the agent's `pictures` tool |

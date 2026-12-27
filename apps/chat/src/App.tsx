@@ -50,7 +50,7 @@ export default function App() {
   const signedIn = Boolean(auth?.signedIn);
   // Account choice and provider setup share the welcome screen. Chat shortcuts
   // and the Workspace switch only become available once that setup is complete.
-  const inApp = Boolean(auth?.signedIn || auth?.local) && onboarding === "complete";
+  const inApp = Boolean(auth?.signedIn || auth?.local) && (onboarding === "complete" || onboarding === "skipped");
   // The two halves of one product. Workspace is the Workspace app's own tree;
   // this is only which one the window is showing.
   const [view, setView] = useState<"chat" | "workspace">("chat");

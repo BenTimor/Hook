@@ -4,7 +4,7 @@ The Settings dialog, appearance (light/dark), advanced mode (thinking, tool call
 
 ## First launch
 
-The desktop window first opens on **Welcome to Hook**, with Google sign-in and
+The desktop Chat and standalone Workspace windows first open on **Welcome to Hook**, with Google sign-in and
 **Continue without an account**. Its logo, heading and BYOK sentence stay in
 place while the area below transitions between account choice, browser approval,
 provider loading and provider setup. A complete provider opens Hook immediately;
@@ -13,8 +13,15 @@ Local mode and accounts with sync off make no provider-sync request. A failed
 lookup offers Retry or manual connection instead of assuming the account is empty.
 The inline setup uses the shared `ModelProviders` form, discovers models and
 makes the connected provider the default before opening chat. Manual model entry
-also stays on this screen. Once inside, removing a provider does not interrupt
-the current window; a subsequent launch checks setup again.
+also stays on this screen. **Skip for now** enters the product with the composer
+and send/retry actions disabled until a provider is connected. Its visible hint,
+“Connect a provider to start chatting. Add a provider”, links directly back to
+provider setup on the same welcome screen, without repeating account choice.
+The skip preference survives relaunch on this computer and is scoped to each
+product and account. A connected provider always takes precedence over skip.
+Removing the last provider disables chat again. Settings can also add a provider.
+The shared component and readiness policy live in `packages/chat/`; the web and
+phone onboarding are unchanged.
 
 ## The settings dialog
 

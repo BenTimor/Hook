@@ -44,6 +44,7 @@ shadows. Shadow colours use `--shade-rgb`, never the light text's `--ink-rgb`.
 
 ## States and rendering
 
+Chat and standalone Workspace share `ProviderOnboarding.tsx` and its stylesheet.
 The desktop welcome screen uses the opaque canvas, a 76px Hook mark (64px on
 narrow windows), a 34px title (30px narrow) and a 410px content column. Its header
 stays fixed in the composition while Motion fades and translates only the body

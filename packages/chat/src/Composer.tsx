@@ -63,6 +63,8 @@ export interface ComposerProps {
   stopping?: boolean;
   /** The account and the chat are ready; before that the composer is inert. */
   ready?: boolean;
+  /** Disable editing as well as sending; the hint link remains reachable. */
+  disabled?: boolean;
   images?: DraftImage[];
   /** Omit to hide the attach button unless the host supplies a menu (`onAttach`). */
   onAddImages?: (images: DraftImage[]) => void;
@@ -144,6 +146,7 @@ export function Composer({
   steer = false,
   stopping = false,
   ready = true,
+  disabled = false,
   images = [],
   onAddImages,
   onRemoveImage,
@@ -301,7 +304,7 @@ export function Composer({
   }, [focusKey, autoFocus]);
 
   const stage = async (files: FileList | File[] | null) => {
-    if (!files || !onAddImages) return;
+    if (disabled || !files || !onAddImages) return;
     const pictures = await Promise.all(Array.from(files).map(fileToDraftImage));
     const usable = pictures.filter((image): image is DraftImage => image !== null);
     if (usable.length) onAddImages(usable);
@@ -326,17 +329,18 @@ export function Composer({
   return (
     <div
       className={className ? `composer-wrap ${className}` : "composer-wrap"}
+      data-disabled={disabled || undefined}
       data-focused={focused || undefined}
       data-model-placement={modelPlacement}
       data-layout={layout}
       onDragOver={(event) => {
-        if (!event.dataTransfer.types.includes("Files")) return;
+        if (disabled || !event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
         setDragging(true);
       }}
       onDragLeave={() => setDragging(false)}
       onDrop={(event) => {
-        if (!event.dataTransfer.types.includes("Files")) return;
+        if (disabled || !event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
         setDragging(false);
         void stage(event.dataTransfer.files);
@@ -467,6 +471,7 @@ export function Composer({
           )}
           <textarea
             ref={ref}
+            disabled={disabled}
             dir="auto"
             rows={1}
             value={value}
@@ -484,7 +489,7 @@ export function Composer({
             onCompositionStart={() => setComposing(true)}
             onCompositionEnd={() => setComposing(false)}
             onPaste={(event) => {
-              if (!onAddImages) return;
+              if (disabled || !onAddImages) return;
               const files = Array.from(event.clipboardData.files);
               if (files.length && files.every((file) => file.type.startsWith("image/"))) {
                 event.preventDefault();

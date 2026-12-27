@@ -37,7 +37,7 @@ import type {
 import type { StreamStep } from "@hook/chat";
 
 import { sortMetas, upsertMeta, isCodingChat } from "../lib/utils";
-import { connectedProvider, onboardingSettings, type OnboardingState } from "../lib/onboarding";
+import { connectedProvider, onboardingSettings, onboardingEntry, onboardingSkipKey, providerSetupSkipped, rememberProviderSkip, type OnboardingState } from "../lib/onboarding";
 
 /** The last onboarding step this process reported: one event per step reached. */
 let reportedOnboardingStep: string | null = null;
@@ -67,6 +67,8 @@ interface ChatStore {
   onboardingError: string | null;
   prepareOnboarding: () => Promise<void>;
   finishOnboarding: () => Promise<void>;
+  skipOnboarding: () => void;
+  openProviderOnboarding: () => void;
   chats: ChatMeta[];
   activeId: string | null;
   messages: Message[];
@@ -873,11 +875,24 @@ export const useChatStore = create<ChatStore>((set, get) => {
           settings = await api.setModel(`${provider.id}/${provider.model}`);
           if (!current()) return;
         }
-        set({ settings, onboarding: provider ? "complete" : "provider" });
-        reportOnboardingStep(provider ? "complete" : "provider");
+        const onboarding = onboardingEntry(settings, providerSetupSkipped(onboardingSkipKey("chat", auth)));
+        set({ settings, onboarding });
+        if (onboarding === "complete" || onboarding === "provider") reportOnboardingStep(onboarding);
       } catch (error) {
         if (current()) set({ onboarding: "error", onboardingError: textOf(error) });
       }
+    },
+
+    skipOnboarding: () => {
+      const auth = get().auth;
+      if (!auth?.signedIn && !auth?.local) return;
+      rememberProviderSkip(onboardingSkipKey("chat", auth), true);
+      set({ onboarding: "skipped", onboardingError: null });
+    },
+
+    openProviderOnboarding: () => {
+      set({ onboarding: "provider", onboardingError: null, settingsOpen: false });
+      reportOnboardingStep("provider");
     },
 
     finishOnboarding: async () => {
@@ -888,6 +903,8 @@ export const useChatStore = create<ChatStore>((set, get) => {
       // Hook model was selected before setup.
       const settings = await api.setModel(`${provider.id}/${provider.model}`);
       if (generation !== authGeneration) return;
+      const auth = get().auth;
+      if (auth) rememberProviderSkip(onboardingSkipKey("chat", auth), false);
       set({ settings, onboarding: "complete", onboardingError: null });
       reportOnboardingStep("complete");
     },
@@ -1212,6 +1229,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
     },
 
     send: async (text) => {
+      if (!connectedProvider(get().settings)) return;
       if (!get().auth?.signedIn && !get().auth?.local) {
         toast.error("Add a model provider in Settings to send messages.");
         return;
@@ -1324,6 +1342,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
     },
 
     regenerate: async () => {
+      if (!connectedProvider(get().settings)) return;
       const { activeId } = get();
       if (!activeId) return;
       try {

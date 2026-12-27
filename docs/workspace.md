@@ -13,6 +13,15 @@ them, and can nest. It is its own installer
 the same account and the same chat beside it — and, on macOS, it is also inside
 Hook's chat window.
 
+The standalone desktop opens the same animated welcome surface as Hook Chat:
+Google sign-in or local mode, followed by inline provider setup. It awaits account
+provider sync before deciding whether setup is needed. **Skip for now** opens
+Workspace with chat disabled; **Add a provider** in the composer returns to the
+welcome form. A signed-in user can use projects without a provider. Without an
+account the shell offers local chat and a sign-in prompt for projects, boards and
+documents; it never requests Workspace account data. The embedded product uses
+its host's gate, and the Workspace web sign-in flow is unchanged.
+
 Contents:
 [The window](#the-window-and-two-doors) ·
 [Home and the rail](#home-and-the-rail) ·

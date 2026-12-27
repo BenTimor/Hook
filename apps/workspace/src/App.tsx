@@ -3,7 +3,6 @@ import { createPortal } from "react-dom";
 import { ArrowLeft, Check, Code2, FileDown, FileText, MoreHorizontal, Trash2, X } from "lucide-react";
 import {
   Dialog,
-  SignInCard,
   TextFieldDialog,
   WindowControls,
   WorkspaceMark,
@@ -30,7 +29,6 @@ import {
   exportPdf,
   exportPdfBytes,
   onAuthEvent,
-  openExternal,
   savePdfBytes,
   type AuthView,
 } from "./lib/bridge";
@@ -49,7 +47,8 @@ import {
 } from "./lib/pdf";
 import { rememberOpened } from "./lib/projectShortcuts";
 import type { DocumentMeta } from "./lib/types";
-import { useWorkspaceStore } from "./store/useWorkspaceStore";
+import { WorkspaceOnboarding, useWorkspaceOnboarding } from "./components/WorkspaceOnboarding";
+import { stopPolling, useWorkspaceStore } from "./store/useWorkspaceStore";
 import { BoardPage, TaskPanel } from "./components/BoardView";
 import { DocumentEditor, type DocumentEditorHandle } from "./components/DocumentEditor";
 import { RoadmapPage } from "./components/RoadmapPage";
@@ -65,6 +64,7 @@ export default function App() {
   const maximized = useWindowState();
   const isMac = document.documentElement.dataset.platform === "mac";
   const [auth, setAuth] = useState<AuthView | null>(null);
+  const setup = useWorkspaceOnboarding(auth);
 
   useEffect(() => {
     void api.authStatus().then(setAuth);
@@ -74,11 +74,8 @@ export default function App() {
     return onAuthEvent(setAuth);
   }, []);
 
-  if (!auth) {
-    return <div className="shell" data-maximized={maximized} aria-busy="true" />;
-  }
-  if (!auth.signedIn) {
-    return <SignIn auth={auth} setAuth={setAuth} maximized={maximized} />;
+  if (!auth || (!auth.signedIn && !auth.local) || (setup.stage !== "complete" && setup.stage !== "skipped")) {
+    return <WorkspaceOnboarding auth={auth} setAuth={setAuth} maximized={maximized} setup={setup} />;
   }
   return (
     <Workspace
@@ -86,6 +83,9 @@ export default function App() {
       setAuth={setAuth}
       maximized={maximized}
       windowControls={!isMac}
+      onAddProvider={!setup.hasProvider ? setup.connect : undefined}
+      onSettingsChanged={() => void setup.prepare()}
+      onSignIn={() => setAuth({ signedIn: false, state: "signed_out" })}
     />
   );
 }
@@ -101,6 +101,9 @@ export function Workspace({
   onInitialOpenDone,
   windowControls = true,
   chat = true,
+  onAddProvider,
+  onSettingsChanged,
+  onSignIn,
 }: {
   auth: AuthView;
   setAuth: (view: AuthView) => void;
@@ -123,6 +126,9 @@ export function Workspace({
    * that would draw a conversation it cannot answer.
    */
   chat?: boolean;
+  onAddProvider?: () => void;
+  onSettingsChanged?: () => void;
+  onSignIn?: () => void;
 }) {
   const bootstrap = useWorkspaceStore((state) => state.bootstrap);
   const projects = useWorkspaceStore((state) => state.projects);
@@ -178,8 +184,9 @@ export function Workspace({
   const [projectName, setProjectName] = useState("");
 
   useEffect(() => {
-    void bootstrap();
-  }, [bootstrap]);
+    if (auth.signedIn) void bootstrap();
+    return stopPolling;
+  }, [bootstrap, auth.signedIn, auth.email]);
 
   const project = useMemo(
     () => projects.find((candidate) => candidate.id === activeProjectId) ?? null,
@@ -223,7 +230,7 @@ export function Workspace({
   // summary is refreshed on a slow tick, because a text selection is not a
   // React event; a string compare in Rust makes repeats free.
   useEffect(() => {
-    if (!dockOpen) {
+    if (!dockOpen || !auth.signedIn) {
       void setChatContext("");
       return;
     }
@@ -252,6 +259,7 @@ export function Workspace({
     return () => window.clearInterval(timer);
   }, [
     dockOpen,
+    auth.signedIn,
     auth.email,
     auth.name,
     project,
@@ -333,6 +341,7 @@ export function Workspace({
   return (
     <div className="shell" data-maximized={maximized}>
       <Sidebar
+        accountAvailable={auth.signedIn}
         homeActive={!project && !invitesOpen}
         invitesActive={invitesOpen}
         onHome={() => {
@@ -340,10 +349,11 @@ export function Workspace({
           void openProject(null);
         }}
         onNewProject={() => {
+          if (!auth.signedIn) { onSignIn?.(); return; }
           setInvitesOpen(false);
           setNewProject(true);
         }}
-        onOpenInvites={showInvites}
+        onOpenInvites={auth.signedIn ? showInvites : onSignIn ?? showInvites}
         onSettings={() => setSettingsOpen(true)}
         onToggleHook={chat ? () => setDockOpen((open) => !open) : undefined}
         hookOpen={dockOpen}
@@ -397,7 +407,13 @@ export function Workspace({
         ) : null}
 
         <div className="ws-body">
-          {invitesOpen ? (
+          {!auth.signedIn ? (
+            <div className="ws-home">
+              <header className="ws-home-heading"><WorkspaceMark className="ws-local-mark" /><h1>Your space to get things done.</h1><p>Sign in to create projects, boards and documents. You can use Hook chat without an account.</p></header>
+              <button className="btn btn-primary" onClick={onSignIn}>Sign in with Google</button>
+              <button className="btn" style={{ marginInlineStart: 8 }} onClick={() => setDockOpen(true)}>Open Hook chat</button>
+            </div>
+          ) : invitesOpen ? (
             <InvitesPanel onOpenProject={showProject} />
           ) : !project ? (
             <WorkspaceHome
@@ -442,6 +458,7 @@ export function Workspace({
         {chat ? (
           <WorkspaceChatDock
             transport={chatTransport}
+            onAddProvider={onAddProvider}
             open={dockOpen}
             userName={auth.name}
             suggestions={suggestions}
@@ -453,7 +470,7 @@ export function Workspace({
 
       <WorkspaceSettings
         open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => { setSettingsOpen(false); onSettingsChanged?.(); }}
         onSignOut={async () => setAuth(await api.authLogout())}
       />
 
@@ -1024,45 +1041,6 @@ function DocumentPage({
           </div>,
           document.body,
         )}
-    </div>
-  );
-}
-
-function SignIn({
-  auth,
-  setAuth,
-  maximized,
-}: {
-  auth: AuthView;
-  setAuth: (view: AuthView) => void;
-  maximized: boolean;
-}) {
-  const isMac = document.documentElement.dataset.platform === "mac";
-  return (
-    <div className="shell ws-signin-shell" data-maximized={maximized}>
-      <header className="ws-drag" data-tauri-drag-region>
-        <span className="ws-drag-title">Hook Workspace</span>
-        {isMac ? null : <WindowControls />}
-      </header>
-      <main className="ws-signin">
-        <SignInCard
-          title="Hook Workspace"
-          mark={<WorkspaceMark />}
-          copy="Projects, boards, tasks and documents — shared with the same account as Hook, and synced between your computers. New here? Signing in creates your account."
-          signInLabel="Sign in with your Hook account"
-          state={auth.state === "pending" && auth.userCode ? "pending" : "idle"}
-          code={auth.userCode ?? undefined}
-          error={auth.message ?? undefined}
-          hint="Enter this code in the browser window that just opened."
-          onSignIn={() => void api.authLogin().then(setAuth)}
-          onOpenPage={
-            auth.verificationUrl
-              ? () => void openExternal(auth.verificationUrl!)
-              : undefined
-          }
-          onCancel={() => void api.authCancelLogin().then(setAuth)}
-        />
-      </main>
     </div>
   );
 }

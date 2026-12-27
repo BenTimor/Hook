@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { connectedProvider, onboardingSettings } from "./onboarding.ts";
+import { connectedProvider, onboardingSettings, onboardingEntry, onboardingSkipKey } from "./onboarding.ts";
 import type { CustomProvider, SettingsView } from "./types.ts";
 
 const provider: CustomProvider = {
@@ -51,4 +51,21 @@ test("an incomplete provider cannot bypass setup", () => {
     { ...provider, hasKey: false }, { ...provider, model: " " }, { ...provider, baseUrl: " " },
   ]) assert.equal(connectedProvider(settings([incomplete])), undefined);
   assert.equal(connectedProvider(settings([{ ...provider, hasKey: false }, provider])), provider);
+});
+
+test("skipping opens the shell without making the chat provider-ready", () => {
+  assert.equal(onboardingEntry(settings(), false), "provider");
+  assert.equal(onboardingEntry(settings(), true), "skipped");
+  assert.equal(connectedProvider(settings()), undefined);
+  assert.equal(onboardingEntry(settings([provider]), true), "complete");
+});
+
+test("skip preferences are isolated between products, accounts and local mode", () => {
+  const keys = [
+    onboardingSkipKey("chat", { signedIn: false }),
+    onboardingSkipKey("workspace", { signedIn: false }),
+    onboardingSkipKey("workspace", { signedIn: true, email: "first@example.test" }),
+    onboardingSkipKey("workspace", { signedIn: true, email: "second@example.test" }),
+  ];
+  assert.equal(new Set(keys).size, keys.length);
 });

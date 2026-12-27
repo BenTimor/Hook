@@ -3134,3 +3134,17 @@
   font-size: 11.5px;
 }
 
+
+/* Provider setup remains reachable while every composer action is disabled. */
+.composer-wrap[data-disabled="true"] .composer-hint,
+.dock .composer-wrap[data-disabled="true"] .composer-hint {
+  display: block;
+  opacity: 1;
+  height: auto;
+  margin: 9px 4px 0;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: center;
+}
+.composer-wrap[data-disabled="true"] textarea { cursor: not-allowed; opacity: 0.65; }

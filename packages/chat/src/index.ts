@@ -173,3 +173,5 @@ export type {
   ShellHit,
   ShellSuggestion,
 } from "./shell";
+export { ProviderOnboarding } from "./ProviderOnboarding";
+export { ProviderRequired } from "./ProviderRequired";

@@ -109,10 +109,15 @@ export interface CreditBalance {
 }
 
 /** The browser preview's account, for the Settings dialog. */
+const previewParams = new URLSearchParams(window.location.search);
+let demoAuth: AuthView = previewParams.has("login")
+  ? { signedIn: false, state: "signed_out" }
+  : { signedIn: true, state: "signed_in", email: "you@example.com", name: "You", cloudSync: true };
 let demoCloudSync = true;
 let demoAnalyticsEnabled = true;
 let demoTheme: "light" | "dark" = cachedTheme();
 let demoProvider: CustomProvider | null = null;
+let demoModel: string | null = null;
 let demoAdvancedMode = false;
 let demoCompactAuto = true;
 let demoCompactAt = 70;
@@ -154,10 +159,10 @@ function demoSettingsView(): SettingsView {
     analyticsEnabled: demoAnalyticsEnabled,
     plan: "pro",
     cloudSync: demoCloudSync,
-    localOnly: false,
+    localOnly: Boolean(demoAuth.local),
     customProvider: demoProvider,
     providers: demoProviders(),
-    model: null,
+    model: demoModel,
     thinking: null,
     extensions: [],
   };
@@ -1175,42 +1180,35 @@ const desktopApi = {
       : Promise.resolve({ version: appVersion, product: "workspace" }),
 
   authStatus: (): Promise<AuthView> =>
-    isTauri()
-      ? invoke<AuthView>("auth_status")
-      : Promise.resolve({
-          signedIn: true,
-          state: "signed_in",
-          email: "you@example.com",
-          name: "You",
-        }),
+    isTauri() ? invoke<AuthView>("auth_status") : Promise.resolve(demoAuth),
 
   authLogin: (): Promise<AuthView> =>
-    isTauri()
-      ? invoke<AuthView>("auth_login")
-      : Promise.resolve({ signedIn: true, state: "signed_in", email: "you@example.com" }),
+    isTauri() ? invoke<AuthView>("auth_login") : Promise.resolve(demoAuth = { signedIn: true, state: "signed_in", email: "you@example.com", name: "You", cloudSync: demoCloudSync }),
 
   authCancelLogin: (): Promise<AuthView> =>
-    isTauri()
-      ? invoke<AuthView>("auth_cancel_login")
-      : Promise.resolve({ signedIn: false, state: "signed_out" }),
+    isTauri() ? invoke<AuthView>("auth_cancel_login") : Promise.resolve(demoAuth = { signedIn: false, state: "signed_out" }),
 
   authLogout: (): Promise<AuthView> =>
-    isTauri()
-      ? invoke<AuthView>("auth_logout")
-      : Promise.resolve({ signedIn: false, state: "signed_out" }),
+    isTauri() ? invoke<AuthView>("auth_logout") : Promise.resolve(demoAuth = { signedIn: false, state: "signed_out" }),
 
-  /** The account as it now stands. */
+  authUseLocally: (local: boolean): Promise<AuthView> =>
+    isTauri() ? invoke<AuthView>("auth_use_locally", { local }) : Promise.resolve(demoAuth = { signedIn: false, local, state: local ? "local" : "signed_out" }),
+
   authRefresh: (): Promise<AuthView> =>
-    isTauri()
-      ? invoke<AuthView>("auth_refresh")
-      : Promise.resolve({
-          signedIn: true,
-          state: "signed_in",
-          email: "you@example.com",
-          name: "You",
-          plan: "free",
-          cloudSync: demoCloudSync,
-        }),
+    isTauri() ? invoke<AuthView>("auth_refresh") : Promise.resolve(demoAuth),
+
+  onboardingSettings: async (): Promise<SettingsView> => {
+    if (isTauri()) return invoke<SettingsView>("onboarding_settings");
+    if (previewParams.get("providerSync") === "error") throw new Error("Could not load your providers. Please try again.");
+    if (previewParams.get("byok") === "remote") demoProvider = { id: "example", name: "Example", baseUrl: "https://api.example.test/v1", model: "example-model", hasKey: true };
+    return demoSettingsView();
+  },
+
+  setModel: (model: string): Promise<SettingsView> => {
+    if (isTauri()) return invoke<SettingsView>("set_model", { model });
+    demoModel = model;
+    return Promise.resolve(demoSettingsView());
+  },
 
   getSettings: (): Promise<SettingsView> =>
     isTauri() ? invoke<SettingsView>("get_settings") : Promise.resolve(demoSettingsView()),

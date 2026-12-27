@@ -49,10 +49,14 @@ account session. The Workspace showcase has timed tabs above its preview, and
 the Browser teaser illustrates a question about selected text across two tabs.
 The web apps' desktop links lead back to `/#chat` and `/#workspace`.
 
-The desktop chat window opens on **Welcome to Hook**. Google sign-in, continuing
+The desktop Chat and standalone Workspace windows share the **Welcome to Hook**
+onboarding component in `packages/chat/`. Google sign-in, continuing
 without an account and provider setup stay on that one surface. A complete
 provider opens the app; an empty local list first awaits account provider sync
-when enabled. `docs/hook.md` describes the flow.
+when enabled. **Skip for now** opens the shell with chat disabled and an
+**Add a provider** link back to the same welcome form. Skip is device-local and
+scoped to the product and account. Workspace projects still require sign-in;
+local mode offers only chat. `docs/hook.md` describes the flow.
 
 Windows is the published desktop channel today. **Hook's chat app also runs and
 builds natively on macOS** (`pnpm app`; `pnpm app:build` produces an unsigned

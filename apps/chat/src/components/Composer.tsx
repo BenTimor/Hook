@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import {
   Composer as SharedComposer,
   ModelPicker,
+  ProviderRequired,
   modelGroupsFrom,
   modelPrice,
   ThinkingPicker,
@@ -13,6 +14,7 @@ import {
 import { useChatStore } from "../store/useChatStore";
 import { api } from "../lib/bridge";
 import { useSteering } from "../lib/agents";
+import { connectedProvider } from "../lib/onboarding";
 import { isCodingChat } from "../lib/utils";
 
 /**
@@ -72,6 +74,8 @@ export function Composer() {
   // else what new conversations start with. Only advanced mode shows it — and
   // only advanced mode sends it.
   const settings = useChatStore((s) => s.settings);
+  const hasProvider = Boolean(connectedProvider(settings));
+  const addProvider = useChatStore((s) => s.openProviderOnboarding);
   const thinkingLevels = useChatStore((s) => s.thinkingLevels);
   const chooseThinking = useChatStore((s) => s.chooseThinking);
   const loadThinkingLevels = useChatStore((s) => s.loadThinkingLevels);
@@ -104,13 +108,14 @@ export function Composer() {
       // Send.
       steer={streaming}
       stopping={stopping}
-      ready={ready}
+      ready={ready && hasProvider}
+      disabled={!hasProvider}
       images={pictures ? draftImages : []}
-      onAddImages={pictures ? addDraftImages : undefined}
+      onAddImages={hasProvider && pictures ? addDraftImages : undefined}
       onRemoveImage={pictures ? removeDraftImage : undefined}
       paths={draftPaths}
       onRemovePath={removeDraftPath}
-      onPickPath={pickPaths}
+      onPickPath={hasProvider ? pickPaths : undefined}
       placeholder={
         streaming
           ? "Steer the agent…"
@@ -122,7 +127,7 @@ export function Composer() {
       }
       context={advanced ? chatContext : null}
       hint={
-        catalogue && groups.length === 0 ? (
+        !hasProvider ? <ProviderRequired onAddProvider={addProvider} /> : catalogue && groups.length === 0 ? (
           <>
             Add your own provider in Settings → Models to use Hook. Hook's own
             models are paid for from credits, and this balance is empty.
@@ -139,7 +144,7 @@ export function Composer() {
       layout="stacked"
       className="chat-composer"
       modelControl={
-        groups.length > 0 ? (
+        hasProvider && groups.length > 0 ? (
           <>
             <ModelPicker
               value={chosen}
