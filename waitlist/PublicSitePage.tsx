@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LogOut } from "lucide-react";
 import { HookMark } from "@hook/ui";
 import { GoogleSignInButton, googleCallbackError, startGoogleOnboarding } from "./GoogleSignIn";
-import { LandingFooter, ProductLinks, SiteLinksDropdown } from "./SiteLinks";
+import { DiscordLink, LandingFooter, ProductLinks, SiteLinksDropdown } from "./SiteLinks";
 import { developmentPreview } from "./devMode";
 import type { Profile } from "./onboarding";
 import { mobilePath, workspacePath } from "./publicContent";
@@ -129,6 +129,7 @@ export function PublicSitePage({ current, children }: {
         </div>
         <div className="landing-header-actions">
           <SiteLinksDropdown />
+          <DiscordLink compact />
           {profile ? (
             <button type="button" className="google-signin" onClick={() => void signOut()}
               disabled={busy} aria-label={busy ? "Signing out…" : "Sign out"} aria-busy={busy}>
@@ -140,7 +141,7 @@ export function PublicSitePage({ current, children }: {
         </div>
       </header>
       <main className="landing-page">{children({ visible, error })}</main>
-      {current === undefined && <LandingFooter />}
+      <LandingFooter />
     </div>
   );
 }

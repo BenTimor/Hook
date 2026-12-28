@@ -9,7 +9,7 @@ import { HookMark } from "@hook/ui";
 import { GoogleSignInButton, googleCallbackError, startGoogleOnboarding } from "./GoogleSignIn";
 import { LandingPage } from "./LandingPage";
 import { PublicSitePage } from "./PublicSitePage";
-import { LandingFooter, ProductLinks, SiteLinks, SiteLinksDropdown } from "./SiteLinks";
+import { DiscordLink, LandingFooter, ProductLinks, SiteLinks, SiteLinksDropdown } from "./SiteLinks";
 import { OnboardingTransition } from "./OnboardingTransition";
 import {
   ConfirmationScreen,
@@ -231,6 +231,7 @@ function OnboardingWaitlist() {
           ) : publicLanding ? (
             <div className="landing-header-actions">
               <SiteLinksDropdown />
+              <DiscordLink compact />
               <GoogleSignInButton onSignIn={() => void signUp()} busy={busy} checking={checking} />
             </div>
           ) : (

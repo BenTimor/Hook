@@ -1,4 +1,5 @@
 export const origin = "https://hookcode.io";
+export const discordInvite = "https://discord.gg/NEUgSVkKVk";
 export const repository = "https://github.com/BenTimor/Hook";
 // The one-line install commands the website shows. They run the scripts in
 // public/, which read the release index and download the published installer —
