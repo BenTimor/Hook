@@ -514,9 +514,8 @@ class ChannelStream final : public HookStream,
 
     loader_ =
         network::SimpleURLLoader::Create(std::move(request), kTrafficAnnotation);
-    // A turn can sit on a question for minutes. This is the page's connection to
-    // it, not a request that should time out underneath it.
-    loader_->SetTimeoutDuration(base::Minutes(20));
+    // No timeout: the stream ends when the turn does or either side closes it,
+    // and a turn (or a question it waits on) can take as long as it takes.
     loader_->SetAllowHttpErrorResults(true);
     loader_->DownloadAsStream(factory.get(), this);
   }

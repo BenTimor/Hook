@@ -1017,10 +1017,9 @@ async fn sse(
 
 /// How often the host looks at its own store while a turn runs. This is the only
 /// clock in the loop: the browser no longer asks, so nothing here is a request.
+/// The stream has no wall-clock limit of its own: it ends when the turn does
+/// (`done`), or when a write fails against a browser that has gone.
 const STREAM_TICK: std::time::Duration = std::time::Duration::from_millis(80);
-/// A stream is not a lease on the host: a browser that was killed without
-/// closing its socket must not pin a turn forever.
-const STREAM_MAX: std::time::Duration = std::time::Duration::from_secs(900);
 /// `send` answers after the turn is kicked, so a stream opened right behind it can
 /// look at the chat a hair early. This is how long it waits before deciding the
 /// turn it was opened for has already finished.
@@ -1109,16 +1108,6 @@ async fn stream_chat(
         .to_string();
 
     loop {
-        if opened.elapsed() > STREAM_MAX {
-            let _ = sse(
-                stream,
-                "error",
-                &json!({ "kind": "error", "error": "This turn is still running; open the chat again to follow it." }),
-            )
-            .await;
-            return Ok(());
-        }
-
         let (busy, messages, chat) = view_parts(&view);
         if busy {
             seen_busy = true;
