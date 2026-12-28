@@ -16,7 +16,7 @@ inventing an answer.
 | Does the app let users sign in? | **Yes**, with Google. A person can also use the app locally without an account. |
 
 Play treats the first sign-in as account creation. The app provides the in-app
-deletion path (`Settings → Account & Plan → Delete account`) and the web
+deletion path (`Settings → Account & Credits → Delete account`) and the web
 resource (`https://hookcode.io/privacy#removing`); answer those questions as
 **Yes** and test both on the internal track.
 

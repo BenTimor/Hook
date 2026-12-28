@@ -168,7 +168,7 @@ It is the same code, not a second implementation:
   first sign-in (a revoked account is still refused) and mints the same app
   token. There is no deep link and no second account flow. The token belongs in
   the OS keystore, not in a file the way `account.json` works on Windows.
-- **Deleting the account is in Settings → Account & Plan.** The sheet asks for
+- **Deleting the account is in Settings → Account & Credits.** The sheet asks for
   a typed **DELETE**, calls `DELETE /api/auth/account`, then wipes this phone's
   chats, pictures, memory, provider keys and account file and returns to the
   sign-in screen. The server removes the account row and the data that belongs

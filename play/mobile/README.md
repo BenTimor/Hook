@@ -1,25 +1,36 @@
 # Hook on Google Play
 
-Everything needed for the first Android release: the signed bundle, the listing
-copy, the store graphics, the Play Console forms and the signing procedure.
+Everything the Android release needs: the signed bundle, the listing copy, the
+store graphics, the Play Console forms and the signing procedure.
 
 The phone product is `apps/mobile`. Its identifier is `app.hook.mobile`; that is
 the Play package name and cannot change after the first upload.
 
 ## The build
 
+The latest upload, 0.1.2 (28 Dec 2026):
+
 | | |
 | --- | --- |
-| Artifact | `release/Hook-0.1.0-play.aab` (32 MB) |
+| Artifact | `release/Hook-0.1.2-play.aab` (37 MB) |
 | Also produced at | `apps/mobile/src-tauri/gen/android/app/build/outputs/bundle/universalRelease/app-universal-release.aab` |
 | Package | `app.hook.mobile` |
-| Version name | `0.1.0` |
-| Version code | `1000` |
+| Version name | `0.1.2` |
+| Version code | `1002` |
 | Min SDK | 24 (Android 7.0) |
 | Target / compile SDK | 37 |
 | ABIs | `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` (universal bundle) |
 | Permissions | No runtime permissions. `INTERNET`, plus AndroidX's app-private dynamic-receiver signature permission. |
-| SHA-256 | `2b2954dc9ed798b7260f994e5e376daaff10ac0db70e8ed1aef0244287201c20` |
+| SHA-256 | `0ba921a48148d2f0bbe93ca55d39eb320faab84b132bb3df1068356676aa1e26` |
+| Upload key SHA-1 | `29:75:50:7A:9E:B5:C3:C7:31:8F:88:AF:15:D5:D8:60:16:31:91:F5` (the same upload key as 0.1.0) |
+
+Uploaded so far, every one through this same upload key:
+
+| Version | Code | Bundle | Tracks |
+| --- | --- | --- | --- |
+| 0.1.0 | 1000 | `release/Hook-0.1.0-play.aab` (32 MB, SHA-256 `2b2954dc…1c20`) | Internal testing, then Production |
+| 0.1.1 | 1001 | `release/Hook-0.1.1-play.aab` (37 MB) | Production, live 24 Dec 2026 |
+| 0.1.2 | 1002 | `release/Hook-0.1.2-play.aab` (37 MB) | Production — full rollout submitted for review 28 Dec 2026 |
 
 `release/` is gitignored: the bundle is a build output, not a repository file.
 `gen/android/` is gitignored too, which is why the signing setup is reproduced
@@ -28,14 +39,33 @@ in `signing/` rather than committed in the Gradle file.
 The native library's `LOAD` segments are 16 KB aligned (`0x4000`), which is the
 Android 15+ requirement; `apps/mobile/src-tauri/build.rs` requests it.
 
-### What was verified
+### What was verified for 0.1.2
 
-- `keytool -printcert -jarfile release/Hook-0.1.0-play.aab` reports one signer,
-  `CN=Hook, OU=Mobile, O=Hook, C=US`, 4096-bit RSA, SHA384withRSA.
+- `keytool -printcert -jarfile release/Hook-0.1.2-play.aab` reports one signer,
+  `CN=Hook, OU=Mobile, O=Hook, C=US`, valid to 30 Apr 2054, with the upload
+  key's SHA-1 `29:75:50:7A:…:91:F5` — the same upload key as 0.1.0 and 0.1.1.
+- `bundletool validate` passes and its manifest names `app.hook.mobile`,
+  `versionCode 1002`, `versionName 0.1.2`, compile SDK 37 and only
+  `android.permission.INTERNET` plus AndroidX's app-private
+  `app.hook.mobile.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`. No camera,
+  storage, location or notification permission.
+- `pnpm --dir apps/mobile typecheck` passes, after renaming the phone's
+  **Account & Plan** settings page to **Account & Credits** (the desktop's name).
+- The store graphics were recaptured from the 0.1.2 UI at 1080×1920 with the
+  demo backend (`.tmp/capture-play-012.mjs`, `?byok=1` so the demo has a
+  provider and the onboarding is complete). All are 8-bit RGB PNG with no
+  alpha; the icon is 32-bit RGBA with a fully opaque alpha channel.
+- `02-connect-provider.png` is the new first-run screen: "Connect a provider —
+  Hook supports Bring Your Own Key (BYOK)". `08-settings.png` shows
+  **Account & Credits**. `07-models.png` shows the provider added with your
+  own key above Hook's own priced models and the prepaid balance.
+- The feature graphic was re-rendered from the new chat and board captures with
+  the BYOK subtitle, 1024×500, 8-bit RGB (`.tmp/make-graphics.mjs`).
+
+### What was verified for 0.1.0 (the first upload)
+
 - The bundle's `base/assets/tauri.conf.json` says `productName: "Hook"` and
   `version: "0.1.0"`; `base/resources.pb` contains the label `Hook`.
-- `bundletool validate` passes. The manifest names `app.hook.mobile`, `versionCode 1000`, `versionName 0.1.0`, and requests `android.permission.INTERNET`; it has no camera, storage, location or notification permission.
-- The feature graphic and screenshots are 8-bit RGB (no alpha); the icon is 32-bit RGBA with a fully opaque alpha channel. All are at the required dimensions.
 - The APK extracted from the bundle carries Hook's own launcher icon, not the Tauri template icon (`pnpm tauri icon` was run before the final build), and the adaptive-icon background is Hook's `#191817`.
 - `pnpm typecheck` passes for every package, and `cargo test -p hook-core`
   passes (377 tests, 3 ignored).
@@ -47,9 +77,8 @@ Android 15+ requirement; `apps/mobile/src-tauri/build.rs` requests it.
   project's picture file are removed, while the other owner's project survives.
 - The phone UI's delete dialog was exercised in the browser demo: it requires a
   typed **DELETE**, then returns to the sign-in screen.
-- The app was **not** installed on a physical device or emulator for this build,
-  and nothing was uploaded to Play Console. Do a clean-device install from the
-  internal testing track before promoting.
+- The app was **not** installed on a physical device or emulator for the 0.1.0
+  build.
 
 ## The upload key
 
@@ -85,7 +114,7 @@ a locally built release, the Play key for anything that came through Play.
 Verify a rebuilt bundle with:
 
 ```bash
-keytool -printcert -jarfile release/Hook-0.1.0-play.aab
+keytool -printcert -jarfile release/Hook-0.1.2-play.aab
 ```
 
 ## Play Console: first upload
@@ -147,7 +176,8 @@ certificate's SHA-1 the same way before the rotated build reaches users.
 
 ## Versioning
 
-Tauri maps `0.1.0` to version code `1000`. Every Play upload needs a higher
+Tauri maps `0.1.0` to version code `1000`, `0.1.1` to `1001` and `0.1.2` to
+`1002`. Every Play upload needs a higher
 version code than the last one; if this app already has a build in Play Console,
 start higher than its current code. From a clean tree:
 
@@ -221,7 +251,7 @@ took about 5½ minutes here, the incremental rebuild about a minute.
 
 ## Before you submit: the real blockers
 
-1. **Account deletion.** Implemented. **Settings → Account & Plan → Delete
+1. **Account deletion.** Implemented. **Settings → Account & Credits → Delete
    account** on the phone calls `DELETE /api/auth/account`, which removes the
    account row, app and git tokens, devices, chats, memory, pictures, provider
    keys, the Workspace projects the account owns, usage rows, reports and the

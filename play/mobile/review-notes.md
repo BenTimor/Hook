@@ -13,8 +13,10 @@ an account with credits; a personal OpenAI-compatible provider does not.
 
 1. Install and open Hook.
 2. Choose **Use this phone on its own**.
-3. Open **Settings → Models → Add provider**.
-4. Enter the review provider below, then pick a model and send a message.
+3. Hook opens **Connect a provider** — it supports Bring Your Own Key (BYOK).
+   Enter the review provider below and tap **Connect & continue**.
+4. Pick a model and send a message. (**Skip for now** opens the app with the
+   composer disabled until a provider is added in Settings → Models.)
 
 ```text
 Base URL: <REVIEW_PROVIDER_BASE_URL>
@@ -67,7 +69,7 @@ without one.
 - **Coding agents:** these run on a Hook computer, not on the phone. They are
   not required to review the chat. If a reviewer has a computer running Hook on
   the same account, turn on **Advanced mode** and use **Code on <machine>**.
-- **Account deletion:** Settings → Account & Plan → Delete account. Do not use
+- **Account deletion:** Settings → Account & Credits → Delete account. Do not use
   it on the shared review account — it deletes the account and ends the review.
   Use a throwaway account for that test; the web path is listed below.
 
@@ -83,7 +85,7 @@ without one.
 
 ## Account deletion
 
-The in-app path is **Settings → Account & Plan → Delete account**. It calls
+The in-app path is **Settings → Account & Credits → Delete account**. It calls
 `DELETE /api/auth/account` after a typed **DELETE** confirmation, then returns
 the phone to the sign-in screen. The server removes the account row, tokens,
 devices, chats, memory, pictures, provider keys, owned Workspace projects, usage

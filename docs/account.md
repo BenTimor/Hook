@@ -134,7 +134,7 @@ one build's. The device flow stays in the phone as "Use a code instead",
 and it is still the only path on desktop.
 
 Deleting the account is the one destructive action. On the phone it is
-**Settings → Account & Plan → Delete account**; the app calls
+**Settings → Account & Credits → Delete account**; the app calls
 `DELETE /api/auth/account`, which removes the account row, its tokens, devices,
 chats, memory, pictures, provider keys, the Workspace data it owns, usage rows
 and reports, then wipes that phone's local copy. Sign-out stays

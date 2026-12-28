@@ -10,10 +10,10 @@ resizes and crops the graphics where its layout needs to.
 | `icon-512.png` | 512 × 512 | App icon |
 | `feature-graphic-1024x500.png` | 1024 × 500 | Feature graphic |
 | `screenshots/01-home.png` | 1080 × 1920 (9:16) | Phone screenshot |
-| `screenshots/02-chat.png` | 1080 × 1920 (9:16) | Phone screenshot |
-| `screenshots/03-board-preview.png` | 1080 × 1920 (9:16) | Phone screenshot |
-| `screenshots/04-tasks.png` | 1080 × 1920 (9:16) | Phone screenshot |
-| `screenshots/05-task-preview.png` | 1080 × 1920 (9:16) | Phone screenshot |
+| `screenshots/02-connect-provider.png` | 1080 × 1920 (9:16) | Phone screenshot |
+| `screenshots/03-chat.png` | 1080 × 1920 (9:16) | Phone screenshot |
+| `screenshots/04-board-preview.png` | 1080 × 1920 (9:16) | Phone screenshot |
+| `screenshots/05-tasks.png` | 1080 × 1920 (9:16) | Phone screenshot |
 | `screenshots/06-history.png` | 1080 × 1920 (9:16) | Phone screenshot |
 | `screenshots/07-models.png` | 1080 × 1920 (9:16) | Phone screenshot |
 | `screenshots/08-settings.png` | 1080 × 1920 (9:16) | Phone screenshot |
@@ -23,18 +23,21 @@ strongest and should be the order if fewer are used.
 
 ## What each screenshot shows
 
-1. **Home** — the greeting, the composer and the quick-start rows. Account
-   optional.
-2. **Chat** — a real streamed answer, the model picker, the preview action and
-   the Report action.
-3. **Board preview** — a Workspace board drawn in the phone's bottom sheet, the
+1. **Home** — the greeting, the composer with the chosen model, and the
+   quick-start rows. Account optional.
+2. **Connect a provider** — the first-run screen of 0.1.2: "Hook supports Bring
+   Your Own Key (BYOK)", with the provider name, endpoint and API key fields.
+   This is the screenshot that says what Hook is: your key, your provider.
+3. **Chat** — a real streamed answer, the preview action and the Report action.
+4. **Board preview** — a Workspace board drawn in the phone's bottom sheet, the
    same renderer the desktop panel uses.
-4. **Tasks** — tasks across Workspace projects, read-only on the phone.
-5. **Task preview** — a task's description and fields in a sheet.
+5. **Tasks** — tasks across Workspace projects, read-only on the phone.
 6. **History** — the drawer with search, Today/Yesterday/Previous 7 days, and
    the account row.
-7. **Models** — the model picker with price and vision hints, over the composer.
-8. **Settings** — the shared Settings categories, including Account & Plan,
+7. **Models** — the model picker: the provider added with your own key ("your
+   key") above Hook's own models with their prices, and the prepaid credit
+   balance at the bottom.
+8. **Settings** — the shared Settings categories, including Account & Credits,
    Models, and Data & Sync.
 
 The screenshots use the demo backend's sample account ("Sam", two sample chats
@@ -43,7 +46,9 @@ and the Q1 launch board). They are not screenshots of a real person's data.
 ## Feature graphic
 
 The 1024×500 graphic is composed from two of the captures: the chat screen on
-the front phone and the board preview on the back phone. The text is live text,
+the front phone and the board preview on the back phone. Its subtitle carries
+the position: "Bring your own key, or spend prepaid credits on Hook's models —
+never a subscription. Your Workspace, in your pocket." The text is live text,
 not a screenshot, so it stays sharp. It has no transparency.
 
 ## AI-generated content in the assets

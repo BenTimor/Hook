@@ -54,8 +54,9 @@ function ProviderForm() {
 /**
  * Settings, as a sheet.
  *
- * A phone has one account, a plan, the account-wide sync switch, its own model
- * endpoint and the switch that changes how a reply is drawn. Everything else the
+ * A phone has one account, its prepaid credit balance, the account-wide sync
+ * switch, its own model endpoint and the switch that changes how a reply is
+ * drawn. Everything else the
  * desktop's sheet holds — projects folder, updates, import — belongs to a
  * machine that owns files, and this one does not.
  */
@@ -127,7 +128,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     void mobile.appInfo().then((info) => setVersion(info.version)).catch(() => undefined);
     void refreshSync();
-    // The plan and the free window are account state; ask before drawing them.
+    // The account's balance and sync state are server state; ask before drawing them.
     void refreshAuth();
   }, [refreshSync, refreshAuth]);
 
@@ -153,8 +154,8 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
     },
     {
       id: "account",
-      label: "Account & Plan",
-      description: auth?.email ?? "Your account and plan.",
+      label: "Account & Credits",
+      description: auth?.email ?? "Your account and prepaid balance.",
       icon: <UserRound strokeWidth={1.8} />,
     },
     {

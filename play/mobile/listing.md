@@ -6,7 +6,7 @@ The package name is `app.hook.mobile`; it is permanent after the first upload.
 | Field | Value |
 | --- | --- |
 | App name | Hook - AI chat & Workspace |
-| Short description | AI chat, Workspace and agents — in your pocket. |
+| Short description | Bring your own AI key — chat, agents and Workspace in your pocket. |
 | Full description | see below |
 | App category | Productivity |
 | Tags | AI chat, AI agent, workspace, productivity |
@@ -25,19 +25,27 @@ those limits.
 Hook - AI chat & Workspace
 ```
 
-## Short description (47 characters)
+## Short description (66 characters)
 
 ```text
-AI chat, Workspace and agents — in your pocket.
+Bring your own AI key — chat, agents and Workspace in your pocket.
 ```
 
 ## Full description
 
 ```text
-Hook is the phone beside your computer: the same conversations, the same Workspace, and the same agent you use at your desk.
+Hook is the phone beside your computer: the same conversations, the same Workspace, and the same agent you use at your desk. And it is bring-your-own-key: connect the model provider you already use and pay that provider directly. There is no Hook subscription and no plan to upgrade to.
 
-CHAT WITH THE MODELS YOU CHOOSE
-Use Hook's models, paid from a prepaid balance, or connect your own OpenAI-compatible provider and key. Hook's models need an account and a balance; your own provider works without one. Pick a model for each conversation; the picker shows its price and whether it can see pictures. Attach a photo from the camera or your library and ask about it. Hook sends an image only to a model that accepts one, and a model that cannot see it gets a note instead.
+BRING YOUR OWN KEY
+Hook works with any OpenAI-compatible provider that supports tool calling — a hosted API, a local model server, or a gateway of your own. The key is stored on this phone and sent only to the provider you chose; usage is billed by that provider, not by Hook. Pick a model for each conversation; the picker shows its price and whether it can see pictures. Attach a photo from the camera or your library. Hook sends an image only to a model that accepts one.
+
+The first time you open Hook it asks for a provider and its key. Skip for now and the app still opens; the composer asks for a provider before your first message, and Settings → Models adds one later.
+
+HOOK'S OWN MODELS ARE OPTIONAL — PREPAID, NOT A SUBSCRIPTION
+If you would rather not manage a key, Hook serves models of its own. They are paid per request from a prepaid credit balance, shown in Settings → Account & Credits. There is no monthly charge, and nothing is locked behind a plan.
+
+NOTHING ELSE IS FOR SALE
+Workspace, sync between your devices, running work on a computer you name, sub-agents and the relay belong to every Hook account. Cloud sync is a switch you own, not a plan you buy.
 
 YOUR WORKSPACE, IN YOUR POCKET
 See tasks from your Hook Workspace projects with the board and status they belong to. Open a task to read its description, status and fields. A board, task, document, roadmap or brainstorm that an agent prepares opens in the same preview the desktop draws.
@@ -49,7 +57,7 @@ LONG CONVERSATIONS AND ADVANCED MODE
 Hook folds older turns into a summary before a chat fills the model's context. Settings › Conversations chooses how full the window gets before it folds (40–95%, 70% by default) and whether the agent may fold its own context during a run. Advanced mode shows the model's thinking and every tool call, adds a thinking-level control beside the model, the turn's average speed under a finished reply and a live context meter under the composer.
 
 LOCAL WHEN YOU WANT IT
-Continue without an account and your conversations and settings stay on this phone. Sign in to bring chats, memory, pictures and project metadata across Hook on your computers. Cloud sync is a switch you own, not a plan you buy.
+Continue without an account, add your own provider, and your conversations and settings stay on this phone. Sign in to bring chats, memory, pictures and project metadata across Hook on your computers.
 
 PRIVATE BY DESIGN
 No ads. Usage counts — which version you open and actions like adding a provider or starting a turn — are sent by default to improve Hook, never a message, file, folder path, provider address, model name or API key; turn them off in Settings › Data & Sync. Chats are not used to train models. A request goes to the provider you chose, or to Hook's relay when you spend credits; that provider's privacy policy applies. Every reply has Report, so offensive output can be flagged without leaving the conversation.
@@ -59,7 +67,19 @@ AI can be wrong. Check important answers, especially for code, money, health or 
 Hook is free software under the AGPL-3.0. The desktop app, Hook Workspace and Hook on a phone share one account and one backend.
 ```
 
-## Release notes for 0.1.1 (Play Console → Release → Release notes)
+## Release notes for 0.1.2 (Play Console → Release → Release notes)
+
+```text
+Start with your own key: the first screen now asks you to connect your own model provider and API key. Skip it and Hook still opens — the chat asks for a provider before your first message.
+
+Hook is bring your own key: Hook's own models are optional and paid per request from a prepaid balance — no subscription, no plan. Settings → Account & Credits matches the desktop.
+
+Long turns fold at your chosen threshold, and the agent is reminded before a conversation fills the window.
+```
+
+### 0.1.1
+
+(Shipped to Production on 24 Dec 2026.)
 
 ```text
 New agent engine on the phone: Hook now runs its agent on the device for search, memory and Workspace, and asks a computer you name for files or a shell.
@@ -90,3 +110,10 @@ Advanced mode shows the thinking, each tool call and the code the agent ran. Eve
   you name.
 - Do not call Cloud Sync free or paid. It is an account switch, not a plan.
 - Do not say Hook provides medical, legal or financial advice.
+- Do not call Hook a subscription, a plan or a tier, and do not say it is free
+  in the sense that every model is free: your own provider bills you, and Hook's
+  own models are paid from a prepaid balance.
+- Do not tell people to buy credits on the website from the Play listing; the
+  app has no purchase flow and digital goods sold for use in the app fall under
+  Play's Payments policy.
+- Do not say the key is sent to Hook: it goes only to the provider it is for.
