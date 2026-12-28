@@ -1344,6 +1344,194 @@ body {
   text-align: center;
 }
 
+/* ── First-run provider onboarding ─────────────────────────────────────── */
+
+/* After the account choice, the phone's first-run gate sits on the plain
+   canvas rather than the sign-in hero's forest band. It keeps the same one
+   quiet column and touch-sized actions; the provider fields come from the
+   shared onboarding form. */
+.phone-onboarding {
+  position: relative;
+  overflow: hidden;
+  background:
+    radial-gradient(110% 70% at 104% -12%, rgba(203, 212, 194, 0.32), transparent 62%),
+    var(--canvas);
+}
+
+.phone-onboarding-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: calc(env(safe-area-inset-top) + clamp(26px, 5vh, 46px)) 22px
+    calc(env(safe-area-inset-bottom) + 28px);
+}
+
+.phone-onboarding-content {
+  width: 100%;
+  max-width: 372px;
+  margin: 0 auto;
+  --font-display: "Instrument Sans Variable", var(--font-sans);
+  text-align: center;
+}
+
+.phone-onboarding-centered {
+  padding-top: clamp(32px, 14vh, 120px);
+}
+
+.phone-onboarding-mark {
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 20px;
+}
+
+.phone-onboarding-mark svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 16px;
+  filter: drop-shadow(0 12px 24px rgba(var(--ink-rgb), 0.16));
+}
+
+.phone-onboarding-kicker {
+  margin: 0 0 8px;
+  color: var(--sage);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.phone-onboarding-title {
+  margin: 0 0 10px;
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: clamp(28px, 8vw, 34px);
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  line-height: 1.05;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.phone-onboarding-copy {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: 14px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.phone-onboarding-provider {
+  margin-top: 22px;
+  text-align: left;
+}
+
+.phone-onboarding-provider .provider-settings[data-variant="onboarding"] {
+  text-align: left;
+}
+
+.phone-onboarding-skip,
+.phone-onboarding-primary,
+.phone-onboarding-secondary {
+  display: flex;
+  width: 100%;
+  min-height: 52px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 18px;
+  border-radius: 15px;
+  font: inherit;
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.phone-onboarding-primary {
+  border: 0;
+  background: var(--action, var(--accent));
+  color: var(--on-action, var(--on-accent));
+  box-shadow:
+    inset 0 1px rgba(255, 255, 255, 0.14),
+    0 12px 26px -16px rgba(var(--accent-rgb), 0.8);
+}
+
+.phone-onboarding-primary:active {
+  transform: scale(0.985);
+}
+
+.phone-onboarding-skip,
+.phone-onboarding-secondary {
+  border: 1px solid rgba(var(--ink-rgb), 0.12);
+  background: var(--ivory);
+  color: var(--ink);
+}
+
+.phone-onboarding-skip {
+  margin-top: 14px;
+}
+
+.phone-onboarding-skip:active,
+.phone-onboarding-secondary:active {
+  transform: scale(0.985);
+}
+
+.phone-onboarding-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  margin-top: 24px;
+}
+
+.phone-onboarding .phone-onboarding-link {
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 13px;
+}
+
+.phone-onboarding .phone-onboarding-link:active {
+  color: var(--ink);
+}
+
+.phone-onboarding-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 18px 0 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.phone-onboarding-spinner {
+  flex: 0 0 auto;
+  animation: phone-onboarding-spin 0.9s linear infinite;
+}
+
+.phone-onboarding-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+@keyframes phone-onboarding-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .phone-onboarding-spinner {
+    animation: none;
+  }
+}
+
 /* ── Toast ─────────────────────────────────────────────────────────────── */
 
 .toast {

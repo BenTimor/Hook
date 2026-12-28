@@ -610,8 +610,13 @@ Contents:
   `SyncEngine::refresh_providers` under the account's existing sync policy and
   serializes against background provider sync. A complete provider enables
   chat; Skip admits the shell with a disabled composer and a return link; a failed account read has its own retry state. Saved keys never
-  travel back to the renderer. `pnpm test:onboarding` covers account waiting,
-  failure, existing providers, skip isolation and the local/sync-off paths.
+  travel back to the renderer. The phone's `Onboarding.tsx` and
+  `useMobileChat.prepareOnboarding` use the same `@hook/chat/onboarding` helpers
+  and `onboarding_settings` command after its sign-in screen; the provider form
+  is the shared `ModelProviders variant="onboarding"` and the skipped shell's
+  `ProviderRequired` hint uses the `mobile` skip key. `pnpm test:onboarding`
+  covers account waiting, failure, existing providers, skip isolation and the
+  local/sync-off paths.
 
 - **Using Hook without an account:** `settings.rs` (`local_only`) → `auth.rs`
   (`local`, `AuthView.local`, `account_available`) → `boot.rs` seeds it →
@@ -647,8 +652,9 @@ Contents:
   takes a `detail` from its closed list in `DETAILS` on both sides
   (`analytics::track_detail(state, kind, Some(detail))`; the server answers
   `invalid_detail` outside the list); it lands in the `detail` column of both
-  event tables. A window-driven event (the onboarding steps in `useChatStore`)
-  reaches the same registry through the `track_event` command. `app_opened`
+  event tables. A window-driven event (the onboarding steps in `useChatStore`
+  and `useMobileChat`) reaches the same registry through the `track_event`
+  command. `app_opened`
   and `app_resumed` have helpers of their own: `analytics::app_opened(state)`
   reports one launch — at boot as the account, the local install, or, on the
   sign-in screen, an anonymous `guest` — and `app_resumed` (called from the

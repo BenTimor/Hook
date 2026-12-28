@@ -20,8 +20,9 @@ provider setup on the same welcome screen, without repeating account choice.
 The skip preference survives relaunch on this computer and is scoped to each
 product and account. A connected provider always takes precedence over skip.
 Removing the last provider disables chat again. Settings can also add a provider.
-The shared component and readiness policy live in `packages/chat/`; the web and
-phone onboarding are unchanged.
+The shared component and readiness policy live in `packages/chat/`. The phone
+uses the same readiness policy and provider form behind its own sign-in screen
+(see [Hook on a phone](mobile.md)); the web onboarding is unchanged.
 
 ## The settings dialog
 

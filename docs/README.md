@@ -21,7 +21,7 @@ behind it are [the repository map](repo-map.md) and [the change map](change-map.
 | Document | What it answers |
 | --- | --- |
 | [Hook Workspace](workspace.md) | Desktop onboarding and local chat, projects, boards, tasks, documents, roadmaps, roles, the service behind them, and the same product in a browser tab |
-| [Hook on a phone](mobile.md) | The same account and chat surface, account-only code on the phone, no folder |
+| [Hook on a phone](mobile.md) | The same account and chat surface, first-run sign-in and provider onboarding, account-only code on the phone, no folder |
 | [Your machines](machines.md) | Running work on another computer of the same account, and reading a page through Hook Browser |
 | [Pictures](pictures.md) | One id per picture: where the bytes live, how a document references one, and the agent's `pictures` tool |
 | [Questions](questions.md) | The agent stopping to ask: written choices, free text, notes, and the turn that waits for the answer |

@@ -11,7 +11,7 @@ board are fixtures in `apps/chat/src/lib/mock.ts` and `apps/mobile/src/lib/demo.
 | `hook-advanced.png` | Advanced mode: the agents tree, a fold of thinking and tool calls, a live plan above the composer | `http://127.0.0.1:1420/?advanced=1&agents=1`, then the "Build the launch page" chat |
 | `hook-preview.png` | A Workspace board in the side panel, beside the conversation | `?advanced=1&preview=board` |
 | `hook-document.png` | A document drawn as a page: callout, checklist, table, keys | `?advanced=1&preview=document` |
-| `hook-phone.png` | Hook on a phone's home screen | `pnpm mobile:dev` at a 430×932 viewport |
+| `hook-phone.png` | Hook on a phone's home screen | `pnpm mobile:dev` at `/?byok=1` and a 430×932 viewport (the seeded provider opens the shell; without it the mock opens on provider onboarding) |
 | `hook-phone-preview.png` | A board in the phone's preview sheet | the same, after asking for the board |
 | `hook-demo.gif` / `.mp4` | Ten seconds: type, send, stream, answer | CDP screencast of the same first capture, encoded with ffmpeg |
 | `architecture.svg` | Products → shared packages → `hook-core` → one account service | hand-written SVG |
@@ -20,7 +20,8 @@ board are fixtures in `apps/chat/src/lib/mock.ts` and `apps/mobile/src/lib/demo.
 The other URL flags the mock understands are documented next to it
 (`?login=1`, `?update=1`, `?agents=needs_input`, `?preview=waiting|done|task`,
 `?plan=free`, `?sync=off`, `?byok=1`); they exist so a screen can be reviewed
-without an account.
+without an account. The signed-in mobile mock starts with no provider, so it
+opens on the first-run provider form; `?byok=1` seeds one and opens the shell.
 
 ## Regenerating them
 

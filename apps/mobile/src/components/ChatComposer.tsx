@@ -6,9 +6,11 @@ import {
   ModelPicker,
   modelGroupsFrom,
   modelPrice,
+  ProviderRequired,
   ThinkingPicker,
   type DraftImage,
 } from "@hook/chat";
+import { connectedProvider } from "@hook/chat/onboarding";
 
 import { isTauri, mobile } from "../lib/api";
 import { AttachmentMenu, type PhotoSource } from "./AttachmentMenu";
@@ -51,10 +53,6 @@ export function ChatComposer({
   );
   const activeChat = useMobileChat((s) => s.chats.find((chat) => chat.id === s.activeId));
   const coding = activeChat?.kind === "coding";
-  // Every coding chat on a phone lives on another machine, and the relay
-  // carries the message, not the picture: the backend refuses one there, so
-  // the button is not offered.
-  const pictures = !coding && !activeChat?.remote;
   // The same picker the desktop draws: Hook's models (paid from credits) and
   // the providers added in Settings or synced from the account. The choice
   // applies to this conversation and the next one, just as on desktop.
@@ -67,6 +65,13 @@ export function ChatComposer({
   // The thinking control, beside the model: what this conversation asks for,
   // else what new conversations start with. Only advanced mode shows and sends it.
   const settings = useMobileChat((s) => s.settings);
+  // Shared readiness policy: a complete provider is what enables talking.
+  const hasProvider = Boolean(connectedProvider(settings));
+  const addProvider = useMobileChat((s) => s.openProviderOnboarding);
+  // Every coding chat on a phone lives on another machine, and the relay
+  // carries the message, not the picture: the backend refuses one there, so
+  // the button is not offered. No provider disables attachments with the rest.
+  const pictures = hasProvider && !coding && !activeChat?.remote;
   const thinkingLevels = useMobileChat((s) => s.thinkingLevels);
   const chooseThinking = useMobileChat((s) => s.chooseThinking);
   const loadThinkingLevels = useMobileChat((s) => s.loadThinkingLevels);
@@ -140,6 +145,8 @@ export function ChatComposer({
         // A message typed while the agent works steers the running turn: the
         // backend cuts the step in flight short and answers it next.
         steer={busy}
+        ready={hasProvider}
+        disabled={!hasProvider}
         images={draftImages}
         onAddImages={pictures ? addDraftImages : undefined}
         onRemoveImage={removeDraftImage}
@@ -153,7 +160,9 @@ export function ChatComposer({
               : "Ask Hook anything..."
         }
         hint={
-          catalogue && groups.length === 0 ? (
+          !hasProvider ? (
+            <ProviderRequired onAddProvider={addProvider} />
+          ) : catalogue && groups.length === 0 ? (
             <>Add your own provider in Settings → Models to use Hook.</>
           ) : null
         }
@@ -163,7 +172,7 @@ export function ChatComposer({
         focusKey={focusKey}
         commands={commands}
         modelControl={
-          groups.length > 0 ? (
+          hasProvider && groups.length > 0 ? (
             <>
               <ModelPicker
                 value={chosen}

@@ -1,6 +1,15 @@
 import { create } from "zustand";
 import { applyTheme, type Theme } from "@hook/ui";
 import type { ChatQuestionAnswers, DraftImage, ModelProviderInput } from "@hook/chat";
+import {
+  connectedProvider,
+  onboardingEntry,
+  onboardingSettings,
+  onboardingSkipKey,
+  providerSetupSkipped,
+  rememberProviderSkip,
+  type OnboardingState,
+} from "@hook/chat/onboarding";
 
 import { mobile } from "../lib/api";
 import type {
@@ -40,6 +49,9 @@ interface MobileState {
   ready: boolean;
   error: string | null;
   auth: AuthView | null;
+  /** First run: account chosen, then a provider connected or skipped. */
+  onboarding: OnboardingState;
+  onboardingError: string | null;
   chats: ChatMeta[];
   /** The open conversation, or null on the home screen. */
   activeId: string | null;
@@ -139,6 +151,13 @@ interface MobileState {
   chooseThinking: (level: string | null) => Promise<void>;
   /** Re-read the account view (plan, cloud switch, free window). */
   refreshAuth: () => Promise<void>;
+  /** Re-check provider readiness, awaiting account provider sync when enabled. */
+  prepareOnboarding: () => Promise<void>;
+  skipOnboarding: () => void;
+  /** Return to provider setup from the disabled composer or an error. */
+  openProviderOnboarding: () => void;
+  /** Make the just-connected provider the default and enter the app. */
+  finishOnboarding: () => Promise<void>;
   signIn: () => Promise<void>;
   signInWithGoogle: () => Promise<void>;
   cancelSignIn: () => Promise<void>;
@@ -153,6 +172,18 @@ interface MobileState {
   /** Re-read how full a conversation's context window is, for the meter. */
   refreshContext: (chatId: string) => Promise<void>;
   handlePreview: (event: PreviewView | { active: false }) => void;
+}
+
+/** Orders onboarding checks; an older account read must not replace a newer one. */
+let onboardingGeneration = 0;
+
+/** The last onboarding step this process reported: one event per step reached. */
+let reportedOnboardingStep: string | null = null;
+
+function reportOnboardingStep(step: "welcome" | "provider" | "complete") {
+  if (reportedOnboardingStep === step) return;
+  reportedOnboardingStep = step;
+  void mobile.trackEvent("onboarding_step", step).catch(() => undefined);
 }
 
 /** Orders overlapping list reads; higher is newer. */
@@ -179,6 +210,8 @@ export const useMobileChat = create<MobileState>((set, get) => ({
   ready: false,
   error: null,
   auth: null,
+  onboarding: "loading",
+  onboardingError: null,
   chats: [],
   activeId: null,
   messages: [],
@@ -237,6 +270,11 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         devices,
         preview: preview && preview.active ? preview : null,
       });
+      if (auth.signedIn || auth.local) {
+        void get().prepareOnboarding();
+      } else {
+        reportOnboardingStep("welcome");
+      }
       // Read the list after the auth view exists, so a sync event arriving at
       // the same time cannot be overwritten by a read that started before it.
       if (auth.signedIn) {
@@ -434,6 +472,7 @@ export const useMobileChat = create<MobileState>((set, get) => ({
   },
 
   async send() {
+    if (!connectedProvider(get().settings)) return;
     const { draft, draftImages, activeId, messages } = get();
     const text = draft.trim();
     if (!text && draftImages.length === 0) return;
@@ -689,6 +728,54 @@ export const useMobileChat = create<MobileState>((set, get) => ({
     }
   },
 
+  async prepareOnboarding() {
+    const auth = get().auth;
+    if (!auth || (!auth.signedIn && !auth.local)) return;
+    const generation = ++onboardingGeneration;
+    const current = () => generation === onboardingGeneration;
+    set({ onboarding: "loading", onboardingError: null });
+    try {
+      const local = await mobile.getSettings();
+      if (!current()) return;
+      let settings = await onboardingSettings(auth, local, () => mobile.onboardingSettings());
+      if (!current()) return;
+      const provider = connectedProvider(settings);
+      if (provider && !settings.model) {
+        settings = await mobile.setModel(`${provider.id}/${provider.model}`);
+        if (!current()) return;
+      }
+      const onboarding = onboardingEntry(settings, providerSetupSkipped(onboardingSkipKey("mobile", auth)));
+      set({ settings, onboarding });
+      if (onboarding === "complete" || onboarding === "provider") reportOnboardingStep(onboarding);
+    } catch (error) {
+      if (current()) set({ onboarding: "error", onboardingError: message(error) });
+    }
+  },
+
+  skipOnboarding() {
+    const auth = get().auth;
+    if (!auth || (!auth.signedIn && !auth.local)) return;
+    rememberProviderSkip(onboardingSkipKey("mobile", auth), true);
+    set({ onboarding: "skipped", onboardingError: null });
+  },
+
+  openProviderOnboarding() {
+    set({ onboarding: "provider", onboardingError: null });
+    reportOnboardingStep("provider");
+  },
+
+  async finishOnboarding() {
+    const generation = onboardingGeneration;
+    const provider = connectedProvider(get().settings);
+    if (!provider) throw new Error("Connect a provider to continue.");
+    const settings = await mobile.setModel(`${provider.id}/${provider.model}`);
+    if (generation !== onboardingGeneration) return;
+    const auth = get().auth;
+    if (auth) rememberProviderSkip(onboardingSkipKey("mobile", auth), false);
+    set({ settings, onboarding: "complete", onboardingError: null });
+    reportOnboardingStep("complete");
+  },
+
   async signIn() {
     try {
       get().handleAuth(await mobile.authLogin());
@@ -764,9 +851,15 @@ export const useMobileChat = create<MobileState>((set, get) => ({
    * reopen the app to see what the desktop already has.
    */
   handleAuth(view) {
-    const wasSignedIn = Boolean(get().auth?.signedIn);
+    const previous = get().auth;
+    const wasSignedIn = Boolean(previous?.signedIn);
+    const sameAccount = Boolean(
+      previous?.signedIn && view.signedIn && previous.email === view.email,
+    );
     set({ auth: view });
     if (!view.signedIn && !view.local) {
+      onboardingGeneration += 1;
+      set({ onboarding: "loading", onboardingError: null });
       if (wasSignedIn) {
         set({
           chats: [],
@@ -778,9 +871,10 @@ export const useMobileChat = create<MobileState>((set, get) => ({
           turns: {},
         });
       }
+      reportOnboardingStep("welcome");
       return;
     }
-    if (wasSignedIn) {
+    if (sameAccount) {
       // A plan change or a switch flipped on another product arrives here.
       void get().refreshSync();
       void get().refreshDevices();
@@ -790,16 +884,30 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         .catch(() => undefined);
       return;
     }
-    void mobile
-      .getSettings()
-      .then((settings) => {
-        if (!get().auth?.signedIn) return;
-        set({ settings });
-        void get().refreshSync();
-        mobile.syncNow();
-        return get().refreshChats();
-      })
-      .catch((error) => set({ error: message(error) }));
+    // A new account or local mode: decide whether first-run setup is needed.
+    set({ onboarding: "loading", onboardingError: null });
+    void get().prepareOnboarding();
+    if (view.signedIn) {
+      void mobile
+        .getSettings()
+        .then((settings) => {
+          if (!get().auth?.signedIn) return;
+          set({ settings });
+          void get().refreshSync();
+          mobile.syncNow();
+          return get().refreshChats();
+        })
+        .catch((error) => set({ error: message(error) }));
+    } else if (view.local) {
+      void mobile
+        .getSettings()
+        .then((settings) => {
+          if (!get().auth?.local) return;
+          set({ settings });
+          return get().refreshChats();
+        })
+        .catch((error) => set({ error: message(error) }));
+    }
   },
 
   /** The background sync applied something from the account. */

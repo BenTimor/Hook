@@ -674,6 +674,11 @@ export const demo = {
     };
   },
 
+  /** The browser preview has no credential sync to wait for. */
+  async onboardingSettings(): Promise<SettingsView> {
+    return this.getSettings();
+  },
+
   async setChatModel(chatId: string, model: string | null): Promise<ChatMeta> {
     demoModel = model;
     const chat = chats.find((item) => item.meta.id === chatId);

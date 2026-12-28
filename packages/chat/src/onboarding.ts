@@ -21,7 +21,7 @@ export async function onboardingSettings<T extends ProviderSettings>(
 }
 
 /** Only a device preference, scoped to product and account; never a credential. */
-export function onboardingSkipKey(product: "chat" | "workspace", auth: { signedIn: boolean; email?: string | null }): string {
+export function onboardingSkipKey(product: "chat" | "workspace" | "mobile", auth: { signedIn: boolean; email?: string | null }): string {
   return `hook.${product}.provider-skipped.${auth.signedIn ? `account:${auth.email ?? ""}` : "local"}`;
 }
 

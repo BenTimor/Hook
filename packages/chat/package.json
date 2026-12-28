@@ -8,6 +8,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./onboarding": "./src/onboarding.ts",
+    "./onboarding.css": "./src/onboarding.css",
     "./window.css": "./src/window.css",
     "./tailwind.css": "./src/tailwind.css"
   },

@@ -486,7 +486,9 @@ Contents:
 - `apps/mobile/` — Hook on a phone. One shell (`AppHeader` + `ChatDrawer`),
   three views (a new chat, a thread, the Workspace task list) and the sheets
   (preview, settings) and anchored attachment/chat-action menus, with `mobile.css` as the phone's
-  chrome. `useMobileAppearance` synchronizes the web palette metadata and the
+  chrome. Before the shell, `Onboarding.tsx` owns first-run sign-in and the
+  shared provider stages over `@hook/chat/onboarding`.
+ `useMobileAppearance` synchronizes the web palette metadata and the
   shared canvas RGB with `set_status_bar_style`: iOS window/controller traits,
   WebView/scroll-view backing colors and edge effects must follow the theme,
   including behind the keyboard. Sign-in is a light-status-icon override;

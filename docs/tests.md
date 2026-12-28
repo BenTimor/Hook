@@ -63,11 +63,12 @@ RFC 3339 dates, and a re-import that updates, skips or keeps a locally edited
 chat). No test starts a Node process or calls a model; the provider adapter is
 the only one that opens a socket, and it reads a local SSE fixture.
 
-`pnpm test:onboarding` checks that the desktop welcome waits for account providers,
-does not treat a failed lookup as an empty account, skips network reads for a
-local or sync-off window, and only admits a complete provider. The Rust sync
-tests also exercise the awaited provider refresh, account adoption, and its
-network-failure and sync-off paths.
+`pnpm test:onboarding` checks the shared readiness policy the desktop welcome
+and phone onboarding use: it waits for account providers, does not treat a
+failed lookup as an empty account, skips network reads for a local or sync-off
+window, only admits a complete provider, and isolates skip preferences per
+product, account and local mode. The Rust sync tests also exercise the awaited
+provider refresh, account adoption, and its network-failure and sync-off paths.
 
 The workspace suite (`server/workspace.test.mjs`) drives the real router against a
 temporary SQLite file: the role table, an invitation accepted in the product,

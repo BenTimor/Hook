@@ -279,7 +279,7 @@ export function ModelProviders({
                 autoCapitalize="none"
                 autoCorrect="off"
                 placeholder={variant === "onboarding" ? "My provider" : "Groq"}
-                autoFocus={variant === "onboarding"}
+                autoFocus={variant === "onboarding" && layout !== "phone"}
                 value={name}
                 required
                 onChange={(event) => setName(event.target.value)}

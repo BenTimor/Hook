@@ -66,6 +66,8 @@ test("skip preferences are isolated between products, accounts and local mode", 
     onboardingSkipKey("workspace", { signedIn: false }),
     onboardingSkipKey("workspace", { signedIn: true, email: "first@example.test" }),
     onboardingSkipKey("workspace", { signedIn: true, email: "second@example.test" }),
+    onboardingSkipKey("mobile", { signedIn: false }),
+    onboardingSkipKey("mobile", { signedIn: true, email: "first@example.test" }),
   ];
   assert.equal(new Set(keys).size, keys.length);
 });

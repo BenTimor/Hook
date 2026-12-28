@@ -102,8 +102,8 @@ export function SignIn() {
             <span>
               No account? Then nothing is synced and your chats stay on this
               phone; anonymous usage analytics is sent unless you turn it off in
-              Settings → Data & Sync. Add your own model provider in Settings
-              to chat.
+              Settings → Data & Sync. You&apos;ll connect your own model provider
+              next to chat.
             </span>
           )
         }

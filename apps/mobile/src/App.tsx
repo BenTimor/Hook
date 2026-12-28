@@ -9,9 +9,9 @@ import { AppHeader } from "./components/AppHeader";
 import { ChatDrawer } from "./components/ChatDrawer";
 import { Conversation } from "./components/Conversation";
 import { Home } from "./components/Home";
+import { Onboarding } from "./components/Onboarding";
 import { PreviewSheet } from "./components/PreviewSheet";
 import { SettingsSheet } from "./components/SettingsSheet";
-import { SignIn } from "./components/SignIn";
 import { WorkspaceTasks } from "./components/WorkspaceTasks";
 import { WorkspaceDocumentScreen } from "./components/WorkspaceDocumentScreen";
 import type { WorkspaceDocument } from "@hook/chat";
@@ -25,6 +25,8 @@ type View = "chats" | "workspace";
  * are the same chat surface with or without an id; Workspace is the other
  * section in the drawer. The chat, composer, report dialog and Workspace
  * preview all come from `@hook/chat`; what lives here is the phone's chrome.
+ * Before that shell opens, `Onboarding` keeps account choice, the shared
+ * provider readiness check and provider setup on one first-run surface.
  */
 export function App() {
   const ready = useMobileChat((s) => s.ready);
@@ -47,8 +49,12 @@ export function App() {
 
   // A phone with no account is still a phone running Hook: the screens below
   // read this, and only the parts that need an account are missing.
-  const inApp = Boolean(auth?.signedIn || auth?.local);
-  useMobileAppearance(ready && !inApp);
+  const active = Boolean(auth?.signedIn || auth?.local);
+  const onboarding = useMobileChat((s) => s.onboarding);
+  const inApp = active && (onboarding === "complete" || onboarding === "skipped");
+  // Only the sign-in hero paints the green band under the status bar; the
+  // provider stages sit on the plain canvas and read the normal status icons.
+  useMobileAppearance(ready && !active);
 
   useEffect(() => {
     void init();
@@ -84,22 +90,23 @@ export function App() {
   }, [init]);
 
   // Signing out puts every screen back to the start, so signing back in does
-  // not land on an archive or a task screen that was open before.
+  // not land on an archive or a task screen that was open before. Provider
+  // onboarding is not a sign-out and keeps the shell's place underneath.
   useEffect(() => {
-    if (!inApp) {
+    if (!active) {
       setView("chats");
       drawer.closeDrawer();
     }
     // The drawer handles are new on every render; only the account transition
     // should run this.
-  }, [inApp]);
+  }, [active]);
 
   if (!ready) {
     return <div className="screen splash" aria-busy="true" />;
   }
 
   if (!inApp) {
-    return <SignIn />;
+    return <Onboarding />;
   }
 
   const activeChat = chats.find((chat) => chat.id === activeId);

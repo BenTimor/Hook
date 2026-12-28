@@ -280,6 +280,12 @@ export const mobile = {
   getSettings: (): Promise<SettingsView> =>
     isTauri() ? invoke<SettingsView>("get_settings") : demo.getSettings(),
 
+  /** Wait for account providers before deciding whether first-run setup needs a key. */
+  onboardingSettings: (): Promise<SettingsView> =>
+    isTauri()
+      ? invoke<SettingsView>("onboarding_settings")
+      : demo.onboardingSettings(),
+
   setTheme: (theme: "light" | "dark"): Promise<SettingsView> =>
     isTauri() ? invoke<SettingsView>("set_theme", { theme }) : demo.setTheme(theme),
 

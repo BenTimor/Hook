@@ -109,6 +109,25 @@ It is the same code, not a second implementation:
   (which the mobile store used to ignore), and `hook://sync` reloads again when
   the background pull applies the desktop's conversations. No restart needed,
   and a chat streaming on this device is never replaced by the account's copy.
+- **First run is sign-in, then the shared provider gate.** Signing in or choosing
+  *Use this phone on its own* enters the provider stages in
+  `apps/mobile/src/components/Onboarding.tsx`. They use the same
+  `@hook/chat/onboarding` policy as the desktop welcome: a complete provider
+  opens the shell; a signed-in account with no local provider and cloud sync on
+  awaits `onboarding_settings` (`SyncEngine::refresh_providers`) before
+  deciding; an empty account, local mode or sync-off account gets the shared
+  `ModelProviders variant="onboarding"` form in place (without auto-focusing a
+  field, so the keyboard stays down until tapped). A failed lookup offers Retry,
+  direct provider setup, Skip or sign-out. **Skip for now** opens the shell with
+  the composer disabled and the shared **Connect a provider to start chatting.
+  Add a provider** hint; **Add a provider** returns to the same provider stage
+  without repeating account choice, and removing the last provider disables the
+  composer again. Skip is a localStorage preference keyed
+  `hook.mobile.provider-skipped.<account|local>`, cleared when a provider
+  connects. The loading, provider and error stages sit on the plain canvas with
+  the normal status-bar style; only the sign-in hero uses light status icons.
+  Onboarding steps report the same `onboarding_step` analytics values as the
+  desktop.
 - **The model picker takes no keyboard on a touch screen.** `ModelPicker` is
   the shared one, and on a desktop it focuses its search field the way a
   keyboard-driven list should. A phone has no keyboard to drive it with: the

@@ -26,7 +26,9 @@ one whose account service is asleep:
   account. On desktop, the welcome screen reveals the provider form in place
   if none is configured. Skip opens the shell with chat disabled and an Add a
   provider link back to setup. Standalone Workspace uses the same flow, with
-  projects still requiring sign-in; the phone keeps its Settings form.
+  projects still requiring sign-in; the phone shares the same readiness policy
+  after its own sign-in screen, using the shared provider form in place and the
+  same disabled composer and return link after Skip.
 
 `AuthView.local` is how every window knows. `signedIn` stays false — there is
 nobody to sign in — and nothing shows a login screen the person already skipped.
