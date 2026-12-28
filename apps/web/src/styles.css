@@ -5,7 +5,7 @@
  * has nothing to say about layout. Settings draws the shared
  * `packages/chat/src/settings/` sections with their own stylesheet. What is left
  * is the handful of things a tab has that a window does not: the sign-in pill,
- * the settings pane that replaces the thread, and a few words of help.
+ * the settings dialog over the thread, and a few words of help.
  */
 
 /* `.shell` is as tall as its parent, and the page is the window here. */
@@ -13,13 +13,6 @@ html,
 body,
 #root {
   height: 100%;
-}
-
-/* Settings is the pane, not a modal: `SettingsLayout` fills it and its own
- * content column does the scrolling, exactly as inside the chat window's sheet. */
-.pane-body > .settings-layout {
-  flex: 1;
-  min-height: 0;
 }
 
 /* The way to the desktop app, at the very bottom of the rail, under the quiet

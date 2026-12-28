@@ -26,6 +26,12 @@ uses the same readiness policy and provider form behind its own sign-in screen
 
 ## The settings dialog
 
+Hook Web opens Settings in the same bounded dialog as desktop, above the current
+conversation, with a Close button in the header. Close, Escape or the backdrop
+returns to that conversation with its draft and scroll position intact. Chat
+shortcuts stay inactive while Settings is open. Workspace Web already uses the
+desktop Workspace settings dialog and the same close behavior.
+
 Settings (gear in the sidebar footer) is a two-pane dialog: grouped pages on the
 left, one subject on the right. The page list is one shared directory in
 `packages/chat/src/settings/pages.tsx`, so Hook, Hook Web and Hook Workspace

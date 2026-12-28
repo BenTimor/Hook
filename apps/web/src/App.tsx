@@ -35,7 +35,7 @@ import type {
   ShellHit,
   StreamStep,
 } from "@hook/chat";
-import { HookMark, InstallCta } from "@hook/ui";
+import { Dialog, HookMark, InstallCta } from "@hook/ui";
 import {
   Code2,
   FileText,
@@ -652,6 +652,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
   // and Escape to stop a running turn.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (panel === "settings" || event.defaultPrevented) return;
       const mod = event.metaKey || event.ctrlKey;
       if (!mod) {
         if (event.key === "Escape" && state.busy) {
@@ -677,7 +678,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [state.busy]);
+  }, [state.busy, panel]);
 
   const remove = useCallback(
     async (chatId: string) => {
@@ -992,6 +993,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
           <button
             className="foot-btn"
             title="Settings"
+            aria-haspopup="dialog"
             onClick={() => {
               const next = panel === "settings" ? "none" : "settings";
               setPanel(next);
@@ -1019,7 +1021,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
 
       <main className="pane">
         <div className="pane-head">
-          <h1 className="pane-title">{panel === "settings" ? "Settings" : title}</h1>
+          <h1 className="pane-title">{title}</h1>
           {/* A guest's way in, in the corner the products keep the account.
               Settings draws its own sign-in card on its Account page, so the
               corner button stands down while the panel is open rather than
@@ -1028,62 +1030,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
         </div>
 
         <div className="pane-body">
-          {panel === "settings" ? (
-            <SettingsPage
-              settings={settings}
-              account={{
-                signedIn,
-                name: account?.name ?? null,
-                email: account?.email ?? null,
-              }}
-              credits={credits}
-              creditsLoading={creditsLoading}
-              creditsError={creditsError}
-              onRefreshCredits={() => {
-                const current = engineRef.current;
-                if (current) void refreshCredits(current);
-              }}
-              memory={memoryApi}
-              onMemoryChanged={() => kick()}
-              onOpenChat={(chatId) => {
-                setPanel("none");
-                void open(chatId);
-              }}
-              onSave={async (next) => {
-                await engineRef.current?.saveSettings(JSON.stringify(next));
-                rememberAnalyticsEnabled(next.analytics_enabled !== false);
-                // The palette is this window's, so it changes now; the rest of
-                // the document is what the next read sees.
-                applyTheme(next.theme);
-                setSettings(next);
-              }}
-              onEndpoint={async (endpoint) => {
-                await engineRef.current?.setEndpoint(endpoint ? JSON.stringify(endpoint) : "null");
-                setSettings(
-                  withAnalyticsPreference(
-                    parse<Settings>(await engineRef.current!.settings()),
-                  ),
-                );
-                track(endpoint ? "byok_saved" : "byok_removed");
-              }}
-              authError={authError}
-              onSignOut={async () => {
-                await endWebSession();
-                location.reload();
-              }}
-              footprint={footprint}
-              onWipe={() => {
-                void (async () => {
-                  await engineRef.current?.wipe();
-                  await erase();
-                  forgetAnalyticsId();
-                  location.reload();
-                })();
-              }}
-              sync={{ phase: sync.phase, note: syncNote(sync, signedIn) }}
-              onSync={() => kick()}
-            />
-          ) : state.messages.length ? (
+          {state.messages.length ? (
             <>
               <Thread
                 messages={state.messages}
@@ -1147,6 +1094,70 @@ export function App({ account, authError }: { account: AccountUser | null; authE
           )}
         </div>
       </main>
+      <Dialog
+        open={panel === "settings"}
+        title="Settings"
+        description={signedIn ? account?.email ?? "Signed in" : "This browser only"}
+        onClose={() => setPanel("none")}
+        width={920}
+        className="settings-dialog"
+        bodyClassName="settings-dialog-body"
+      >
+        <SettingsPage
+          settings={settings}
+          account={{
+            signedIn,
+            name: account?.name ?? null,
+            email: account?.email ?? null,
+          }}
+          credits={credits}
+          creditsLoading={creditsLoading}
+          creditsError={creditsError}
+          onRefreshCredits={() => {
+            const current = engineRef.current;
+            if (current) void refreshCredits(current);
+          }}
+          memory={memoryApi}
+          onMemoryChanged={() => kick()}
+          onOpenChat={(chatId) => {
+            setPanel("none");
+            void open(chatId);
+          }}
+          onSave={async (next) => {
+            await engineRef.current?.saveSettings(JSON.stringify(next));
+            rememberAnalyticsEnabled(next.analytics_enabled !== false);
+            // The palette is this window's, so it changes now; the rest of
+            // the document is what the next read sees.
+            applyTheme(next.theme);
+            setSettings(next);
+          }}
+          onEndpoint={async (endpoint) => {
+            await engineRef.current?.setEndpoint(endpoint ? JSON.stringify(endpoint) : "null");
+            setSettings(
+              withAnalyticsPreference(
+                parse<Settings>(await engineRef.current!.settings()),
+              ),
+            );
+            track(endpoint ? "byok_saved" : "byok_removed");
+          }}
+          authError={authError}
+          onSignOut={async () => {
+            await endWebSession();
+            location.reload();
+          }}
+          footprint={footprint}
+          onWipe={() => {
+            void (async () => {
+              await engineRef.current?.wipe();
+              await erase();
+              forgetAnalyticsId();
+              location.reload();
+            })();
+          }}
+          sync={{ phase: sync.phase, note: syncNote(sync, signedIn) }}
+          onSync={() => kick()}
+        />
+      </Dialog>
     </div>
   );
 }
