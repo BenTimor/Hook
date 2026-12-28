@@ -17,7 +17,16 @@
  *   node browser/tools/smoke.mjs --newtab              # the new tab page, and that
  *                                                    # a new tab is ours at all
  *   node browser/tools/smoke.mjs --host                # the browser starts its own
- *                                                    # Hook host when it is not answering
+ *                                                    # Hook host when it is not answering,
+ *                                                    # adopts a running one, keeps a slow
+ *                                                    # request on its host, and hook-host
+ *                                                    # is a singleton (the W1 lifecycle
+ *                                                    # scenarios, each in a private
+ *                                                    # shared folder)
+ *   node browser/tools/smoke.mjs --host-lifecycle    # only the four scenarios
+ *   node browser/tools/smoke.mjs --host --host-binary <hook-host.exe>
+ *   HOOK_SHARED_DIR=<dir> node browser/tools/smoke.mjs  # a shared folder of its own,
+ *                                                    # not ~/.hook
  *   node browser/tools/smoke.mjs --no-google          # nothing but the updater
  *                                                    # may talk to Google
  *   node browser/tools/smoke.mjs --shot hook.png       # screenshots too
@@ -44,11 +53,11 @@
  * `ws` is the repository's dependency, so this runs from a checkout with
  * `pnpm install` done; nothing here is part of a release.
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import WebSocket from "ws";
@@ -68,6 +77,7 @@ const SWITCHES = [
   "components",
   "newtab",
   "host",
+  "host-lifecycle",
   "no-google",
   "code",
   "adblock",
@@ -123,12 +133,12 @@ function connect(socketUrl) {
       socket.send(JSON.stringify({ id, method, params }));
     });
 
-  const evaluate = async (expression) => {
+  const evaluate = async (expression, timeout = 20000) => {
     const result = await send("Runtime.evaluate", {
       expression,
       awaitPromise: true,
       returnByValue: true,
-      timeout: 20000,
+      timeout,
     });
     if (result.exceptionDetails) {
       throw new Error(result.exceptionDetails.exception?.description ?? "exception");
@@ -158,6 +168,11 @@ const problemsOf = (client) =>
  * platform's application-data directory everywhere else.
  */
 function sharedDir() {
+  // `paths::SharedDir()` in the browser honours this override, so a check that
+  // must not touch the machine's own channel — or the Hook Browser that is open
+  // on it — can point the browser and the host it launches at a folder of its
+  // own.
+  if (process.env.HOOK_SHARED_DIR) return process.env.HOOK_SHARED_DIR;
   if (process.platform === "win32") {
     const home = process.env.USERPROFILE;
     return home ? join(home, ".hook") : null;
@@ -655,6 +670,559 @@ async function startCodeHost(root) {
   };
 }
 
+// ------------------------------------------------------- the host lifecycle --
+//
+// W1 of docs/plans/browser-host-and-turn-ownership.md, proved by running it:
+//
+//   (a) a hook-host already running when the browser starts is adopted, not
+//       doubled;
+//   (b) a slow channel request starts no second host, and the channel stays on
+//       it — the page's host-call route keeps the run's own budget, past the old
+//       30 s ceiling;
+//   (c) a second hook-host against a shared folder one is serving exits 0,
+//       says so on stderr, and writes nothing;
+//   (d) closing the browser kills the host it adopted.
+//
+// Every scenario runs in a shared folder of its own (HOOK_SHARED_DIR), so the
+// machine's real Hook Browser and its host are neither consulted nor disturbed —
+// and a check that passes here cannot have passed because of them.
+
+const HOST_IMAGE = process.platform === "win32" ? "hook-host.exe" : "hook-host";
+
+/** The verdict on a second hook-host started against a shared folder one serves. */
+export function singletonProblems({ before, after, code, stderr }) {
+  const problems = [];
+  if (code !== 0) problems.push(`the second hook-host exited ${code}, not 0`);
+  if (!String(stderr ?? "").trim()) problems.push("the second hook-host printed nothing to stderr");
+  if (before === null || before === undefined) {
+    problems.push("no descriptor existed before the second hook-host ran");
+  } else if (after !== before) {
+    problems.push("the second hook-host replaced the live descriptor");
+  }
+  return problems;
+}
+
+/** The verdict on a browser that found its own host already running. */
+export function adoptionProblems({ hostPid, descriptor, launched }) {
+  const problems = [];
+  if (!descriptor || descriptor.pid !== hostPid) {
+    problems.push(
+      `the browser replaced the running host (pid ${hostPid}) with ` +
+        (descriptor ? `pid ${descriptor.pid}` : "no descriptor"),
+    );
+  }
+  if (launched > 0) {
+    problems.push(`the browser started ${launched} hook-host process(es) beside the adopted host`);
+  }
+  return problems;
+}
+
+/** The hook-host binary a build would launch: beside chrome.exe, in args.gn, or in target/. */
+export function hostBinaryFor(chromeBinary, flags) {
+  if (typeof flags?.get?.("host-binary") === "string") {
+    const explicit = resolve(flags.get("host-binary"));
+    return existsSync(explicit) ? explicit : null;
+  }
+  const beside = join(dirname(chromeBinary), HOST_IMAGE);
+  if (existsSync(beside)) return beside;
+  const argsGn = join(dirname(chromeBinary), "args.gn");
+  if (existsSync(argsGn)) {
+    const match = /^\s*hook_host_path\s*=\s*"([^"]+)"/m.exec(readFileSync(argsGn, "utf8"));
+    if (match && existsSync(match[1])) return match[1];
+  }
+  for (const kind of ["release", "debug"]) {
+    const candidate = join(repoRoot, "target", kind, HOST_IMAGE);
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+/** hook-host processes, with the parent that started each (empty off Windows). */
+function hostProcesses() {
+  if (process.platform !== "win32") return [];
+  const command =
+    "Get-CimInstance Win32_Process -Filter \"Name='hook-host.exe'\" | " +
+    "Select-Object ProcessId,ParentProcessId,ExecutablePath | ConvertTo-Json -Compress";
+  const out = spawnSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", command], {
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 20000,
+  });
+  if (out.status !== 0) return [];
+  try {
+    const parsed = JSON.parse(out.stdout || "[]");
+    return (Array.isArray(parsed) ? parsed : [parsed]).map((row) => ({
+      pid: row.ProcessId,
+      parent: row.ParentProcessId,
+      path: String(row.ExecutablePath ?? ""),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+/** Stops one process tree by the pid this check started (never by image name). */
+function killTree(pid) {
+  if (!pid) return;
+  try {
+    if (process.platform === "win32") {
+      spawnSync("taskkill", ["/F", "/T", "/PID", String(pid)], { stdio: "ignore", windowsHide: true });
+    } else {
+      process.kill(pid, "SIGKILL");
+    }
+  } catch {
+    // already gone
+  }
+}
+
+/** Poll until `check` answers something truthy, or the deadline passes. */
+async function until(check, within, every = 250) {
+  const deadline = Date.now() + within;
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() >= deadline) return null;
+    await sleep(every);
+  }
+}
+
+const descriptorPathOf = (shared) => join(shared, "browser-channel.browser.json");
+
+/** The descriptor a host published in `shared`, once it answers /health, or null. */
+async function waitForHost(shared, within) {
+  return until(async () => {
+    if (!existsSync(descriptorPathOf(shared))) return null;
+    let descriptor;
+    try {
+      descriptor = JSON.parse(readFileSync(descriptorPathOf(shared), "utf8"));
+    } catch {
+      return null;
+    }
+    if (!descriptor?.port) return null;
+    const health = await descriptorAlive(descriptor);
+    return health ? { ...descriptor, health } : null;
+  }, within);
+}
+
+/** What /health answers from `port`, or null. */
+async function healthOf(port) {
+  try {
+    const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+    return health?.ok ? health : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A browser of its own for one lifecycle scenario, on a shared folder of its own. */
+async function launchLifecycleBrowser(binary, { profile, port, shared }) {
+  const child = spawn(
+    binary,
+    [
+      `--user-data-dir=${profile}`,
+      "--no-default-browser-check",
+      "--disable-breakpad",
+      "--disable-backgrounding-occluded-windows",
+      "--disable-renderer-backgrounding",
+      "--disable-features=CalculateNativeWinOcclusion",
+      `--remote-debugging-port=${port}`,
+      PAGE,
+    ],
+    {
+      env: { ...process.env, HOOK_SHARED_DIR: shared },
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: false,
+    },
+  );
+  const log = [];
+  child.stdout?.on("data", (chunk) => log.push(String(chunk)));
+  child.stderr?.on("data", (chunk) => log.push(String(chunk)));
+  const version = await waitFor(`http://127.0.0.1:${port}/json/version`, 60000);
+  if (!version) {
+    killTree(child.pid);
+    throw new Error(`the browser never answered on port ${port}: ${log.join("").slice(-400)}`);
+  }
+  return { child, port, log };
+}
+
+/** The chrome://hook page of a running browser, connected over CDP. */
+async function hookPage(browser) {
+  let targets = await waitFor(`http://127.0.0.1:${browser.port}/json/list`, 5000);
+  if (!targets?.some((target) => target.type === "page" && target.url === PAGE)) {
+    await fetch(`http://127.0.0.1:${browser.port}/json/new?${PAGE}`, { method: "PUT" }).catch(() => {});
+    await sleep(1500);
+    targets = (await waitFor(`http://127.0.0.1:${browser.port}/json/list`, 5000)) ?? [];
+  }
+  const target = targets.find((row) => row.type === "page" && row.url === PAGE);
+  if (!target) throw new Error("chrome://hook did not open in the lifecycle browser");
+  const client = connect(target.webSocketDebuggerUrl);
+  await client.opened;
+  await client.send("Runtime.enable");
+  await client.send("Page.enable");
+  await sleep(1000);
+  return client;
+}
+
+/**
+ * Closes a browser the way a person does — Browser.close over the browser-level
+ * CDP socket, which is chrome::ExitIgnoreUnloadHandlers and runs the process's
+ * AtExitManager — rather than killing it, which would prove nothing about (d).
+ */
+async function closeLifecycleBrowser(browser) {
+  const version = await waitFor(`http://127.0.0.1:${browser.port}/json/version`, 5000);
+  if (version?.webSocketDebuggerUrl) {
+    const socket = new WebSocket(version.webSocketDebuggerUrl);
+    try {
+      await new Promise((done, bad) => {
+        socket.on("open", done);
+        socket.on("error", bad);
+      });
+      socket.send(JSON.stringify({ id: 1, method: "Browser.close" }));
+      await sleep(500);
+      socket.close();
+    } catch {
+      // fall through to the kill below
+    }
+  }
+  await until(() => !processAlive(browser.child.pid), 20000, 250);
+  if (processAlive(browser.child.pid)) killTree(browser.child.pid);
+}
+
+/** The page's own channel check: the same Check the dock runs on load. */
+const CHANNEL_JS = `(async () => {
+  const module = await import("./hook.mojom-webui.js");
+  return await module.PageHandler.getRemote().getChannel();
+})()`;
+
+/**
+ * A host that answers /health and holds two responses past the channel's old
+ * 30 s ceiling: the first plain GET /chats, and the first host call on
+ * POST /browser/runtime/<run>/call. Its descriptor names pid 0 on purpose:
+ * this is the check's own Node process, and a descriptor that named it would
+ * have the browser terminate the check when the browser exits.
+ */
+async function startSlowFakeHost(shared, holdMs = 32000) {
+  const token = `smoke-slow-${Math.random().toString(36).slice(2)}`;
+  const state = { slowChats: false, slowCalls: false, health: 0, chats: 0, calls: 0 };
+  const json = (res, status, body) => {
+    if (res.writableEnded || res.destroyed) return;
+    const text = JSON.stringify(body);
+    try {
+      res.writeHead(status, {
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(text),
+        connection: "close",
+      });
+      res.end(text);
+    } catch {
+      // The client gave up on this one: expected for the slow routes.
+    }
+  };
+  const server = createServer(async (req, res) => {
+    const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const raw = Buffer.concat(chunks).toString("utf8");
+    if (path === "/health") {
+      state.health += 1;
+      return json(res, 200, { ok: true, product: "browser", version: "smoke-slow" });
+    }
+    if (req.headers.authorization !== `Bearer ${token}`) {
+      return json(res, 403, { ok: false, error: "The channel needs its token." });
+    }
+    if (path === "/browser/tasks") {
+      // Held, like the host holds it, so the browser's poller is not a busy loop.
+      await sleep(8000);
+      return json(res, 200, { ok: true, task: null });
+    }
+    if (path === "/chats") {
+      state.chats += 1;
+      if (!state.slowChats) {
+        state.slowChats = true;
+        await sleep(holdMs);
+      }
+      return json(res, 200, {
+        ok: true,
+        chats: [{ id: "fake", title: "Fake host", updatedAt: 1, busy: false, unsynced: false }],
+      });
+    }
+    if (path === "/auth/status") {
+      return json(res, 200, { ok: true, signIn: { signedIn: false, state: "signed_out" } });
+    }
+    if (path === "/settings") {
+      return json(res, 200, { ok: true, advancedMode: false });
+    }
+    const call = /^\/browser\/runtime\/([^/]+)\/call$/.exec(path);
+    if (call) {
+      state.calls += 1;
+      if (!state.slowCalls) {
+        state.slowCalls = true;
+        await sleep(holdMs);
+      }
+      let body = {};
+      try {
+        body = raw ? JSON.parse(raw) : {};
+      } catch {
+        body = {};
+      }
+      return json(res, 200, {
+        ok: true,
+        answer: { ok: true, value: { called: body.name ?? "", slow: true } },
+      });
+    }
+    return json(res, 404, { ok: false, error: "No such route." });
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const port = server.address().port;
+  writeFileSync(
+    descriptorPathOf(shared),
+    JSON.stringify({ port, token, pid: 0, product: "browser", version: "smoke-slow" }),
+  );
+  return {
+    port,
+    token,
+    state,
+    stop: () => {
+      server.closeAllConnections?.();
+      server.close();
+    },
+  };
+}
+
+/**
+ * The four lifecycle scenarios of docs/plans/browser-host-and-turn-ownership.md
+ * (W1), each in a shared folder of its own. Returns the failure sentences.
+ */
+async function hostLifecycle({ binary, flags, basePort }) {
+  const failures = [];
+  const hostBinary = hostBinaryFor(binary, flags);
+  if (!hostBinary) {
+    failures.push(
+      "--host's lifecycle checks need the hook-host binary: pass --host-binary <path>, or build it (pnpm browser:host)",
+    );
+    return failures;
+  }
+  console.log(`    lifecycle host binary: ${hostBinary}`);
+  const previousShared = process.env.HOOK_SHARED_DIR;
+  const shared = mkdtempSync(join(tmpdir(), "hook-smoke-shared-"));
+  process.env.HOOK_SHARED_DIR = shared;
+  const resetShared = () => {
+    for (const name of DESCRIPTOR_NAMES) {
+      try {
+        unlinkSync(join(shared, name));
+      } catch {
+        // absent is what we want
+      }
+    }
+  };
+  const hostEnv = (data) => ({ ...process.env, HOOK_SHARED_DIR: shared, HOOK_DATA_DIR: data });
+
+  try {
+    // ---- (c) a second hook-host on a live shared folder exits, writes nothing ----
+    step("host lifecycle (c): a second hook-host leaves the live descriptor alone");
+    {
+      const data = mkdtempSync(join(tmpdir(), "hook-smoke-hostdata-"));
+      const first = spawn(hostBinary, [], {
+        env: hostEnv(data),
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      const firstErrors = [];
+      first.stderr?.on("data", (chunk) => firstErrors.push(String(chunk)));
+      const up = await waitForHost(shared, 30000);
+      if (!up || up.pid !== first.pid) {
+        failures.push(
+          `the hook-host started by hand never published a descriptor answering /health${firstErrors.length ? `: ${firstErrors.join("").trim().slice(-300)}` : ""}`,
+        );
+      } else {
+        const before = readFileSync(descriptorPathOf(shared), "utf8");
+        const second = spawnSync(hostBinary, [], {
+          env: hostEnv(data),
+          encoding: "utf8",
+          timeout: 30000,
+          windowsHide: true,
+        });
+        const after = existsSync(descriptorPathOf(shared))
+          ? readFileSync(descriptorPathOf(shared), "utf8")
+          : null;
+        failures.push(
+          ...singletonProblems({ before, after, code: second.status, stderr: second.stderr ?? "" }),
+        );
+        if (!(await healthOf(up.port))) {
+          failures.push("the live host stopped answering after the second hook-host ran");
+        } else {
+          const line = String(second.stderr ?? "").trim().split(/\r?\n/)[0] ?? "";
+          console.log(`    second hook-host: exited ${second.status} — ${line}`);
+        }
+      }
+      killTree(first.pid);
+      await until(() => !processAlive(first.pid), 5000);
+      rmSync(data, { recursive: true, force: true });
+      resetShared();
+    }
+
+    // ---- (a) a host already running is adopted, not doubled; (d) it dies with the browser ----
+    step("host lifecycle (a)+(d): a running host is adopted, not doubled, and dies with the browser");
+    {
+      const data = mkdtempSync(join(tmpdir(), "hook-smoke-hostdata-"));
+      const host = spawn(hostBinary, [], {
+        env: hostEnv(data),
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      const hostPid = host.pid;
+      const hostErrors = [];
+      host.stderr?.on("data", (chunk) => hostErrors.push(String(chunk)));
+      const up = await waitForHost(shared, 30000);
+      if (!up || up.pid !== hostPid) {
+        failures.push("the host started before the browser did not publish a descriptor answering /health");
+      } else {
+        const beforeProcesses = new Set(hostProcesses().map((row) => row.pid));
+        const profile = mkdtempSync(join(tmpdir(), "hook-smoke-adopt-"));
+        const port = basePort + 50;
+        let browser = null;
+        let client = null;
+        try {
+          browser = await launchLifecycleBrowser(binary, { profile, port, shared });
+          client = await hookPage(browser);
+          const channel = await until(async () => {
+            const reply = await client.evaluate(CHANNEL_JS).catch(() => null);
+            return reply?.available ? reply : null;
+          }, 30000, 500);
+          const descriptor = readDescriptor();
+          const launched = hostProcesses().filter((row) => row.parent === browser.child.pid);
+          failures.push(...adoptionProblems({ hostPid, descriptor, launched: launched.length }));
+          const newcomers = [...new Set(hostProcesses().map((row) => row.pid))].filter(
+            (pid) => !beforeProcesses.has(pid) && pid !== hostPid,
+          );
+          if (newcomers.length) {
+            failures.push(`the browser started hook-host during (a): pid ${newcomers.join(", ")}`);
+          }
+          if (!channel) failures.push("the page's channel check never said available with a host already running");
+          if (!failures.length) console.log(`    adopted host pid ${hostPid}: alive, not doubled, channel available`);
+
+          // (d) the person closes the browser: ExitIgnoreUnloadHandlers runs the
+          // AtExitManager, which is what terminates an adopted host.
+          client.close();
+          client = null;
+          await closeLifecycleBrowser(browser);
+          browser = null;
+          const gone = await until(() => !processAlive(hostPid), 15000);
+          if (!gone) failures.push(`the adopted host (pid ${hostPid}) outlived the browser`);
+          else console.log(`    adopted host pid ${hostPid} died with the browser`);
+          if (!gone) killTree(hostPid);
+        } catch (failure) {
+          failures.push(`the adoption check failed: ${String(failure).slice(0, 300)}`);
+        } finally {
+          client?.close();
+          if (browser) killTree(browser.child.pid);
+          killTree(hostPid);
+          await sleep(500);
+          rmSync(profile, { recursive: true, force: true });
+          rmSync(data, { recursive: true, force: true });
+          resetShared();
+        }
+      }
+    }
+
+    // ---- (b) a slow request starts no second host and the channel stays on it ----
+    step("host lifecycle (b): a slow request starts no second host, and the host call keeps its budget");
+    {
+      const fake = await startSlowFakeHost(shared);
+      const profile = mkdtempSync(join(tmpdir(), "hook-smoke-slow-"));
+      const port = basePort + 51;
+      let browser = null;
+      let client = null;
+      try {
+        browser = await launchLifecycleBrowser(binary, { profile, port, shared });
+        const beforeProcesses = new Set(hostProcesses().map((row) => row.pid));
+        client = await hookPage(browser);
+        const ready = await until(async () => {
+          const reply = await client.evaluate(CHANNEL_JS).catch(() => null);
+          return reply?.available ? reply : null;
+        }, 30000, 500);
+        if (!ready) failures.push("the channel never came up against the slow fake host");
+
+        // 1. A plain request the host holds past 30 s: this caller gets a sentence
+        //    and nothing else — no port refused, no host started.
+        const listChats = `(async () => {
+          const module = await import("./hook.mojom-webui.js");
+          const started = Date.now();
+          const reply = await module.PageHandler.getRemote().listChats();
+          return { ...reply, ms: Date.now() - started };
+        })()`;
+        const slow = await client.evaluate(listChats, 90000);
+        if (!/time|answer/i.test(slow?.error ?? "")) {
+          failures.push(`the slow plain request answered ${JSON.stringify(slow)}, expected a timeout sentence`);
+        }
+        const descriptorAfterSlow = readDescriptor();
+        const launched = hostProcesses().filter((row) => row.parent === browser.child.pid);
+        if (!descriptorAfterSlow || descriptorAfterSlow.port !== fake.port) {
+          failures.push(`the descriptor moved after the slow request (now ${JSON.stringify(descriptorAfterSlow)})`);
+        }
+        if (launched.length) failures.push(`a slow request started ${launched.length} hook-host process(es)`);
+
+        // 2. The channel is still on the same host: the next request answers with
+        //    the fake host's own list.
+        const again = await client.evaluate(listChats, 30000);
+        if (again?.error || again?.chats?.[0]?.id !== "fake") {
+          failures.push(`the request after the slow one did not reach the same host: ${JSON.stringify(again)}`);
+        }
+
+        // 3. The host-call route keeps the run's budget: the page passes the
+        //    remaining deadline + 15 s down, and the browser's backstop sits above
+        //    the host's answer instead of the old fixed 30 s under it.
+        const call = `(async () => {
+          const module = await import("./hook.mojom-webui.js");
+          const started = Date.now();
+          const reply = await module.PageHandler.getRemote().runCall("run1", "shell.run", "{}", 45000);
+          return { ...reply, ms: Date.now() - started };
+        })()`;
+        const slowCall = await client.evaluate(call, 90000);
+        let answer = null;
+        try {
+          answer = JSON.parse(slowCall?.answer ?? "null");
+        } catch {
+          answer = null;
+        }
+        if (!answer?.ok || answer?.value?.called !== "shell.run") {
+          failures.push(`the slow host call did not succeed: ${JSON.stringify(slowCall).slice(0, 300)}`);
+        } else if ((slowCall.ms ?? 0) < 30000) {
+          failures.push(`the slow host call answered in ${slowCall.ms} ms, not held past 30 s: nothing was proven`);
+        } else {
+          console.log(`    slow host call: answered after ${Math.round(slowCall.ms / 1000)} s, past the old 30 s ceiling`);
+        }
+
+        // 4. Still one host, still the fake, after both slow requests.
+        const after = readDescriptor();
+        if (!after || after.port !== fake.port) failures.push("the descriptor moved after the slow host call");
+        const born = [...new Set(hostProcesses().map((row) => row.pid))].filter(
+          (pid) => !beforeProcesses.has(pid),
+        );
+        if (born.length) failures.push(`a slow request started hook-host pid ${born.join(", ")}`);
+      } catch (failure) {
+        failures.push(`the slow-request check failed: ${String(failure).slice(0, 300)}`);
+      } finally {
+        client?.close();
+        fake.stop();
+        if (browser) killTree(browser.child.pid);
+        await sleep(500);
+        rmSync(profile, { recursive: true, force: true });
+        resetShared();
+      }
+    }
+  } finally {
+    if (previousShared === undefined) delete process.env.HOOK_SHARED_DIR;
+    else process.env.HOOK_SHARED_DIR = previousShared;
+    try {
+      rmSync(shared, { recursive: true, force: true });
+    } catch {
+      // a locked shared file is not worth failing the check
+    }
+  }
+  return failures;
+}
+
 // ---------------------------------------------------------------------- main --
 
 export async function main(argv) {
@@ -692,6 +1260,21 @@ export async function main(argv) {
   if (!existsSync(binary)) {
     console.error(fail(`no browser at ${binary}; run node browser/tools/build.mjs first.`));
     return 1;
+  }
+
+  // The W1 lifecycle scenarios on their own (docs/browser-host.md, "What --host
+  // checks"): each launches its own browser on a shared folder of its own, so
+  // this needs the built browser and the hook-host binary and nothing else —
+  // not the machine's shared folder, and not a hook-host left running there.
+  if (flags.get("host-lifecycle") === true) {
+    const problems = await hostLifecycle({ binary, flags, basePort: port });
+    if (problems.length) {
+      console.error(fail("Host lifecycle checks failed:"));
+      for (const problem of problems) console.error(`  - ${problem}`);
+      return 1;
+    }
+    console.log(ok("Host lifecycle checks passed."));
+    return 0;
   }
 
   // The sandbox check needs a host that asks for a script. Standing one up here
@@ -1845,6 +2428,13 @@ window.__adblockProbe = (async () => {
     } catch {
       // a locked profile file is not worth failing the check
     }
+  }
+
+  // The lifecycle scenarios of W1: adoption, a slow request, the singleton, and
+  // a browser closed the way a person closes it. Each launches its own browser
+  // on a shared folder of its own, after this launch is over.
+  if (hostCheck) {
+    failures.push(...(await hostLifecycle({ binary, flags, basePort: port })));
   }
 
   if (failures.length) {

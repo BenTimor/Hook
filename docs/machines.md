@@ -55,7 +55,12 @@ puts a row of its own on the list — see **Hook Web** below.
   draws: the answer, the code box, the status line. Close the laptop's window
   and the tray keeps Hook and its agents running; **Quit Hook** in the tray
   stops them. The phone can watch the same conversation and continue it by
-  naming the same machine; a child's own turn stays on its host.
+  naming the same machine; a child's own turn stays on its host. The owner of a
+  turn is the process running it, not the whole computer: Hook's window and
+  Hook Browser's own host share one device id, so the lease names the process
+  too — a message sent from one window is steered into the turn the other one
+  runs, Stop from either reaches it, and the other window reads the turn as
+  running elsewhere rather than starting a second engine.
 - **Previews.** A preview served by a computer is opened through
   `<ticket>.preview.hookcode.io`, with the account service as the middleman. The
   machine dials out; nothing needs a forwarded port. The ticket is short-lived

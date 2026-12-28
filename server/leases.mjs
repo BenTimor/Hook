@@ -32,10 +32,40 @@ function leaseOf(row, now) {
   return {
     chatId: row.chat_id,
     ownerDevice: row.owner_device,
+    ownerInstance: row.owner_instance ?? null,
     epoch: row.epoch,
     expiresAt: row.expires_at,
     live: row.expires_at > now,
   };
+}
+
+/**
+ * Whether a process is the owner a lease names. Ownership is the (device,
+ * instance) pair: the products on one computer share a device id (one account
+ * file), so the device alone does not say which process holds a conversation's
+ * turn. An older client sends no instance, and a lease row written before
+ * instances existed has `owner_instance` NULL; when either side is missing,
+ * the comparison falls back to the device id alone — the rule from before
+ * instances existed.
+ */
+function sameOwner(ownerDevice, ownerInstance, device, instance) {
+  if (ownerDevice !== device) return false;
+  const mine = instance ?? "";
+  const theirs = ownerInstance ?? "";
+  if (!mine || !theirs) return true;
+  return mine === theirs;
+}
+
+/** Whether a lease (as `readLease` returns it) is held by this process. */
+export function ownsLease(lease, device, instance = "") {
+  if (!lease) return false;
+  return sameOwner(lease.ownerDevice, lease.ownerInstance, device, instance);
+}
+
+/** An instance id is a process launch's random id: a string of at most 64. */
+function instanceOf(instance) {
+  const value = instance ?? "";
+  return typeof value === "string" && value.length <= 64 ? value : null;
 }
 
 function ttlOf(requested) {
@@ -55,20 +85,32 @@ export function readLease(db, subject, chatId, now = Date.now()) {
 
 /**
  * Claim a chat's turn. Granted when nobody holds a live lease, when the holder
- * is this device (a re-claim renews the same epoch), or when the holder let it
- * expire. A live lease held by another device is refused with the holder's
- * epoch so the caller can wait or stand down.
+ * is this process — the same device and instance, which renews the same epoch —
+ * or when the holder let it expire. A live lease held by another process (even
+ * another product on the same computer) is refused with the holder's lease so
+ * the caller can wait or stand down.
  */
-export function claimLease(db, subject, chatId, device, { ttlMs, now = Date.now() } = {}) {
+export function claimLease(
+  db,
+  subject,
+  chatId,
+  device,
+  instance,
+  { ttlMs, now = Date.now() } = {},
+) {
   if (!CHAT_ID.test(chatId ?? "")) return refusal("bad_params", "A chat id is required.");
   if (!DEVICE_ID.test(device ?? "")) return refusal("bad_params", "A device id is required.");
+  const mine = instanceOf(instance);
+  if (mine === null)
+    return refusal("bad_params", "An instance id must be a string of at most 64 characters.");
   const ttl = ttlOf(ttlMs);
   db.exec("BEGIN IMMEDIATE");
   try {
     const row = db
       .prepare("SELECT * FROM turn_leases WHERE google_subject = ? AND chat_id = ?")
       .get(subject, chatId);
-    if (row && row.owner_device !== device && row.expires_at > now) {
+    const same = Boolean(row) && sameOwner(row.owner_device, row.owner_instance, device, mine);
+    if (row && !same && row.expires_at > now) {
       db.exec("ROLLBACK");
       return refusal(
         "lease_held",
@@ -76,29 +118,36 @@ export function claimLease(db, subject, chatId, device, { ttlMs, now = Date.now(
         leaseOf(row, now),
       );
     }
-    // A live lease this device already holds is simply renewed under the same
-    // epoch: re-claiming is not a hand-over. Any other claim — a lease that
-    // expired (this device's own or another's), or one that was given up —
+    // A live lease this process already holds is simply renewed under the same
+    // epoch: re-claiming is not a hand-over. Any other claim — another process
+    // of the same computer, a lease that expired, or one that was given up —
     // starts a new ownership moment and bumps the epoch.
-    const epoch = row && row.owner_device === device && row.expires_at > now
-      ? row.epoch
-      : (row?.epoch ?? 0) + 1;
+    const epoch = same && row.expires_at > now ? row.epoch : (row?.epoch ?? 0) + 1;
     const expiresAt = now + ttl;
+    const storedInstance = mine || null;
     db.prepare(
-      `INSERT INTO turn_leases (google_subject, chat_id, owner_device, epoch, expires_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO turn_leases (google_subject, chat_id, owner_device, owner_instance, epoch, expires_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(google_subject, chat_id) DO UPDATE SET
          owner_device = excluded.owner_device,
+         owner_instance = excluded.owner_instance,
          epoch = excluded.epoch,
          expires_at = excluded.expires_at,
          updated_at = excluded.updated_at,
          notified = 0`,
-    ).run(subject, chatId, device, epoch, expiresAt, now);
+    ).run(subject, chatId, device, storedInstance, epoch, expiresAt, now);
     db.exec("COMMIT");
     return {
       ok: true,
-      claimed: !row || row.owner_device !== device || row.epoch !== epoch,
-      lease: { chatId, ownerDevice: device, epoch, expiresAt, live: true },
+      claimed: !row || !same || row.epoch !== epoch,
+      lease: {
+        chatId,
+        ownerDevice: device,
+        ownerInstance: storedInstance,
+        epoch,
+        expiresAt,
+        live: true,
+      },
     };
   } catch (error) {
     try {
@@ -111,21 +160,39 @@ export function claimLease(db, subject, chatId, device, { ttlMs, now = Date.now(
 }
 
 /**
- * Renew the lease this device already holds under this epoch. Refused once
- * anyone else has claimed the chat: the hold was lost while this machine was
- * not looking, and the turn it was running must not overwrite the new owner.
+ * Renew the lease this process already holds under this epoch. Refused once
+ * anyone else has claimed the chat — another process of the same computer
+ * included: the hold was lost while this process was not looking, and the turn
+ * it was running must not overwrite the new owner.
  */
-export function renewLease(db, subject, chatId, device, epoch, { ttlMs, now = Date.now() } = {}) {
+export function renewLease(
+  db,
+  subject,
+  chatId,
+  device,
+  instance,
+  epoch,
+  { ttlMs, now = Date.now() } = {},
+) {
   if (!CHAT_ID.test(chatId ?? "") || !Number.isInteger(epoch) || epoch < 1) {
     return refusal("bad_params", "A chat id and an epoch are required.");
   }
+  const mine = instanceOf(instance);
+  if (mine === null)
+    return refusal("bad_params", "An instance id must be a string of at most 64 characters.");
   const ttl = ttlOf(ttlMs);
   const row = db
     .prepare("SELECT * FROM turn_leases WHERE google_subject = ? AND chat_id = ?")
     .get(subject, chatId);
   // A lease that was given up (`expires_at = 0`) is over: a renewal that was
-  // still in flight must not bring it back to life.
-  if (!row || row.expires_at <= 0 || row.owner_device !== device || row.epoch !== epoch) {
+  // still in flight must not bring it back to life. A different process of the
+  // same computer holds its own lease, not this one's.
+  if (
+    !row ||
+    row.expires_at <= 0 ||
+    !sameOwner(row.owner_device, row.owner_instance, device, mine) ||
+    row.epoch !== epoch
+  ) {
     return refusal(
       "lease_lost",
       "Another of your machines took this conversation over.",
@@ -138,19 +205,42 @@ export function renewLease(db, subject, chatId, device, epoch, { ttlMs, now = Da
   ).run(expiresAt, now, subject, chatId);
   return {
     ok: true,
-    lease: { chatId, ownerDevice: device, epoch, expiresAt, live: true },
+    lease: {
+      chatId,
+      ownerDevice: row.owner_device,
+      ownerInstance: row.owner_instance ?? null,
+      epoch,
+      expiresAt,
+      live: true,
+    },
   };
 }
 
 /** Give the lease up because the turn is over. Only its holder may. */
-export function releaseLease(db, subject, chatId, device, epoch, { now = Date.now() } = {}) {
+export function releaseLease(
+  db,
+  subject,
+  chatId,
+  device,
+  instance,
+  epoch,
+  { now = Date.now() } = {},
+) {
   if (!CHAT_ID.test(chatId ?? "") || !Number.isInteger(epoch) || epoch < 1) {
     return refusal("bad_params", "A chat id and an epoch are required.");
   }
+  const mine = instanceOf(instance);
+  if (mine === null)
+    return refusal("bad_params", "An instance id must be a string of at most 64 characters.");
   const row = db
     .prepare("SELECT * FROM turn_leases WHERE google_subject = ? AND chat_id = ?")
     .get(subject, chatId);
-  if (!row || row.expires_at <= 0 || row.owner_device !== device || row.epoch !== epoch) {
+  if (
+    !row ||
+    row.expires_at <= 0 ||
+    !sameOwner(row.owner_device, row.owner_instance, device, mine) ||
+    row.epoch !== epoch
+  ) {
     return refusal(
       "lease_lost",
       "Another of your machines took this conversation over.",
@@ -194,6 +284,7 @@ export function takeExpiredLeases(db, now = Date.now()) {
     subject: row.google_subject,
     chatId: row.chat_id,
     ownerDevice: row.owner_device,
+    ownerInstance: row.owner_instance ?? null,
     epoch: row.epoch,
   }));
 }
@@ -203,6 +294,11 @@ export function takeExpiredLeases(db, now = Date.now()) {
  * again: they expired recently, nobody has taken them over since, and the host
  * was not there when the sweep offered them (asleep, quit, or offline).
  *
+ * Only this process's own lease is excluded: the products on one computer share
+ * its device id, so a restarted process has a new instance and must be offered
+ * the dead instance's lease. An older client sends no instance (and a row from
+ * one has none), and those fall back to excluding the whole device as before.
+ *
  * Only recent ones: an old orphan has usually been answered on another machine
  * by now, and waking a model call for it the moment some laptop reconnects is a
  * cost nobody asked for. `windowMs` is how far back "recent" goes.
@@ -211,6 +307,7 @@ export function recentOrphanedLeases(
   db,
   subject,
   deviceId,
+  instance = "",
   { now = Date.now(), windowMs = 10 * 60_000 } = {},
 ) {
   const rows = db
@@ -219,14 +316,16 @@ export function recentOrphanedLeases(
         WHERE google_subject = ?
           AND expires_at > 0
           AND expires_at <= ?
-          AND expires_at >= ?
-          AND owner_device != ?`,
+          AND expires_at >= ?`,
     )
-    .all(subject, now, now - windowMs, deviceId);
-  return rows.map((row) => ({
-    subject: row.google_subject,
-    chatId: row.chat_id,
-    ownerDevice: row.owner_device,
-    epoch: row.epoch,
-  }));
+    .all(subject, now, now - windowMs);
+  return rows
+    .filter((row) => !sameOwner(row.owner_device, row.owner_instance, deviceId, instance))
+    .map((row) => ({
+      subject: row.google_subject,
+      chatId: row.chat_id,
+      ownerDevice: row.owner_device,
+      ownerInstance: row.owner_instance ?? null,
+      epoch: row.epoch,
+    }));
 }

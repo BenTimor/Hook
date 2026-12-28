@@ -92,6 +92,7 @@ use tauri::Manager;
 // What a process that is not a Tauri window starts the backend with. A window
 // goes through `builder` instead, which calls the same `start`.
 pub use crate::boot::{start, StartOptions};
+pub use crate::channel::{live_sibling, LiveHost};
 pub use crate::events::{EventSink, NoopSink};
 pub use crate::state::AppState;
 

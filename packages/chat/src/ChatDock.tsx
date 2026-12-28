@@ -81,9 +81,31 @@ export interface DockReport {
   transcript: { role: "user" | "assistant"; content: string }[] | null;
 }
 
+/**
+ * What a Stop got. `stopped: true` means an engine was told to stop — the
+ * dock's stop button then keeps spinning until the turn settles. `stopped:
+ * false` is the honest "nothing was stopped": `error` is the reason (the host's
+ * sentence) and `owner` the machine or process the turn is running on, so the
+ * dock can clear the spinner and say where the turn went instead of spinning
+ * for good.
+ */
+export interface DockStopOutcome {
+  stopped: boolean;
+  /** The machine or process the stop was handed to, when it runs elsewhere. */
+  owner?: string;
+  /** Why nothing stopped, when nothing did. */
+  error?: string;
+}
+
 export interface ChatTransport {
   listChats(): Promise<DockChat[]>;
-  getChat(id: string): Promise<{ messages: DockMessage[]; model?: string | null }>;
+  /**
+   * The conversation as the host holds it. `busy` is the host's own answer to
+   * "is a turn running in this chat now": the dock trusts it over a reply row
+   * that still says `streaming`. A transport that predates the flag may leave
+   * it out; the dock then falls back to the old reading of the last row.
+   */
+  getChat(id: string): Promise<{ messages: DockMessage[]; model?: string | null; busy?: boolean }>;
   /** The host supplies its catalogue, personal providers and device default. */
   models?(): Promise<DockModels>;
   /** Persists the conversation's choice and the default for the next chat. */
@@ -100,7 +122,8 @@ export interface ChatTransport {
   openImage?(chatId: string, attachmentId: string): Promise<void>;
   saveImage?(chatId: string, attachmentId: string): Promise<string>;
   saveImageAs?(chatId: string, attachmentId: string, suggestedName: string): Promise<boolean>;
-  stop(chatId: string): Promise<void>;
+  /** Stop the turn wherever it runs, and report what the Stop got. */
+  stop(chatId: string): Promise<DockStopOutcome>;
   subscribe(listener: (chatId: string, event: DockEvent) => void): () => void;
   /**
    * Advanced mode, as the account holds it. The dock asks when it opens: with it
@@ -571,12 +594,16 @@ export function ChatDock({
       setChats((current) => current.map((item) => item.id === id ? { ...item, model: chat.model } : item));
       setActiveId(id);
       activeRef.current = id;
-      setMessages(chat.messages);
+      // The host's busy flag says whether a turn runs here; a reply row that
+      // still says `streaming` on a chat the host says is not busy is a
+      // checkpoint the dock must not draw as live (see `settleStale`).
+      const running = chat.busy ?? (chat.messages.at(-1)?.status === "streaming");
+      setMessages(running ? chat.messages : settleStale(chat.messages));
       setDraft("");
       setDraftImages([]);
       setDraftPaths([]);
       setStreamReasoning("");
-      setActivity(chat.messages.at(-1)?.status === "streaming" ? [] : null);
+      setActivity(running ? [] : null);
       setNote(null);
       void readContext(id);
     } catch (failure) {
@@ -672,7 +699,18 @@ export function ChatDock({
     stoppingRef.current = true;
     setStopping(true);
     try {
-      await transport.stop(chatId);
+      const outcome = await transport.stop(chatId);
+      if (outcome.stopped) return;
+      // Nothing was stopped: the button stops spinning and the dock says where
+      // the turn is (or what the host said) instead of looking alive.
+      stoppingRef.current = false;
+      setStopping(false);
+      setError(
+        outcome.error ||
+          (outcome.owner
+            ? `The turn is running on ${outcome.owner}, not here.`
+            : "The turn is not running on this computer."),
+      );
     } catch (failure) {
       stoppingRef.current = false;
       setStopping(false);
@@ -990,6 +1028,21 @@ export function ChatDock({
       )}
     </aside>
   );
+}
+
+/**
+ * A reply row the host still marks `streaming` on a chat it says is not busy
+ * is a checkpoint whose owner went away. `interrupted` is how the thread draws
+ * a reply cut off mid-round (not live, and Continue resumes it), so the dock's
+ * own copy says that instead of drawing it as still running. The host's data
+ * is never touched: this is display only.
+ */
+function settleStale(messages: DockMessage[]): DockMessage[] {
+  return messages.some((message) => message.status === "streaming")
+    ? messages.map((message) =>
+        message.status === "streaming" ? { ...message, status: "interrupted" } : message,
+      )
+    : messages;
 }
 
 function recent(timestamp: number): string {

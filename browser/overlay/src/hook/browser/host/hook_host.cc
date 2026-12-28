@@ -99,6 +99,22 @@ class Launcher {
                                            ui));
   }
 
+  // `Adopt` from any sequence: the channel's callers all live on the UI thread
+  // today, and the state below belongs to it regardless.
+  void AdoptHost(int pid) {
+    if (pid <= 0) {
+      return;
+    }
+    const scoped_refptr<base::SequencedTaskRunner> ui =
+        content::GetUIThreadTaskRunner({});
+    if (ui->RunsTasksInCurrentSequence()) {
+      Adopt(pid);
+      return;
+    }
+    ui->PostTask(FROM_HERE,
+                 base::BindOnce(&Launcher::Adopt, base::Unretained(this), pid));
+  }
+
  private:
   enum class State { kIdle, kStarting, kRunning, kFailed };
 
@@ -119,6 +135,9 @@ class Launcher {
     // or the user would have to restart the browser to get a host back.
     if (state_ == State::kRunning && !ChildAlive()) {
       state_ = State::kIdle;
+      child_.reset();
+      adopted_.reset();
+      pid_ = base::kNullProcessId;
     }
     switch (state_) {
       case State::kRunning:
@@ -148,6 +167,42 @@ class Launcher {
     runner->PostTask(
         FROM_HERE,
         base::BindOnce(std::move(done), started, std::move(copy)));
+  }
+
+  // A host this browser did not launch: adopted from its descriptor because
+  // it was already serving when the browser started (an earlier browser run's
+  // child). Tracked like the child it did launch — one browser, one host — and
+  // terminated on the same AtExitManager task, so it cannot outlive the window
+  // that adopted it.
+  void Adopt(int pid) {
+    DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+    if (pid <= 0) {
+      return;
+    }
+    if (state_ == State::kRunning && pid_ == static_cast<base::ProcessId>(pid)) {
+      return;
+    }
+    if (state_ == State::kStarting) {
+      // A launch is already in flight; its own poll decides what is running.
+      return;
+    }
+#if BUILDFLAG(IS_WIN)
+    base::Process process = base::Process::Open(static_cast<base::ProcessId>(pid));
+    if (!process.IsValid() || !process.IsRunning()) {
+      return;  // Gone since the descriptor was read: nothing to track.
+    }
+    base::AtExitManager::RegisterTask(
+        base::BindOnce([](base::Process adopted) { adopted.Terminate(0, false); },
+                       process.Duplicate()));
+    adopted_ = std::move(process);
+#else
+    // Elsewhere the descriptor's /health probe is the only liveness there is;
+    // this just remembers which host is meant to be running.
+#endif
+    pid_ = static_cast<base::ProcessId>(pid);
+    child_.reset();
+    state_ = State::kRunning;
+    failure_.clear();
   }
 
   // What a launch attempt produced: the child, or the sentence the card shows.
@@ -231,6 +286,8 @@ class Launcher {
     }
     pid_ = outcome.child->Pid();
     started_at_ = base::TimeTicks::Now();
+    // The launched child is the tracked host from here on.
+    adopted_.reset();
 
 #if BUILDFLAG(IS_WIN)
     // Kill with the browser: one browser, one host, no orphans
@@ -259,22 +316,49 @@ class Launcher {
 
   void ReadOnPool() {
     const ChannelDescriptor descriptor = ReadChannelDescriptor();
-    const bool ours =
-        descriptor.pid != 0 && descriptor.pid == static_cast<int>(pid_);
     content::GetUIThreadTaskRunner({})->PostTask(
         FROM_HERE, base::BindOnce(&Launcher::OnPolled,
-                                  base::Unretained(this), ours));
+                                  base::Unretained(this), descriptor.pid));
   }
 
-  void OnPolled(bool ours) {
+  void OnPolled(int described_pid) {
     DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
     if (state_ != State::kStarting) {
       return;
     }
-    if (ours) {
+    if (described_pid > 0 &&
+        static_cast<base::ProcessId>(described_pid) == pid_) {
       Finish(true, std::string());
       return;
     }
+#if BUILDFLAG(IS_WIN)
+    // The child this browser launched is gone without publishing its channel.
+    // A host that found a live sibling already serving (`live_sibling` in
+    // crates/hook-core/src/channel.rs) exits 0 and writes nothing, so a
+    // descriptor that names another live process is this browser's host —
+    // adopt it rather than wait out kWaitForDescriptor for a child that will
+    // never publish. A child that exited with no live host in the descriptor
+    // simply failed.
+    if (!child_.has_value() || !child_->IsValid() || !child_->IsRunning()) {
+      if (described_pid > 0) {
+        base::Process other =
+            base::Process::Open(static_cast<base::ProcessId>(described_pid));
+        if (other.IsValid() && other.IsRunning()) {
+          base::AtExitManager::RegisterTask(
+              base::BindOnce(
+                  [](base::Process adopted) { adopted.Terminate(0, false); },
+                  other.Duplicate()));
+          adopted_ = std::move(other);
+          pid_ = static_cast<base::ProcessId>(described_pid);
+          child_.reset();
+          Finish(true, std::string());
+          return;
+        }
+      }
+      Finish(false, "Hook's host exited before it published its channel.");
+      return;
+    }
+#endif
     if (base::TimeTicks::Now() - started_at_ > kWaitForDescriptor) {
       Finish(false,
              "Hook's host is starting, but it has not published its channel.");
@@ -285,9 +369,14 @@ class Launcher {
 
   // Windows is the only platform whose `Process` can answer this without a
   // syscall (`IsRunning`); everywhere else the `/health` probe decides, which is
-  // what the caller does anyway.
+  // what the caller does anyway. An adopted host is asked the same question as a
+  // launched child: the handle opened from its pid says whether it is still
+  // running.
   bool ChildAlive() const {
 #if BUILDFLAG(IS_WIN)
+    if (adopted_.has_value()) {
+      return adopted_->IsValid() && adopted_->IsRunning();
+    }
     return child_.has_value() && child_->IsValid() && child_->IsRunning();
 #else
     return true;
@@ -310,6 +399,9 @@ class Launcher {
   State state_ = State::kIdle;
   base::ProcessId pid_ = base::kNullProcessId;
   std::optional<base::Process> child_;
+  // The host adopted from its descriptor, when this browser did not start it.
+  // A handle opened from the pid: what `ChildAlive` asks about it.
+  std::optional<base::Process> adopted_;
   base::TimeTicks started_at_;
   std::string failure_;
   std::vector<Waiter> waiters_;
@@ -331,9 +423,19 @@ bool LaunchingAllowed() {
   return !command_line->HasSwitch(account::kSignInStateSwitch);
 }
 
-void EnsureRunning(StartedCallback done) {
+Launcher& SharedLauncher() {
+  // One launcher for the life of the process: the child (or adopted host) and
+  // the answer waiters are process-wide.
   static base::NoDestructor<Launcher> launcher;
-  launcher->Ask(std::move(done));
+  return *launcher;
+}
+
+void EnsureRunning(StartedCallback done) {
+  SharedLauncher().Ask(std::move(done));
+}
+
+void Adopt(int pid) {
+  SharedLauncher().AdoptHost(pid);
 }
 
 }  // namespace hook::host

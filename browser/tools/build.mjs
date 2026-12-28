@@ -36,6 +36,7 @@ import {
   detectVisualStudio,
   fail,
   findDepotTools,
+  hostFreshness,
   note,
   ok,
   parseArgs,
@@ -85,7 +86,7 @@ export function buildConfig(flags) {
  * ships. Returns "" when no usable binary exists; the caller decides whether
  * that is an error (release) or just "no host" (dev).
  */
-export function hostArg(release) {
+export function hostBinary(release) {
   // Release first: that is the binary `pnpm app:build` leaves behind, and it is
   // the one that behaves like an installed product's. A debug build works too
   // for the dev build — the browser names the host's data folder when it launches
@@ -93,14 +94,35 @@ export function hostArg(release) {
   // `crates/hook-host` shares the workspace's target directory, so both kinds sit
   // beside the products' binaries.
   const base = join(browserDir, "..", "target");
-  const binary = (release ? ["release"] : ["release", "debug"])
-    .map((kind) =>
-      join(base, kind, process.platform === "win32" ? "hook-host.exe" : "hook-host"),
-    )
-    .find((candidate) => existsSync(candidate));
+  return (
+    (release ? ["release"] : ["release", "debug"])
+      .map((kind) =>
+        join(base, kind, process.platform === "win32" ? "hook-host.exe" : "hook-host"),
+      )
+      .find((candidate) => existsSync(candidate)) ?? ""
+  );
+}
+
+export function hostArg(release) {
+  const binary = hostBinary(release);
   if (!binary) return "";
   const slash = resolve(binary).replaceAll("\\", "/");
   return `\n# written by browser/tools/build.mjs: the browser starts this host itself\nhook_host_path = "${slash}"\n`;
+}
+
+/**
+ * Why a host binary cannot be named in the build: empty when it can.
+ *
+ * A host built from another tree is the incident of docs/browser-host.md ("The
+ * host is built from this tree"): the browser launches it beside the newer
+ * browser, and the two disagree about routes the browser was built to call. The
+ * rule is the binary's mtime against every source it links, so the answer is to
+ * rebuild it (`pnpm browser:host`) rather than to touch a timestamp.
+ */
+export function staleHostProblem(hostPath, root = repoRoot) {
+  const report = hostFreshness(hostPath, root);
+  if (report.missing || !report.newest || report.fresh) return "";
+  return `${hostPath} is older than ${report.newest.path}; run pnpm browser:host first.`;
 }
 
 export async function main(argv) {
@@ -143,6 +165,15 @@ export async function main(argv) {
   if (release && host === "") {
     console.error(fail("a release build needs the release hook-host, and none is built; run pnpm browser:host first."));
     return 1;
+  }
+  // A binary that exists but predates the crates it links is the same problem as
+  // no binary at all, only quieter: fail before the bundle and gn gen spend time.
+  if (host !== "") {
+    const stale = staleHostProblem(hostBinary(release));
+    if (stale) {
+      console.error(fail(`the hook-host this build would launch is stale: ${stale}`));
+      return 1;
+    }
   }
 
   // The bundle before the build: `build_webui` packs `panel.mjs` as a static file

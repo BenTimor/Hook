@@ -1037,3 +1037,520 @@ test("a host joining the relay is offered the turns orphaned while it was away",
     "a released lease and an old orphan are not offered again",
   );
 });
+
+test("a turn lease belongs to one process of a machine, not the whole device", async (t) => {
+  const { connect } = await setup(t);
+  // Hook in the tray and Hook Browser on one computer: one account file, one
+  // device id, two processes (instances).
+  const app = await connect(HOST_TOKEN, "device-host");
+  app.send(hello("device-host", { instance: "instance-app" }));
+  await app.next((frame) => frame.kind === "ready");
+  const browserHost = await connect(SHARED_TOKEN, "device-host");
+  browserHost.send(
+    hello("device-host", {
+      instance: "instance-browser",
+      product: "browser",
+      role: "controller",
+      canHost: false,
+      capabilities: { browser: true },
+    }),
+  );
+  await browserHost.next((frame) => frame.kind === "ready");
+
+  const call = async (client, id, method, params) => {
+    client.send({ kind: "rpc", id, method, params });
+    return client.next((frame) => frame.kind === "rpcResult" && frame.id === id);
+  };
+
+  const first = await call(app, "instance-1", "turn.claim", { chatId: "chat-instance", ttlMs: 5000 });
+  assert.equal(first.ok, true);
+  assert.equal(first.result.lease.ownerDevice, "device-host");
+  assert.equal(first.result.lease.ownerInstance, "instance-app");
+  assert.equal(first.result.lease.epoch, 1);
+
+  // The same process claiming again renews under the same epoch.
+  const again = await call(app, "instance-2", "turn.claim", { chatId: "chat-instance", ttlMs: 5000 });
+  assert.equal(again.ok, true);
+  assert.equal(again.result.lease.epoch, 1);
+  assert.equal(again.result.lease.ownerInstance, "instance-app");
+
+  // The other process of the same computer is another owner: refused with the
+  // holder's lease, which now names the process.
+  const denied = await call(browserHost, "instance-3", "turn.claim", { chatId: "chat-instance", ttlMs: 5000 });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.error.code, "lease_held");
+  assert.equal(denied.error.lease.ownerDevice, "device-host");
+  assert.equal(denied.error.lease.ownerInstance, "instance-app");
+  assert.equal(denied.error.lease.epoch, 1);
+
+  // It can neither renew nor release the other process's lease.
+  const badRenew = await call(browserHost, "instance-4", "turn.renew", { chatId: "chat-instance", epoch: 1 });
+  assert.equal(badRenew.ok, false);
+  assert.equal(badRenew.error.code, "lease_lost");
+  assert.equal(badRenew.error.lease.ownerInstance, "instance-app");
+  const badRelease = await call(browserHost, "instance-5", "turn.release", { chatId: "chat-instance", epoch: 1 });
+  assert.equal(badRelease.ok, false);
+  assert.equal(badRelease.error.code, "lease_lost");
+
+  const read = await call(browserHost, "instance-6", "turn.lease", { chatId: "chat-instance" });
+  assert.equal(read.result.lease.ownerInstance, "instance-app");
+
+  // Once the live lease runs out the other process may claim it, and the
+  // epoch counts on.
+  const short = await call(app, "instance-7", "turn.claim", { chatId: "chat-short", ttlMs: 1000 });
+  assert.equal(short.ok, true);
+  assert.equal(short.result.lease.epoch, 1);
+  const held = await call(browserHost, "instance-8", "turn.claim", { chatId: "chat-short", ttlMs: 5000 });
+  assert.equal(held.ok, false);
+  assert.equal(held.error.code, "lease_held");
+  await new Promise((done) => setTimeout(done, 1100));
+  const adopted = await call(browserHost, "instance-9", "turn.claim", { chatId: "chat-short", ttlMs: 5000 });
+  assert.equal(adopted.ok, true);
+  assert.equal(adopted.result.lease.ownerInstance, "instance-browser");
+  assert.equal(adopted.result.lease.epoch, 2);
+  const late = await call(app, "instance-10", "turn.renew", { chatId: "chat-short", epoch: 1 });
+  assert.equal(late.ok, false);
+  assert.equal(late.error.code, "lease_lost");
+  assert.equal(late.error.lease.ownerInstance, "instance-browser");
+});
+
+test("a Stop from another process of the same computer reaches the process holding the turn", async (t) => {
+  const { connect } = await setup(t);
+  const owner = await connect(HOST_TOKEN, "device-host");
+  owner.send(hello("device-host", { instance: "instance-owner" }));
+  await owner.next((frame) => frame.kind === "ready");
+  const window = await connect(SHARED_TOKEN, "device-host");
+  window.send(
+    hello("device-host", {
+      instance: "instance-window",
+      role: "controller",
+      canHost: false,
+    }),
+  );
+  await window.next((frame) => frame.kind === "ready");
+
+  const call = async (client, id, method, params) => {
+    client.send({ kind: "rpc", id, method, params });
+    return client.next((frame) => frame.kind === "rpcResult" && frame.id === id);
+  };
+
+  const claimed = await call(owner, "stop-i-1", "turn.claim", { chatId: "chat-stop-instance", ttlMs: 5000 });
+  assert.equal(claimed.ok, true);
+
+  // The window on the same machine presses Stop: the relay delivers it to the
+  // owning process instead of answering stopped:false to the same device.
+  window.send({ kind: "rpc", id: "stop-i-2", to: "device-host", method: "turn.stop", params: { chatId: "chat-stop-instance" } });
+  const asked = await owner.next((frame) => frame.kind === "rpc" && frame.id === "stop-i-2");
+  assert.equal(asked.method, "turn.stop");
+  assert.equal(asked.params.chatId, "chat-stop-instance");
+  owner.send({ kind: "rpcResult", id: "stop-i-2", ok: true, result: { chatId: "chat-stop-instance", stopped: true } });
+  const answered = await window.next((frame) => frame.kind === "rpcResult" && frame.id === "stop-i-2");
+  assert.equal(answered.ok, true);
+  assert.equal(answered.result.stopped, true);
+
+  // The owning process pressing Stop has no remote turn to stop: its own
+  // backend cancels locally, and the other window never sees an RPC.
+  owner.send({ kind: "rpc", id: "stop-i-3", to: "device-host", method: "turn.stop", params: { chatId: "chat-stop-instance" } });
+  const self = await owner.next((frame) => frame.kind === "rpcResult" && frame.id === "stop-i-3");
+  assert.equal(self.ok, true);
+  assert.equal(self.result.stopped, false);
+  assert.equal((await window.quiet()).filter((frame) => frame.kind === "rpc").length, 0);
+
+  // The owning process goes away while its lease is still live: a Stop is told
+  // the machine is offline (the sweep expires the lease within 15 s), not
+  // handed to another connection of the computer.
+  await owner.close();
+  window.send({ kind: "rpc", id: "stop-i-4", to: "device-host", method: "turn.stop", params: { chatId: "chat-stop-instance" } });
+  const offline = await window.next((frame) => frame.kind === "rpcResult" && frame.id === "stop-i-4");
+  assert.equal(offline.ok, false);
+  assert.equal(offline.error.code, "device_offline");
+});
+
+test("publish and the frame budget follow the holding process, not its computer", async (t) => {
+  const { connect } = await setup(t);
+  const owner = await connect(HOST_TOKEN, "device-host");
+  owner.send(
+    hello("device-host", {
+      instance: "instance-owner",
+      product: "browser",
+      role: "controller",
+      canHost: false,
+      capabilities: { browser: true },
+    }),
+  );
+  await owner.next((frame) => frame.kind === "ready");
+  const window = await connect(SHARED_TOKEN, "device-host");
+  window.send(
+    hello("device-host", {
+      instance: "instance-window",
+      product: "browser",
+      role: "controller",
+      canHost: false,
+      capabilities: { browser: true },
+    }),
+  );
+  await window.next((frame) => frame.kind === "ready");
+  const tablet = await connect(TABLET_TOKEN, "device-tablet");
+  tablet.send(
+    hello("device-tablet", {
+      name: "Tablet",
+      kind: "mobile",
+      product: "mobile",
+      role: "controller",
+      canHost: false,
+    }),
+  );
+  await tablet.next((frame) => frame.kind === "ready");
+  tablet.send({ kind: "subscribe", chatId: "chat-live" });
+  await tablet.next((frame) => frame.kind === "turn" && frame.chatId === "chat-live");
+
+  const call = async (client, id, method, params) => {
+    client.send({ kind: "rpc", id, method, params });
+    return client.next((frame) => frame.kind === "rpcResult" && frame.id === id);
+  };
+
+  // This process claims the turn, lets it run out, and loses it to the other
+  // process of the same computer. Its own bookkeeping still names the chat.
+  const first = await call(window, "budget-1", "turn.claim", { chatId: "chat-live", ttlMs: 1000 });
+  assert.equal(first.ok, true);
+  await new Promise((done) => setTimeout(done, 1100));
+  const taken = await call(owner, "budget-2", "turn.claim", { chatId: "chat-live", ttlMs: 5000 });
+  assert.equal(taken.ok, true);
+  assert.equal(taken.result.lease.ownerInstance, "instance-owner");
+  assert.equal(taken.result.lease.epoch, 2);
+
+  // Subscribers are told which process holds the turn.
+  const frame = await tablet.next(
+    (seen) =>
+      seen.kind === "turn" &&
+      seen.chatId === "chat-live" &&
+      seen.lease &&
+      seen.lease.ownerInstance === "instance-owner",
+  );
+  assert.equal(frame.lease.ownerDevice, "device-host");
+  assert.equal(frame.lease.epoch, 2);
+
+  // The losing process is an ordinary controller again: it cannot publish for
+  // the chat the other process holds.
+  window.send({ kind: "publish", chatId: "chat-live", payload: { kind: "delta", text: "not mine" } });
+  const refused = await window.next((seen) => seen.kind === "error");
+  assert.equal(refused.code, "not_a_host");
+
+  // And it is back on the controller's frame budget (240 a minute), not the
+  // host budget it had while it held the lease.
+  const closed = new Promise((resolve) => {
+    window.ws.once("close", (code) => resolve(code));
+    setTimeout(() => resolve(0), 2500);
+  });
+  for (let i = 0; i < 300 && window.ws.readyState === WebSocket.OPEN; i += 1) {
+    window.send({ kind: "unsubscribe", chatId: "chat-budget" });
+  }
+  assert.equal(await closed, 1008, "a controller that no longer holds the turn has only the controller budget");
+
+  // The holding process keeps the host budget while its lease is live.
+  for (let i = 0; i < 300; i += 1) owner.send({ kind: "unsubscribe", chatId: "chat-budget" });
+  owner.send({ kind: "publish", chatId: "chat-live", payload: { kind: "delta", text: "still mine" } });
+  const heard = await tablet.next((seen) => seen.kind === "event" && seen.chatId === "chat-live");
+  assert.equal(heard.payload.text, "still mine");
+  assert.equal(owner.ws.readyState, WebSocket.OPEN);
+});
+
+test("a restarted process is offered the expired lease of its machine's dead process", async (t) => {
+  const { connect } = await setup(t);
+  const old = await connect(HOST_TOKEN, "device-host");
+  old.send(hello("device-host", { instance: "instance-old" }));
+  await old.next((frame) => frame.kind === "ready");
+  old.send({ kind: "rpc", id: "orphan-i-1", method: "turn.claim", params: { chatId: "chat-orphan-instance", ttlMs: 1000 } });
+  const claimed = await old.next((frame) => frame.kind === "rpcResult" && frame.id === "orphan-i-1");
+  assert.equal(claimed.ok, true);
+  const swept = await old.next(
+    (frame) => frame.kind === "leaseExpired" && frame.chatId === "chat-orphan-instance",
+    4000,
+  );
+  assert.equal(swept.ownerDevice, "device-host");
+  assert.equal(swept.ownerInstance, "instance-old");
+  await old.close();
+
+  // The same instance rejoining is the owner itself: its own lease is not
+  // offered back.
+  const same = await connect(HOST_TOKEN, "device-host");
+  same.send(hello("device-host", { instance: "instance-old" }));
+  await same.next((frame) => frame.kind === "ready");
+  const none = await same.quiet(300);
+  assert.equal(
+    none.filter((frame) => frame.kind === "leaseExpired").length,
+    0,
+    "a process is not offered the orphan of its own instance",
+  );
+
+  // A newly launched process of the same computer is another instance, and is
+  // offered the dead instance's lease when it joins.
+  const restarted = await connect(SHARED_TOKEN, "device-host");
+  restarted.send(hello("device-host", { instance: "instance-new" }));
+  await restarted.next((frame) => frame.kind === "ready");
+  const offered = await restarted.next(
+    (frame) => frame.kind === "leaseExpired" && frame.chatId === "chat-orphan-instance",
+    2000,
+  );
+  assert.equal(offered.ownerDevice, "device-host");
+  assert.equal(offered.ownerInstance, "instance-old");
+  assert.equal(offered.epoch, 1);
+});
+
+test("an older client with no instance keeps the device-wide lease rules", async (t) => {
+  const { connect } = await setup(t);
+  const host = await connect(HOST_TOKEN, "device-host");
+  host.send(hello("device-host"));
+  await host.next((frame) => frame.kind === "ready");
+  const controller = await connect(SHARED_TOKEN, "device-host");
+  controller.send(hello("device-host", { role: "controller", canHost: false }));
+  await controller.next((frame) => frame.kind === "ready");
+  const phone = await connect(PHONE_TOKEN, "device-phone");
+  phone.send(
+    hello("device-phone", {
+      name: "Phone",
+      kind: "mobile",
+      product: "mobile",
+      role: "controller",
+      canHost: false,
+    }),
+  );
+  await phone.next((frame) => frame.kind === "ready");
+  phone.send({ kind: "subscribe", chatId: "chat-old-client" });
+  await phone.next((frame) => frame.kind === "turn" && frame.chatId === "chat-old-client");
+
+  const call = async (client, id, method, params) => {
+    client.send({ kind: "rpc", id, method, params });
+    return client.next((frame) => frame.kind === "rpcResult" && frame.id === id);
+  };
+
+  // Claimed with no instance: the lease row has no owner_instance, and the
+  // lease JSON says so.
+  const claimed = await call(controller, "old-1", "turn.claim", { chatId: "chat-old-client", ttlMs: 5000 });
+  assert.equal(claimed.ok, true);
+  assert.equal(claimed.result.lease.ownerDevice, "device-host");
+  assert.equal(claimed.result.lease.ownerInstance, null);
+  assert.equal(claimed.result.lease.epoch, 1);
+
+  // Same device, no instance: still a renewal under the same epoch as before.
+  const again = await call(host, "old-2", "turn.claim", { chatId: "chat-old-client", ttlMs: 5000 });
+  assert.equal(again.ok, true);
+  assert.equal(again.result.lease.epoch, 1);
+
+  // A controller of the same device still publishes for the device-held lease.
+  controller.send({ kind: "publish", chatId: "chat-old-client", payload: { kind: "delta", text: "legacy" } });
+  const event = await phone.next((frame) => frame.kind === "event" && frame.chatId === "chat-old-client");
+  assert.equal(event.payload.text, "legacy");
+
+  // A Stop from the same device answers stopped:false without asking anyone.
+  controller.send({ kind: "rpc", id: "old-3", to: "device-host", method: "turn.stop", params: { chatId: "chat-old-client" } });
+  const stopped = await controller.next((frame) => frame.kind === "rpcResult" && frame.id === "old-3");
+  assert.equal(stopped.ok, true);
+  assert.equal(stopped.result.stopped, false);
+  assert.equal((await host.quiet()).filter((frame) => frame.kind === "rpc").length, 0);
+
+  // A different device's Stop finds the host of the machine as before.
+  phone.send({ kind: "rpc", id: "old-4", to: "device-host", method: "turn.stop", params: { chatId: "chat-old-client" } });
+  const asked = await host.next((frame) => frame.kind === "rpc" && frame.id === "old-4");
+  assert.equal(asked.method, "turn.stop");
+  host.send({ kind: "rpcResult", id: "old-4", ok: true, result: { chatId: "chat-old-client", stopped: true } });
+  const answer = await phone.next((frame) => frame.kind === "rpcResult" && frame.id === "old-4");
+  assert.equal(answer.ok, true);
+  assert.equal(answer.result.stopped, true);
+
+  // An expired lease of an old client carries a null ownerInstance.
+  const short = await call(controller, "old-5", "turn.claim", { chatId: "chat-old-orphan", ttlMs: 1000 });
+  assert.equal(short.ok, true);
+  const offered = await host.next(
+    (frame) => frame.kind === "leaseExpired" && frame.chatId === "chat-old-orphan",
+    4000,
+  );
+  assert.equal(offered.ownerDevice, "device-host");
+  assert.equal(offered.ownerInstance, null);
+});
+
+test("hello accepts a process instance id and refuses an invalid one", async (t) => {
+  const { connect } = await setup(t);
+  const tooLong = await connect(HOST_TOKEN, "device-host");
+  tooLong.send(hello("device-host", { instance: "x".repeat(65) }));
+  const refusedLong = await tooLong.next((frame) => frame.kind === "error");
+  assert.equal(refusedLong.code, "bad_hello");
+
+  const notString = await connect(SHARED_TOKEN, "device-host");
+  notString.send(hello("device-host", { instance: 42 }));
+  const refusedType = await notString.next((frame) => frame.kind === "error");
+  assert.equal(refusedType.code, "bad_hello");
+
+  const good = await connect(HOST_TOKEN, "device-host");
+  good.send(hello("device-host", { instance: "x".repeat(64) }));
+  const ready = await good.next((frame) => frame.kind === "ready");
+  assert.ok(ready);
+});
+
+test("an RPC can name the process to reach on a machine", async (t) => {
+  const { connect } = await setup(t);
+  // Two processes of one computer: same device id, different instances, both
+  // hosts (Hook in the tray and Hook Browser's hook-host).
+  const first = await connect(HOST_TOKEN, "device-host");
+  first.send(hello("device-host", { instance: "instance-first" }));
+  await first.next((frame) => frame.kind === "ready");
+  const second = await connect(SHARED_TOKEN, "device-host");
+  second.send(hello("device-host", { instance: "instance-second" }));
+  await second.next((frame) => frame.kind === "ready");
+
+  const phone = await connect(PHONE_TOKEN, "device-phone");
+  phone.send(
+    hello("device-phone", {
+      name: "Phone",
+      kind: "mobile",
+      product: "mobile",
+      role: "controller",
+      canHost: false,
+    }),
+  );
+  await phone.next((frame) => frame.kind === "ready");
+
+  // Naming the second instance reaches exactly that connection.
+  phone.send({
+    kind: "rpc",
+    id: "inst-1",
+    to: "device-host",
+    instance: "instance-second",
+    method: "agent.list",
+    params: {},
+  });
+  const reachedSecond = await second.next((frame) => frame.kind === "rpc" && frame.id === "inst-1");
+  assert.equal(reachedSecond.method, "agent.list");
+  assert.equal(reachedSecond.from, "device-phone");
+  assert.equal(reachedSecond.fromInstance, "", "an older caller has no instance to pass on");
+  second.send({ kind: "rpcResult", id: "inst-1", ok: true, result: { agents: ["second"] } });
+  const answered = await phone.next((frame) => frame.kind === "rpcResult" && frame.id === "inst-1");
+  assert.equal(answered.ok, true);
+  assert.equal(answered.result.agents[0], "second");
+  assert.equal((await first.quiet()).filter((frame) => frame.kind === "rpc").length, 0);
+
+  // Without an instance the relay still picks the device's host-first
+  // connection as before, which is the first one here.
+  phone.send({ kind: "rpc", id: "inst-2", to: "device-host", method: "agent.list", params: {} });
+  const reachedFirst = await first.next((frame) => frame.kind === "rpc" && frame.id === "inst-2");
+  assert.equal(reachedFirst.method, "agent.list");
+  first.send({ kind: "rpcResult", id: "inst-2", ok: true, result: { agents: ["first"] } });
+  await phone.next((frame) => frame.kind === "rpcResult" && frame.id === "inst-2");
+  assert.equal((await second.quiet()).filter((frame) => frame.kind === "rpc").length, 0);
+
+  // A process may name another process of its own computer; its caller's
+  // instance travels with the frame for the host to read.
+  second.send({
+    kind: "rpc",
+    id: "inst-3",
+    to: "device-host",
+    instance: "instance-first",
+    method: "agent.list",
+    params: {},
+  });
+  const cross = await first.next((frame) => frame.kind === "rpc" && frame.id === "inst-3");
+  assert.equal(cross.from, "device-host");
+  assert.equal(cross.fromInstance, "instance-second");
+  first.send({ kind: "rpcResult", id: "inst-3", ok: true, result: { agents: ["first"] } });
+  const crossAnswer = await second.next((frame) => frame.kind === "rpcResult" && frame.id === "inst-3");
+  assert.equal(crossAnswer.ok, true);
+
+  // Naming itself is still the one self target the relay refuses.
+  first.send({
+    kind: "rpc",
+    id: "inst-4",
+    to: "device-host",
+    instance: "instance-first",
+    method: "agent.list",
+    params: {},
+  });
+  const self = await first.next((frame) => frame.kind === "rpcResult" && frame.id === "inst-4");
+  assert.equal(self.ok, false);
+  assert.equal(self.error.code, "self_target");
+  assert.equal((await second.quiet()).filter((frame) => frame.kind === "rpc").length, 0);
+});
+
+test("an RPC to a process that is gone says so, and an invalid instance is refused", async (t) => {
+  const { connect } = await setup(t);
+  const host = await connect(HOST_TOKEN, "device-host");
+  host.send(hello("device-host", { instance: "instance-here" }));
+  await host.next((frame) => frame.kind === "ready");
+  const gone = await connect(SHARED_TOKEN, "device-host");
+  gone.send(hello("device-host", { instance: "instance-gone" }));
+  await gone.next((frame) => frame.kind === "ready");
+  await gone.close();
+
+  const phone = await connect(PHONE_TOKEN, "device-phone");
+  phone.send(
+    hello("device-phone", {
+      name: "Phone",
+      kind: "mobile",
+      product: "mobile",
+      role: "controller",
+      canHost: false,
+    }),
+  );
+  await phone.next((frame) => frame.kind === "ready");
+
+  // The named process is not connected: the machine's other connection is not
+  // used as a stand-in.
+  phone.send({
+    kind: "rpc",
+    id: "gone-1",
+    to: "device-host",
+    instance: "instance-gone",
+    method: "agent.list",
+    params: {},
+  });
+  const offline = await phone.next((frame) => frame.kind === "rpcResult" && frame.id === "gone-1");
+  assert.equal(offline.ok, false);
+  assert.equal(offline.error.code, "device_offline");
+  assert.match(offline.error.message, /process/i);
+  assert.equal((await host.quiet()).filter((frame) => frame.kind === "rpc").length, 0);
+
+  // An instance nobody ever had is the same answer.
+  phone.send({
+    kind: "rpc",
+    id: "gone-2",
+    to: "device-host",
+    instance: "instance-never",
+    method: "agent.list",
+    params: {},
+  });
+  const unknown = await phone.next((frame) => frame.kind === "rpcResult" && frame.id === "gone-2");
+  assert.equal(unknown.ok, false);
+  assert.equal(unknown.error.code, "device_offline");
+
+  // An instance that is not a string, or is too long, is a bad rpc.
+  phone.send({ kind: "rpc", id: "bad-1", to: "device-host", instance: 42, method: "agent.list", params: {} });
+  const numeric = await phone.next((frame) => frame.kind === "rpcResult" && frame.id === "bad-1");
+  assert.equal(numeric.ok, false);
+  assert.equal(numeric.error.code, "bad_rpc");
+  phone.send({
+    kind: "rpc",
+    id: "bad-2",
+    to: "device-host",
+    instance: "x".repeat(65),
+    method: "agent.list",
+    params: {},
+  });
+  const long = await phone.next((frame) => frame.kind === "rpcResult" && frame.id === "bad-2");
+  assert.equal(long.ok, false);
+  assert.equal(long.error.code, "bad_rpc");
+  assert.equal((await host.quiet()).filter((frame) => frame.kind === "rpc").length, 0);
+
+  // The connection is still usable afterwards, and the named process answers.
+  phone.send({
+    kind: "rpc",
+    id: "ok-1",
+    to: "device-host",
+    instance: "instance-here",
+    method: "agent.list",
+    params: {},
+  });
+  const reached = await host.next((frame) => frame.kind === "rpc" && frame.id === "ok-1");
+  assert.equal(reached.method, "agent.list");
+  host.send({ kind: "rpcResult", id: "ok-1", ok: true, result: { agents: [] } });
+  const fine = await phone.next((frame) => frame.kind === "rpcResult" && frame.id === "ok-1");
+  assert.equal(fine.ok, true);
+});

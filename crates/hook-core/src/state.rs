@@ -126,6 +126,13 @@ pub struct AppState {
     pub product: crate::Product,
     /// What this product's chat agent may do (see `Capabilities`).
     pub capabilities: crate::Capabilities,
+    /// This process launch's own id (one random uuid per boot). The account's
+    /// device id names the computer; every product on it shares that. This is
+    /// what tells the processes apart: a turn's lease belongs to the pair
+    /// (device, instance), so Hook in the tray and Hook Browser's host on the
+    /// same computer are two owners, and a Stop or a message meant for the
+    /// process running a turn can name it. Sent in the relay's `hello`.
+    pub instance_id: String,
 }
 
 /// One running turn's way in: where a message that arrives mid-turn goes, and
@@ -359,6 +366,88 @@ impl TurnContexts {
     pub fn clear(&self) {
         lock(&self.by_chat).clear();
     }
+}
+
+/// A backend for unit tests: the real stores on a fresh folder, no window, no
+/// relay connection and no background work started. Enough for the pieces that
+/// read state: a lease, a steer, a turn's busy flag, a stop.
+#[cfg(test)]
+pub(crate) fn test_state(tag: &str) -> Arc<AppState> {
+    let data_dir = std::env::temp_dir().join(format!(
+        "hook-state-{tag}-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let shared = data_dir.join("shared");
+    let _ = std::fs::create_dir_all(&shared);
+    let store = Arc::new(Store::new(data_dir.clone()).expect("a test store"));
+    let settings = Arc::new(SettingsStore::new(&data_dir));
+    let extensions = Arc::new(crate::extensions::ExtensionManager::new(&data_dir));
+    let projects = Arc::new(ProjectsStore::new(&data_dir));
+    let cfg = Arc::new(config::get().expect("harness.config.toml").clone());
+    let memory = Arc::new(crate::memory::MemoryStore::new(
+        &data_dir,
+        Some(shared.clone()),
+        cfg.memory.clone(),
+    ));
+    let auth = Arc::new(AuthStore::new(
+        &data_dir,
+        Some(shared),
+        &cfg.auth.base_url,
+        false,
+        "",
+    ));
+    let emit: crate::relay::Emitter = Arc::new(|_, _| {});
+    let relay = Arc::new(crate::relay::RelayClient::new(emit));
+    let sync_emit: crate::sync::Emitter = Arc::new(|_, _| {});
+    let sync = Arc::new(crate::sync::SyncEngine::new(
+        sync_emit,
+        &data_dir,
+        auth.clone(),
+        store.clone(),
+        projects.clone(),
+        settings.clone(),
+        memory.clone(),
+        None,
+    ));
+    let preview_emit: crate::preview::Emitter = Arc::new(|_| {});
+    let workspace = Arc::new(crate::workspace::WorkspaceClient::new(&cfg, auth.clone()));
+    Arc::new(AppState {
+        events: Arc::new(crate::events::NoopSink),
+        store,
+        scratch: Arc::new(crate::scratch::ScratchStore::new(data_dir.clone())),
+        settings,
+        extensions,
+        projects,
+        memory,
+        subagents: Arc::new(SubAgentManager::default()),
+        jobs: Arc::new(crate::jobs::JobBoard::default()),
+        steers: Arc::new(Mutex::new(HashMap::new())),
+        preview: Arc::new(PreviewManager::new(preview_emit)),
+        streams: Arc::new(Mutex::new(HashMap::new())),
+        turns: TurnState::default(),
+        questions: Arc::new(crate::question::QuestionDesk::new()),
+        cfg,
+        auth,
+        sync,
+        channel: Arc::new(crate::channel::Channel::new()),
+        relay,
+        remote_chats: Arc::new(Mutex::new(HashSet::new())),
+        leased_chats: Arc::new(Mutex::new(HashSet::new())),
+        mirror: Default::default(),
+        cards: Arc::new(Default::default()),
+        context_role_off: Arc::new(Default::default()),
+        app_opened_reported: Default::default(),
+        app_opened_at: Mutex::new(None),
+        imports: Arc::new(crate::import::Importer::new()),
+        workspace,
+        context: Arc::new(Mutex::new(None)),
+        turn_context: Default::default(),
+        continues: Default::default(),
+        browser: Arc::new(crate::browser::BrowserTasks::new()),
+        product: crate::Product::Chat,
+        capabilities: crate::Capabilities::chat(),
+        instance_id: uuid::Uuid::new_v4().to_string(),
+    })
 }
 
 #[cfg(test)]

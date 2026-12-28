@@ -136,13 +136,20 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
         crate::lease::Ownership::Held(held) => {
             let name = crate::lease::owner_name(&state, &held);
             turn::trace(&format!("lease held by {name}; not running here"));
-            // The chat's turn belongs to another of the account's machines right
-            // now. This machine pushes what it has (the message the person just
-            // sent is in the chat) and asks the holder to run it: while it is
-            // mid-turn the holder answers busy and its own cycle answers the new
-            // message; once its lease lapses the relay offers the chat to the
-            // hosts again.
+            // The chat's turn belongs to another process right now: another of
+            // the account's machines, or — on this same computer — another
+            // instance (the browser's host while Hook's window sent a message).
+            // This machine pushes what it has (the message the person just sent
+            // is in the chat) and asks that holder to run it. The holder's
+            // `turn.start` steers the message into the turn already running
+            // there; sent to the owner process by its instance when the lease
+            // names one, so the relay delivers it to that process and not to the
+            // machine's host-first choice.
             let holder = held.owner_device.clone();
+            let holder_instance = held
+                .owner_instance
+                .clone()
+                .filter(|instance| !instance.trim().is_empty());
             let state_for_handoff = state.clone();
             let chat_for_handoff = chat_id.clone();
             let name_for_handoff = name.clone();
@@ -151,23 +158,37 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
                     turn::trace(&format!("handoff push failed: {error}"));
                 }
                 let from = crate::devices::local_id(&state_for_handoff);
-                let answer = state_for_handoff
-                    .relay
-                    .rpc(
-                        &holder,
-                        "turn.start",
-                        serde_json::json!({ "chatId": chat_for_handoff, "from": from }),
-                        Duration::from_secs(20),
-                    )
-                    .await;
+                let params = serde_json::json!({ "chatId": chat_for_handoff, "from": from });
+                let answer = match &holder_instance {
+                    Some(instance) => {
+                        state_for_handoff
+                            .relay
+                            .rpc_to(
+                                &holder,
+                                instance,
+                                "turn.start",
+                                params,
+                                Duration::from_secs(20),
+                            )
+                            .await
+                    }
+                    None => {
+                        state_for_handoff
+                            .relay
+                            .rpc(&holder, "turn.start", params, Duration::from_secs(20))
+                            .await
+                    }
+                };
                 let chat_id = chat_for_handoff;
                 match answer {
                     // The owner took the chat on: its turn runs there and its
                     // events reach this device over the relay.
                     Ok(_) => {}
-                    // Mid-turn on that machine already. What this device sent is
-                    // in the chat it is reading, so it answers it in its next
-                    // round: not a failure, and nothing to report as one.
+                    // Mid-turn on that machine already and it could not take
+                    // the message into its running turn (none was waiting in
+                    // its copy). What this device sent is in the chat it is
+                    // reading, so it answers it in its next round: not a
+                    // failure, and nothing to report as one.
                     Err(failure) if failure.code == "busy" => {
                         turn::trace(&format!("handoff to the lease owner: {}", failure.message));
                     }
@@ -1190,6 +1211,12 @@ fn user_message(
 /// newest word at its next step, cutting the model stream or moving a running
 /// script to the background. `Ok(false)` means no turn has an inbox in this
 /// chat (it ended in the meantime): the caller starts a turn instead.
+///
+/// A message that reached this process another way first — sync delivered a
+/// message sent from another window while the turn ran — is already a row in
+/// the chat. It is not written a second time under the same id; the turn is
+/// still handed the id (so the next checkpoint keeps the row after the round it
+/// arrived during) and the message itself.
 pub(crate) fn steer(
     state: &Arc<AppState>,
     chat_id: &str,
@@ -1200,10 +1227,7 @@ pub(crate) fn steer(
     };
     let engine_message = steer_engine_message(state, chat_id, &message);
     let id = message.id.clone();
-    state.store.update(chat_id, |chat| {
-        crate::turn::push_mid_turn(chat, message, true);
-        chat.meta.updated_at = now_ms();
-    })?;
+    write_steered_row(state, chat_id, message)?;
     handle
         .mid
         .lock()
@@ -1214,6 +1238,39 @@ pub(crate) fn steer(
     }
     state.sync.wake();
     Ok(true)
+}
+
+/// Write a steered message's row into this process's copy of the chat, unless
+/// that copy already holds a message with its id.
+///
+/// The row is inserted after the round that was running when the message
+/// arrived (`push_mid_turn`). A copy that already has the row — the message was
+/// synced here before the turn was told about it — keeps it where it stands;
+/// inserting it again would draw the same message twice in the thread.
+fn write_steered_row(
+    state: &Arc<AppState>,
+    chat_id: &str,
+    message: StoredMessage,
+) -> Result<(), String> {
+    let id = message.id.clone();
+    let already = state
+        .store
+        .load(chat_id)
+        .map(|chat| chat.messages.iter().any(|entry| entry.id == id))
+        .unwrap_or(false);
+    if already {
+        return Ok(());
+    }
+    state.store.update(chat_id, |chat| {
+        // Again under the chat's lock: another writer could have added the row
+        // between the read above and this save.
+        if chat.messages.iter().any(|entry| entry.id == id) {
+            return;
+        }
+        crate::turn::push_mid_turn(chat, message, true);
+        chat.meta.updated_at = now_ms();
+    })?;
+    Ok(())
 }
 
 /// The same stored message as the engine reads it — the rendering the history
@@ -3894,5 +3951,83 @@ mod integration_tests {
         let error = forward_reply("fs.read", failed).unwrap_err();
         assert_eq!(error.kind, hook_code::HostErrorKind::Unavailable);
         assert!(error.message.contains("not running Hook"));
+    }
+
+    #[test]
+    fn steering_a_message_already_in_the_chat_adds_no_second_row_and_reaches_the_inbox() {
+        fn row(id: &str, role: &str) -> StoredMessage {
+            let mut message = StoredMessage::new(role, id, "complete");
+            message.id = id.into();
+            message
+        }
+        fn ids(chat: &Chat) -> Vec<&str> {
+            chat.messages.iter().map(|message| message.id.as_str()).collect()
+        }
+        let state = crate::state::test_state("steer-duplicate");
+        let mut chat = Chat::new();
+        let id = chat.meta.id.clone();
+        chat.messages.push(row("u1", "user"));
+        let mut placeholder = row("placeholder", "assistant");
+        placeholder.status = "streaming".into();
+        chat.messages.push(placeholder);
+        // The message arrived by sync while the turn ran: the row is already in
+        // this copy, after the placeholder that was streaming at the time.
+        let mut synced = row("u2", "user");
+        synced.content = "second question".into();
+        chat.messages.push(synced.clone());
+        state.store.save(&mut chat).unwrap();
+
+        let inbox = hook_engine::Steer::new();
+        let mid = Arc::new(Mutex::new(Vec::new()));
+        crate::state::lock(&state.steers).insert(
+            id.clone(),
+            crate::state::TurnSteer {
+                steer: inbox.clone(),
+                mid: mid.clone(),
+            },
+        );
+
+        assert!(steer(&state, &id, synced).unwrap());
+
+        let stored = state.store.load(&id).unwrap();
+        assert_eq!(
+            stored.messages.iter().filter(|message| message.id == "u2").count(),
+            1,
+            "the row already there is not inserted a second time"
+        );
+        assert_eq!(
+            ids(&stored),
+            vec!["u1", "placeholder", "u2"],
+            "the row stays where sync put it"
+        );
+        assert!(inbox.has_items(), "the engine's inbox got the message");
+        let taken = inbox.take();
+        assert_eq!(taken.len(), 1);
+        assert!(taken[0].content.contains("second question"));
+        assert_eq!(
+            mid.lock().unwrap().clone(),
+            vec!["u2".to_string()],
+            "the id is named to the turn's pending rows for the next checkpoint"
+        );
+
+        // A message that is not in the chat yet is inserted as before — once.
+        let mut fresh = row("u3", "user");
+        fresh.content = "typed in the window".into();
+        assert!(steer(&state, &id, fresh).unwrap());
+        let stored = state.store.load(&id).unwrap();
+        assert_eq!(
+            ids(&stored),
+            vec!["u1", "placeholder", "u3", "u2"],
+            "a new message stands after the streaming placeholder"
+        );
+        assert_eq!(
+            stored.messages.iter().filter(|message| message.id == "u3").count(),
+            1
+        );
+        assert_eq!(inbox.take().len(), 1);
+        assert_eq!(
+            mid.lock().unwrap().clone(),
+            vec!["u2".to_string(), "u3".to_string()]
+        );
     }
 }

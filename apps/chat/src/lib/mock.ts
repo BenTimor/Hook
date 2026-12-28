@@ -993,8 +993,9 @@ export const mock = {
     ];
   },
 
-  async stopStream(chatId: string) {
+  async stopStream(chatId: string): Promise<{ stopped: boolean }> {
     cancelled.add(chatId);
+    return { stopped: true };
   },
 
   // The mock backend never runs a script in the background, so there is no job
@@ -1004,7 +1005,7 @@ export const mock = {
     return [];
   },
 
-  async stopJob(_jobId: string): Promise<boolean> {
+  async stopJob(_jobId: string, _chatId?: string): Promise<boolean> {
     return false;
   },
 

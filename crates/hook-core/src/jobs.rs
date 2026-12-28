@@ -16,7 +16,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use hook_code::{BackgroundSpec, Execution, ExecutionFuture, HostContext, HostError, ScriptErrorKind};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::state::{lock, AppState};
@@ -38,7 +38,11 @@ const WAIT_MAX_SECS: u64 = 600;
 const NOTE_OUTPUT_BYTES: usize = 16 * 1024;
 
 /// One background job as the window and the model see it.
-#[derive(Clone, Debug, Serialize)]
+///
+/// `Deserialize` is for the answer another process gave to `jobs.list` over
+/// the relay: the window parses the owner's `JobView` rows back into this same
+/// shape.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobView {
     pub id: String,
@@ -239,6 +243,43 @@ fn new_id(state: &AppState) -> String {
             return id;
         }
     }
+}
+
+/// A job put on the board without running a script: a test-only way to have a
+/// job to list or stop (`running` false is a job that already finished). The
+/// stop token it returns is the one `jobs::stop` cancels.
+#[cfg(test)]
+pub(crate) fn add_test_job(
+    state: &Arc<AppState>,
+    chat_id: &str,
+    title: &str,
+    running: bool,
+) -> (String, hook_code::Cancellation) {
+    let started_at = now_ms();
+    let stop = hook_code::Cancellation::new();
+    let id = new_id(state);
+    let job = Arc::new(JobHandle {
+        id: id.clone(),
+        chat_id: chat_id.to_string(),
+        title: title.to_string(),
+        machine: "Test machine".into(),
+        code: "return 1".into(),
+        started_at,
+        stop: stop.clone(),
+        limits: hook_code::Limits::default(),
+        context: HostContext::default(),
+        state: Mutex::new(JobState {
+            status: if running { RUNNING } else { DONE }.into(),
+            ok: !running,
+            output: (!running).then(|| "done\n".to_string()),
+            error: None,
+            finished_at: (!running).then_some(started_at),
+            duration_ms: 0,
+        }),
+        settled: Condvar::new(),
+    });
+    lock(&state.jobs.jobs).insert(id.clone(), job);
+    (id, stop)
 }
 
 /// Drop the oldest finished jobs of a chat once it holds more than it needs.

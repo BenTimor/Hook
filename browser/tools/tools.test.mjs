@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 
-import { browserDir, parseArgs, parseChromeVersion, parsePinnedTag, parseSeries, requiredSdkVersion } from "./lib.mjs";
-import { buildConfig } from "./build.mjs";
+import { browserDir, hostFreshness, parseArgs, parseChromeVersion, parsePinnedTag, parseSeries, requiredSdkVersion } from "./lib.mjs";
+import { buildConfig, staleHostProblem } from "./build.mjs";
 import { HOST_BINARY, RUNTIME_FILES, missingRuntime } from "./package.mjs";
 import { listFiles, inspectOverlay, overlayCopies } from "./verify.mjs";
-import { analyseNetLog, componentsProblems, matrixPlan, parseComponentsPage } from "./smoke.mjs";
+import { adoptionProblems, analyseNetLog, componentsProblems, hostBinaryFor, matrixPlan, parseComponentsPage, singletonProblems } from "./smoke.mjs";
 
 function workspace() {
   return mkdtempSync(join(tmpdir(), "hook-browser-"));
@@ -60,6 +60,115 @@ test("series ignores comments and blank lines", () => {
   assert.deepEqual(
     series.map((entry) => entry.file),
     ["0001-one.patch", "0002-two.patch"],
+  );
+});
+
+// ---------------------------------------------------------------- host --
+//
+// `hook-host` is a second binary beside the browser, built from crates the
+// browser build does not see change. A host older than the crates it links is
+// the incident docs/browser-host.md ("The host is built from this tree") names:
+// the browser launches it as if it were the same build.
+
+test("a host binary older than a crate it links is stale; a rebuilt one is fresh", () => {
+  const root = workspace();
+  const host = join(root, "hook-host.exe");
+  writeFileSync(host, "");
+  mkdirSync(join(root, "crates", "hook-host", "src"), { recursive: true });
+  mkdirSync(join(root, "crates", "hook-core", "src"), { recursive: true });
+  writeFileSync(join(root, "Cargo.toml"), "");
+  writeFileSync(join(root, "Cargo.lock"), "");
+  const manifest = join(root, "crates", "hook-host", "src", "main.rs");
+  const core = join(root, "crates", "hook-core", "src", "channel.rs");
+  writeFileSync(manifest, "");
+  writeFileSync(core, "");
+
+  const built = new Date("2026-12-24T13:40:00Z");
+  const before = new Date(built.getTime() - 60000);
+  for (const file of [join(root, "Cargo.toml"), join(root, "Cargo.lock"), manifest, core]) {
+    utimesSync(file, before, before);
+  }
+  utimesSync(host, built, built);
+  assert.equal(hostFreshness(host, root).fresh, true);
+
+  // A change in hook-core — a crate hook-host links but does not contain — is
+  // what makes the host stale even though hook-host's own file did not move.
+  const changed = new Date(built.getTime() + 60000);
+  utimesSync(core, changed, changed);
+  const stale = hostFreshness(host, root);
+  assert.equal(stale.fresh, false);
+  assert.equal(stale.newest.path, "crates/hook-core/src/channel.rs");
+  assert.ok(Math.abs(stale.newest.mtime - changed.getTime()) < 2);
+  assert.match(staleHostProblem(host, root), new RegExp("crates/hook-core/src/channel\\.rs.*pnpm browser:host"));
+
+  // A binary that is not there is not fresh either, and has no stale file to name.
+  assert.equal(hostFreshness(join(root, "missing.exe"), root).missing, true);
+  assert.equal(staleHostProblem(join(root, "missing.exe"), root), "");
+});
+
+test("the lifecycle checks find the hook-host the browser would launch", () => {
+  const root = workspace();
+  const chromeDir = join(root, "out", "Dev");
+  mkdirSync(chromeDir, { recursive: true });
+  const chromeExe = join(chromeDir, "chrome.exe");
+  writeFileSync(chromeExe, "");
+  const fromTarget = join(root, "target", "release", "hook-host.exe");
+  mkdirSync(join(root, "target", "release"), { recursive: true });
+  writeFileSync(fromTarget, "");
+  // args.gn is what build.mjs writes: the path of the binary the browser starts.
+  writeFileSync(
+    join(chromeDir, "args.gn"),
+    `hook_host_path = "${fromTarget.replaceAll("\\", "/")}"\n`,
+  );
+  // args.gn carries forward slashes (as build.mjs writes it); the same file either way.
+  assert.equal(resolve(hostBinaryFor(chromeExe, new Map())), resolve(fromTarget));
+  // A packaged browser: the host beside chrome.exe wins.
+  const beside = join(chromeDir, "hook-host.exe");
+  writeFileSync(beside, "");
+  assert.equal(resolve(hostBinaryFor(chromeExe, new Map())), resolve(beside));
+});
+
+// W1's invariant: a second host on a live shared folder exits 0, says why on
+// stderr, and writes nothing — the live host's descriptor is what the browser
+// must keep talking to.
+test("a second hook-host must leave the live descriptor exactly as it was", () => {
+  const descriptor = '{"port":1,"token":"t","pid":100}';
+  const said = "hook-host: Hook Browser's host is already running (pid 100, channel http://127.0.0.1:1); not starting a second one\n";
+  assert.deepEqual(
+    singletonProblems({ before: descriptor, after: descriptor, code: 0, stderr: said }),
+    [],
+  );
+  assert.match(
+    singletonProblems({ before: descriptor, after: descriptor, code: 1, stderr: said })[0],
+    /exited 1, not 0/,
+  );
+  assert.match(
+    singletonProblems({ before: descriptor, after: descriptor, code: 0, stderr: "  " }).join(" "),
+    /nothing to stderr/,
+  );
+  assert.match(
+    singletonProblems({ before: descriptor, after: '{"port":2,"token":"u","pid":200}', code: 0, stderr: said }).join(" "),
+    /replaced the live descriptor/,
+  );
+  assert.match(
+    singletonProblems({ before: null, after: descriptor, code: 0, stderr: said }).join(" "),
+    /no descriptor existed/,
+  );
+});
+
+test("an adopted host is kept and no second hook-host is started beside it", () => {
+  assert.deepEqual(
+    adoptionProblems({ hostPid: 100, descriptor: { pid: 100, port: 1 }, launched: 0 }),
+    [],
+  );
+  assert.match(
+    adoptionProblems({ hostPid: 100, descriptor: { pid: 200 }, launched: 0 })[0],
+    /replaced the running host \(pid 100\)/,
+  );
+  assert.match(adoptionProblems({ hostPid: 100, descriptor: null, launched: 0 })[0], /no descriptor/);
+  assert.match(
+    adoptionProblems({ hostPid: 100, descriptor: { pid: 100 }, launched: 1 })[0],
+    /started 1 hook-host/,
   );
 });
 

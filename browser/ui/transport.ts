@@ -24,6 +24,7 @@ import type {
   DockEvent,
   DockMessage,
   DockModels,
+  DockStopOutcome,
 } from "@hook/chat";
 
 import { modelGroupsFrom, modelPrice } from "../../packages/chat/src/ModelPicker";
@@ -276,17 +277,20 @@ export function channelTransport(handler: HookPageHandler): ChatTransport {
       return url;
     },
 
-    async getChat(id: string): Promise<{ messages: DockMessage[]; model?: string | null }> {
+    async getChat(id: string): Promise<{ messages: DockMessage[]; model?: string | null; busy: boolean }> {
       const { chat, error } = await handler.getChat(id);
       if (error) throw new Error(error);
       const messages = (chat?.messages ?? []).map(toMessage);
+      // The host's own answer to "is a turn running in this chat now": the dock
+      // trusts it over a reply row that still says `streaming`.
+      const busy = Boolean(chat?.chat.busy);
       // Reopened while its turn is still running: follow it, seeded with what the
       // thread is about to draw.
-      if (chat?.chat.busy) {
+      if (busy) {
         const answer = lastAnswer(messages);
         watch(id, answer?.id ?? null, (answer?.content ?? "").length);
       }
-      return { messages, model: chat?.chat.model || null };
+      return { messages, model: chat?.chat.model || null, busy };
     },
 
     /**
@@ -384,11 +388,24 @@ export function channelTransport(handler: HookPageHandler): ChatTransport {
       }
     },
 
-    async stop(chatId: string): Promise<void> {
+    async stop(chatId: string): Promise<DockStopOutcome> {
       // Leave the stream open: the host's `done` is what confirms the turn
       // ended, and the dock's stop button spins until the note that follows it
-      // clears the running state.
-      handler.stopMessage(chatId);
+      // clears the running state. The answer says whether an engine was really
+      // told to stop — a stop that reached nobody, or a host that could not be
+      // asked, is what makes the dock clear the spinner and say so.
+      const reply = await handler.stopMessage(chatId);
+      if (!reply.ok) {
+        return {
+          stopped: false,
+          error: reply.error || "Hook could not stop the turn.",
+        };
+      }
+      return {
+        stopped: Boolean(reply.stopped),
+        ...(reply.owner ? { owner: reply.owner } : {}),
+        ...(reply.error ? { error: reply.error } : {}),
+      };
     },
 
     /**
@@ -445,8 +462,8 @@ export function localTransport(why: string): ChatTransport {
       return conversation ? [conversation] : [];
     },
 
-    async getChat(): Promise<{ messages: DockMessage[] }> {
-      return { messages: [...messages] };
+    async getChat(): Promise<{ messages: DockMessage[]; busy: boolean }> {
+      return { messages: [...messages], busy: running !== null };
     },
 
     async send(chatId: string | null, text: string): Promise<string> {
@@ -482,9 +499,11 @@ export function localTransport(why: string): ChatTransport {
       return id;
     },
 
-    async stop(): Promise<void> {
+    async stop(): Promise<DockStopOutcome> {
       const run = running;
-      if (!run) return;
+      if (!run) {
+        return { stopped: false, error: "The turn is not running on this computer." };
+      }
       running = null;
       run.cancelled = true;
       const last = messages.length - 1;
@@ -496,6 +515,7 @@ export function localTransport(why: string): ChatTransport {
       }
       emit(run.id, { kind: "done", messages: [...messages] });
       emit(run.id, { kind: "note", text: null });
+      return { stopped: true };
     },
 
     subscribe(listener: (chatId: string, event: DockEvent) => void): () => void {

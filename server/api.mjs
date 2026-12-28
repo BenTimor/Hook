@@ -1058,10 +1058,14 @@ function openWaitlist(dbPath = "waitlist-data/signups.sqlite") {
     -- lease that expired may be claimed by another of the account's machines,
     -- and the epoch it hands out is what sync uses to tell which copy of the
     -- chat was written by the machine that really held the turn.
+    -- owner_instance is the process behind that machine: the products on one
+    -- computer share a device id, so it takes both to name the owner. NULL for
+    -- a client from before instances (read by device id alone).
     CREATE TABLE IF NOT EXISTS turn_leases (
       google_subject TEXT NOT NULL REFERENCES waitlist_signups(google_subject) ON DELETE CASCADE,
       chat_id TEXT NOT NULL,
       owner_device TEXT NOT NULL,
+      owner_instance TEXT,
       epoch INTEGER NOT NULL,
       expires_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
@@ -1082,6 +1086,20 @@ function openWaitlist(dbPath = "waitlist-data/signups.sqlite") {
      WHERE NOT EXISTS (
        SELECT 1 FROM account_providers a WHERE a.google_subject = o.google_subject
      );`);
+
+    // A lease used to name only the machine. Every product on one computer
+    // shares a device id (one account file), so a second process of that
+    // computer read the first one's lease as its own. The column says which
+    // process holds the turn; rows written before it keep NULL and are read by
+    // device id alone.
+    const leaseColumns = new Set(
+      db
+        .prepare("PRAGMA table_info(turn_leases)")
+        .all()
+        .map((column) => column.name),
+    );
+    if (!leaseColumns.has("owner_instance"))
+      db.exec("ALTER TABLE turn_leases ADD COLUMN owner_instance TEXT");
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");

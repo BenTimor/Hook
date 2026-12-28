@@ -258,6 +258,9 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
         browser: Arc::new(crate::browser::BrowserTasks::new()),
         product,
         capabilities,
+        // One random id per process launch: the device id names the computer,
+        // this names the process (see `AppState::instance_id`).
+        instance_id: uuid::Uuid::new_v4().to_string(),
     });
     state.extensions.attach(state.clone());
     state.extensions.reload_enabled();

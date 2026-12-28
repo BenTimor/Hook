@@ -317,6 +317,8 @@ export interface TurnView {
   chatId: string;
   /** The machine holding the lease, or null when nobody is. */
   ownerDevice: string | null;
+  /** The process on that machine holding the lease (null for an older client). */
+  ownerInstance?: string | null;
   ownerName: string | null;
   epoch: number | null;
   live: boolean;

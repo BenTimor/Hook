@@ -136,7 +136,16 @@ pub trait ChannelBackend: Send + Sync {
     /// the message and is never kept in the process's window context, which is
     /// the product window on this computer answering for itself.
     fn send(&self, id: &str, text: &str, context: &str) -> Result<(), String>;
-    fn stop(&self, id: &str) -> Result<(), String>;
+    /// Stop a chat's turn wherever it runs and say what the Stop got: true
+    /// when a stream here was cancelled, false when nothing was running
+    /// anywhere, and `owner` naming the machine or process the stop was handed
+    /// to when another one holds the turn (another instance on this computer —
+    /// the browser's host beside Hook's window — or another machine). A
+    /// `turn.stop` that could not be delivered is the `Err` sentence.
+    fn stop(
+        &self,
+        id: &str,
+    ) -> Pin<Box<dyn Future<Output = Result<crate::session::StopOutcome, String>> + Send + '_>>;
     /// The next page task for this machine's browser, held open until there is
     /// one or `wait` runs out. `None` is "nothing to do", which is also how an
     /// idle browser says it is alive: every poll is a heartbeat.
@@ -559,9 +568,12 @@ impl ChannelBackend for LiveBackend {
         crate::session::send_chat_message(&self.state, id, text, Some(context))
     }
 
-    fn stop(&self, id: &str) -> Result<(), String> {
-        crate::session::stop_chat_turn(&self.state, id);
-        Ok(())
+    fn stop(
+        &self,
+        id: &str,
+    ) -> Pin<Box<dyn Future<Output = Result<crate::session::StopOutcome, String>> + Send + '_>> {
+        let id = id.to_string();
+        Box::pin(async move { crate::session::stop_turn(&self.state, &id).await })
     }
 
     fn browser_task(
@@ -764,6 +776,95 @@ fn write_descriptor(
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
     }
     std::fs::rename(&tmp, path).map_err(|error| error.to_string())
+}
+
+/// A sibling host that is already serving this product's channel.
+pub struct LiveHost {
+    /// The process that wrote the descriptor.
+    pub pid: u32,
+    /// The port it answers on.
+    pub port: u16,
+}
+
+/// The sibling host already serving this product's channel, if there is one.
+///
+/// A host publishes `browser-channel.<product>.json` when it starts serving, and
+/// the browser adopts whatever that file names. Two hosts on one shared folder
+/// are therefore one too many: the second would overwrite the live host's port
+/// and token, and the browser would adopt a host with none of the running
+/// turn's state (`docs/browser-host.md`, "One host per machine"). So a host
+/// asks this before it binds anything: a descriptor that names another process
+/// which still answers `/health` on the port it published is a host that is
+/// already serving, and the second exits without writing a byte.
+///
+/// Liveness is the health route, not the pid: a host killed outright leaves its
+/// file behind (`Channel::drop` never ran), and only the port says whether
+/// anyone is still listening. The pid is returned for the line the caller
+/// prints, not as the verdict.
+pub fn live_sibling(shared: Option<&std::path::Path>, product: &str) -> Option<LiveHost> {
+    let path = descriptor_path(shared, product)?;
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let body: Value = serde_json::from_str(&raw).ok()?;
+    let port = body.get("port").and_then(Value::as_u64)?;
+    if port == 0 || port > u16::MAX as u64 {
+        return None;
+    }
+    let port = port as u16;
+    let pid = body.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32;
+    if pid == std::process::id() {
+        return None;
+    }
+    let described = body.get("product").and_then(Value::as_str);
+    if health_answers(port, described, product) {
+        Some(LiveHost { pid, port })
+    } else {
+        None
+    }
+}
+
+/// One `GET /health` against `127.0.0.1:port`, with a short deadline of its
+/// own: the caller is deciding whether to start a whole backend, and the only
+/// question is "is anyone there?". The product the route reports has to be the
+/// product the descriptor was found under — a port that was handed to some
+/// other listener in between is not that host.
+fn health_answers(port: u16, described: Option<&str>, product: &str) -> bool {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+    use std::time::Duration;
+
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(600)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(900)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(900)));
+    let request =
+        format!("GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    if stream.write_all(request.as_bytes()).is_err() {
+        return false;
+    }
+    let mut raw = String::new();
+    // The body is a few dozen bytes and the route closes the connection, so
+    // reading to the end is bounded by the read timeout.
+    if stream.read_to_string(&mut raw).is_err() {
+        return false;
+    }
+    let Some((head, body)) = raw.split_once("\r\n\r\n") else {
+        return false;
+    };
+    if !head.starts_with("HTTP/1.1 200") {
+        return false;
+    }
+    let Ok(json) = serde_json::from_str::<Value>(body) else {
+        return false;
+    };
+    if json.get("ok").and_then(Value::as_bool) != Some(true) {
+        return false;
+    }
+    match json.get("product").and_then(Value::as_str) {
+        Some(served) => served == product && described.map_or(true, |named| named == served),
+        None => true,
+    }
 }
 
 // ------------------------------------------------------------------ requests --
@@ -1470,8 +1571,19 @@ async fn handle(
         // pushed each change, instead of asking for the whole conversation every
         // third of a second (`stream_chat`).
         ("GET", ["chats", id, "events"]) => stream_chat(&mut stream, backend, id).await,
-        ("POST", ["chats", id, "stop"]) => match backend.stop(id) {
-            Ok(()) => respond(&mut stream, 200, &json!({ "ok": true })).await,
+        // Stop a turn wherever it runs. The answer says whether an engine was
+        // really told to stop — a stream here (or another process's, or
+        // another machine's, awaited over `turn.stop`) — and names the machine
+        // the stop was handed to when it ran elsewhere, so the page clears its
+        // spinner and says so instead of spinning for a turn that is over.
+        ("POST", ["chats", id, "stop"]) => match backend.stop(id).await {
+            Ok(outcome) => {
+                let mut body = serde_json::to_value(&outcome).unwrap_or_else(|_| json!({}));
+                if let Some(object) = body.as_object_mut() {
+                    object.insert("ok".into(), json!(true));
+                }
+                respond(&mut stream, 200, &body).await
+            }
             Err(error) => respond(&mut stream, 400, &json!({ "ok": false, "error": error })).await,
         },
         _ => {
@@ -1498,6 +1610,9 @@ mod tests {
         turns: AtomicUsize,
         /// The last model pick the dock made: (chat id, model).
         chosen_model: Mutex<Option<(Option<String>, Option<String>)>>,
+        /// What a Stop answers: `(stopped, owner)`, or the sentence a stop
+        /// that could not be delivered fails with.
+        stop_answer: Mutex<Result<(bool, Option<String>), String>>,
     }
 
     impl Fake {
@@ -1507,6 +1622,7 @@ mod tests {
                 growing: AtomicBool::new(false),
                 turns: AtomicUsize::new(0),
                 chosen_model: Mutex::new(None),
+                stop_answer: Mutex::new(Ok((true, None))),
             })
         }
 
@@ -1651,8 +1767,15 @@ mod tests {
             }
             Ok(())
         }
-        fn stop(&self, _id: &str) -> Result<(), String> {
-            Ok(())
+        fn stop(
+            &self,
+            _id: &str,
+        ) -> Pin<Box<dyn Future<Output = Result<crate::session::StopOutcome, String>> + Send + '_>>
+        {
+            let answer = self.stop_answer.lock().unwrap().clone();
+            Box::pin(async move {
+                answer.map(|(stopped, owner)| crate::session::StopOutcome { stopped, owner })
+            })
         }
         fn sign_in_state(&self) -> Value {
             if self.signed_in() {
@@ -2013,6 +2136,54 @@ mod tests {
         assert_eq!(body["error"], "A model is named `provider/model`.");
     }
 
+    /// The page learns whether a Stop really stopped something: true when an
+    /// engine was told to stop, false with the machine's name when the stop
+    /// was handed to another one, and the host's sentence when it could not be
+    /// delivered. An unknown chat is still answered (never a 404 here).
+    #[tokio::test]
+    async fn stop_answers_whether_a_turn_was_really_stopped() {
+        let fake = Fake::new();
+        let (port, token) = serve(fake.clone());
+
+        let (status, body) = call(port, "POST", "/chats/c1/stop", Some(&token), Some("{}")).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["stopped"], true);
+        assert!(body.get("owner").is_none(), "{body}");
+
+        // Nothing was running anywhere: answered, and honest about it.
+        *fake.stop_answer.lock().unwrap() = Ok((false, None));
+        let (status, body) = call(port, "POST", "/chats/c1/stop", Some(&token), Some("{}")).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["stopped"], false);
+        assert!(body.get("owner").is_none(), "{body}");
+        // A chat id this backend does not know is still an answer, not a 404.
+        let (status, body) = call(port, "POST", "/chats/nope/stop", Some(&token), Some("{}")).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["stopped"], false);
+
+        // The turn ran in another process of this computer, or another
+        // machine: its name travels with the answer so the page can say so.
+        *fake.stop_answer.lock().unwrap() = Ok((false, Some("Ben's PC".into())));
+        let (status, body) = call(port, "POST", "/chats/c1/stop", Some(&token), Some("{}")).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["stopped"], false);
+        assert_eq!(body["owner"], "Ben's PC");
+
+        // The stop could not be delivered: the host's sentence is the error.
+        *fake.stop_answer.lock().unwrap() =
+            Err("The machine running this conversation is not connected.".into());
+        let (status, body) = call(port, "POST", "/chats/c1/stop", Some(&token), Some("{}")).await;
+        assert_eq!(status, 400);
+        assert_eq!(body["ok"], false);
+        assert_eq!(
+            body["error"],
+            "The machine running this conversation is not connected."
+        );
+    }
+
     #[tokio::test]
     async fn chats_and_one_chat_read_back() {
         let (port, token) = serve(Fake::new());
@@ -2114,6 +2285,61 @@ mod tests {
         // Hook app in the tray must not overwrite the browser's own host.
         let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
         assert_eq!(name, "browser-channel.chat.json");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    // The singleton a second host reads before it binds anything
+    // (docs/browser-host.md, "One host per machine"): a descriptor whose port
+    // still answers /health is a host that is already serving, and the second
+    // one must exit without overwriting it. A descriptor left by a killed host
+    // reads as nobody home, which is what lets the browser launch a fresh one.
+    // Multi-threaded on purpose: the probe reads /health with a blocking socket,
+    // and the fake host's task needs another worker to answer on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_live_sibling_holds_the_descriptor_and_a_dead_port_does_not() {
+        let base = std::env::temp_dir().join(format!("hook-channel-sibling-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let shared = base.join("app.hook");
+        std::fs::create_dir_all(&shared).expect("dir");
+        let write = |product: &str, port: u16, pid: u32| {
+            let path = descriptor_path(Some(shared.as_path()), product).expect("path");
+            let body = json!({
+                "port": port,
+                "token": "t",
+                "pid": pid,
+                "product": product,
+                "version": "test",
+            });
+            std::fs::write(&path, body.to_string()).expect("write");
+        };
+
+        // Nothing published, and a phone's shared folder does not exist: there
+        // is no sibling to defer to.
+        assert!(live_sibling(Some(shared.as_path()), "browser").is_none());
+        assert!(live_sibling(None, "browser").is_none());
+
+        // A descriptor outlives the host that wrote it. A port nobody listens
+        // on is not a live host, and must not stop this one from starting.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let dead_port = closed.local_addr().expect("addr").port();
+        drop(closed);
+        write("browser", dead_port, 1234);
+        assert!(live_sibling(Some(shared.as_path()), "browser").is_none());
+
+        // A host that answers /health on the port its descriptor names is the
+        // one this process must leave alone.
+        let (port, _token) = serve(Fake::new());
+        // The fake is the chat product. A browser descriptor pointing at the
+        // chat app's port is not a browser host.
+        write("browser", port, 1234);
+        assert!(live_sibling(Some(shared.as_path()), "browser").is_none());
+        write("chat", port, 1234);
+        let live = live_sibling(Some(shared.as_path()), "chat").expect("a live sibling");
+        assert_eq!(live.pid, 1234);
+        assert_eq!(live.port, port);
+        // And the other product's file is not consulted for the browser.
+        assert!(live_sibling(Some(shared.as_path()), "browser").is_none());
+
         let _ = std::fs::remove_dir_all(base);
     }
 }

@@ -102,6 +102,87 @@ export function srcDir(root) {
   return join(root, "src");
 }
 
+// ------------------------------------------------------------- host binary --
+
+/**
+ * The crates `hook-host` is built from, relative to the repository root. The
+ * binary links `hook-core`, which links the engine and the sandbox, so a change
+ * in any of them makes an already-built `hook-host` stale even though its own
+ * file did not move — the incident `docs/browser-host.md` ("The host is built
+ * from this tree") exists for: a release host older than the browser it shipped
+ * beside, which the browser then launched as if it were the same build.
+ */
+export const HOST_SOURCE_DIRS = [
+  "crates/hook-host",
+  "crates/hook-core",
+  "crates/hook-engine",
+  "crates/hook-code",
+  "crates/hook-api",
+];
+
+function visitSources(dir, prefix, consider) {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const rel = `${prefix}/${entry.name}`;
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === "target" || entry.name === "node_modules") continue;
+      visitSources(path, rel, consider);
+    } else if (entry.isFile() && /\.(rs|toml)$/.test(entry.name)) {
+      try {
+        consider(rel, statSync(path).mtimeMs);
+      } catch {
+        // A file that vanished mid-walk is not stale evidence.
+      }
+    }
+  }
+}
+
+/**
+ * Whether an existing `hook-host` binary is at least as new as every source it
+ * is built from — the check `build.mjs` and `package.mjs` refuse a build on.
+ *
+ * Returns `{ fresh, missing, newest, hostMtime }`: `newest` is the newest source
+ * the tree has (a repo-relative POSIX path and its mtime in ms), or null when
+ * there are none; `missing` is true when the binary itself does not exist.
+ * `root` defaults to the repository root so a test can point it at a workspace.
+ */
+export function hostFreshness(hostPath, root = repoRoot) {
+  let hostMtime;
+  try {
+    hostMtime = statSync(hostPath).mtimeMs;
+  } catch {
+    return { fresh: false, missing: true, newest: null, hostMtime: null };
+  }
+  let newest = null;
+  const consider = (rel, mtime) => {
+    if (!newest || mtime > newest.mtime) newest = { path: rel, mtime };
+  };
+  for (const dir of HOST_SOURCE_DIRS) {
+    visitSources(join(root, ...dir.split("/")), dir, consider);
+  }
+  // A change to the workspace manifest or the lockfile is a different build of
+  // the same source, so it counts too.
+  for (const name of ["Cargo.toml", "Cargo.lock"]) {
+    try {
+      consider(name, statSync(join(root, name)).mtimeMs);
+    } catch {
+      // A checkout without the workspace manifest: nothing to compare.
+    }
+  }
+  return {
+    fresh: newest === null || newest.mtime <= hostMtime,
+    missing: false,
+    newest,
+    hostMtime,
+  };
+}
+
 /**
  * The tag is the only thing that decides what the tree contains, so it lives in
  * its own file: the sync script reads it, the release ritual changes it, and a

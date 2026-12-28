@@ -45,6 +45,14 @@ using StartedCallback =
 // closed host would need a browser restart to come back.
 void EnsureRunning(StartedCallback done);
 
+// Tracks a host this browser did not launch — a survivor of an earlier browser
+// run, whose descriptor answered `/health` (docs/browser-host.md, "One host
+// per machine"). The launcher records it as the running host, so it is not
+// doubled by a launch, and terminates it when this browser exits the same way
+// it terminates its own child. Safe from any sequence; a pid that is already
+// gone, or the host this launcher already tracks, is ignored.
+void Adopt(int pid);
+
 }  // namespace hook::host
 
 #endif  // HOOK_BROWSER_HOST_HOOK_HOST_H_

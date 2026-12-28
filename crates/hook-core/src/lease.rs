@@ -32,10 +32,42 @@ pub const RENEW_EVERY: Duration = Duration::from_secs(5);
 pub struct Lease {
     pub chat_id: String,
     pub owner_device: String,
+    /// The owner process's instance id (see `AppState::instance_id`). `None`
+    /// (or empty) is a lease written by an older client, which falls back to
+    /// the device alone: the whole computer is the owner.
+    #[serde(default)]
+    pub owner_instance: Option<String>,
     pub epoch: i64,
     pub expires_at: i64,
     #[serde(default)]
     pub live: bool,
+}
+
+impl Lease {
+    /// True when this process is the lease's owner: the lease is held on this
+    /// computer, and either it names this process or it predates instances
+    /// (no `ownerInstance`), in which case the device id alone decides.
+    ///
+    /// Another process on this same computer (Hook in the tray and the
+    /// browser's host share a device id) must read as *not* owned here, so a
+    /// window shows the turn as running elsewhere and a Stop is sent to that
+    /// process instead of being answered locally.
+    pub fn owned_here(&self, state: &AppState) -> bool {
+        holder_is_here(state, &self.owner_device, self.owner_instance.as_deref())
+    }
+}
+
+/// The same rule as [`Lease::owned_here`] for a holder named by fields: the
+/// relay's `turn` frame carries `ownerDevice` and `ownerInstance` without a
+/// chat id, and both are checked the same way.
+pub fn holder_is_here(state: &AppState, owner_device: &str, owner_instance: Option<&str>) -> bool {
+    if owner_device != crate::devices::local_id(state) {
+        return false;
+    }
+    match owner_instance {
+        None => true,
+        Some(instance) => instance.is_empty() || instance == state.instance_id,
+    }
 }
 
 /// What claiming a chat's turn got this machine.
@@ -283,6 +315,48 @@ mod tests {
         )
         .unwrap();
         assert!(!gone.live);
+    }
+
+    fn state_with(instance: &str) -> Arc<AppState> {
+        let mut state = crate::state::test_state("lease");
+        Arc::get_mut(&mut state)
+            .expect("sole owner")
+            .instance_id = instance.to_string();
+        state
+    }
+
+    #[test]
+    fn a_lease_is_owned_here_by_device_and_instance() {
+        let state = state_with("instance-a");
+        let here = crate::devices::local_id(&state);
+        assert!(!here.is_empty(), "the test state has a device id");
+        let lease = |device: &str, instance: Option<&str>| Lease {
+            chat_id: "c1".into(),
+            owner_device: device.into(),
+            owner_instance: instance.map(str::to_string),
+            epoch: 1,
+            expires_at: 0,
+            live: true,
+        };
+        assert!(lease(&here, Some("instance-a")).owned_here(&state));
+        // Another process of this same computer (same device id) is not me.
+        assert!(!lease(&here, Some("instance-b")).owned_here(&state));
+        // Another computer is not me whatever it says.
+        assert!(!lease("device-other", Some("instance-a")).owned_here(&state));
+        assert!(!lease("device-other", None).owned_here(&state));
+        // A lease from an older client has no instance: the device decides.
+        assert!(lease(&here, None).owned_here(&state));
+        assert!(lease(&here, Some("")).owned_here(&state));
+    }
+
+    #[test]
+    fn another_process_on_this_computer_reads_as_not_mine() {
+        let state = state_with("instance-a");
+        let mine = crate::devices::local_id(&state);
+        assert!(holder_is_here(&state, &mine, Some("instance-a")));
+        assert!(!holder_is_here(&state, &mine, Some("instance-b")));
+        assert!(holder_is_here(&state, &mine, None));
+        assert!(holder_is_here(&state, &mine, Some("")));
     }
 
     #[test]

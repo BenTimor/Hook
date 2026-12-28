@@ -250,7 +250,15 @@ interface PageHandler {
   // browser tools read are built here, from the live tabstrip, so the page never
   // handles a tab handle and cannot point a read at a tab of its choosing.
   SendMessage(string id, string text) => (bool ok, string error);
-  StopMessage(string id);
+  // Stops the chat's turn wherever it runs and says what the Stop got. `ok`
+  // is whether the host answered the request at all; `stopped` is whether an
+  // engine was really told to stop — false (and `ok` true) when nothing was
+  // running anywhere, so the page clears its spinner instead of spinning for
+  // good; `owner` names the machine or process the stop was handed to when
+  // the turn ran elsewhere (empty when it was local or nothing ran); `error`
+  // is the host's sentence when the request failed (the owner could not be
+  // reached, the channel is gone), with `ok` false.
+  StopMessage(string id) => (bool ok, bool stopped, string owner, string error);
 
   // A running turn, written as it happens: the browser process holds one
   // response open on the host's stream and pushes every frame here, so the page
@@ -267,7 +275,14 @@ interface PageHandler {
   // One API call a script in this page made, answered by the host that started
   // the run. `answer` is the `{ok, value | error}` envelope a script catches —
   // the page hands it to the script and never decides what it means.
-  RunCall(string run_id, string name, string args) => (string answer);
+  //
+  // `timeout_ms` is the run's remaining budget plus slack, as the page knows it
+  // from the `limits.timeout_ms` the host queued the run with: the host may
+  // legitimately take minutes to answer a call (`shell.run`, `jobs.wait`), and
+  // the browser's request timeout must not sit below the host's own deadline
+  // (docs/browser-host.md, "A slow request is not a dead host"). 0 means "no
+  // value from the page": the browser's default backstop.
+  RunCall(string run_id, string name, string args, uint32 timeout_ms) => (string answer);
   // The end of a run. `answer` is the body the host is waiting for on
   // `POST /browser/tasks/<task_id>`: `{"ok":true,"execution":…}` or
   // `{"ok":false,"error":…}`.

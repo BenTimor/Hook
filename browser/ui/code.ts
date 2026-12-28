@@ -105,6 +105,18 @@ async function run(
   taskId: string,
   request: RunRequest,
 ): Promise<void> {
+  // The run's deadline on this page's clock, from the budget the host queued the
+  // run with (its own run desk was parked with the same `limits.timeout_ms`
+  // before the task got here, so this is never earlier than the host's). Each
+  // call's timeout is that remainder plus slack: a backstop above the host's own
+  // answer, not a ceiling under it, because a host call can take minutes
+  // (`docs/browser-host.md`, "A slow request is not a dead host").
+  const limitMs = Number(request.limits?.timeout_ms ?? 0);
+  const deadline = Number.isFinite(limitMs) && limitMs > 0 ? Date.now() + limitMs : 0;
+  const callTimeout = () =>
+    deadline > 0
+      ? Math.min(Math.max(0, deadline - Date.now()) + 15_000, 0xffffffff)
+      : 0;
   let worker: Worker;
   try {
     worker = startWorker();
@@ -136,6 +148,7 @@ async function run(
           taskId,
           frame.name,
           JSON.stringify(frame.args ?? null),
+          Math.round(callTimeout()),
         )
         .then(({ answer }) => {
           worker.postMessage(

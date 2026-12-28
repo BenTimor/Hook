@@ -49,7 +49,8 @@ function reportOnboardingStep(step: "welcome" | "provider" | "complete") {
 }
 
 type StreamState = {
-  messageId: string;
+  /** The assistant row the thread is drawing the reply into, when known. */
+  messageId: string | null;
   text: string;
   reasoning: string;
   /** Finished live steps, in order: thinking, narration, then each script. */
@@ -320,8 +321,52 @@ function settle(messages: Message[], streaming: boolean, failed?: string): Messa
   });
 }
 
+/**
+ * The live block of a turn this window did not see start. The turn's `started`
+ * is sent once, when it begins, so a window opened mid-turn never receives it:
+ * the first note, thought, word or script to reach the window opens the block
+ * itself. It attaches to the row the thread is drawing the reply into — found
+ * in the active chat's messages, the only conversation whose messages this
+ * store keeps — and starts from what that row already carries: the deltas that
+ * arrive from here on continue the saved text instead of replacing it.
+ */
+function openStream(
+  state: Pick<ChatStore, "activeId" | "messages">,
+  chatId: string,
+): StreamState {
+  const streaming =
+    state.activeId === chatId
+      ? [...state.messages]
+          .reverse()
+          .find(
+            (message) => message.role === "assistant" && message.status === "streaming",
+          )
+      : undefined;
+  return {
+    messageId: streaming?.id ?? null,
+    text: streaming?.content ?? "",
+    reasoning: streaming?.reasoning ?? "",
+    steps: [],
+  };
+}
+
+/**
+ * A turn the relay says is over without this window having seen its `done`:
+ * a row it left `streaming` is a reply cut off mid-round — what Continue
+ * resumes — not a live stream, so the thread stops drawing it as running.
+ */
+function interrupted(messages: Message[]): Message[] {
+  return messages.some((message) => message.status === "streaming")
+    ? messages.map((message) =>
+        message.status === "streaming" ? { ...message, status: "interrupted" } : message,
+      )
+    : messages;
+}
+
 let deltaQueue: Record<string, string> = {};
 let reasoningQueue: Record<string, string> = {};
+/** The chats the relay has answered for: whether a lease is held and by whom. */
+const turnAnswered = new Set<string>();
 let rafId = 0;
 let booting = false;
 let unsubscribe: (() => void) | null = null;
@@ -366,6 +411,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
 
   const clearWorkspace = () => {
     authGeneration += 1;
+    turnAnswered.clear();
     set({
       ready: false,
       onboarding: "loading",
@@ -426,6 +472,14 @@ export const useChatStore = create<ChatStore>((set, get) => {
     // auth view. The settings and the sidebar both depend on it.
     void get().refreshSettings();
     void get().refreshSync();
+  };
+
+  /** Open a chat's live block when a frame arrives for a turn this window did not see start. */
+  const openLiveBlock = (chatId: string) => {
+    if (get().streams[chatId]) return;
+    set((state) => ({
+      streams: { ...state.streams, [chatId]: openStream(state, chatId) },
+    }));
   };
 
   const flushDeltas = () => {
@@ -538,10 +592,14 @@ export const useChatStore = create<ChatStore>((set, get) => {
           }
           return {
             // A note is proof of a running turn even before a label arrives.
+            // A window opened mid-turn opens its live block with it too.
             activity: state.activity[chatId]
               ? state.activity
               : { ...state.activity, [chatId]: [] },
             notes: { ...state.notes, [chatId]: text },
+            streams: state.streams[chatId]
+              ? state.streams
+              : { ...state.streams, [chatId]: openStream(state, chatId) },
           };
         });
         break;
@@ -582,13 +640,15 @@ export const useChatStore = create<ChatStore>((set, get) => {
         break;
       }
       case "reasoning": {
-        if (!get().streams[chatId]) break;
+        // A window opened mid-turn never saw `started`: its first reasoning
+        // frame opens the live block.
+        openLiveBlock(chatId);
         reasoningQueue[chatId] = (reasoningQueue[chatId] ?? "") + event.text;
         flushDeltas();
         break;
       }
       case "delta": {
-        if (!get().streams[chatId]) break;
+        openLiveBlock(chatId);
         deltaQueue[chatId] = (deltaQueue[chatId] ?? "") + event.text;
         flushDeltas();
         break;
@@ -604,8 +664,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
         delete deltaQueue[chatId];
         delete reasoningQueue[chatId];
         set((state) => {
-          const prev = state.streams[chatId];
-          if (!prev) return {};
+          const prev = state.streams[chatId] ?? openStream(state, chatId);
           const text = prev.text + pendingText;
           const reasoning = prev.reasoning + pendingReasoning;
           const steps = [
@@ -634,8 +693,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
       }
       case "toolDone": {
         set((state) => {
-          const prev = state.streams[chatId];
-          if (!prev) return {};
+          const prev = state.streams[chatId] ?? openStream(state, chatId);
           const steps = prev.steps.map((step) =>
             step.kind === "tool" && step.id === event.id
               ? {
@@ -795,10 +853,18 @@ export const useChatStore = create<ChatStore>((set, get) => {
     }
   };
 
-  /** Re-read a chat's background jobs (the jobs event keeps them live). */
+  /**
+   * Re-read a chat's background jobs (the jobs event keeps them live).
+   *
+   * `null` means this process cannot say: no job lives here and no live lease
+   * names the process running the chat's turn, so the list the `jobs` events
+   * brought is kept rather than wiped with this process's empty board. A read
+   * that fails keeps it too.
+   */
   const refreshJobs = async (chatId: string) => {
     try {
       const jobs = await api.listJobs(chatId);
+      if (jobs === null) return;
       set((state) => ({ jobs: { ...state.jobs, [chatId]: jobs } }));
     } catch {
       // The jobs event will bring the list when something changes.
@@ -980,7 +1046,8 @@ export const useChatStore = create<ChatStore>((set, get) => {
       });
       unsubscribeDevices?.();
       unsubscribeDevices = onDevicesEvent((view) => set({ devices: view }));
-      onTurnEvent((turn) =>
+      onTurnEvent((turn) => {
+        turnAnswered.add(turn.chatId);
         set((state) => {
           const turns = { ...state.turns };
           // The thread only needs the one answer; when nobody holds the lease
@@ -988,14 +1055,28 @@ export const useChatStore = create<ChatStore>((set, get) => {
           if (!turn.ownerDevice || turn.mine) delete turns[turn.chatId];
           else turns[turn.chatId] = turn;
           // No machine holds a live lease, so no turn is running: the activity
-          // line and its note belonged to a turn that is over. A `done` that
-          // never reached this window would otherwise leave the line standing.
+          // line, its note and the live block belonged to a turn that is over.
+          // A `done` that never reached this window (a chat too big for the
+          // relay's mirror, or a process that went away) would otherwise leave
+          // them standing, and a Stop waiting on a turn that ended elsewhere
+          // would spin for good.
           if (turn.live) return { turns };
           const activity = { ...state.activity };
           delete activity[turn.chatId];
-          return { turns, activity, notes: without(state.notes, turn.chatId) };
-        }),
-      );
+          const streams = { ...state.streams };
+          delete streams[turn.chatId];
+          return {
+            turns,
+            activity,
+            streams,
+            notes: without(state.notes, turn.chatId),
+            stopping: without(state.stopping, turn.chatId),
+            ...(state.activeId === turn.chatId
+              ? { messages: interrupted(state.messages) }
+              : {}),
+          };
+        });
+      });
       onAgentsEvent((overview) => set({ agents: overview }));
       onPreviewEvent((preview) => {
         if (!preview.active) {
@@ -1159,6 +1240,18 @@ export const useChatStore = create<ChatStore>((set, get) => {
           toast.error("Turn on advanced mode to open a coding agent.");
           return;
         }
+        const streamingRow = chat.messages.some(
+          (message) => message.status === "streaming",
+        );
+        // A row the file still marks `streaming` is a reply a turn is writing:
+        // another machine's, or this computer's other process (the browser
+        // host). Keep it streaming while the relay may still say a turn runs —
+        // its answer when it has come, or before the subscribed chat's first
+        // turn frame arrives — so the live block that opens on the next frame
+        // attaches to the row the thread draws. Once the relay says no lease is
+        // held, the turn handler settles the row.
+        const keepStreaming =
+          streamingRow && (Boolean(get().turns[id]?.live) || !turnAnswered.has(id));
         set({
           activeId: id,
           // Moving to another chat ends the inspection. A finished run only
@@ -1169,8 +1262,8 @@ export const useChatStore = create<ChatStore>((set, get) => {
             Boolean(
               get().streams[id] ||
                 get().activity[id] ||
-                (chat.meta.remote &&
-                  chat.messages.some((message) => message.status === "streaming")),
+                keepStreaming ||
+                (chat.meta.remote && streamingRow),
             ),
           ),
           remoteErrors: without(get().remoteErrors, id),
@@ -1312,7 +1405,16 @@ export const useChatStore = create<ChatStore>((set, get) => {
         stopping: { ...state.stopping, [activeId]: true },
       }));
       try {
-        await api.stopStream(activeId);
+        const outcome = await api.stopStream(activeId);
+        if (outcome.stopped) return;
+        // Nothing was stopped: say where the turn is (or that there is none)
+        // and clear the spinner instead of letting it spin for good.
+        set((state) => ({ stopping: without(state.stopping, activeId) }));
+        toast.error(
+          outcome.owner
+            ? `The turn is running on ${outcome.owner}, not here.`
+            : "The turn is not running on this computer.",
+        );
       } catch (error) {
         set((state) => ({ stopping: without(state.stopping, activeId) }));
         toast.error(textOf(error));
@@ -1324,8 +1426,12 @@ export const useChatStore = create<ChatStore>((set, get) => {
     },
 
     stopJob: async (jobId) => {
+      const { activeId } = get();
       try {
-        await api.stopJob(jobId);
+        // The chat id lets the backend ask the process that runs the chat's
+        // turn when this one is not running it. A false answer is not treated
+        // as stopped: the jobs events show what really happened.
+        await api.stopJob(jobId, activeId ?? undefined);
       } catch (error) {
         toast.error(textOf(error));
       }

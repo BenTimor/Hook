@@ -83,9 +83,16 @@ class HookChannel {
       base::OnceCallback<void(bool available, const std::string& reason)>;
   void Check(AvailableCallback done);
 
-  void Get(const std::string& path, ChannelReply done);
+  // One request, answered over mojom. `timeout` is a backstop for that one
+  // caller, not a verdict on the host: a request that runs past it fails with
+  // a sentence and the channel stays on the host — no port is refused and no
+  // host is started (`docs/browser-host.md`, "A slow request is not a dead
+  // host"). 30 s covers every route; the page's host-call route passes the
+  // run's remaining budget instead, which can be minutes (`RunCall`).
+  void Get(const std::string& path, ChannelReply done,
+           base::TimeDelta timeout = base::Seconds(30));
   void Post(const std::string& path, const base::DictValue& body,
-            ChannelReply done);
+            ChannelReply done, base::TimeDelta timeout = base::Seconds(30));
 
   // A long-lived GET: one response the host keeps open and writes frames into.
   //
@@ -113,20 +120,35 @@ class HookChannel {
                          bool own_tried,
                          std::vector<ChannelDescriptor> descriptors);
 
-  // Starts the browser's own host unless this call already tried, a switch
-  // turned launching off, or its own descriptor is usable and has not refused
-  // us. The launcher coalesces and remembers the answer, so this is cheap when
-  // called again.
+  // Leaves `ready` free to run: it launches the browser's own host only
+  // when nothing answers for it. A descriptor that exists is probed with a
+  // short `/health` timeout before anything is started — a file outlives a
+  // killed host, and only a failed probe says the host is gone — and a host
+  // whose probe answers is adopted in the launcher instead (`host::Adopt`).
+  // A call that already tried, or a switch that turned launching off, passes
+  // straight through. The launcher coalesces and remembers the answer, so this
+  // is cheap when called again.
   void EnsureOwnHost(base::OnceClosure ready, bool own_tried);
   void OnOwnHostEnsured(base::OnceClosure ready,
                         bool started,
                         const std::string& reason);
+  // The short probe `EnsureOwnHost` runs before it may launch anything: a
+  // reply adopts the host, a failure is the one thing that starts it again.
+  void OnOwnProbeForUse(base::OnceClosure ready,
+                        const std::string& port,
+                        int pid,
+                        std::optional<base::DictValue> reply,
+                        const std::string& error);
+  void LaunchOwnHost(base::OnceClosure ready);
 
-  // True when the descriptors hold the browser's own channel and it has not
-  // refused a request.
-  bool OwnAdoptable() const;
-  // True when the browser's own descriptor is there and has refused a request.
+  // The browser's own descriptor, when the list holds one that is usable.
+  const ChannelDescriptor* OwnDescriptor() const;
+  // True when the browser's own descriptor is there and has failed a probe.
   bool OwnRefused() const;
+  // Notes that `port` answered a request. A reply is proof the host is there
+  // whatever it said, and only the browser's own port is remembered past the
+  // reply: it is what spares the next call a probe.
+  void NoteAnswered(const std::string& port);
   // The sentence for "nothing answers": the own host's failure first, because
   // that is the one this browser can do something about.
   std::string NoChannelReason() const;
@@ -138,6 +160,9 @@ class HookChannel {
   void Probe(AvailableCallback done, bool own_tried);
   void OnHealthReply(AvailableCallback done,
                      bool own_tried,
+                     const std::string& port,
+                     bool own,
+                     int pid,
                      std::optional<base::DictValue> reply,
                      const std::string& error);
   // Tries the next descriptor in the list, and says why nothing answered when
@@ -153,7 +178,17 @@ class HookChannel {
   void SendRequest(const std::string& method,
                    const std::string& path,
                    const std::string& payload,
+                   base::TimeDelta timeout,
                    ChannelReply done);
+  // The same, to an explicit port and token: the own host's probe must not go
+  // to the candidate `port_` may have moved on to.
+  void SendRequestTo(const std::string& port,
+                     const std::string& token,
+                     const std::string& method,
+                     const std::string& path,
+                     const std::string& payload,
+                     base::TimeDelta timeout,
+                     ChannelReply done);
 
   raw_ptr<Profile> profile_;
   // Every descriptor that exists, most preferred first, and the one requests go
@@ -161,13 +196,22 @@ class HookChannel {
   // for the next product's rather than reported as "Hook is not running".
   std::vector<ChannelDescriptor> descriptors_;
   size_t candidate_ = 0;
-  // Ports that refused a request. A killed host leaves its descriptor behind,
-  // and the browser prefers its own: without this, every real request went to
-  // the dead port while the live app's descriptor sat next in the list, and the
-  // panel said "Hook is not listening" to someone looking at Hook. Only the
-  // probe walked the list; now the requests do too. A port is forgotten as soon
-  // as a health check on it succeeds.
+  // Ports whose `/health` probe failed. A killed host leaves its descriptor
+  // behind, and the browser prefers its own: without this, every real request
+  // went to the dead port while the live app's descriptor sat next in the list,
+  // and the panel said "Hook is not listening" to someone looking at Hook.
+  // Only a failed probe puts a port here — a request that timed out or could
+  // not connect is that caller's answer and nothing more, so a host busy with a
+  // long call is never declared dead — and a successful probe or reply forgets
+  // it.
   std::set<std::string> refused_;
+  // The browser's own port and when it last proved it answers: a successful
+  // `/health` probe, or any reply to a request sent there. A descriptor
+  // outlives its host, so this together with the probe is what says the own
+  // host is really there — and it spares the next call a probe while it is
+  // fresh.
+  std::string own_answered_port_;
+  base::TimeTicks own_answered_at_;
   std::string port_;
   std::string token_;
   std::string error_;

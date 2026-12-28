@@ -532,7 +532,19 @@ export const useMobileChat = create<MobileState>((set, get) => ({
   async stop() {
     const chatId = get().activeId;
     if (!chatId) return;
-    await mobile.stopStream(chatId).catch(() => undefined);
+    try {
+      const outcome = await mobile.stopStream(chatId);
+      if (outcome.stopped) return;
+      // Nothing was stopped: say where the turn is (or that there is none)
+      // instead of leaving the Stop looking like it worked.
+      set({
+        error: outcome.owner
+          ? `The turn is running on ${outcome.owner}, not here.`
+          : "The turn is not running on this computer.",
+      });
+    } catch (error) {
+      set({ error: message(error) });
+    }
   },
 
   async continueTurn() {
@@ -709,14 +721,25 @@ export const useMobileChat = create<MobileState>((set, get) => ({
       const turns = { ...state.turns };
       if (!turn.ownerDevice || turn.mine) delete turns[turn.chatId];
       else turns[turn.chatId] = turn;
-      // No machine holds a live lease, so no turn is running: the activity line
-      // and its note belonged to a turn that is over. A `done` that never
-      // reached this phone (it was in the background, or the machine running
-      // the reply went away) would otherwise leave the line standing for good.
+      // No machine holds a live lease, so no turn is running: the activity line,
+      // its note and the live block belonged to a turn that is over. A `done`
+      // that never reached this phone (it was in the background, or the machine
+      // running the reply went away) would otherwise leave the line standing
+      // for good.
       if (turn.live) return { turns };
       const activity = { ...state.activity };
       delete activity[turn.chatId];
-      return { turns, activity, notes: without(state.notes, turn.chatId) };
+      const streams = { ...state.streams };
+      delete streams[turn.chatId];
+      return {
+        turns,
+        activity,
+        streams,
+        notes: without(state.notes, turn.chatId),
+        ...(state.activeId === turn.chatId
+          ? { messages: interrupted(state.messages) }
+          : {}),
+      };
     });
   },
 
@@ -929,7 +952,10 @@ export const useMobileChat = create<MobileState>((set, get) => ({
 
   handleEvent(chatId, event) {
     const state = get();
-    const stream = state.streams[chatId] ?? { text: "", reasoning: "" };
+    // A turn this phone did not see start (opened mid-turn, or synced from the
+    // machine running it) never sent its `started`: the first frame opens the
+    // live block itself, starting from what the streaming row already carries.
+    const stream = state.streams[chatId] ?? openStream(state, chatId);
     switch (event.kind) {
       case "started": {
         const chats = upsert(
@@ -1020,6 +1046,16 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         set({ activity });
         return;
       }
+      case "tool":
+      case "toolDone":
+        // The phone draws a script only as the activity line; a tool frame is
+        // still proof the turn is running (and a `toolDone` may be the first
+        // frame to reach a window that opened mid-round), so the live block
+        // opens here as it does on the first delta.
+        if (!state.streams[chatId]) {
+          set({ streams: { ...state.streams, [chatId]: openStream(state, chatId) } });
+        }
+        return;
       case "note": {
         if (event.text === null) {
           const activity = { ...state.activity };
@@ -1031,6 +1067,9 @@ export const useMobileChat = create<MobileState>((set, get) => ({
               ? state.activity
               : { ...state.activity, [chatId]: [] },
             notes: { ...state.notes, [chatId]: event.text },
+            streams: state.streams[chatId]
+              ? state.streams
+              : { ...state.streams, [chatId]: openStream(state, chatId) },
           });
         }
         return;
@@ -1159,6 +1198,37 @@ function cachedMeta(meta: ChatMeta, local: ChatMeta | undefined): ChatMeta {
     pinnedAt: local.pinnedAt,
     stubState: local.stubState,
   };
+}
+
+/**
+ * The live block of a turn this phone did not see start (a window opened
+ * mid-turn never receives its `started`): it starts from the streaming row
+ * already on screen, so the deltas that follow continue the saved reply.
+ */
+function openStream(
+  state: { activeId: string | null; messages: Message[] },
+  chatId: string,
+): Stream {
+  const streaming =
+    state.activeId === chatId
+      ? [...state.messages]
+          .reverse()
+          .find((message) => message.role === "assistant" && message.status === "streaming")
+      : undefined;
+  return {
+    text: streaming?.content ?? "",
+    reasoning: streaming?.reasoning ?? "",
+  };
+}
+
+/** A turn that ended without this phone seeing its `done`: a row still marked
+ * streaming is a reply cut off mid-round, what Continue resumes. */
+function interrupted(messages: Message[]): Message[] {
+  return messages.some((message) => message.status === "streaming")
+    ? messages.map((message) =>
+        message.status === "streaming" ? { ...message, status: "interrupted" } : message,
+      )
+    : messages;
 }
 
 /** The record without one key, for a turn whose note just ended. */

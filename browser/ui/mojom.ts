@@ -173,7 +173,17 @@ export interface HookPageHandler {
     id: string,
     text: string,
   ): Promise<{ ok: boolean; error: string }>;
-  stopMessage(id: string): void;
+  /**
+   * Stops the chat's turn wherever it runs. `ok` is whether the host answered
+   * the request at all; `stopped` is whether an engine was really told to
+   * stop (false when nothing was running anywhere — the dock clears its spinner
+   * and says so); `owner` names the machine or process the stop was handed to
+   * when the turn ran elsewhere (empty when local or nothing ran); `error` is
+   * the host's sentence when the request failed.
+   */
+  stopMessage(
+    id: string,
+  ): Promise<{ ok: boolean; stopped: boolean; owner: string; error: string }>;
   /**
    * A running turn, pushed. `observer` is a `ChatObserverReceiver`'s endpoint:
    * the browser process holds the host's stream open and calls it. Older builds
@@ -188,11 +198,17 @@ export interface HookPageHandler {
   /**
    * One API call a script made, answered by the host. `args` and `answer` are
    * JSON text, so the host validates the bytes the script wrote.
+   *
+   * `timeoutMs` is the run's remaining budget plus slack, from the same
+   * `limits.timeout_ms` the host gave the run: a host call can legitimately take
+   * minutes, and the browser's request timeout is a backstop above the host's
+   * own answer, never a ceiling under it.
    */
   runCall(
     runId: string,
     name: string,
     args: string,
+    timeoutMs: number,
   ): Promise<{ answer: string }>;
   /** The end of a run; `answer` is the body the host is waiting for. */
   finishRun(taskId: string, answer: string): void;

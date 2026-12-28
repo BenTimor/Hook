@@ -37,6 +37,16 @@ namespace {
 // conversation reads the descriptor once; short enough that a host started or
 // quit elsewhere is noticed without a reload.
 constexpr base::TimeDelta kDescriptorLifetime = base::Seconds(5);
+// How long a /health probe may take. A host that is there answers in
+// milliseconds; this is only long enough for a loopback connect on a loaded
+// machine, and short enough that a descriptor a killed host left behind does
+// not hold a page up.
+constexpr base::TimeDelta kProbeTimeout = base::Seconds(3);
+// How long "the browser's own host answered" counts as proof it is still
+// there. Longer than the browser's own /browser/tasks poll cycle (ten seconds
+// of hold, then straight back), so an idle browser is not probing the host
+// between polls, and short enough that a dead host is replaced without a reload.
+constexpr base::TimeDelta kAnsweredFor = base::Seconds(15);
 // SimpleURLLoader refuses a larger bound (`kMaxBoundedStringDownloadSize`).
 constexpr size_t kMaxReplyBytes =
     network::SimpleURLLoader::kMaxBoundedStringDownloadSize;
@@ -84,27 +94,47 @@ void HookChannel::Probe(AvailableCallback done, bool own_tried) {
     return;
   }
   // The descriptor can outlive the app that wrote it (a killed process never
-  // removes it), so ask before saying yes.
-  SendRequest("GET", "/health", std::string(),
-              base::BindOnce(&HookChannel::OnHealthReply,
-                             weak_factory_.GetWeakPtr(), std::move(done),
-                             own_tried));
+  // removes it), so ask before saying yes. A short timeout: a liveness probe is
+  // not work, and a host that needs longer than this to say /health is one the
+  // page cannot wait for either. The candidate is captured here: another call
+  // may re-read the descriptors while the probe is in flight.
+  const bool own = candidate_ < descriptors_.size() && descriptors_[candidate_].own;
+  const int pid = own ? descriptors_[candidate_].pid : 0;
+  SendRequestTo(port_, token_, "GET", "/health", std::string(), kProbeTimeout,
+                base::BindOnce(&HookChannel::OnHealthReply,
+                               weak_factory_.GetWeakPtr(), std::move(done),
+                               own_tried, port_, own, pid));
 }
 
 void HookChannel::OnHealthReply(AvailableCallback done,
                                 bool own_tried,
+                                const std::string& port,
+                                bool own,
+                                int pid,
                                 std::optional<base::DictValue> reply,
                                 const std::string& error) {
   if (reply) {
-    refused_.erase(port_);
+    NoteAnswered(port);
+    // The browser's own host answered: it is this browser's host even when an
+    // earlier browser run started it. The launcher tracks it from here — one
+    // host, killed when this browser exits (docs/browser-host.md, "One host per
+    // machine").
+    if (own && pid > 0) {
+      host::Adopt(pid);
+    }
     std::move(done).Run(true, error);
     return;
+  }
+  // The probe failed: this port is not answering. A descriptor a killed host
+  // left behind is what this catches, and — with the own probe in
+  // EnsureOwnHost — it is the only thing that ever marks a port refused.
+  if (!port.empty()) {
+    refused_.insert(port);
   }
   // The browser's own host left a descriptor that does not answer (killed
   // hard, or restarted on another port): start it again before falling back to
   // another product's channel, which answers /health but does not own the tabs.
-  if (!own_tried && host::LaunchingAllowed() &&
-      candidate_ < descriptors_.size() && descriptors_[candidate_].own) {
+  if (!own_tried && host::LaunchingAllowed() && own) {
     host::EnsureRunning(base::BindOnce(&HookChannel::OnOwnHostStartedForCheck,
                                        weak_factory_.GetWeakPtr(),
                                        std::move(done)));
@@ -138,6 +168,8 @@ void HookChannel::OnOwnHostStartedForCheck(AvailableCallback done,
   }
   own_failure_.clear();
   refused_.clear();
+  own_answered_port_.clear();
+  own_answered_at_ = base::TimeTicks();
   // The descriptor is new, so the cached read predates it by definition.
   read_at_ = base::TimeTicks();
   WithDescriptor(base::BindOnce(&HookChannel::Probe,
@@ -172,11 +204,11 @@ void HookChannel::OnDescriptorsRead(
     token_.clear();
     error_ = "No Hook is running on this computer.";
   } else if (!AdoptCandidate()) {
-    // Everything adoptable is a port that refused a request once. For another
-    // product that is a stale memory, not a dead machine — a host can come back
-    // on the same port — so it is forgotten and tried again. The browser's own
-    // refusal is kept: EnsureOwnHost below answers it by starting the host
-    // again, not by sending another request to a dead port.
+    // Everything adoptable is a port whose /health probe failed once. For
+    // another product that is a stale memory, not a dead machine — a host can
+    // come back on the same port — so it is forgotten and tried again. The
+    // browser's own refusal is kept: EnsureOwnHost below answers it by starting
+    // the host again, not by sending another request to a dead port.
     const bool own_refused = OwnRefused();
     for (const ChannelDescriptor& descriptor : descriptors_) {
       if (!descriptor.own && descriptor.usable()) {
@@ -192,17 +224,68 @@ void HookChannel::OnDescriptorsRead(
 }
 
 void HookChannel::EnsureOwnHost(base::OnceClosure ready, bool own_tried) {
-  if (own_tried || !host::LaunchingAllowed() || OwnAdoptable()) {
+  if (own_tried || !host::LaunchingAllowed()) {
     std::move(ready).Run();
     return;
   }
-  // The browser's own host is the one this browser talks to: it owns the tabs
-  // (Capabilities::browser), its chats are the browser's own folder, and its
-  // relay socket is what lets the rest of the account read this machine's
-  // pages. Another product's channel answers /health too, which is exactly why
-  // "something answers" must not stop this launch. The launcher is process-wide
-  // and remembers the answer: two pages asking at once share one child, and a
-  // binary that is not installed costs one failed stat.
+  const ChannelDescriptor* own = OwnDescriptor();
+  if (!own) {
+    // No descriptor at all: the browser's host has not started (it writes the
+    // file as soon as it binds its port). This is the plain "start it" path.
+    LaunchOwnHost(std::move(ready));
+    return;
+  }
+  if (refused_.find(own->port) != refused_.end()) {
+    // Its /health probe failed: the host is not answering. Start it again.
+    LaunchOwnHost(std::move(ready));
+    return;
+  }
+  if (own_answered_port_ == own->port &&
+      base::TimeTicks::Now() - own_answered_at_ < kAnsweredFor) {
+    // It answered a moment ago: adopt it, and start nothing. The browser's own
+    // host is the one this browser talks to — it owns the tabs
+    // (Capabilities::browser), its chats are the browser's own folder, and its
+    // relay socket is what lets the rest of the account read this machine's
+    // pages — so another product's channel never stands in for it.
+    if (own->pid > 0) {
+      host::Adopt(own->pid);
+    }
+    std::move(ready).Run();
+    return;
+  }
+  // A descriptor exists and nothing has asked it anything lately. A descriptor
+  // outlives the process that wrote it, so a request timeout or a failed
+  // connection is not proof the host is gone: probe /health with a short
+  // timeout first, and only a probe that fails may start a host. A slow call is
+  // not a dead host.
+  SendRequestTo(
+      own->port, own->token, "GET", "/health", std::string(), kProbeTimeout,
+      base::BindOnce(&HookChannel::OnOwnProbeForUse, weak_factory_.GetWeakPtr(),
+                     std::move(ready), own->port, own->pid));
+}
+
+void HookChannel::OnOwnProbeForUse(base::OnceClosure ready,
+                                   const std::string& port,
+                                   int pid,
+                                   std::optional<base::DictValue> reply,
+                                   const std::string& error) {
+  if (reply) {
+    // The own host answered: adopt it (one browser, one host) and carry on
+    // with the call that asked.
+    NoteAnswered(port);
+    if (pid > 0) {
+      host::Adopt(pid);
+    }
+    std::move(ready).Run();
+    return;
+  }
+  // The own descriptor's port did not answer /health. That is a failed probe,
+  // and the one thing that may start the host again.
+  refused_.insert(port);
+  LaunchOwnHost(std::move(ready));
+}
+
+void HookChannel::LaunchOwnHost(base::OnceClosure ready) {
   host::EnsureRunning(base::BindOnce(&HookChannel::OnOwnHostEnsured,
                                      weak_factory_.GetWeakPtr(),
                                      std::move(ready)));
@@ -220,18 +303,30 @@ void HookChannel::OnOwnHostEnsured(base::OnceClosure ready,
   // Whatever refused us belonged to a host that is gone, and the descriptor is
   // new: forget both so the next read adopts the child's channel.
   refused_.clear();
+  own_answered_port_.clear();
+  own_answered_at_ = base::TimeTicks();
   read_at_ = base::TimeTicks();
   WithDescriptor(std::move(ready), /*own_tried=*/true);
 }
 
-bool HookChannel::OwnAdoptable() const {
+const ChannelDescriptor* HookChannel::OwnDescriptor() const {
   for (const ChannelDescriptor& descriptor : descriptors_) {
-    if (descriptor.own && descriptor.usable() &&
-        refused_.find(descriptor.port) == refused_.end()) {
-      return true;
+    if (descriptor.own && descriptor.usable()) {
+      return &descriptor;
     }
   }
-  return false;
+  return nullptr;
+}
+
+void HookChannel::NoteAnswered(const std::string& port) {
+  refused_.erase(port);
+  for (const ChannelDescriptor& descriptor : descriptors_) {
+    if (descriptor.own && descriptor.usable() && descriptor.port == port) {
+      own_answered_port_ = port;
+      own_answered_at_ = base::TimeTicks::Now();
+      return;
+    }
+  }
 }
 
 bool HookChannel::OwnRefused() const {
@@ -277,42 +372,58 @@ bool HookChannel::AdoptCandidate() {
   return false;
 }
 
-void HookChannel::Get(const std::string& path, ChannelReply done) {
+void HookChannel::Get(const std::string& path,
+                      ChannelReply done,
+                      base::TimeDelta timeout) {
   WithDescriptor(base::BindOnce(&HookChannel::SendRequest,
                                 weak_factory_.GetWeakPtr(), "GET", path,
-                                std::string(), std::move(done)),
+                                std::string(), timeout, std::move(done)),
                  /*own_tried=*/false);
 }
 
 void HookChannel::Post(const std::string& path,
                        const base::DictValue& body,
-                       ChannelReply done) {
+                       ChannelReply done,
+                       base::TimeDelta timeout) {
   WithDescriptor(base::BindOnce(
                      &HookChannel::SendRequest, weak_factory_.GetWeakPtr(),
                      "POST", path, base::WriteJson(body).value_or("{}"),
-                     std::move(done)),
+                     timeout, std::move(done)),
                  /*own_tried=*/false);
 }
 
 void HookChannel::SendRequest(const std::string& method,
                               const std::string& path,
                               const std::string& payload,
+                              base::TimeDelta timeout,
                               ChannelReply done) {
   if (port_.empty()) {
     std::move(done).Run(std::nullopt, NoChannelReason());
     return;
   }
+  SendRequestTo(port_, token_, method, path, payload, timeout,
+                std::move(done));
+}
 
+void HookChannel::SendRequestTo(const std::string& port,
+                                const std::string& token,
+                                const std::string& method,
+                                const std::string& path,
+                                const std::string& payload,
+                                base::TimeDelta timeout,
+                                ChannelReply done) {
   auto request = std::make_unique<network::ResourceRequest>();
   request->url = GURL(
-      base::StringPrintf("http://127.0.0.1:%s%s", port_.c_str(), path.c_str()));
+      base::StringPrintf("http://127.0.0.1:%s%s", port.c_str(), path.c_str()));
   request->method = method;
   request->credentials_mode = network::mojom::CredentialsMode::kOmit;
-  request->headers.SetHeader("Authorization", "Bearer " + token_);
+  request->headers.SetHeader("Authorization", "Bearer " + token);
 
   auto loader =
       network::SimpleURLLoader::Create(std::move(request), kTrafficAnnotation);
-  loader->SetTimeoutDuration(base::Seconds(30));
+  // A backstop for this one caller, never a verdict on the host: see the
+  // response callback below.
+  loader->SetTimeoutDuration(timeout);
   // A refusal is a sentence from the app; keep the body of a 4xx.
   loader->SetAllowHttpErrorResults(true);
   if (method == "POST") {
@@ -322,27 +433,31 @@ void HookChannel::SendRequest(const std::string& method,
   raw->DownloadToString(
       profile_->GetURLLoaderFactory().get(),
       base::BindOnce(
-          [](base::WeakPtr<HookChannel> self, ChannelReply done,
+          [](base::WeakPtr<HookChannel> self, std::string port,
+             ChannelReply done,
              std::unique_ptr<network::SimpleURLLoader> keep_alive,
              std::optional<std::string> reply) {
             // `keep_alive` is the loader, alive until this runs.
             if (!reply.has_value()) {
-              // Nothing answered on the port we adopted. The descriptor that
-              // named it may be stale (a host killed hard cannot remove its file)
-              // or the host may have restarted on a new port. The port is marked
-              // refused so the next call picks the next descriptor — a live app
-              // behind a dead browser-host file is the case that made the panel
-              // say "Hook is not listening" — and the cache is invalidated so
-              // that happens on the very next call.
-              if (self) {
-                self->refused_.insert(self->port_);
-                self->read_at_ = base::TimeTicks();
-              }
+              // Nothing answered this request: it ran past its timeout, or the
+              // connection failed. Either way it is this caller's answer and
+              // nothing more. A slow request is not a dead host: marking the
+              // port refused here is what made a 30-second timeout on a long
+              // host call launch a second hook-host over the live one that was
+              // still working on the turn (docs/browser-host.md, "A slow request
+              // is not a dead host"). Only a /health probe that fails marks a
+              // port refused, so the channel stays on this host and the next
+              // request goes to it.
               std::move(done).Run(
-                  std::nullopt, keep_alive->NetError() == net::OK
-                                    ? "Hook did not answer."
+                  std::nullopt, keep_alive->NetError() == net::ERR_TIMED_OUT
+                                    ? "Hook did not answer in time."
                                     : "Hook is not listening on this computer.");
               return;
+            }
+            // A reply proves the host is there, whatever it said: a refusal is
+            // an answer too, and it is what spares the next call a probe.
+            if (self) {
+              self->NoteAnswered(port);
             }
             std::optional<base::Value> parsed =
                 base::JSONReader::Read(*reply, base::JSON_PARSE_RFC);
@@ -361,7 +476,8 @@ void HookChannel::SendRequest(const std::string& method,
             }
             std::move(done).Run(std::move(body), std::string());
           },
-          weak_factory_.GetWeakPtr(), std::move(done), std::move(loader)),
+          weak_factory_.GetWeakPtr(), port, std::move(done),
+          std::move(loader)),
       kMaxReplyBytes);
 }
 

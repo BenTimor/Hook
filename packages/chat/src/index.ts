@@ -142,6 +142,7 @@ export type {
   DockEvent,
   DockMessage,
   DockReport,
+  DockStopOutcome,
 } from "./ChatDock";
 export type {
   ChatCompaction,

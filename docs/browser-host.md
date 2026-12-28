@@ -178,6 +178,10 @@ the first: the child is terminated from the process-wide `AtExitManager`, which
 Windows' entry point owns (`chrome/app/chrome_exe_main_win.cc`). A browser killed
 outright skips it, which is why "available" is `/health` and not "a file exists"
 — a survivor answers, so the next run reuses it instead of piling up a second one.
+A survivor the browser adopts is now tracked and terminated the same way (see
+"One host, and a slow call is not a dead host" below): the earlier version only
+terminated the child that browser had launched itself, so an adopted host could
+outlive the browser by hours.
 
 ## The descriptor is per product
 
@@ -202,12 +206,118 @@ The other products' descriptors are a fallback, tried only when the browser's ow
 host cannot be started at all (not installed, or the launcher refused). A
 descriptor outlives the process that wrote it, so every candidate is probed with
 `/health` rather than trusted for existing — a killed host's file is skipped, a
-port that refused a request is remembered (`refused_`) so a request does not
-keep going to it while a live host sits next in the list, and only when nothing
-answers does the browser report a sentence (its own host's failure first, because
-that is the one it can do something about). An older Hook that writes only the
-bare name is the last candidate, which is why an installed 0.6.1 app still
-answers a browser built from this tree when its own host is missing.
+port whose `/health` probe failed is remembered (`refused_`) so a request does
+not keep going to it while a live host sits next in the list, and only when
+nothing answers does the browser report a sentence (its own host's failure first,
+because that is the one it can do something about). A request that times out or
+cannot connect is not put on that list (`refused_`): see "A slow request is not
+a dead host" below. An older Hook that writes only the bare name is the last
+candidate, which is why an installed 0.6.1 app still answers a browser built from
+this tree when its own host is missing.
+
+## One host, and a slow call is not a dead host
+
+The 28 December incident (docs/plans/browser-host-and-turn-ownership.md, W1) was
+three bugs in a line: a host call that legitimately took longer than 30 s hit a
+hard client timeout, the timeout was recorded as "this port is dead", and the
+browser launched a *second* `hook-host` over the live one that still held the
+running turn. The second host overwrote `/.hook/browser-channel.browser.json`,
+the browser adopted it, and every `browser.*` call then failed with "Hook Browser
+is not running on that machine". The rules below are what keep that from
+happening again, and `node browser/tools/smoke.mjs --host` checks each of them.
+
+### A slow request is not a dead host
+
+`HookChannel::SendRequestTo` sets a timeout on every request as a backstop, and
+when it fires the caller gets a sentence ("Hook did not answer in time.") — and
+nothing else changes. The channel stays on the port it adopted, the descriptor
+cache is not invalidated, and no host is started. Only a failed `GET /health`
+probe marks a port refused (`refused_`), in `Probe`/`OnHealthReply` and in the
+probe `EnsureOwnHost` runs before it may launch anything; a successful probe or
+any reply forgets it again.
+
+### Launch only after a probe; adopt means track
+
+`HookChannel::EnsureOwnHost` used to launch `hook-host` whenever its own
+descriptor was missing *or refused*. Now a descriptor that exists is probed with
+`/health` (a short 3 s timeout) before anything is launched: a host that answers
+is adopted in the launcher (`hook::host::Adopt(pid)`), and its port counts as
+answered for 15 s (longer than the `/browser/tasks` poll cycle), so ordinary
+requests do not probe on every call. `hook_host.cc`'s `Launcher` tracks the
+adopted pid like a child it launched: `ChildAlive()` opens the process
+(`base::Process::Open(pid)` then `IsRunning()`), a `kRunning` launcher never
+launches a second host, and the same `AtExitManager` task terminates it when the
+browser exits an orderly exit — which is what `Browser.close` over CDP runs. A
+browser killed outright skips the task, and the descriptor's `/health` (not its
+pid) is what the next run reads.
+
+### One host per machine
+
+`Channel::serve` writes `browser-channel.<product>.json` last-writer-wins, so a
+second `hook-host` could always replace a live host's port and token. Now
+`hook-host`'s `main` calls `hook_core::live_sibling` before it starts anything:
+if the shared descriptor names another process whose port still answers
+`/health` with the same product, it prints one line to stderr and exits 0
+without binding a port or writing a byte. Liveness here is the health route, not
+the pid — a host killed hard leaves its file behind, and only the port says
+whether anyone is listening (`crates/hook-core/src/channel.rs`,
+`a_live_sibling_holds_the_descriptor_and_a_dead_port_does_not`). A second
+browser, or someone running `hook-host` by hand, therefore cannot take a running
+host's place. (The launcher also adopts a live descriptor when the child it
+started exited at once because that sibling was serving.)
+
+### Every host call may take as long as the host allows
+
+`HookChannel::Get`/`Post` take a timeout (30 s by default), and the route that
+carries a script's host calls is given more: `HookPageHandler::RunCall` passes
+the page's `timeout_ms` through to `HookChannel::Post`. The page
+(`browser/ui/code.ts`) computes it from the `limits.timeout_ms` the host queued
+the run with — the run's remaining budget plus 15 s — so the browser's backstop
+always sits above the host's own answer (`RunDesk.deadline` in
+`crates/hook-core/src/browser.rs`), never below it. That is what lets a
+`jobs.wait` or a forwarded `shell.run` take minutes while the page waits. The
+other routes are host work bounded by the host's own timeouts (account requests
+15–20 s, the `/browser/tasks` hold 10 s), all under the 30 s default.
+
+### The host is built from this tree
+
+The installed `hook-host.exe` once predated the browser binaries beside it
+(24/12 13:40 against the 28/12 build) because the build only checked that a
+release binary *existed*. `browser/tools/lib.mjs::hostFreshness` compares the
+binary's mtime against every `.rs` and `.toml` under `crates/hook-host`,
+`crates/hook-core`, `crates/hook-engine`, `crates/hook-code` and `crates/hook-api`
+(plus the workspace `Cargo.toml` and `Cargo.lock`); `browser/tools/build.mjs` and
+`browser/tools/package.mjs` refuse to continue when it is older and name the
+file that made it stale. The answer is always `pnpm browser:host`
+(`cargo build --release -p hook-host`), then the build or package again.
+
+### What `--host` checks
+
+`node browser/tools/smoke.mjs --host` keeps its original check (the browser
+starts its own host, `product: "browser"`, and the host dies with the browser)
+and then runs four lifecycle scenarios of its own, each in a private
+`HOOK_SHARED_DIR` so the machine's real Hook Browser is not touched:
+
+- (a) a `hook-host` started before the browser is adopted: the descriptor keeps
+  its pid, the browser starts no `hook-host` of its own, and the page's channel
+  check answers available;
+- (b) a fake host holds a plain request past 30 s (that caller gets a timeout
+  sentence, no host starts, the next request still reaches the same host) and
+  holds a host call past 30 s (it succeeds, because the caller passed a 45 s
+  budget: the old fixed 30 s ceiling would have failed it);
+- (c) a second `hook-host` against the same shared folder exits 0, prints a
+  line and leaves the descriptor byte for byte as it found it;
+- (d) closing the browser (`Browser.close`, the orderly path) terminates the
+  adopted host.
+
+Pass `--host-binary <path>` to point the scenarios at a specific host binary;
+without it the host is the one the build would launch (beside `chrome.exe`, the
+`hook_host_path` in `args.gn`, or `target/release/hook-host.exe`). Run it with
+Hook Browser closed (the original check refuses to prove a launch while the
+browser's own host is answering), or point `HOOK_SHARED_DIR` at a folder of its
+own — the browser and the host it launches both honour that override, and a
+`account.json` copied there with `session.cloudSync` set to `false` makes the
+check signed in without syncing anything to the account.
 
 ## Reading a page
 

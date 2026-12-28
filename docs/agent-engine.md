@@ -180,12 +180,27 @@ Three things follow from that and they share one mechanism.
   where the script went, and the new message. A host that cannot be steered
   (Hook Web, a test with no inbox) gets `TurnInput::steer: None` and keeps the
   old rule: a second message waits for the turn to end.
-- **Stop is immediate and local.** `stop_stream` pulls this machine's stream
-  token before it reads anything; only when there is no local stream does it ask
-  the relay who owns the turn (`turn.lease`, in a background task) or tell a
-  sub-agent's host `agent.stop`. A Stop while a script is running moves the
-  script to the background instead of killing it; only the job's own stop ends
-  it. The composer's stop button spins (`stopping`) until the turn settles.
+- **A message from another window steers the same turn.** A turn is owned by a
+  process, not just a computer: the chat's lease names the device and the
+  instance (`docs/relay-protocol.md`). A window that is not the owner — Hook
+  Chat while Hook Browser's own host runs the turn on the same machine, or any
+  other device — claims, is refused `lease_held`, pushes its copy of the chat
+  and asks the owner's instance `turn.start`. The owner is already mid-turn, so
+  instead of answering `busy` it steers the last unanswered user message into
+  the running turn's inbox (the row sync already wrote is not inserted again)
+  and the engine reads it at its next step. Two engines never run on one chat.
+- **Stop is immediate here and truthful everywhere.** `stop_stream` pulls this
+  process's stream token before it reads anything. With no local stream it reads
+  the chat's lease (`turn.lease`): nothing live, or a lease this process holds
+  with nothing streaming, answers `{stopped: false}` so the window clears its
+  spinner and says so; a lease held by another process or machine sends it
+  `turn.stop` — the relay delivers that to the connection whose instance holds
+  the lease — and its answer comes back as `{stopped, owner}`. A sub-agent's
+  host is told `agent.stop`. A Stop while a script is running moves the script
+  to the background instead of killing it; only the job's own stop ends it. The
+  composer's stop button spins (`stopping`) until the turn settles (and stops at
+  once when the answer is `stopped: false`). Hook Browser's dock gets the same
+  answer through `POST /chats/<id>/stop` (`StopMessage`).
 - **`execute_code` can run in the background.** `background: true` starts the
   whole script as a job off the turn and the tool result is a job id at once.
   `Host::background(spec, run, stop)` is how a script still in flight is handed
@@ -215,6 +230,19 @@ Three things follow from that and they share one mechanism.
   heading are not drawn at all. Jobs are in memory only — a job is a running script,
   and a process that ended is running nothing — and they belong to the chat that
   started them (deleting the chat stops them; signing out cancels every job).
+- **Jobs follow the turn's owner.** A job lives in the process that ran the
+  chat's turn, but it is visible and stoppable from any window looking at the
+  chat. A window asks the owner of the chat's live lease: `list_jobs`,
+  `stop_job` and `stop_all_jobs` answer from this process's own board when it
+  has the chat's jobs, is running its turn, or holds the lease itself;
+  otherwise they send `jobs.list`, `jobs.stop` or `jobs.stopAll` to the owner
+  over the relay (`remote.rs`, calling the same `jobs` functions), addressed
+  by the lease's instance when it names one so another process on the same
+  computer — Hook's window while Hook Browser's host runs the turn — is
+  reached. With no live lease a non-owner's `list_jobs` answers `null` so the
+  window keeps the list it learned from the live `jobs` stream events instead
+  of overwriting it with its own empty board; a finished job's note is already
+  in the chat.
 
 ## The sandbox
 

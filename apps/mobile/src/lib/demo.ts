@@ -529,7 +529,9 @@ export const demo = {
   async renameChat(): Promise<void> {},
   async setPinned(): Promise<void> {},
   async deleteChat(): Promise<void> {},
-  async stopStream(): Promise<void> {},
+  async stopStream(): Promise<{ stopped: boolean }> {
+    return { stopped: true };
+  },
   async noop(): Promise<void> {},
 
   async sendMessage(chatId: string | null, text: string): Promise<string> {

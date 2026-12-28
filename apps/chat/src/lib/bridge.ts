@@ -174,6 +174,7 @@ export function onTurnEvent(listener: TurnListener): () => void {
     const payload = event.payload as {
       chatId?: string;
       ownerDevice?: string | null;
+      ownerInstance?: string | null;
       ownerName?: string | null;
       epoch?: number | null;
       live?: boolean;
@@ -183,6 +184,7 @@ export function onTurnEvent(listener: TurnListener): () => void {
     listener({
       chatId: payload.chatId,
       ownerDevice: payload.ownerDevice ?? null,
+      ownerInstance: payload.ownerInstance ?? null,
       ownerName: payload.ownerName ?? null,
       epoch: payload.epoch ?? null,
       live: Boolean(payload.live),
@@ -294,6 +296,13 @@ async function streamMock(
     dispatch(chatId, event);
   });
 }
+
+/**
+ * What a Stop got: whether an engine was told to stop, and the display name of
+ * the machine or process the stop was handed to when it ran elsewhere (absent
+ * when nothing was running anywhere or the stop was local).
+ */
+export type StopOutcome = { stopped: boolean; owner?: string };
 
 export const api = {
   appInfo: (): Promise<AppInfo> =>
@@ -440,22 +449,31 @@ export const api = {
       ? invoke<void>("decline_question", { chatId, messageId })
       : streamMock("decline_question", { chatId, messageId }).then(() => undefined),
 
-  stopStream: (chatId: string): Promise<void> =>
+  stopStream: (chatId: string): Promise<StopOutcome> =>
     isTauri()
-      ? invoke<void>("stop_stream", { chatId })
+      ? invoke<StopOutcome>("stop_stream", { chatId })
       : mock.stopStream(chatId),
 
-  /** The background jobs of a chat, oldest first. */
-  listJobs: (chatId: string): Promise<JobView[]> =>
+  /**
+   * The background jobs of a chat, oldest first. `null` means this process
+   * cannot say — it has no jobs here and no live lease names the process that
+   * runs the chat's turn — so the window keeps the list it learned from the
+   * `jobs` stream events instead of overwriting it with its own empty board.
+   */
+  listJobs: (chatId: string): Promise<JobView[] | null> =>
     isTauri()
-      ? invoke<JobView[]>("list_jobs", { chatId })
+      ? invoke<JobView[] | null>("list_jobs", { chatId })
       : mock.listJobs(chatId),
 
-  /** Stop one running background job. True when it was there to be stopped. */
-  stopJob: (jobId: string): Promise<boolean> =>
+  /**
+   * Stop one running background job. True when it was there to be stopped —
+   * here, or in the process holding the chat's turn, which the backend asks
+   * when it is given the chat id.
+   */
+  stopJob: (jobId: string, chatId?: string): Promise<boolean> =>
     isTauri()
-      ? invoke<boolean>("stop_job", { jobId })
-      : mock.stopJob(jobId),
+      ? invoke<boolean>("stop_job", { jobId, chatId })
+      : mock.stopJob(jobId, chatId),
 
   /** Stop every running background job of a chat; returns how many there were. */
   stopAllJobs: (chatId: string): Promise<number> =>

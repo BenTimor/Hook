@@ -23,6 +23,11 @@ pub struct DeviceProfile {
     pub platform: String,
     pub arch: String,
     pub app_version: String,
+    /// This process launch's id (see `AppState::instance_id`): what tells two
+    /// processes of the same computer apart on the relay. Optional in older
+    /// JSON (a device row or a saved profile from before it existed).
+    #[serde(default)]
+    pub instance: String,
     /// `chat`, `workspace`, `mobile` or `headless`.
     pub product: String,
     /// `host` or `controller`. Only Hook and the headless daemon host.
@@ -120,6 +125,7 @@ pub fn profile(state: &AppState) -> DeviceProfile {
         platform: platform_label(),
         arch: std::env::consts::ARCH.to_string(),
         app_version: crate::version::current(),
+        instance: state.instance_id.clone(),
         product: state.product.slug().to_string(),
         role: role.to_string(),
         can_host: role == "host",

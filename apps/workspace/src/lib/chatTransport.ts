@@ -12,6 +12,7 @@ import type {
   DockMessage,
   DockModels,
   DockReport,
+  DockStopOutcome,
   DraftImage,
   PathKind,
 } from "@hook/chat";
@@ -231,9 +232,23 @@ export const chatTransport: ChatTransport = {
     }>("chat_context", { chatId });
   },
 
-  async stop(chatId: string): Promise<void> {
-    if (!isTauri()) return;
-    await invoke("stop_stream", { chatId });
+  async stop(chatId: string): Promise<DockStopOutcome> {
+    if (!isTauri()) return { stopped: true };
+    try {
+      // The backend command answers whether an engine was told to stop, and
+      // names the machine/process the stop was handed to when it ran elsewhere;
+      // it rejects with a sentence (the owner is unreachable) when it could not.
+      const outcome = await invoke<{ stopped?: boolean; owner?: string }>("stop_stream", { chatId });
+      return {
+        stopped: Boolean(outcome?.stopped),
+        ...(outcome?.owner ? { owner: outcome.owner } : {}),
+      };
+    } catch (error) {
+      return {
+        stopped: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
   },
 
   /**

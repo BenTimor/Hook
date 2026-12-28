@@ -9,7 +9,7 @@ use crate::config;
 use crate::events::EmitExt;
 use crate::preferences::{self, SettingsView, settings_view};
 use crate::preview::PreviewView;
-use crate::session::{account_get, owned_elsewhere};
+use crate::session::{account_get, owned_elsewhere, StopOutcome};
 use crate::state::AppState;
 use crate::store::{now_ms, Chat, ChatMeta, IncomingImage, Message, MessagePath, PathKind, SearchHit};
 use crate::turn;
@@ -1138,16 +1138,26 @@ pub fn edit_message(
     Ok(())
 }
 
-/// Stop the turn of a chat. The stop is local and immediate when this machine
-/// is the one running it — the token is pulled before anything is read, so the
-/// model stream ends and a running script moves to the background at once.
-/// Only when there is no local stream is the relay asked who owns the turn, and
-/// that conversation is told off this call so the window never waits for it.
+/// Stop the turn of a chat wherever its engine runs, and answer what the stop
+/// got: `{ stopped, owner? }` (see `session::StopOutcome`). The stop is local
+/// and immediate when this process is the one running it — the token is pulled
+/// before anything is read, so the model stream ends and a running script moves
+/// to the background at once. With no local stream the chat's lease decides:
+/// another process holding it (another of the account's machines, or the
+/// browser's host on this one) is sent `turn.stop` and its answer is awaited;
+/// nothing running anywhere answers `stopped: false` so the window can clear
+/// its spinner instead of spinning forever.
 #[tauri::command]
-pub async fn stop_stream(state: State<'_, Arc<AppState>>, chat_id: String) -> Result<(), String> {
+pub async fn stop_stream(
+    state: State<'_, Arc<AppState>>,
+    chat_id: String,
+) -> Result<StopOutcome, String> {
     let app = state.inner().clone();
     if crate::session::stop_chat_turn(&app, &chat_id) {
-        return Ok(());
+        return Ok(StopOutcome {
+            stopped: true,
+            owner: None,
+        });
     }
     let chat = app.store.load(&chat_id)?;
     if let Some(device) = chat
@@ -1169,54 +1179,265 @@ pub async fn stop_stream(state: State<'_, Arc<AppState>>, chat_id: String) -> Re
                 )
                 .await;
             });
-            return Ok(());
+            // The child runs on that machine and the call is off this one, so
+            // this answer cannot know when its stream ends. Report it stopped,
+            // as before: the window keeps its spinner until the turn itself
+            // settles, the only signal that can say it ended.
+            return Ok(StopOutcome {
+                stopped: true,
+                owner: None,
+            });
         }
     }
-    // Another of the account's machines may be the one running this chat's turn
-    // — a message written on the phone runs there, and its stream is what this
-    // window is showing. The Stop has to reach that machine's engine, and the
-    // relay may take a moment to say which one it is: off this call.
-    let me = crate::devices::local_id(&app);
-    crate::rt::spawn(async move {
-        if let Some(lease) = crate::lease::current(&app, &chat_id).await {
-            if lease.live && lease.owner_device != me {
-                let owner = lease.owner_device.clone();
-                let _ = crate::session::remote_rpc(
-                    &app,
-                    &owner,
-                    "turn.stop",
-                    serde_json::json!({ "chatId": chat_id }),
-                    Duration::from_secs(10),
-                )
-                .await;
-            }
-        }
-    });
-    Ok(())
+    crate::session::stop_turn(&app, &chat_id).await
+}
+
+/// The process that holds a chat's turn: the lease's device and, when the
+/// lease names one, its process instance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TurnOwner {
+    device: String,
+    /// A lease from an older client has none and is reached by its device id
+    /// alone.
+    instance: Option<String>,
+}
+
+fn lease_owner(lease: &crate::lease::Lease) -> TurnOwner {
+    TurnOwner {
+        device: lease.owner_device.clone(),
+        instance: lease
+            .owner_instance
+            .as_deref()
+            .map(str::trim)
+            .filter(|instance| !instance.is_empty())
+            .map(str::to_string),
+    }
+}
+
+/// Where `list_jobs` answers from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum JobsListSource {
+    /// This process's own board is the truth: it has jobs of its own for the
+    /// chat, is running the chat's turn, or holds the chat's lease itself.
+    Local,
+    /// A live lease is held by another process: ask it over the relay.
+    Owner(TurnOwner),
+    /// No live lease anywhere: leave the list the window learned from the
+    /// `jobs` stream events alone.
+    Unchanged,
+}
+
+/// The rule for `list_jobs`, without any I/O:
+/// - this process has jobs of its own for the chat, or is running the chat's
+///   turn -> `Local`;
+/// - a live lease held here -> `Local` (the owner of the turn, board empty or
+///   not, is the truth);
+/// - a live lease held by another process -> `Owner`;
+/// - no live lease -> `Unchanged`, so the window keeps the list it learned
+///   from the `jobs` stream events instead of overwriting it with this
+///   process's empty board.
+fn list_source(
+    local_non_empty: bool,
+    busy: bool,
+    lease: Option<&crate::lease::Lease>,
+    owned_here: bool,
+) -> JobsListSource {
+    if local_non_empty || busy {
+        return JobsListSource::Local;
+    }
+    match lease {
+        Some(lease) if lease.live && owned_here => JobsListSource::Local,
+        Some(lease) if lease.live => JobsListSource::Owner(lease_owner(lease)),
+        _ => JobsListSource::Unchanged,
+    }
+}
+
+/// The lease half of `stop_job` and `stop_all_jobs`: after this process's own
+/// board had nothing to stop, is there a live lease held by another process
+/// whose board should be asked? A lease owned here (or not live, or absent) has
+/// nobody to ask.
+fn owner_to_ask(lease: Option<&crate::lease::Lease>, owned_here: bool) -> Option<TurnOwner> {
+    match lease {
+        Some(lease) if lease.live && !owned_here => Some(lease_owner(lease)),
+        _ => None,
+    }
+}
+
+/// One RPC to the process that holds a chat's turn. The lease names the owner
+/// process by its instance when it has one (Hook's window and Hook Browser's
+/// host share one computer's device id): the relay then delivers the call to
+/// that exact process. A lease from an older client, with no instance, falls
+/// back to the device-addressed call.
+async fn owner_rpc(
+    state: &Arc<AppState>,
+    owner: &TurnOwner,
+    method: &str,
+    params: serde_json::Value,
+    timeout: Duration,
+) -> Result<serde_json::Value, String> {
+    match owner.instance.as_deref() {
+        Some(instance) => state
+            .relay
+            .rpc_to(&owner.device, instance, method, params, timeout)
+            .await
+            .map_err(|failure| failure.message),
+        None => crate::session::remote_rpc(state, &owner.device, method, params, timeout).await,
+    }
+}
+
+/// The owner's `jobs.list` answer as the window's rows. A malformed answer is
+/// an error sentence, not a silent empty list that would wipe the panel.
+fn jobs_from_answer(answer: &serde_json::Value) -> Result<Vec<crate::jobs::JobView>, String> {
+    let Some(jobs) = answer.get("jobs") else {
+        return Err("The process running this chat answered the job list without any jobs.".into());
+    };
+    serde_json::from_value::<Vec<crate::jobs::JobView>>(jobs.clone()).map_err(|error| {
+        format!(
+            "The process running this chat answered the job list in a form this window could not read: {error}"
+        )
+    })
+}
+
+fn stopped_from_answer(answer: &serde_json::Value) -> bool {
+    answer
+        .get("stopped")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn stopped_count_from_answer(answer: &serde_json::Value) -> usize {
+    answer
+        .get("stopped")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0) as usize
 }
 
 /// The background jobs of a chat as the panel draws them: oldest first, with
 /// what each one is and whether it is still running.
+///
+/// `None` means nobody here can say: no job lives in this process and no live
+/// lease names another owner, so the window keeps the list it learned from the
+/// `jobs` stream events instead of overwriting it with this process's empty
+/// board. When the chat's turn runs in another process (Hook Browser's host
+/// while Hook's window watches the chat), that process — the lease owner — is
+/// asked over the relay.
 #[tauri::command]
-pub fn list_jobs(
+pub async fn list_jobs(
     state: State<'_, Arc<AppState>>,
     chat_id: String,
-) -> Vec<crate::jobs::JobView> {
-    state.jobs.views(&chat_id)
+) -> Result<Option<Vec<crate::jobs::JobView>>, String> {
+    list_jobs_for(state.inner(), &chat_id).await
+}
+
+async fn list_jobs_for(
+    state: &Arc<AppState>,
+    chat_id: &str,
+) -> Result<Option<Vec<crate::jobs::JobView>>, String> {
+    let local = state.jobs.views(chat_id);
+    let busy = state.turns.is_busy(chat_id);
+    let lease = if local.is_empty() && !busy {
+        crate::lease::current(state, chat_id).await
+    } else {
+        None
+    };
+    let owned_here = lease
+        .as_ref()
+        .map(|lease| lease.owned_here(state))
+        .unwrap_or(false);
+    match list_source(!local.is_empty(), busy, lease.as_ref(), owned_here) {
+        JobsListSource::Local => Ok(Some(local)),
+        JobsListSource::Owner(owner) => {
+            let answer = owner_rpc(
+                state,
+                &owner,
+                "jobs.list",
+                serde_json::json!({ "chatId": chat_id }),
+                Duration::from_secs(10),
+            )
+            .await?;
+            Ok(Some(jobs_from_answer(&answer)?))
+        }
+        JobsListSource::Unchanged => Ok(None),
+    }
 }
 
 /// Stop one background job (the panel's Stop on a row). True when the job was
 /// there to be told; its status becomes stopped when the script ends.
+///
+/// The job may belong to the process that owns the chat's turn rather than to
+/// this one: with a chat id and a live lease held elsewhere, the owner is asked
+/// over the relay. `chat_id` is optional so an older window's `{ jobId }` call
+/// still stops a local job.
 #[tauri::command]
-pub fn stop_job(state: State<'_, Arc<AppState>>, job_id: String) -> bool {
-    crate::jobs::stop(state.inner(), None, &job_id)
+pub async fn stop_job(
+    state: State<'_, Arc<AppState>>,
+    job_id: String,
+    chat_id: Option<String>,
+) -> Result<bool, String> {
+    stop_job_for(state.inner(), &job_id, chat_id.as_deref()).await
+}
+
+async fn stop_job_for(
+    state: &Arc<AppState>,
+    job_id: &str,
+    chat_id: Option<&str>,
+) -> Result<bool, String> {
+    if crate::jobs::stop(state, chat_id, job_id) {
+        return Ok(true);
+    }
+    let Some(chat_id) = chat_id.map(str::trim).filter(|chat| !chat.is_empty()) else {
+        return Ok(false);
+    };
+    let Some(lease) = crate::lease::current(state, chat_id).await else {
+        return Ok(false);
+    };
+    let owned_here = lease.owned_here(state);
+    let Some(owner) = owner_to_ask(Some(&lease), owned_here) else {
+        return Ok(false);
+    };
+    let answer = owner_rpc(
+        state,
+        &owner,
+        "jobs.stop",
+        serde_json::json!({ "chatId": chat_id, "jobId": job_id }),
+        Duration::from_secs(10),
+    )
+    .await?;
+    Ok(stopped_from_answer(&answer))
 }
 
 /// Stop every running background job of a conversation (the panel's Stop all).
-/// Returns how many were still running.
+/// Returns how many were still running. When the chat's turn runs in another
+/// process, the owner is asked over the relay.
 #[tauri::command]
-pub fn stop_all_jobs(state: State<'_, Arc<AppState>>, chat_id: String) -> usize {
-    crate::jobs::stop_all(state.inner(), &chat_id)
+pub async fn stop_all_jobs(
+    state: State<'_, Arc<AppState>>,
+    chat_id: String,
+) -> Result<usize, String> {
+    stop_all_jobs_for(state.inner(), &chat_id).await
+}
+
+async fn stop_all_jobs_for(state: &Arc<AppState>, chat_id: &str) -> Result<usize, String> {
+    let local = crate::jobs::stop_all(state, chat_id);
+    if local > 0 {
+        return Ok(local);
+    }
+    let Some(lease) = crate::lease::current(state, chat_id).await else {
+        return Ok(0);
+    };
+    let owned_here = lease.owned_here(state);
+    let Some(owner) = owner_to_ask(Some(&lease), owned_here) else {
+        return Ok(0);
+    };
+    let answer = owner_rpc(
+        state,
+        &owner,
+        "jobs.stopAll",
+        serde_json::json!({ "chatId": chat_id }),
+        Duration::from_secs(10),
+    )
+    .await?;
+    Ok(stopped_count_from_answer(&answer))
 }
 
 /// Answer a question the agent asked. The answer releases the parked turn, so
@@ -2144,7 +2365,11 @@ pub async fn save_pdf_bytes(
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_image, drop_last_reply};
+    use super::{
+        copy_image, drop_last_reply, jobs_from_answer, list_jobs_for, list_source, owner_to_ask,
+        stop_all_jobs_for, stop_job_for, stopped_count_from_answer, stopped_from_answer,
+        JobsListSource, TurnOwner,
+    };
     use crate::store::{Chat, Message, ToolCallRecord};
 
     #[test]
@@ -2197,6 +2422,186 @@ mod tests {
         assert!(drop_last_reply(&mut chat));
         assert_eq!(chat.messages.len(), 1);
         assert_eq!(chat.messages[0].role, "user");
+    }
+
+    fn lease_of(device: &str, instance: Option<&str>, live: bool) -> crate::lease::Lease {
+        crate::lease::Lease {
+            chat_id: "chat-a".into(),
+            owner_device: device.into(),
+            owner_instance: instance.map(str::to_string),
+            epoch: 1,
+            expires_at: 0,
+            live,
+        }
+    }
+
+    #[test]
+    fn a_job_list_answers_locally_when_this_process_has_or_runs_the_chat() {
+        // Local jobs or a running turn win without asking the relay.
+        assert_eq!(list_source(true, false, None, false), JobsListSource::Local);
+        assert_eq!(list_source(false, true, None, false), JobsListSource::Local);
+        // A live lease owned here is this process: its board is the truth even
+        // when empty.
+        let mine = lease_of("this-device", Some("instance-a"), true);
+        assert_eq!(
+            list_source(false, false, Some(&mine), true),
+            JobsListSource::Local
+        );
+        // A live lease held elsewhere is asked over the relay, instance and all.
+        let other = lease_of("device-other", Some("instance-b"), true);
+        assert_eq!(
+            list_source(false, false, Some(&other), false),
+            JobsListSource::Owner(TurnOwner {
+                device: "device-other".into(),
+                instance: Some("instance-b".into()),
+            })
+        );
+        // Another process of this same computer: same device id, other instance.
+        let sibling = lease_of("this-device", Some("instance-b"), true);
+        assert_eq!(
+            list_source(false, false, Some(&sibling), false),
+            JobsListSource::Owner(TurnOwner {
+                device: "this-device".into(),
+                instance: Some("instance-b".into()),
+            })
+        );
+        // An older lease without an instance asks the device; a blank one too.
+        let legacy = lease_of("device-other", None, true);
+        assert_eq!(
+            list_source(false, false, Some(&legacy), false),
+            JobsListSource::Owner(TurnOwner {
+                device: "device-other".into(),
+                instance: None,
+            })
+        );
+        let blank = lease_of("device-other", Some("  "), true);
+        assert_eq!(
+            list_source(false, false, Some(&blank), false),
+            JobsListSource::Owner(TurnOwner {
+                device: "device-other".into(),
+                instance: None,
+            })
+        );
+        // No live lease: leave the window's mirrored list alone.
+        let dead = lease_of("device-other", Some("instance-b"), false);
+        assert_eq!(
+            list_source(false, false, Some(&dead), false),
+            JobsListSource::Unchanged
+        );
+        assert_eq!(list_source(false, false, None, false), JobsListSource::Unchanged);
+    }
+
+    #[test]
+    fn a_job_stop_asks_the_owner_only_for_a_live_lease_held_elsewhere() {
+        let other = lease_of("device-other", Some("instance-b"), true);
+        assert_eq!(
+            owner_to_ask(Some(&other), false),
+            Some(TurnOwner {
+                device: "device-other".into(),
+                instance: Some("instance-b".into()),
+            })
+        );
+        let mine = lease_of("this-device", Some("instance-a"), true);
+        assert_eq!(
+            owner_to_ask(Some(&mine), true),
+            None,
+            "owned here: nothing to ask"
+        );
+        let dead = lease_of("device-other", None, false);
+        assert_eq!(owner_to_ask(Some(&dead), false), None, "not live");
+        assert_eq!(owner_to_ask(None, false), None);
+    }
+
+    fn answer(jobs: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({ "chatId": "chat-a", "jobs": jobs })
+    }
+
+    #[test]
+    fn the_owners_job_list_answer_parses_back_into_job_views() {
+        let state = crate::state::test_state("jobs-parse");
+        let (id, _stop) = crate::jobs::add_test_job(&state, "chat-a", "Checking", true);
+        let rows = serde_json::to_value(state.jobs.views("chat-a")).unwrap();
+        let parsed = jobs_from_answer(&answer(rows)).expect("a valid answer parses");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].id, id);
+        assert_eq!(parsed[0].chat_id, "chat-a");
+        assert_eq!(parsed[0].status, "running");
+        assert_eq!(parsed[0].title, "Checking");
+
+        // A malformed answer is an error sentence, never an empty list.
+        let missing = jobs_from_answer(&serde_json::json!({ "chatId": "chat-a" })).unwrap_err();
+        assert!(missing.contains("job list"), "{missing}");
+        let wrong = jobs_from_answer(&answer(serde_json::json!("not jobs"))).unwrap_err();
+        assert!(wrong.contains("could not read"), "{wrong}");
+        let wrong_row = jobs_from_answer(&answer(serde_json::json!([{ "id": 1 }]))).unwrap_err();
+        assert!(wrong_row.contains("could not read"), "{wrong_row}");
+    }
+
+    #[test]
+    fn the_owners_stop_answers_read_their_fields() {
+        assert!(stopped_from_answer(&serde_json::json!({ "stopped": true })));
+        assert!(!stopped_from_answer(&serde_json::json!({ "stopped": false })));
+        assert!(!stopped_from_answer(&serde_json::json!({})));
+        assert_eq!(
+            stopped_count_from_answer(&serde_json::json!({ "stopped": 3 })),
+            3
+        );
+        assert_eq!(stopped_count_from_answer(&serde_json::json!({})), 0);
+        assert_eq!(
+            stopped_count_from_answer(&serde_json::json!({ "stopped": true })),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn the_job_commands_answer_locally_without_a_relay() {
+        let state = crate::state::test_state("jobs-commands");
+        let (id, stop) = crate::jobs::add_test_job(&state, "chat-a", "One", true);
+        let (_done_id, done) = crate::jobs::add_test_job(&state, "chat-a", "Done", false);
+
+        // Local jobs are listed from this process's own board.
+        let listed = list_jobs_for(&state, "chat-a")
+            .await
+            .unwrap()
+            .expect("a local list");
+        assert_eq!(listed.len(), 2);
+        assert!(
+            listed.iter().any(|view| view.id == id),
+            "the local job is in the list"
+        );
+
+        // A running turn makes this process the owner: its board answers even
+        // with no jobs of its own.
+        assert!(state.turns.begin("chat-busy"));
+        let busy = list_jobs_for(&state, "chat-busy")
+            .await
+            .unwrap()
+            .expect("the owner answers even with an empty board");
+        assert!(busy.is_empty());
+
+        // With nothing local, not busy, and no live lease (test_state has no
+        // relay), nobody can say: the window keeps the mirrored list.
+        assert!(list_jobs_for(&state, "chat-idle").await.unwrap().is_none());
+
+        // Stopping one job is local; another chat's id does not stop it; an
+        // unknown job is false; an old window without a chat id still stops it.
+        assert!(!stop_job_for(&state, &id, Some("chat-b")).await.unwrap());
+        assert!(!stop.is_cancelled());
+        assert!(stop_job_for(&state, &id, Some("chat-a")).await.unwrap());
+        assert!(stop.is_cancelled());
+        assert!(!stop_job_for(&state, "job_nope", Some("chat-a")).await.unwrap());
+        assert!(!stop_job_for(&state, "job_nope", None).await.unwrap());
+        let (id2, stop2) = crate::jobs::add_test_job(&state, "chat-c", "Two", true);
+        assert!(stop_job_for(&state, &id2, None).await.unwrap());
+        assert!(stop2.is_cancelled());
+
+        // Stop all counts only the chat's running jobs; an idle chat with none
+        // answers zero and leaves the finished job alone.
+        let (_id3, stop3) = crate::jobs::add_test_job(&state, "chat-d", "Three", true);
+        assert_eq!(stop_all_jobs_for(&state, "chat-d").await.unwrap(), 1);
+        assert!(stop3.is_cancelled());
+        assert!(!done.is_cancelled());
+        assert_eq!(stop_all_jobs_for(&state, "chat-none").await.unwrap(), 0);
     }
 }
 

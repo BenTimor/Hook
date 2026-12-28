@@ -66,6 +66,7 @@ The first frame must be `hello`:
     "platform": "windows",
     "arch": "x86_64",
     "appVersion": "0.4.0",
+    "instance": "6f1c2a9e-4b7d-4f0a-9c3e-2d5b8a1f7c64",
     "product": "chat",
     "role": "host",
     "canHost": true,
@@ -77,6 +78,14 @@ The first frame must be `hello`:
   }
 }
 ```
+
+`instance` is a random id that one process launch generates (at most 64
+characters). Every product on a computer shares the account file and so its
+device id; the instance is what tells the processes apart. Ownership of a turn
+is the pair (device, instance) — Hook in the tray and Hook Browser on the same
+computer are two owners. It is not stored in the device row. An older client
+sends no `instance`; the relay reads that as `""`, and every ownership check
+falls back to the device id alone for it (see *Turn leases* below).
 
 `role` is `host` only when the product can run agents (`chat` or `headless`).
 Anything else is a controller. `name` is used only when the account has never
@@ -102,9 +111,9 @@ Client → server:
 | `hello` | above | Register this connection. Must be first. |
 | `subscribe` | `{chatId}` | Watch live events for one chat. Idempotent. |
 | `unsubscribe` | `{chatId}` | Stop watching it. |
-| `rpc` | `{id, to, method, params}` | Ask a device's host to do something. |
+| `rpc` | `{id, to, method, params, instance?}` | Ask a process on a device to do something. `instance` (optional, at most 64 characters) names which process on that device should receive it. |
 | `rpcResult` | `{id, ok, result?, error?}` | Answer an RPC addressed to this host. |
-| `publish` | `{chatId, payload}` | Fan out a live event to this chat's subscribers. A host, or the device holding the chat's live turn lease — a phone runs the turn of a message written on it. |
+| `publish` | `{chatId, payload}` | Fan out a live event to this chat's subscribers. A host, or the connection whose (device, instance) holds the chat's live turn lease — a phone runs the turn of a message written on it. |
 
 Server → client:
 
@@ -113,11 +122,11 @@ Server → client:
 | `ready` | `{device}` | The account and the row are accepted. |
 | `presence` | `{devices:[...]}` | The account's devices changed, or one's state did. |
 | `event` | `{chatId, payload}` | A live event from the chat's host. |
-| `rpc` | `{id, from, method, params}` | A controller asks this host to act. |
+| `rpc` | `{id, from, fromInstance?, method, params}` | A controller asks this host to act. `fromInstance` is the caller's process instance (informational only; an older server omits it). |
 | `rpcResult` | `{id, ok, result?, error?}` | The answer to an RPC this device sent. |
 | `error` | `{code, message, id?}` | A frame was refused. `id` names the RPC when one exists. |
-| `leaseExpired` | `{chatId, ownerDevice, epoch}` | A turn lease expired without its owner renewing: hosts of the account are offered the chat. |
-| `turn` | `{chatId, lease}` | Who holds a chat's turn, to its subscribers: on subscribing, and again whenever a claim changes the owner or epoch, a release happens, or a lease expires. `lease` is `{ownerDevice, ownerName, epoch, expiresAt, live}` or `null`.
+| `leaseExpired` | `{chatId, ownerDevice, ownerInstance, epoch}` | A turn lease expired without its owner renewing: hosts of the account are offered the chat. `ownerInstance` is the process that held it (`null` for a lease written by an older client). |
+| `turn` | `{chatId, lease}` | Who holds a chat's turn, to its subscribers: on subscribing, and again whenever a claim changes the owner or epoch, a release happens, or a lease expires. `lease` is `{ownerDevice, ownerInstance, ownerName, epoch, expiresAt, live}` or `null`.
 
 `payload` inside `event` is owned by the app, not the relay. It is the same
 `StreamEvent` / agent update the local engine emits, so the
@@ -126,26 +135,40 @@ renderer does not learn that the run is remote.
 ### RPC
 
 - **Turn leases** are answered by the relay itself, never by a host. A chat has
-  one lease at a time — `{chatId, ownerDevice, epoch, expiresAt, live}` — and
-  the account service is only the referee; no turn runs there.
+  one lease at a time — `{chatId, ownerDevice, ownerInstance, epoch, expiresAt,
+  live}` — and the account service is only the referee; no turn runs there.
+  The owner is a process, the (device, instance) pair: another process of the
+  same computer (one account file, one device id) is another owner.
   `turn.claim` `{chatId, ttlMs?}` takes it (15 s by default, at most 60 s): granted
-  when nobody holds a live lease, when the caller already holds it (renews under
-  the same epoch), or when it expired — a hand-over bumps the epoch. A live lease
-  held by another device is refused `lease_held` with the holder's lease in the
-  error. `turn.renew` `{chatId, epoch}` extends the caller's own lease and is
-  refused `lease_lost` (with the current lease) once someone else claimed it;
-  `turn.release` `{chatId, epoch}` gives a finished turn's lease up;
+  when nobody holds a live lease, when the caller's own (device, instance)
+  already holds it (renews under the same epoch), or when it expired — a
+  hand-over bumps the epoch. A live lease held by another device *or another
+  instance of the same device* is refused `lease_held` with the holder's lease
+  (including `ownerInstance`) in the error. `turn.renew` `{chatId, epoch}`
+  extends the caller's own lease and is refused `lease_lost` (with the current
+  lease) once someone else claimed it; `turn.release` `{chatId, epoch}` gives a
+  finished turn's lease up. Both match the caller's device **and** instance, so
+  one process can neither renew nor release another's lease.
   `turn.lease` `{chatId}` reads it. The caller is always the connection's own
-  device; a `to` naming another device does not claim on its behalf. The epoch
-  is monotonic per chat: a lease that was given up keeps its row (`expiresAt`
-  reads `live:false`, the chat reads as unheld) so the next claim counts on
-  from its epoch instead of starting at 1 again.
+  device and instance; a `to` naming another device does not claim on its
+  behalf. The epoch is monotonic per chat: a lease that was given up keeps its
+  row (`expiresAt` reads `live:false`, the chat reads as unheld) so the next
+  claim counts on from its epoch instead of starting at 1 again.
+  **Compatibility:** a connection that sends no `instance` (`""`) and a lease row
+  written before instances existed (`ownerInstance: null`) fall back to the old
+  device-id comparison everywhere — the server can deploy before the apps
+  update, and the strict rule applies once both sides carry instances.
 - **`turn.stop`** `{chatId}` stops the turn the chat's lease says is running.
-  It goes to whoever owns the turn, whatever its role — a phone that wrote the
-  message is the one running its turn, and a Stop pressed on the computer has to
-  reach that phone's engine. With nobody holding a live lease (or the caller
-  being the holder, whose own backend cancels locally) the answer is
-  `{stopped:false}`; an owner that is not connected is `device_offline`.
+  It goes to the connection whose instance holds the lease, whatever its role —
+  a phone that wrote the message is the one running its turn, a Stop pressed on
+  the computer has to reach that phone's engine, and a Stop from another window
+  of the *same* computer is delivered to the process holding the turn instead
+  of being answered locally. The answer is `{stopped:false}` only when nobody
+  holds a live lease or the calling connection is the holder itself (whose own
+  backend cancels locally); an owner connection that is gone is
+  `device_offline` (the sweep expires its lease within 15 s). A device-only
+  lease (older client, `ownerInstance: null`) keeps the host-first choice of
+  the whole device.
 - **`turn.start`** `{chatId, from?}` asks a host to run (or carry on) a
   conversation's turn: the host continues from the last checkpointed round when
   the reply was cut off (`interrupted`, or a leftover `streaming` row it first
@@ -154,25 +177,35 @@ renderer does not learn that the run is remote.
   A host that is already running that conversation answers `busy`: the message
   the caller pushed is in the chat its turn is reading, and that turn answers it.
 - **Watching a turn.** A chat's subscribers get a `turn` frame when they subscribe
-  and whenever the holder changes, the lease is released, or it expires. No
-  window draws a machine's name from it: which machine holds a lease is plumbing.
+  and whenever the holder changes, the lease is released, or it expires. The
+  lease names the holder's device and process (`ownerDevice`, `ownerInstance`)
+  and the device's display name (`ownerName`). No window draws a machine's name
+  from it: which machine or process holds a lease is plumbing.
   The thread reads one thing from it — a live lease held by another device means
   the reply on screen is being written there, so the checkpoint this device holds
   (its in-flight reply travels as `interrupted`) is drawn as running and is not
   offered as one to continue. A frame that says no lease is live ends the
   activity line and note the turn it described left behind.
-- **Mirroring.** The device running a turn publishes its stream — `started`,
+- **Mirroring.** The process running a turn publishes its stream — `started`,
   reasoning, deltas, steps, `done` — to the chat's subscribers whether it is a
   host or a controller: the lease is what entitles it to, and while the lease is
-  live it gets the host's frame budget. A phone (or a tab) that wrote the
+  live it gets the host's frame budget. The entitlement is the holding
+  connection's (device, instance), so another process of the same computer
+  cannot publish for the chat and falls back to the controller's frame budget;
+  a lease with no `ownerInstance` or a connection with no instance falls back
+  to the device id comparison. A phone (or a tab) that wrote the
   message therefore shows the same thinking and answer on the computer watching
   the chat. A single mirrored frame over 2 MB (a `started` or `done` carrying a
   huge conversation) is left to sync rather than sent.
 - When a lease expires and its owner does not renew it (a locked phone, a quit, a
   crash), the relay offers the chat to the account's hosts as `leaseExpired`
-  `{chatId, ownerDevice, epoch}`, once. A host that joins the relay later is
-  offered any turn orphaned in the last ten minutes again, so a computer that
-  was asleep at the expiry still picks it up.
+  `{chatId, ownerDevice, ownerInstance, epoch}`, once. A host that joins the
+  relay later is offered any turn orphaned in the last ten minutes again —
+  except the orphan of its own instance, since that is the lease it might still
+  be running. A restarted process has a new instance and is offered its
+  machine's dead process's lease (the old rule excluded the whole device id);
+  a host with no instance, or an orphan whose `ownerInstance` is `null`, keeps
+  the device-wide exclusion.
 - A host takes the chat over only if it holds this machine's own copy of the
   chat (it pulls the account's copy first), the copy's epoch is no newer than
   the expired one, and the copy holds a turn still waiting: an unfinished reply
@@ -187,10 +220,26 @@ renderer does not learn that the run is remote.
   that device's host connection. If no host is online the caller gets
   `rpcResult {ok:false, error:{code:"device_offline"}}` immediately; v1 does not
   queue a command for a machine that is off.
-- The server adds `from` (the caller's device id). The host answers with the
-  same `id`; the server remembers which connection called and routes the result
-  back there, so two controllers sharing a device id cannot see each other's
-  answers.
+- `instance` (optional, a string of at most 64 characters) names the **process**
+  on that device. Every product on a computer shares the device id, and Hook in
+  the tray and Hook Browser's `hook-host` can both be host connections, so the
+  relay then routes the RPC to the open connection whose
+  `hello.device.instance` matches — whatever its role or product. This is how a
+  `turn.start` from a window reaches the process holding the turn. A process
+  that is not connected answers `rpcResult {ok:false,
+  error:{code:"device_offline", message:"That process is no longer connected."}}`
+  rather than falling back to another connection of the machine. With
+  `instance` absent or `""` the relay chooses exactly as before: the device's
+  host connection, or its browser connection for `browser.*` methods. Targeting
+  another connection of the caller's own device is allowed; only an RPC that
+  would reach the caller's own connection is `self_target`. A present
+  `instance` that is not a string or is longer than 64 characters is `bad_rpc`.
+- The server adds `from` (the caller's device id) and, on the forwarded `rpc`
+  frame, `fromInstance` (the caller's process instance, `""` for an older
+  client). `fromInstance` is purely informational for the host; an older server
+  omits it. The host answers with the same `id`; the server remembers which
+  connection called and routes the result back there, so two controllers
+  sharing a device id cannot see each other's answers.
 - An unanswered RPC expires after 60 seconds and the caller gets `rpc_timeout`.
 - `code.run` is the one execution method: `{chatId, code, timeoutMs,
   maxOutputBytes, maxOutputLines, memoryBytes, stackBytes, maxHostCalls,

@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 
 use crate::state::AppState;
 use crate::relay::RpcFailure;
-use crate::store::Chat;
+use crate::store::{Chat, Message};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -204,6 +204,29 @@ struct CodingRenameParams {
     title: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JobsListParams {
+    chat_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JobsStopParams {
+    /// The conversation the job row belongs to. Optional so a caller that only
+    /// knows the job id (an older window) still stops it; when present, a job
+    /// of another chat is never touched.
+    #[serde(default)]
+    chat_id: Option<String>,
+    job_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JobsStopAllParams {
+    chat_id: String,
+}
+
 fn fail(code: &str, message: impl Into<String>) -> RpcFailure {
     RpcFailure {
         code: code.to_string(),
@@ -235,6 +258,45 @@ pub async fn handle(
             let params: ChatParams = decode(params)?;
             let stopped = crate::session::stop_chat_turn(state, &params.chat_id);
             Ok(json!({ "chatId": params.chat_id, "stopped": stopped }))
+        }
+        // Background jobs live in the process that ran the chat's turn (its
+        // `JobBoard` is memory only). A window in another process — Hook's
+        // window while Hook Browser's host runs the turn, or another of the
+        // account's machines — asks the process that owns the chat's lease for
+        // the chat's list and to stop one job or all of them, instead of
+        // reading its own empty board. The functions are the same ones the
+        // window's own commands call.
+        "jobs.list" => {
+            let params: JobsListParams = decode(params)?;
+            let chat_id = params.chat_id.trim().to_string();
+            if chat_id.is_empty() {
+                return Err(fail("bad_params", "Name a conversation."));
+            }
+            Ok(json!({ "chatId": chat_id, "jobs": state.jobs.views(&chat_id) }))
+        }
+        "jobs.stop" => {
+            let params: JobsStopParams = decode(params)?;
+            let job_id = params.job_id.trim().to_string();
+            if job_id.is_empty() {
+                return Err(fail("bad_params", "Name the job to stop."));
+            }
+            let chat_id = params
+                .chat_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|chat| !chat.is_empty())
+                .map(str::to_string);
+            let stopped = crate::jobs::stop(state, chat_id.as_deref(), &job_id);
+            Ok(json!({ "chatId": chat_id, "jobId": job_id, "stopped": stopped }))
+        }
+        "jobs.stopAll" => {
+            let params: JobsStopAllParams = decode(params)?;
+            let chat_id = params.chat_id.trim().to_string();
+            if chat_id.is_empty() {
+                return Err(fail("bad_params", "Name a conversation."));
+            }
+            let stopped = crate::jobs::stop_all(state, &chat_id);
+            Ok(json!({ "chatId": chat_id, "stopped": stopped }))
         }
         "agent.stop" => {
             let id = params
@@ -311,6 +373,26 @@ pub async fn handle(
     }
 }
 
+/// The last visible user message no reply has answered yet, if any: the very
+/// message `turn::user_is_waiting` looks at, returned whole so the running turn
+/// can be handed it. Scans from the end for the first visible word or a
+/// continue frame — a continue frame is the person asking for the rest of a
+/// reply, not a new message to steer.
+fn waiting_user_message(chat: &Chat) -> Option<Message> {
+    let last = chat
+        .messages
+        .iter()
+        .rev()
+        .find(|m| {
+            m.kind.as_deref() == Some(crate::turn::KIND_CONTINUE)
+                || (!m.hidden && (m.role == "user" || m.role == "assistant"))
+        })?;
+    if last.kind.as_deref() == Some(crate::turn::KIND_CONTINUE) || last.role != "user" {
+        return None;
+    }
+    Some(last.clone())
+}
+
 /// Start a conversation's turn from a controller's request.
 ///
 /// The chat's copy must already be here — sync delivers the messages, and this
@@ -319,6 +401,11 @@ pub async fn handle(
 /// continue path picks up from the last checkpointed round rather than
 /// retrying it. Only ordinary conversations this machine owns can be started
 /// this way; a sub-agent or cached remote copy is refused.
+///
+/// A conversation already running here is not refused outright: the caller's
+/// unanswered message is steered into the running turn (the same way a message
+/// typed into the window is), or — when nothing is waiting — the answer is
+/// `busy`.
 async fn turn_start(state: &Arc<AppState>, params: TurnStartParams) -> Result<Value, RpcFailure> {
     let chat_id = params.chat_id.trim().to_string();
     // The controller pushed the conversation (the message just sent, or the
@@ -338,10 +425,28 @@ async fn turn_start(state: &Arc<AppState>, params: TurnStartParams) -> Result<Va
         ));
     }
     if state.turns.is_busy(&chat_id) {
-        return Err(fail(
-            "busy",
-            "This machine is already running that conversation.",
-        ));
+        // A turn is running in this process already: never a second engine on
+        // the same chat. The message the other window sent is the last
+        // unanswered one in this copy; hand it to the running turn's inbox so
+        // the engine reads it at its next step and cuts its current stream. The
+        // row is already in the chat (pull above, or sync before), and `steer`
+        // does not insert it twice.
+        if let Some(message) = waiting_user_message(&chat) {
+            match crate::engine_turn::steer(state, &chat_id, message) {
+                Ok(true) => {
+                    return Ok(json!({ "chatId": chat_id, "started": true, "steered": true }));
+                }
+                // The turn ended between the busy check and the push: fall
+                // through and start the turn the ordinary way.
+                Ok(false) => {}
+                Err(error) => return Err(fail("start_failed", error)),
+            }
+        } else {
+            return Err(fail(
+                "busy",
+                "This machine is already running that conversation.",
+            ));
+        }
     }
     if !params.from.trim().is_empty() {
         mark_remote(state, &chat_id);
@@ -957,5 +1062,301 @@ mod tests {
             "a missing folder is not offered"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn message(id: &str, role: &str, status: &str) -> Message {
+        let mut message = Message::new(role, id, status);
+        message.id = id.into();
+        message
+    }
+
+    #[test]
+    fn the_last_unanswered_user_message_is_the_one_a_busy_turn_should_be_steered() {
+        let mut chat = Chat::new();
+        chat.messages.push(message("u1", "user", "complete"));
+        assert_eq!(
+            waiting_user_message(&chat).map(|m| m.id),
+            Some("u1".to_string())
+        );
+
+        // A reply answers it: nothing is waiting.
+        chat.messages.push(message("a1", "assistant", "complete"));
+        assert!(waiting_user_message(&chat).is_none());
+
+        // The streaming placeholder is an assistant row too.
+        chat.messages.push(message("a2", "assistant", "streaming"));
+        assert!(waiting_user_message(&chat).is_none());
+
+        // A newer visible user message after the placeholder is the one.
+        chat.messages.push(message("u2", "user", "complete"));
+        assert_eq!(
+            waiting_user_message(&chat).map(|m| m.id),
+            Some("u2".to_string())
+        );
+
+        // A hidden user message (a note the reader does not see) is skipped.
+        let mut hidden = message("u3", "user", "complete");
+        hidden.hidden = true;
+        chat.messages.push(hidden);
+        assert_eq!(
+            waiting_user_message(&chat).map(|m| m.id),
+            Some("u2".to_string())
+        );
+
+        // A continue frame is the person asking for the rest of a reply, not a
+        // new message to steer.
+        let mut cont = message("c1", "user", "complete");
+        cont.kind = Some(crate::turn::KIND_CONTINUE.to_string());
+        chat.messages.push(cont);
+        assert!(waiting_user_message(&chat).is_none());
+    }
+
+    #[tokio::test]
+    async fn turn_start_while_busy_steers_the_waiting_message_into_the_running_turn() {
+        let state = crate::state::test_state("turn-start-steer");
+        let mut chat = Chat::new();
+        let id = chat.meta.id.clone();
+        chat.messages.push(message("u1", "user", "complete"));
+        chat.messages.push(message("placeholder", "assistant", "streaming"));
+        // The message from the other window, synced into this copy while the
+        // turn runs: after the placeholder that was streaming at the time.
+        let mut sent = message("u2", "user", "complete");
+        sent.content = "written from the other window".into();
+        chat.messages.push(sent);
+        state.store.save(&mut chat).unwrap();
+
+        let inbox = hook_engine::Steer::new();
+        let mid = Arc::new(std::sync::Mutex::new(Vec::new()));
+        crate::state::lock(&state.steers).insert(
+            id.clone(),
+            crate::state::TurnSteer {
+                steer: inbox.clone(),
+                mid: mid.clone(),
+            },
+        );
+        assert!(state.turns.begin(&id), "the turn is running in this process");
+
+        let answer = crate::remote::handle(
+            &state,
+            "device-other",
+            "turn.start",
+            json!({ "chatId": id, "from": "device-other" }),
+        )
+        .await
+        .expect("turn.start answers");
+        assert_eq!(answer["chatId"], id);
+        assert_eq!(answer["started"], true);
+        assert_eq!(answer["steered"], true);
+
+        let stored = state.store.load(&id).unwrap();
+        assert_eq!(
+            stored
+                .messages
+                .iter()
+                .filter(|m| m.id == "u2")
+                .count(),
+            1,
+            "the synced row is not inserted twice"
+        );
+        assert_eq!(stored.messages.len(), 3);
+        assert!(inbox.has_items(), "the running turn's inbox got the message");
+        let taken = inbox.take();
+        assert_eq!(taken.len(), 1);
+        assert!(taken[0].content.contains("written from the other window"));
+        assert_eq!(
+            *mid.lock().unwrap(),
+            vec!["u2".to_string()],
+            "the row is named to the turn's pending rows"
+        );
+    }
+
+    #[tokio::test]
+    async fn turn_start_while_busy_with_nothing_waiting_still_answers_busy() {
+        let state = crate::state::test_state("turn-start-busy");
+        let mut chat = Chat::new();
+        let id = chat.meta.id.clone();
+        chat.messages.push(message("u1", "user", "complete"));
+        chat.messages.push(message("placeholder", "assistant", "streaming"));
+        state.store.save(&mut chat).unwrap();
+        let inbox = hook_engine::Steer::new();
+        crate::state::lock(&state.steers).insert(
+            id.clone(),
+            crate::state::TurnSteer {
+                steer: inbox.clone(),
+                mid: Arc::new(std::sync::Mutex::new(Vec::new())),
+            },
+        );
+        assert!(state.turns.begin(&id));
+
+        let error = crate::remote::handle(
+            &state,
+            "device-other",
+            "turn.start",
+            json!({ "chatId": id }),
+        )
+        .await
+        .expect_err("nothing to steer and a turn already running");
+        assert_eq!(error.code, "busy");
+        assert!(!inbox.has_items(), "nothing was pushed to the running turn");
+    }
+
+    #[tokio::test]
+    async fn jobs_list_answers_the_chats_jobs_in_the_windows_shape() {
+        let state = crate::state::test_state("jobs-list");
+        let (id, _stop) = crate::jobs::add_test_job(&state, "chat-a", "Checking the thing", true);
+        let _other = crate::jobs::add_test_job(&state, "chat-b", "Another chat", true);
+
+        let answer = crate::remote::handle(
+            &state,
+            "device-other",
+            "jobs.list",
+            json!({ "chatId": "chat-a" }),
+        )
+        .await
+        .expect("jobs.list answers");
+        assert_eq!(answer["chatId"], "chat-a");
+        let jobs = answer["jobs"].as_array().expect("a list of jobs");
+        assert_eq!(jobs.len(), 1, "only the named chat's jobs");
+        assert_eq!(jobs[0]["id"], id);
+        assert_eq!(jobs[0]["title"], "Checking the thing");
+        assert_eq!(jobs[0]["status"], "running");
+        // The answer parses back into the window's own JobView.
+        let parsed: Vec<crate::jobs::JobView> =
+            serde_json::from_value(answer["jobs"].clone()).expect("JobView deserializes");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].id, id);
+        assert_eq!(parsed[0].chat_id, "chat-a");
+    }
+
+    #[tokio::test]
+    async fn jobs_list_refuses_a_missing_or_blank_chat() {
+        let state = crate::state::test_state("jobs-list-bad");
+        let blank = crate::remote::handle(
+            &state,
+            "device-other",
+            "jobs.list",
+            json!({ "chatId": "  " }),
+        )
+        .await
+        .expect_err("a blank chat id is refused");
+        assert_eq!(blank.code, "bad_params");
+        let missing = crate::remote::handle(
+            &state,
+            "device-other",
+            "jobs.list",
+            json!({}),
+        )
+        .await
+        .expect_err("a missing chat id is refused");
+        assert_eq!(missing.code, "bad_params");
+    }
+
+    #[tokio::test]
+    async fn jobs_stop_stops_only_a_job_of_the_named_chat() {
+        let state = crate::state::test_state("jobs-stop");
+        let (id, stop) = crate::jobs::add_test_job(&state, "chat-a", "Running", true);
+        let (other_id, other_stop) = crate::jobs::add_test_job(&state, "chat-b", "Other", true);
+
+        let wrong = crate::remote::handle(
+            &state,
+            "device-other",
+            "jobs.stop",
+            json!({ "chatId": "chat-b", "jobId": id }),
+        )
+        .await
+        .expect("jobs.stop answers");
+        assert_eq!(wrong["stopped"], false);
+        assert_eq!(wrong["chatId"], "chat-b");
+        assert_eq!(wrong["jobId"], id);
+        assert!(!stop.is_cancelled(), "another chat's stop does not reach it");
+
+        let right = crate::remote::handle(
+            &state,
+            "device-other",
+            "jobs.stop",
+            json!({ "chatId": "chat-a", "jobId": id }),
+        )
+        .await
+        .expect("jobs.stop answers");
+        assert_eq!(right["chatId"], "chat-a");
+        assert_eq!(right["jobId"], id);
+        assert_eq!(right["stopped"], true);
+        assert!(stop.is_cancelled(), "the job's own stop token was pulled");
+
+        // Without a chat id the job is stopped by its id alone.
+        let by_id = crate::remote::handle(
+            &state,
+            "device-other",
+            "jobs.stop",
+            json!({ "jobId": other_id }),
+        )
+        .await
+        .expect("jobs.stop answers");
+        assert_eq!(by_id["stopped"], true);
+        assert!(other_stop.is_cancelled());
+
+        let missing = crate::remote::handle(
+            &state,
+            "device-other",
+            "jobs.stop",
+            json!({ "chatId": "chat-a", "jobId": "job_nope" }),
+        )
+        .await
+        .expect("jobs.stop answers");
+        assert_eq!(missing["stopped"], false);
+
+        let blank = crate::remote::handle(
+            &state,
+            "device-other",
+            "jobs.stop",
+            json!({ "chatId": "chat-a", "jobId": " " }),
+        )
+        .await
+        .expect_err("a blank job id is refused");
+        assert_eq!(blank.code, "bad_params");
+    }
+
+    #[tokio::test]
+    async fn jobs_stop_all_counts_only_the_chats_running_jobs() {
+        let state = crate::state::test_state("jobs-stop-all");
+        let (_one, one) = crate::jobs::add_test_job(&state, "chat-a", "One", true);
+        let (_two, two) = crate::jobs::add_test_job(&state, "chat-a", "Two", true);
+        let (_done, done) = crate::jobs::add_test_job(&state, "chat-a", "Finished", false);
+        let (_other, other) = crate::jobs::add_test_job(&state, "chat-b", "Other", true);
+
+        let answer = crate::remote::handle(
+            &state,
+            "device-other",
+            "jobs.stopAll",
+            json!({ "chatId": "chat-a" }),
+        )
+        .await
+        .expect("jobs.stopAll answers");
+        assert_eq!(answer["chatId"], "chat-a");
+        assert_eq!(answer["stopped"], 2);
+        assert!(one.is_cancelled());
+        assert!(two.is_cancelled());
+        assert!(!done.is_cancelled(), "a finished job had nothing to stop");
+        assert!(!other.is_cancelled(), "another chat's job is not touched");
+
+        let none = crate::remote::handle(
+            &state,
+            "device-other",
+            "jobs.stopAll",
+            json!({ "chatId": "chat-none" }),
+        )
+        .await
+        .expect("jobs.stopAll answers");
+        assert_eq!(none["stopped"], 0);
+
+        let blank = crate::remote::handle(
+            &state,
+            "device-other",
+            "jobs.stopAll",
+            json!({ "chatId": "" }),
+        )
+        .await
+        .expect_err("a blank chat id is refused");
+        assert_eq!(blank.code, "bad_params");
     }
 }

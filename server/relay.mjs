@@ -4,6 +4,7 @@ import { apiUser, deviceId } from "./tokens.mjs";
 import { deviceViews } from "./devices.mjs";
 import {
   claimLease,
+  ownsLease,
   readLease,
   recentOrphanedLeases,
   releaseLease,
@@ -233,6 +234,10 @@ export function createRelay({ server, db, presence, previewTunnel, verifyTicket 
         ws,
         subject: result.row.google_subject,
         deviceId: targetDevice,
+        // The process behind this socket, from hello.device.instance. Every
+        // product on one computer shares the device id, so the pair is what
+        // names a turn's owner. Empty for an older client.
+        instance: "",
         hello: false,
         role: "controller",
         device: null,
@@ -294,7 +299,7 @@ export function createRelay({ server, db, presence, previewTunnel, verifyTicket 
     // once the lease is given up or runs out.
     for (const chatId of conn.leases) {
       const lease = readLease(db, conn.subject, chatId);
-      if (lease && lease.live && lease.ownerDevice === conn.deviceId) {
+      if (lease && lease.live && ownsLease(lease, conn.deviceId, conn.instance)) {
         return MAX_HOST_FRAMES_PER_MINUTE;
       }
     }
@@ -351,6 +356,23 @@ export function createRelay({ server, db, presence, previewTunnel, verifyTicket 
       frameError(conn, "device_mismatch", "hello names a different device.");
       return;
     }
+    // One random id per process launch, so two products on one computer (one
+    // device id) can be told apart. An older client sends none: empty, and its
+    // leases fall back to the device id alone.
+    const rawInstance = device.instance;
+    if (
+      rawInstance !== undefined &&
+      rawInstance !== null &&
+      (typeof rawInstance !== "string" || rawInstance.length > 64)
+    ) {
+      frameError(
+        conn,
+        "bad_hello",
+        "A machine instance is a string of at most 64 characters.",
+      );
+      return;
+    }
+    const instance = typeof rawInstance === "string" ? rawInstance : "";
     const name = cleanName(device.name);
     if (!name) {
       frameError(conn, "bad_hello", "A machine needs a name of 1-60 characters.");
@@ -402,6 +424,7 @@ export function createRelay({ server, db, presence, previewTunnel, verifyTicket 
     );
 
     conn.hello = true;
+    conn.instance = instance;
     conn.role = role;
     conn.device = { ...device, name, role };
     conn.lastTouch = Date.now();
@@ -415,11 +438,17 @@ export function createRelay({ server, db, presence, previewTunnel, verifyTicket 
     // running out while it was away. Orphans of the last few minutes are offered
     // to it again; the sweep offered each one once, to whoever was connected.
     if (role === "host") {
-      for (const entry of recentOrphanedLeases(db, conn.subject, conn.deviceId)) {
+      for (const entry of recentOrphanedLeases(
+        db,
+        conn.subject,
+        conn.deviceId,
+        conn.instance,
+      )) {
         send(conn, {
           kind: "leaseExpired",
           chatId: entry.chatId,
           ownerDevice: entry.ownerDevice,
+          ownerInstance: entry.ownerInstance,
           epoch: entry.epoch,
         });
       }
@@ -462,6 +491,7 @@ export function createRelay({ server, db, presence, previewTunnel, verifyTicket 
       lease: lease
         ? {
             ownerDevice: lease.ownerDevice,
+            ownerInstance: lease.ownerInstance,
             ownerName,
             epoch: lease.epoch,
             expiresAt: lease.expiresAt,
@@ -486,7 +516,9 @@ export function createRelay({ server, db, presence, previewTunnel, verifyTicket 
     // while it holds that chat's live lease it publishes the chat's stream too,
     // so the other devices can watch the reply instead of guessing at it.
     const lease = readLease(db, conn.subject, chatId);
-    const holdsTurn = Boolean(lease && lease.live && lease.ownerDevice === conn.deviceId);
+    const holdsTurn = Boolean(
+      lease && lease.live && ownsLease(lease, conn.deviceId, conn.instance),
+    );
     if (conn.role !== "host" && !holdsTurn) {
       frameError(conn, "not_a_host", "Only a machine can publish live events.");
       return;
@@ -525,6 +557,7 @@ export function createRelay({ server, db, presence, previewTunnel, verifyTicket 
         lease: lease
           ? {
               ownerDevice: lease.ownerDevice,
+              ownerInstance: lease.ownerInstance,
               ownerName: names.get(lease.ownerDevice) ?? null,
               epoch: lease.epoch,
               expiresAt: lease.expiresAt,
@@ -556,10 +589,12 @@ export function createRelay({ server, db, presence, previewTunnel, verifyTicket 
     }
     const outcome =
       method === "turn.claim"
-        ? claimLease(db, conn.subject, chatId, conn.deviceId, { ttlMs })
+        ? claimLease(db, conn.subject, chatId, conn.deviceId, conn.instance, { ttlMs })
         : method === "turn.renew"
-          ? renewLease(db, conn.subject, chatId, conn.deviceId, epoch, { ttlMs })
-          : releaseLease(db, conn.subject, chatId, conn.deviceId, epoch);
+          ? renewLease(db, conn.subject, chatId, conn.deviceId, conn.instance, epoch, {
+              ttlMs,
+            })
+          : releaseLease(db, conn.subject, chatId, conn.deviceId, conn.instance, epoch);
     if (outcome.ok) {
       if (method === "turn.claim" || method === "turn.renew") conn.leases.add(chatId);
       if (method === "turn.release") conn.leases.delete(chatId);
@@ -590,15 +625,27 @@ export function createRelay({ server, db, presence, previewTunnel, verifyTicket 
     if (!chatId) return rpcError(conn, id, "bad_rpc", "turn.stop needs a chat id.");
     const lease = readLease(db, conn.subject, chatId);
     // Nobody else is running a turn here: there is nothing to stop, and the
-    // caller's own window settles on its next event.
-    if (!lease || !lease.live || lease.ownerDevice === conn.deviceId) {
+    // caller's own window settles on its next event. The holder is the process
+    // the lease names — another window on the same computer shares its device
+    // id, not its turn, and its Stop must reach the owning process instead of
+    // being answered to itself.
+    if (!lease || !lease.live || ownsLease(lease, conn.deviceId, conn.instance)) {
       send(conn, { kind: "rpcResult", id, ok: true, result: { chatId, stopped: false } });
       return;
     }
     const open = presence
       .connections(conn.subject, lease.ownerDevice)
       .filter((candidate) => candidate.hello && candidate.ws.readyState === WebSocket.OPEN);
-    const target = open.find((candidate) => candidate.role === "host") ?? open[0];
+    // The owner is the connection whose instance holds the lease. A device-only
+    // lease (an older client, or one written before instances existed) keeps
+    // the host-first choice of the whole device.
+    const ownerInstance =
+      typeof lease.ownerInstance === "string" && lease.ownerInstance
+        ? lease.ownerInstance
+        : "";
+    const target = ownerInstance
+      ? open.find((candidate) => candidate.instance === ownerInstance)
+      : (open.find((candidate) => candidate.role === "host") ?? open[0]);
     if (!target) {
       return rpcError(
         conn,
@@ -620,7 +667,14 @@ export function createRelay({ server, db, presence, previewTunnel, verifyTicket 
     }, RPC_TIMEOUT_MS);
     timer.unref?.();
     pending.set(id, { caller: conn, host: target, timer });
-    send(target, { kind: "rpc", id, from: conn.deviceId, method: "turn.stop", params: { chatId } });
+    send(target, {
+      kind: "rpc",
+      id,
+      from: conn.deviceId,
+      fromInstance: conn.instance,
+      method: "turn.stop",
+      params: { chatId },
+    });
   }
 
   function rpc(conn, frame) {
@@ -641,6 +695,21 @@ export function createRelay({ server, db, presence, previewTunnel, verifyTicket 
       rpcError(conn, id, "bad_rpc", "RPC params must be an object.");
       return;
     }
+    // An optional process instance on the target device. When given, the RPC
+    // goes to that exact process rather than whichever connection the device
+    // happens to pick: Hook in the tray and Hook Browser on one computer share
+    // a device id and can both be hosts, so only the instance names the one
+    // running a turn. Absent or "" keeps the device-wide choice below.
+    const rawInstance = frame.instance;
+    if (
+      rawInstance !== undefined &&
+      rawInstance !== null &&
+      (typeof rawInstance !== "string" || rawInstance.length > 64)
+    ) {
+      rpcError(conn, id, "bad_rpc", "An RPC instance must be a string of at most 64 characters.");
+      return;
+    }
+    const wantedInstance = typeof rawInstance === "string" ? rawInstance : "";
     if (LEASE_METHODS.has(method)) return leaseRpc(conn, id, method, frame.params ?? {});
     // Stop goes to the machine holding the chat's turn, not to a host: the
     // phone that wrote the message is the one running its turn.
@@ -675,17 +744,24 @@ export function createRelay({ server, db, presence, previewTunnel, verifyTicket 
       return rpcError(conn, id, "not_a_host", "That device cannot run agent work.");
     if (!targetRow.remote_allowed)
       return rpcError(conn, id, "remote_disabled", "That machine does not accept remote work.");
-    const target = readsAPage
-      ? open.find((candidate) => candidate.device?.product === "browser")
-      : open.find((candidate) => candidate.role === "host");
+    // A named instance wins over the role/product preference: the caller
+    // asked for one process, and another connection of the same machine (even
+    // the caller's own) must not be used as a stand-in.
+    const target = wantedInstance
+      ? open.find((candidate) => candidate.instance === wantedInstance)
+      : readsAPage
+        ? open.find((candidate) => candidate.device?.product === "browser")
+        : open.find((candidate) => candidate.role === "host");
     if (!target)
       return rpcError(
         conn,
         id,
         "device_offline",
-        readsAPage
-          ? "Hook Browser is not running on that machine right now."
-          : "That machine is not running Hook right now.",
+        wantedInstance
+          ? "That process is no longer connected."
+          : readsAPage
+            ? "Hook Browser is not running on that machine right now."
+            : "That machine is not running Hook right now.",
       );
     if (target === conn) return rpcError(conn, id, "self_target", "A machine cannot call itself.");
 
@@ -706,6 +782,9 @@ export function createRelay({ server, db, presence, previewTunnel, verifyTicket 
       kind: "rpc",
       id,
       from: conn.deviceId,
+      // Informational: which process sent it. An older server omits it and a
+      // host must not depend on it.
+      fromInstance: conn.instance,
       method,
       params: frame.params ?? {},
     });
@@ -789,6 +868,7 @@ export function createRelay({ server, db, presence, previewTunnel, verifyTicket 
           kind: "leaseExpired",
           chatId: entry.chatId,
           ownerDevice: entry.ownerDevice,
+          ownerInstance: entry.ownerInstance,
           epoch: entry.epoch,
         });
       }

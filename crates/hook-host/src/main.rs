@@ -22,6 +22,24 @@ use std::sync::Arc;
 use hook_core::{rt, start, Capabilities, NoopSink, Product, StartOptions};
 
 fn main() -> ExitCode {
+    // One host per machine (docs/browser-host.md, "One host per machine"): a
+    // hook-host that starts while another one already owns the shared
+    // descriptor must not replace it. Last writer wins would hand the browser a
+    // host with none of the running turn's state, while the first one keeps
+    // the turn — every browser.* call then fails against the new, empty host.
+    // A descriptor whose port still answers /health is a host that is serving,
+    // so this process exits cleanly and writes nothing. A killed host's file
+    // does not answer, and is taken over as before.
+    if let Some(live) =
+        hook_core::live_sibling(hook_core::shared_dir().as_deref(), Product::Browser.slug())
+    {
+        eprintln!(
+            "hook-host: Hook Browser's host is already running (pid {}, channel http://127.0.0.1:{}); not starting a second one",
+            live.pid, live.port
+        );
+        return ExitCode::SUCCESS;
+    }
+
     // This process has no Tauri app to install a runtime, so it builds one and
     // names it before anything can spawn. Every background task in the backend
     // (`rt::spawn`) lands here.

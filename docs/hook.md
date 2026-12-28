@@ -188,7 +188,10 @@ so every account may set it; nothing about the display is sold.
   nothing running the panel and its "Background jobs" heading are gone. The panel is `packages/chat/src/JobsPanel.tsx`,
   shared by the products, and it draws whatever the backend's `jobs` stream
   event last sent (`list_jobs` / `stop_job` / `stop_all_jobs` are the
-  commands behind it). See
+  commands behind it). A window whose own process is not running the chat's
+  turn asks the process that owns it for the list and to stop a job, so a job
+  started in Hook Browser's host shows and stops in Hook Chat too; with no
+  turn running the list stays what the `jobs` events last sent. See
   [the agent engine](agent-engine.md#steering-stop-and-background-jobs).
 - **A sub-agent is not a second kind of chat.** The chat agent starts one by
   calling `agents.spawn` inside a script; it runs on the machine the script

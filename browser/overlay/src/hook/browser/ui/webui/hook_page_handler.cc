@@ -740,15 +740,37 @@ void HookPageHandler::SendMessage(const std::string& id,
           weak_factory_.GetWeakPtr(), id, text, std::move(callback)));
 }
 
-void HookPageHandler::StopMessage(const std::string& id) {
+void HookPageHandler::StopMessage(const std::string& id,
+                                  StopMessageCallback callback) {
   HookChannel* channel = Channel();
   if (!channel) {
+    std::move(callback).Run(false, false, std::string(),
+                          "This page has no browser context.");
     return;
   }
-  channel->Post(base::StringPrintf("/chats/%s/stop", id.c_str()),
-                base::DictValue(),
-                base::BindOnce([](std::optional<base::DictValue>,
-                                  const std::string&) {}));
+  channel->Post(
+      base::StringPrintf("/chats/%s/stop", id.c_str()), base::DictValue(),
+      base::BindOnce(
+          [](StopMessageCallback done, std::optional<base::DictValue> reply,
+             const std::string& error) {
+            if (!reply) {
+              // A null reply is the channel's own sentence: the request never
+              // got an answer (no Hook, the owner's machine unreachable, a
+              // timeout). The page clears its spinner and says it.
+              std::move(done).Run(false, false, std::string(),
+                                  error.empty() ? "Hook did not answer."
+                                                : error);
+              return;
+            }
+            const bool ok = reply->FindBool("ok").value_or(false);
+            const bool stopped = reply->FindBool("stopped").value_or(false);
+            const std::string* owner = reply->FindString("owner");
+            const std::string* message = reply->FindString("error");
+            std::move(done).Run(ok, stopped, owner ? *owner : std::string(),
+                                message ? *message
+                                        : (ok ? std::string() : error));
+          },
+          std::move(callback)));
 }
 
 void HookPageHandler::ObserveChat(
@@ -831,6 +853,7 @@ void HookPageHandler::RegisterCodeRunner(
 void HookPageHandler::RunCall(const std::string& run_id,
                               const std::string& name,
                               const std::string& args,
+                              uint32_t timeout_ms,
                               RunCallCallback callback) {
   HookChannel* channel = Channel();
   if (!channel) {
@@ -844,6 +867,16 @@ void HookPageHandler::RunCall(const std::string& run_id,
   base::Value parsed = base::JSONReader::Read(args, base::JSON_ALLOW_TRAILING_COMMAS)
                             .value_or(base::Value());
   body.Set("args", std::move(parsed));
+  // A host call is not bounded by the channel's default request timeout: the
+  // host answers a call that ran past the run's deadline itself, and a call in
+  // flight can legitimately take minutes (shell.run, jobs.wait). The page passes
+  // the run's remaining budget plus slack (its limits.timeout_ms, which is the
+  // host's own clock with time left over), and that is a backstop above the
+  // host's answer -- never a ceiling under it. A page that passes nothing gets
+  // the default backstop. HookChannel::SendRequestTo does not mark the host dead
+  // on a timeout, so a slow call can only ever fail this one call.
+  const base::TimeDelta timeout =
+      timeout_ms > 0 ? base::Milliseconds(timeout_ms) : base::Seconds(30);
   channel->Post(
       base::StringPrintf("/browser/runtime/%s/call", run_id.c_str()),
       std::move(body),
@@ -868,7 +901,8 @@ void HookPageHandler::RunCall(const std::string& run_id,
             }
             std::move(done).Run(std::move(text));
           },
-          std::move(callback)));
+          std::move(callback)),
+      timeout);
 }
 
 void HookPageHandler::FinishRun(const std::string& task_id,

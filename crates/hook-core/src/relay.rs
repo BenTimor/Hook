@@ -110,6 +110,14 @@ enum Inbound {
     LeaseExpired {
         chat_id: String,
         owner_device: String,
+        /// The dead process's instance, when the lease named one. Not used to
+        /// claim: `turn::adopt` claims as this process and the relay grants an
+        /// expired lease to whoever asks first (it withholds this instance's own
+        /// orphan). Kept so a frame carrying it still parses; an older relay
+        /// sends none.
+        #[serde(default)]
+        #[allow(dead_code)]
+        owner_instance: Option<String>,
         #[serde(default)]
         epoch: i64,
     },
@@ -227,16 +235,57 @@ impl RelayClient {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, RpcFailure> {
+        self.rpc_inner(to, None, method, params, timeout).await
+    }
+
+    /// Send a request to one process on a machine rather than the machine's
+    /// host: the rpc frame names the target's hello instance, and the relay
+    /// delivers it to the connection that sent it (`device_offline` when that
+    /// process is not connected). Used when the target is known to be a
+    /// particular process — the owner of a chat's turn, which can be another
+    /// instance of this same computer. An empty instance is no instance at all:
+    /// the frame is the plain device-addressed one `rpc` sends.
+    pub async fn rpc_to(
+        &self,
+        to: &str,
+        instance: &str,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, RpcFailure> {
+        let instance = instance.trim();
+        self.rpc_inner(
+            to,
+            (!instance.is_empty()).then_some(instance),
+            method,
+            params,
+            timeout,
+        )
+        .await
+    }
+
+    async fn rpc_inner(
+        &self,
+        to: &str,
+        instance: Option<&str>,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, RpcFailure> {
         let id = format!("rpc_{}", uuid::Uuid::new_v4().simple());
         let (sender, receiver) = oneshot::channel();
         lock(&self.inner.pending).insert(id.clone(), sender);
-        if let Err(message) = self.send_frame(json!({
+        let mut frame = json!({
             "kind": "rpc",
             "id": id,
             "to": to,
             "method": method,
             "params": params,
-        })) {
+        });
+        if let Some(instance) = instance {
+            frame["instance"] = Value::String(instance.to_string());
+        }
+        if let Err(message) = self.send_frame(frame) {
             lock(&self.inner.pending).remove(&id);
             return Err(RpcFailure {
                 code: "offline".into(),
@@ -680,12 +729,29 @@ impl RelayClient {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                let mine = owner.is_empty() || owner == self.device_id();
+                let owner_instance = lease
+                    .as_ref()
+                    .and_then(|l| l.get("ownerInstance"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                // Mine is this process, not this computer: another instance on
+                // the same machine (Hook in the tray while the browser's host
+                // runs the turn) reads as running elsewhere. A lease with no
+                // owner, or one from an older client with no instance, falls
+                // back to the device comparison.
+                let mine = owner.is_empty()
+                    || crate::lease::holder_is_here(
+                        state,
+                        &owner,
+                        (!owner_instance.is_empty()).then_some(owner_instance.as_str()),
+                    );
                 let _ = (self.inner.emit)(
                     "hook://turn",
                     json!({
                         "chatId": chat_id,
                         "ownerDevice": owner,
+                        "ownerInstance": lease.as_ref().and_then(|l| l.get("ownerInstance")).cloned().unwrap_or(Value::Null),
                         "ownerName": lease.as_ref().and_then(|l| l.get("ownerName")).cloned().unwrap_or(Value::Null),
                         "epoch": lease.as_ref().and_then(|l| l.get("epoch")).cloned().unwrap_or(Value::Null),
                         "live": lease.as_ref().and_then(|l| l.get("live")).and_then(Value::as_bool).unwrap_or(false),
@@ -696,6 +762,7 @@ impl RelayClient {
             Inbound::LeaseExpired {
                 chat_id,
                 owner_device,
+                owner_instance: _,
                 epoch,
             } => {
                 // Only a host can take a conversation's turn over. The work is

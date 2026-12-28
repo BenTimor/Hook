@@ -27,6 +27,13 @@ import type {
 } from "./types";
 
 /**
+ * What a Stop got: whether an engine was told to stop, and the display name of
+ * the machine or process the stop was handed to when it ran elsewhere (absent
+ * when nothing was running anywhere or the stop was local).
+ */
+export type StopOutcome = { stopped: boolean; owner?: string };
+
+/**
  * The phone's whole IPC surface.
  *
  * It is deliberately small: `hook-core` runs with `Capabilities::mobile()`, so
@@ -247,8 +254,8 @@ export const mobile = {
       ? invoke<string>("send_message", { chatId, text, images })
       : demo.sendMessage(chatId, text),
 
-  stopStream: (chatId: string): Promise<void> =>
-    isTauri() ? invoke<void>("stop_stream", { chatId }) : demo.stopStream(),
+  stopStream: (chatId: string): Promise<StopOutcome> =>
+    isTauri() ? invoke<StopOutcome>("stop_stream", { chatId }) : demo.stopStream(),
 
   regenerate: (chatId: string): Promise<void> =>
     isTauri() ? invoke<void>("regenerate", { chatId }) : demo.noop(),

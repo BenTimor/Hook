@@ -80,7 +80,8 @@ class HookPageHandler : public mojom::PageHandler {
   void SendMessage(const std::string& id,
                    const std::string& text,
                    SendMessageCallback callback) override;
-  void StopMessage(const std::string& id) override;
+  void StopMessage(const std::string& id,
+                   StopMessageCallback callback) override;
   void ObserveChat(const std::string& id,
                    mojo::PendingRemote<mojom::ChatObserver> observer) override;
   void RegisterCodeRunner(
@@ -88,6 +89,7 @@ class HookPageHandler : public mojom::PageHandler {
   void RunCall(const std::string& run_id,
                const std::string& name,
                const std::string& args,
+               uint32_t timeout_ms,
                RunCallCallback callback) override;
   void FinishRun(const std::string& task_id, const std::string& answer) override;
   void GetSignIn(GetSignInCallback callback) override;

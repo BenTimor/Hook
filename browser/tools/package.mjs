@@ -18,7 +18,7 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { bold, fail, ok, parseArgs, repoRoot, srcDir, step, treeRoot } from "./lib.mjs";
+import { bold, fail, hostFreshness, ok, parseArgs, repoRoot, srcDir, step, treeRoot } from "./lib.mjs";
 
 /**
  * What a non-component Chromium build needs to start and draw a window. The
@@ -118,6 +118,16 @@ export async function main(argv) {
   }
   if (!existsSync(host)) {
     console.error(fail(`no release host at ${host}; run pnpm browser:host first.`));
+    return 1;
+  }
+  // A host older than the crates it links would ship beside a newer browser and
+  // behave like neither build (docs/browser-host.md, "The host is built from
+  // this tree"). The folder is not packaged with a stale host.
+  const freshness = hostFreshness(host);
+  if (!freshness.fresh && freshness.newest) {
+    console.error(
+      fail(`the release host ${host} is older than ${freshness.newest.path}; run pnpm browser:host first.`),
+    );
     return 1;
   }
 

@@ -13,6 +13,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::Serialize;
+use serde_json::json;
+
 use crate::auth::{AuthView, LoginOutcome};
 use crate::state::{lock, AppState};
 use crate::store::{now_ms, Chat, Message};
@@ -179,6 +182,65 @@ pub(crate) fn stop_chat_turn(state: &Arc<AppState>, chat_id: &str) -> bool {
     }
 }
 
+/// What a Stop got, as the window reads it: whether an engine was told to
+/// stop, and which machine's turn it was when the stop was handed to another
+/// process (the device's display name, for the sentence the window shows when
+/// nothing stopped here).
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopOutcome {
+    pub stopped: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+}
+
+/// Stop a chat's turn, wherever its engine runs.
+///
+/// - A stream in this process is cancelled at once: `stopped: true`.
+/// - Otherwise the chat's lease says who holds the turn. No live lease, or a
+///   lease this process holds but with no local stream (nothing to cancel
+///   here), is `stopped: false` — the window clears its spinner and says so.
+/// - A live lease held by another owner — another of the account's machines, or
+///   another process of this same computer (Hook's window while the browser's
+///   host runs the turn) — gets `turn.stop` sent to that owner; its answer
+///   decides `stopped` and its machine's name comes back as `owner`.
+pub(crate) async fn stop_turn(state: &Arc<AppState>, chat_id: &str) -> Result<StopOutcome, String> {
+    if stop_chat_turn(state, chat_id) {
+        return Ok(StopOutcome {
+            stopped: true,
+            owner: None,
+        });
+    }
+    let Some(lease) = crate::lease::current(state, chat_id).await else {
+        return Ok(StopOutcome {
+            stopped: false,
+            owner: None,
+        });
+    };
+    if !lease.live || lease.owned_here(state) {
+        return Ok(StopOutcome {
+            stopped: false,
+            owner: None,
+        });
+    }
+    let owner = crate::lease::owner_name(state, &lease);
+    let answer = remote_rpc(
+        state,
+        &lease.owner_device,
+        "turn.stop",
+        json!({ "chatId": chat_id }),
+        Duration::from_secs(10),
+    )
+    .await?;
+    Ok(StopOutcome {
+        stopped: answer
+            .get("stopped")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        owner: Some(owner),
+    })
+}
+
 /// One RPC to another machine, with its failure flattened to the sentence the
 /// host gave.
 pub(crate) async fn remote_rpc(
@@ -278,4 +340,56 @@ pub(crate) async fn account_get(
         return Err(message.to_string());
     }
     Ok(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_outcome_serialises_the_fields_the_window_reads() {
+        let stopped = serde_json::to_value(StopOutcome {
+            stopped: true,
+            owner: None,
+        })
+        .unwrap();
+        assert_eq!(stopped, json!({ "stopped": true }));
+        let elsewhere = serde_json::to_value(StopOutcome {
+            stopped: false,
+            owner: Some("Ben's PC".into()),
+        })
+        .unwrap();
+        assert_eq!(
+            elsewhere,
+            json!({ "stopped": false, "owner": "Ben's PC" })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stop_with_a_local_stream_cancels_it_and_reports_stopped() {
+        let state = crate::state::test_state("stop-local");
+        let mut chat = Chat::new();
+        let id = chat.meta.id.clone();
+        state.store.save(&mut chat).unwrap();
+        let token = crate::provider::CancelToken::new();
+        lock(&state.streams).insert(id.clone(), token.clone());
+
+        let outcome = stop_turn(&state, &id).await.unwrap();
+        assert!(outcome.stopped);
+        assert!(outcome.owner.is_none());
+        assert!(token.is_cancelled(), "the local stream's token was pulled");
+    }
+
+    #[tokio::test]
+    async fn a_stop_with_nothing_running_here_reports_not_stopped() {
+        let state = crate::state::test_state("stop-idle");
+        let mut chat = Chat::new();
+        let id = chat.meta.id.clone();
+        state.store.save(&mut chat).unwrap();
+
+        // No local stream and (in this test) no relay to ask about a lease.
+        let outcome = stop_turn(&state, &id).await.unwrap();
+        assert!(!outcome.stopped);
+        assert!(outcome.owner.is_none());
+    }
 }
