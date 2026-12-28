@@ -77,9 +77,9 @@ deliberate omission: the binary name is a week of work across the installer,
 `chrome_elf`, the proxy, the elevation service and crashpad, and it buys nothing a
 person sees. An MSIX package is named by its package identity, not by its file.
 
-## The four dials
+## The five dials
 
-Everything user-visible about the name comes from four places, and only one of them
+Everything user-visible about the name comes from five places, and only one of them
 is a switch:
 
 | Dial | Where | What it decides |
@@ -88,6 +88,7 @@ is a switch:
 | `is_chrome_branded` | `build/config/chrome_build.gni:12` | the whole branded/non-branded split; `false`, and should stay `false` |
 | `chrome/app/theme/chromium/BRANDING` | 9 lines | VERSIONINFO, `PRODUCT_NAME` at runtime, the crash reporter's name, mac bundle id |
 | `chrome/app/chromium_strings.grd` | 907 messages, 591 mentioned "Chromium" | every sentence a person can read |
+| `chrome/install_static/chromium_install_modes.h` | the install mode's constants (patch `0031-windows-identity`) | the name Windows registers: Default Programs name, AppUserModelId prefix, ProgID prefixes, the direct-launch scheme |
 
 Two facts made the rest cheap:
 
@@ -138,6 +139,18 @@ this tree cannot produce a branded build at all.
    files under `theme/default_100_percent/chromium/` and `…/default_200_percent/chromium/`
    (16 and 32 at both densities), replaced in place, which is why `patch.mjs add`
    now passes `--binary`.
+
+4. **The Windows shell identity.** `0031-windows-identity` is the install mode in
+   `chrome/install_static/chromium_install_modes.h` — the constants Windows reads
+   when it asks "which browser is this": the Default Programs name (`Hook Browser`,
+   the base of the `StartMenuInternet` client key and of the AppUserModelId prefix
+   `HookBrowser`), the ProgID prefixes `HookHTML` / `HookPDF` (at most 11
+   characters: a per-user suffix follows them and a ProgID is capped at 39), their
+   descriptions, and the direct-launch scheme `hook-browser`. The browser and the
+   installer both name things from these, so they are one patch and one place; the
+   installer mirrors the values it needs (`browser/installer/HookBrowser.nsi`,
+   "Register with Windows as a web browser"). `chrome.exe` keeps its Chromium
+   file name — the identity Windows shows comes from here, not from the file name.
 
 **Two traps the first build taught**, both of which cost a build each:
 
@@ -676,7 +689,11 @@ process plus one Google dependency.
   the tile and no asset was ever put inside. It is a *copy* of the app icon, so a
   change to the icon means regenerating this file, and a change to the tile's
   rounding means changing both.
-- **`chrome.exe`.** Skipped on purpose. Revisit only if an installer registers ProgIDs.
+- **`chrome.exe`.** The binary keeps Chromium's name; the identity Windows shows
+  (Default Programs, the `HookHTML` / `HookPDF` ProgIDs the installer registers)
+  comes from `0031-windows-identity` instead. Renaming the file would touch the
+  installer, `chrome_elf`, the proxy, the elevation service and crashpad, and buys
+  nothing a person sees.
 
 ## Still open
 

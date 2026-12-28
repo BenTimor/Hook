@@ -504,8 +504,11 @@ process, so they are worth knowing before touching either half.
   to `/api/releases/browser` — a banner and an "Update now" like the chat app's —
   is still to do, so the index is the record for now, not a live channel.
 - **Store and default browser.** `msix/browser/` does not exist and
-  `--product browser --store` says so; default-browser registration
-  (`0020-not-default-yet`) is its own task.
+  `--product browser --store` says so. The direct channel is a registered Windows
+  browser now: `0031-windows-identity` plus the NSIS installer's registration, and
+  the prompt and the settings button are back on. The Store package still needs
+  its own route to the same page (the MSIX `windows.protocol` +
+  `AppExecutionAlias`).
 
 
 ## Open decisions

@@ -447,21 +447,9 @@ someone installs, split by what only a decision can unblock.
   installer and `pnpm release -- --product browser`. What remains is
   `msix/browser/` for the Store and an in-app updater (`docs/browser-host.md`,
   "Step 5 — what packaging means").
-- **Default-browser registration**, which is fiddly and fiddlier under MSIX.
-  Until it exists, the browser does not ask: `CanSetAsDefaultBrowser()` answers
-  false on purpose (`0020-not-default-yet`), which switches off the startup prompt,
-  the settings toggle, the onboarding step and the feature-showcase step at once.
-  The reason is a registry fact: there is no ProgID under
-  `HKCU\Software\Classes` and no entry under `Software\Clients\StartMenuInternet`,
-  so Windows cannot make this binary a browser — while the prompt's second step is
-  "click Set default in your Windows settings", where Hook Browser is not listed.
-  Asking for something that cannot be given teaches people to ignore prompts.
-  What "done" means, in order: a ProgID and the `StartMenuInternet` client key
-  (installer) or the MSIX `windows.protocol` + `AppExecutionAlias` (Store); a deep
-  link that lands on *our* page in `ms-settings:defaultapps` rather than the
-  general list; detection that compares against our own identity; our own copy,
-  artwork and help page for the prompt; then this function returns the real answer
-  again.
+- **Default-browser registration** for the Store package: `msix/browser/` does not
+  exist yet. The direct channel's registration is in (`0031-windows-identity` and
+  the NSIS installer) — see what is settled, below.
 - **CI:** Chromium's `browser_tests` and `content_browsertests` on a self-hosted
   runner with a persistent `out/`; they are inherited for free and are the reason
   a fork stays affordable. The gate that exists today is `pnpm browser:check`
@@ -469,7 +457,7 @@ someone installs, split by what only a decision can unblock.
   gate both ways, codecs, Google traffic, the host and the channel) — it is the
   cheap half and it runs in about a minute and a half.
 
-Three things that were on this list are settled, and are described where the code
+Four things that were on this list are settled, and are described where the code
 is instead of here:
 
 - **The host process** — `crates/hook-host` is Step 3's shipping shape and it
@@ -482,6 +470,24 @@ is instead of here:
   declare `node_modules`), so the wrapper is the answer, not a workaround to be
   revisited: the failure mode it removes is a change under `packages/chat` that
   nobody re-bundled shipping the old surface.
+- **Default-browser registration** — the browser is a registered Windows
+  browser now, and it asks. `0031-windows-identity` gives the install mode its
+  own Windows identity (base app name `Hook Browser`, AppUserModelId
+  `HookBrowser`, ProgIDs `HookHTML`/`HookPDF`, the direct-launch scheme
+  `hook-browser`), and `browser/installer/HookBrowser.nsi` writes the registration
+  Chromium's own per-user install writes through `ShellUtil::RegisterChromeBrowser`:
+  the ProgIDs, the `StartMenuInternet` client key with Capabilities,
+  `RegisteredApplications`, App Paths, the file-type `OpenWithProgids` entries —
+  all under HKCU, with the user's suffix (md5 of the SID, base32) on every name,
+  and the uninstaller takes it back out. `0020-not-default-yet` is gone:
+  `CanSetAsDefaultBrowser()` is upstream's answer again, so the settings button,
+  the startup prompt, the onboarding step and the showcase step are live. Checked
+  on BMO against the installed build: Windows' Default apps page lists Hook
+  Browser, "Make default" opens it at our page
+  (`ms-settings:defaultapps?registeredAppUser=Hook%20Browser.<suffix>`), "Set
+  default" writes `UserChoiceLatest` to `HookHTML.<suffix>`, and the browser's
+  settings page says "Hook Browser is your default browser". The prompt's copy is
+  the branded string set (0011), not a text of its own yet.
 - **Google API keys for geolocation, timezone and translate** — geolocation now
   comes from Windows, and the timezone does too, so neither needs a key. Translate
   is the one still talking to Google, and only when a person asks it to: it sends

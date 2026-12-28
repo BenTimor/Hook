@@ -857,9 +857,11 @@ the roles; the tokens below are the values.
   picture, and `0017-component-allowlist` the updater narrowed to the three
   components that decide whether a certificate is accepted, `0018-skip-first-run`
   Chromium's onboarding (and its startup sound), `0019-panel-button` the dock's
-  toolbar button, and `0020-not-default-yet` the default-browser prompt — off until
-  something registers this binary as a browser, because asking for something
-  Windows cannot give is a promise the product does not keep. **Nothing there was
+  toolbar button, and `0031-windows-identity` the Windows identity the installer
+  registers — `Hook Browser` in Default Programs, the `HookHTML`/`HookPDF` ProgIDs,
+  the `hook-browser` scheme — which is what let the default-browser prompt come
+  back on: `0020-not-default-yet` is gone, and the installer writes the registration
+  (and removes it on uninstall). **Nothing there was
   removed for being Google's**: the rule is that a dependency has to earn its keep
   (used, cheap for people who don't use it, worth its maintenance), so Translate and
   the search engine stay on purpose — `docs/browser-branding.md`, "What this work is

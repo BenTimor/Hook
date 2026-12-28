@@ -19,7 +19,6 @@
 0017-component-allowlist.patch
 0018-skip-first-run.patch
 0019-panel-button.patch
-0020-not-default-yet.patch
 0021-start-page-queue.patch
 0022-ask-the-machine-for-h264.patch
 0023-windows-decodes-aac.patch
@@ -30,3 +29,4 @@
 0028-adblock.patch
 0029-new-tab-address-bar.patch
 0030-adts-is-not-raw-aac.patch
+0031-windows-identity.patch
