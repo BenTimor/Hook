@@ -112,7 +112,8 @@ test("the lifecycle checks find the hook-host the browser would launch", () => {
   mkdirSync(chromeDir, { recursive: true });
   const chromeExe = join(chromeDir, "chrome.exe");
   writeFileSync(chromeExe, "");
-  const fromTarget = join(root, "target", "release", "hook-host.exe");
+  // The image name is the platform's: hook-host.exe on Windows, hook-host elsewhere.
+  const fromTarget = join(root, "target", "release", HOST_BINARY);
   mkdirSync(join(root, "target", "release"), { recursive: true });
   writeFileSync(fromTarget, "");
   // args.gn is what build.mjs writes: the path of the binary the browser starts.
@@ -123,7 +124,7 @@ test("the lifecycle checks find the hook-host the browser would launch", () => {
   // args.gn carries forward slashes (as build.mjs writes it); the same file either way.
   assert.equal(resolve(hostBinaryFor(chromeExe, new Map())), resolve(fromTarget));
   // A packaged browser: the host beside chrome.exe wins.
-  const beside = join(chromeDir, "hook-host.exe");
+  const beside = join(chromeDir, HOST_BINARY);
   writeFileSync(beside, "");
   assert.equal(resolve(hostBinaryFor(chromeExe, new Map())), resolve(beside));
 });
