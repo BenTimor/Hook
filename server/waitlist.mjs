@@ -1,7 +1,12 @@
 import { fileURLToPath } from "node:url";
 import express from "express";
+import { installProcessHandlers } from "./errors.mjs";
 import { createPlatform } from "./platform.mjs";
 import { createRelay } from "./relay.mjs";
+
+// Report crashes before anything else can throw. Silent unless a production
+// container sends; see docs/observability.md.
+installProcessHandlers();
 
 const app = express();
 app.disable("x-powered-by");

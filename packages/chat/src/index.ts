@@ -7,6 +7,35 @@ export { CompactionItem } from "./CompactionItem";
 export { MessageItem } from "./MessageItem";
 export { QuestionItem } from "./QuestionItem";
 export type { QuestionItemProps } from "./QuestionItem";
+// End-of-turn questions: the fenced `question` block inside an assistant message
+// and the `Answers:` line the person sends back. Chat-only syntax.
+export {
+  QUESTION_FENCE,
+  answerSummary,
+  formatAnswersMessage,
+  isAnswerGiven,
+  isAnswersMessage,
+  parseQuestionnaire,
+  questionBlocksOf,
+  splitQuestionBlocks,
+  withAnswers,
+} from "./chatQuestions";
+export type { AnswerItem, DraftAnswerValue, QuestionPart } from "./chatQuestions";
+export {
+  clearQuestionDraft,
+  composeOutgoing,
+  draftAnsweredCount,
+  draftAnswersText,
+  draftItemKey,
+  ensureQuestions,
+  pruneDraft,
+  questionDraftOf,
+  restorePendingAnswers,
+  setDraftAnswer,
+  setDraftSkipped,
+  takePendingAnswers,
+} from "./questionDrafts";
+export type { DraftItem, DraftQuestion, QuestionDraft, TakenAnswers } from "./questionDrafts";
 export { Thread } from "./Thread";
 export { WorkGroup, ReasoningStepView, ToolStepView } from "./WorkSteps";
 export { buildBlocks, toolStepFromTranscript } from "./turns";

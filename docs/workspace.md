@@ -364,6 +364,19 @@ rows written before this rule are adopted when the service starts.
   breaks. A document that mixes orientations is
   written one run of sheets at a time and the parts are merged, so a landscape
   page stays landscape in the file.
+  **Zoom is the reader's, not the document's.** Ctrl + wheel zooms the document
+  in and out in steps from 50% to 300% (on a Mac ⌘ + wheel and a trackpad pinch
+  are the same gesture, and Ctrl/Cmd + `+` and `−` do it from the keyboard),
+  holding the point under the cursor still while the page scales. The editor
+  scales as a whole — text, tables, drawings and pictures together — so the
+  document bar, the toolbar and the rest of the window keep their own size; in
+  pages mode the sheet grows and scrolls sideways like a PDF reader, with the
+  page breaks staying where the editor measured them. The document bar shows the
+  percentage between **−** and **+**; pressing the percentage (or Ctrl/Cmd + 0)
+  returns to 100%. The zoom is remembered on this machine
+  (`hook.workspace.document.zoom` in localStorage) and is never written into the
+  Markdown or its metadata, so another reader sees the document at their own
+  zoom.
   In the formatted editor, Backspace and Delete remove an adjacent image as a unit.
   Hover over a web link for its address and open action, or Ctrl-click it to open.
   Document options also offers Markdown source editing, **Export PDF** and
@@ -384,7 +397,10 @@ rows written before this rule are adopted when the service starts.
   paper itself at 100% real size, with the export copy's `::pagebreak` at every
   automatic page start (in the copy only; the document is not changed), so the
   PDF has the same page count and the same cuts as the screen, including an
-  empty last page.
+  empty last page. A start the editor measured inside a fenced code block
+  closes the fence above the marker and opens it again below it, with the same
+  language, so a long code block flows across pages and the marker is never
+  printed as a line of the program.
   A document preview in the chat panel, the Hook Browser dock and the phone
   sheet carries the same two actions in its header: **Open in Workspace** lands
   on that document (on the phone it opens the document screen and Back returns

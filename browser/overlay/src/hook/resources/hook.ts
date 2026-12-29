@@ -117,11 +117,16 @@ async function showGate(view: SignInView): Promise<void> {
   function start(): void {
     busy = true;
     draw(view);
-    void remote.startSignIn().then(reply => {
-      busy = false;
-      draw(reply.view, reply.error || undefined);
-      watch();
-    });
+    void remote.startSignIn()
+      .then(reply => {
+        busy = false;
+        draw(reply.view, reply.error || undefined);
+        watch();
+      })
+      .catch(() => {
+        busy = false;
+        draw(view);
+      });
   }
 
   function cancel(): void {
@@ -129,7 +134,7 @@ async function showGate(view: SignInView): Promise<void> {
     // read is what shows it. The wait covers the POST landing before that read.
     remote.cancelSignIn();
     window.setTimeout(
-      () => void remote.getSignIn().then(({view}) => draw(view)),
+      () => void remote.getSignIn().then(({view}) => draw(view)).catch(() => {}),
       300);
   }
 
@@ -186,14 +191,19 @@ async function showGate(view: SignInView): Promise<void> {
   function watch(): void {
     window.clearTimeout(timer);
     timer = window.setTimeout(() => {
-      void remote.getSignIn().then(({view: next}) => {
-        if (next.signedIn) {
-          window.location.reload();
-          return;
-        }
-        if (next.state !== shownState) draw(next);
-        watch();
-      });
+      void remote.getSignIn()
+        .then(({view: next}) => {
+          if (next.signedIn) {
+            window.location.reload();
+            return;
+          }
+          if (next.state !== shownState) draw(next);
+          watch();
+        })
+        // A mojo call can reject while the page is going away (a cancelled
+        // navigation, a torn-down handler). The next tick asks again; an
+        // unhandled rejection here is only a console error.
+        .catch(() => watch());
     }, shownState === 'pending' ? 2000 : 3000);
   }
   watch();

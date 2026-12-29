@@ -1,0 +1,46 @@
+diff --git a/components/javascript_dialogs/tab_modal_dialog_manager.cc b/components/javascript_dialogs/tab_modal_dialog_manager.cc
+index bffeb732ae..f4c9385b2b 100644
+--- a/components/javascript_dialogs/tab_modal_dialog_manager.cc
++++ b/components/javascript_dialogs/tab_modal_dialog_manager.cc
+@@ -173,6 +173,7 @@ void TabModalDialogManager::RunJavaScriptDialog(
+   dialog_title_ = title;
+   dialog_callback_ = std::move(callback);
+   dialog_type_ = dialog_type;
++  dialog_message_ = truncated_message_text;
+   if (make_pending) {
+     DCHECK(!dialog_);
+     pending_dialog_ = base::BindOnce(
+@@ -363,6 +364,7 @@ void TabModalDialogManager::CloseDialog(DismissalCause cause,
+ 
+   dialog_.reset();
+   dialog_title_.clear();
++  dialog_message_.clear();
+   pending_dialog_.Reset();
+   dialog_callback_.Reset();
+ 
+diff --git a/components/javascript_dialogs/tab_modal_dialog_manager.h b/components/javascript_dialogs/tab_modal_dialog_manager.h
+index 0931c0c66f..0345b404b8 100644
+--- a/components/javascript_dialogs/tab_modal_dialog_manager.h
++++ b/components/javascript_dialogs/tab_modal_dialog_manager.h
+@@ -109,6 +109,11 @@ class TabModalDialogManager
+   const std::u16string& GetDialogTitleForTesting() const {
+     return dialog_title_;
+   }
++  // The message the page asked to show, and the dialog's kind. The message is
++  // empty when no dialog is showing. Hook's browser service reads both to say
++  // which dialog blocks a tab and to answer it (hook/browser/dialog/).
++  const std::u16string& GetDialogMessage() const { return dialog_message_; }
++  content::JavaScriptDialogType GetDialogType() const { return dialog_type_; }
+   void ClickDialogButtonForTesting(bool accept,
+                                    const std::u16string& user_input);
+   using DialogDismissedCallback = base::OnceCallback<void(DismissalCause)>;
+@@ -201,6 +206,9 @@ class TabModalDialogManager
+   // The title of the dialog being displayed.
+   std::u16string dialog_title_;
+ 
++  // The message of the dialog being displayed (empty when none is).
++  std::u16string dialog_message_;
++
+   // A closure to be fired when a dialog is dismissed. For testing only.
+   DialogDismissedCallback dialog_dismissed_;
+ 

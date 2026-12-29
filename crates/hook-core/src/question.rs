@@ -17,6 +17,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -215,7 +216,7 @@ impl QuestionDesk {
     }
 }
 
-const CLOSED: &str = "This question is no longer waiting for an answer: the turn that asked it is over.";
+const CLOSED: &str = "This question is no longer waiting for an answer: the turn that asked it ended or timed out. If your answer still matters, send it as a message.";
 
 /// The call's arguments, checked. The model reads the refusal and tries again,
 /// which is why every one of them says what to do instead.
@@ -330,9 +331,10 @@ pub async fn ask_tool(
     chat_id: &str,
     args: &Value,
     cancel: Option<&CancelToken>,
+    deadline: Option<Instant>,
 ) -> String {
     match parse(args) {
-        Ok(questions) => ask(state, chat_id, questions, cancel).await,
+        Ok(questions) => ask(state, chat_id, questions, cancel, deadline).await,
         Err(message) => error(&message),
     }
 }
@@ -341,11 +343,18 @@ pub async fn ask_tool(
 ///
 /// `cancel` is the turn's own token: Stop while the card is up releases the
 /// wait, because a stopped turn must not hold a chat hostage.
+///
+/// `deadline` is the script's own deadline, when the question runs inside
+/// `execute_code`: a question cannot outlive the script that asked it. When the
+/// deadline passes first the card is expired at once and the call answers a
+/// timeout error, so the model is told the question was not answered instead of
+/// waiting for an answer nobody will read.
 pub async fn ask(
     state: &AppState,
     chat_id: &str,
     questions: Vec<Question>,
     cancel: Option<&CancelToken>,
+    deadline: Option<Instant>,
 ) -> String {
     let mut message = Message::new(ROLE, "", STATUS_WAITING);
     message.question = Some(Questionnaire {
@@ -394,23 +403,123 @@ pub async fn ask(
         },
     );
 
-    let reply = match cancel {
-        Some(token) => tokio::select! {
-            reply = receiver => reply.unwrap_or(Reply::Cancelled),
-            _ = token.wait() => Reply::Cancelled,
-        },
-        None => receiver.await.unwrap_or(Reply::Cancelled),
+    // From here until the wait settles, every way out of this function must
+    // leave the card honest: a dropped future (the script was cut short) and
+    // the script's deadline both expire it, exactly as Stop does.
+    let mut guard = WaitGuard {
+        state,
+        chat_id,
+        id: &id,
+        armed: true,
     };
+    let waited = match cancel {
+        Some(token) => tokio::select! {
+            reply = receiver => Waited::Reply(reply.unwrap_or(Reply::Cancelled)),
+            _ = token.wait() => Waited::Reply(Reply::Cancelled),
+            _ = until(deadline) => Waited::TimedOut,
+        },
+        None => tokio::select! {
+            reply = receiver => Waited::Reply(reply.unwrap_or(Reply::Cancelled)),
+            _ = until(deadline) => Waited::TimedOut,
+        },
+    };
+    guard.armed = false;
     state.questions.forget(&id);
 
-    match reply {
-        Reply::Answered(answers) => envelope(&mask, &answers),
-        Reply::Declined => "The user skipped the questions without answering them. Do not ask the same things again: decide with what you have, or carry on and tell them what you assumed.".into(),
-        Reply::Cancelled => {
+    match waited {
+        Waited::Reply(Reply::Answered(answers)) => {
+            // The answer arrived at the very edge of the script's time. The
+            // sandbox is about to kill the script, so an ordinary envelope
+            // would be thrown away with it: hand the answers to the model on
+            // the timeout itself instead of losing them.
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                answered_too_late(&mask, &answers)
+            } else {
+                envelope(&mask, &answers)
+            }
+        }
+        Waited::Reply(Reply::Declined) => "The user skipped the questions without answering them. Do not ask the same things again: decide with what you have, or carry on and tell them what you assumed.".into(),
+        Waited::Reply(Reply::Cancelled) => {
             // Stopped, closed or lost: the turn cannot use an answer any more,
             // so the card stops asking for one.
             expire_waiting(state, chat_id, &id);
             "The user stopped the turn before answering; nobody saw these answers. Ask again only if the work still needs it.".into()
+        }
+        Waited::TimedOut => {
+            // The script's own time ran out with the question still waiting.
+            // The card stops asking at once — the person must not answer a
+            // question nobody will read — and the model is told, as a timeout
+            // error, that no answer reached it.
+            expire_waiting(state, chat_id, &id);
+            timeout_reply()
+        }
+    }
+}
+
+/// How the wait for an answer ended.
+enum Waited {
+    Reply(Reply),
+    /// The script that asked ran out of time first.
+    TimedOut,
+}
+
+/// The result when the execution's deadline passes while a question waits.
+/// Shaped as the host's timeout error (`code: "timeout"`): `EngineHost` turns
+/// it into one, and the sandbox keeps its words on the timeout it reports.
+fn timeout_reply() -> String {
+    serde_json::json!({
+        "error": "execution exceeded its time limit while a question was waiting for the person to answer. The question was taken off their screen and was not answered — no answer reached you. Decide with what you have and say what you assumed, or end your turn with the question in your message.",
+        "code": "timeout",
+    })
+    .to_string()
+}
+
+/// How early the wait gives up before the script's hard deadline. The
+/// sandbox replaces whatever a host call returned at the deadline with its own
+/// timeout; giving up just before it lets the model read this question's own
+/// timeout sentence, and leaves no window where an answer is accepted and then
+/// thrown away with the killed script.
+const ANSWER_GRACE: std::time::Duration = std::time::Duration::from_millis(60);
+
+/// Waits until `deadline`, or for ever when the script has none.
+async fn until(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => {
+            let expiry = deadline.checked_sub(ANSWER_GRACE).unwrap_or(deadline);
+            tokio::time::sleep_until(tokio::time::Instant::from_std(expiry)).await
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
+/// The result when the answer and the script's deadline arrived together: the
+/// timeout still carries what the person said.
+fn answered_too_late(questionnaire: &Questionnaire, answers: &Answers) -> String {
+    serde_json::json!({
+        "error": format!(
+            "execution exceeded its time limit just as the question was answered. {}",
+            envelope(questionnaire, answers)
+        ),
+        "code": "timeout",
+    })
+    .to_string()
+}
+
+/// Expires the waiting card if the future is dropped before the wait settles.
+/// A script timeout or a torn-down turn can drop this future mid-wait; the
+/// card must not stay answerable when nobody is listening.
+struct WaitGuard<'a> {
+    state: &'a AppState,
+    chat_id: &'a str,
+    id: &'a str,
+    armed: bool,
+}
+
+impl Drop for WaitGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.state.questions.forget(self.id);
+            expire_waiting(self.state, self.chat_id, self.id);
         }
     }
 }
@@ -502,7 +611,12 @@ fn open_questionnaire(chat: &Chat, message_id: &str) -> Result<Questionnaire, St
         .clone()
         .ok_or("That question is no longer in this conversation.")?;
     if message.status != STATUS_WAITING {
-        return Err("That question has already been answered.".into());
+        return Err(match message.status.as_str() {
+            STATUS_ANSWERED => "That question has already been answered.".into(),
+            STATUS_DECLINED => "You already skipped that question.".into(),
+            STATUS_EXPIRED => "That question timed out before an answer arrived, so the agent was told it went unanswered and moved on. If your answer still matters, send it as a message.".into(),
+            _ => "That question is no longer waiting for an answer.".into(),
+        });
     }
     Ok(questionnaire)
 }
@@ -766,5 +880,143 @@ mod tests {
         let text = envelope(&questionnaire, &answers);
         assert!(text.starts_with("The user answered none of the questions."), "{text}");
         assert!(!text.contains("You can now continue"), "{text}");
+    }
+
+    fn chat_state(tag: &str) -> (std::sync::Arc<AppState>, String) {
+        let state = crate::state::test_state(tag);
+        let mut chat = Chat::new();
+        chat.meta.id = format!("chat-{tag}");
+        let id = chat.meta.id.clone();
+        state.store.create(&mut chat).expect("a chat");
+        (state, id)
+    }
+
+    fn question_row(state: &AppState, chat_id: &str) -> Message {
+        state
+            .store
+            .load(chat_id)
+            .expect("the chat")
+            .messages
+            .into_iter()
+            .find(|message| message.role == ROLE)
+            .expect("the question row")
+    }
+
+    #[tokio::test]
+    async fn a_question_that_outlives_the_script_timeout_expires_at_once_and_says_it_was_not_answered() {
+        let (state, chat_id) = chat_state("question-timeout");
+        let started = Instant::now();
+        let reply = ask(
+            &state,
+            &chat_id,
+            asked(),
+            None,
+            Some(Instant::now() + std::time::Duration::from_millis(60)),
+        )
+        .await;
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+
+        // The host call fails as a timeout and says the question was not
+        // answered, so the model knows not to wait for one.
+        let value: Value = serde_json::from_str(&reply).expect("a JSON envelope");
+        assert_eq!(value["code"], "timeout", "{reply}");
+        let message = value["error"].as_str().expect("a sentence");
+        assert!(message.contains("not answered"), "{message}");
+        assert!(message.contains("question"), "{message}");
+
+        // The card stops asking at the deadline instead of waiting for the turn
+        // to end, and no parked wait is left in the desk.
+        assert_eq!(question_row(&state, &chat_id).status, STATUS_EXPIRED);
+        assert!(!state.questions.open.lock().unwrap().contains_key(&question_row(&state, &chat_id).id));
+
+        // An answer that arrives afterwards is refused with a sentence that
+        // says what happened and where the answer can still go.
+        let id = question_row(&state, &chat_id).id;
+        let late = answer(&state, &chat_id, &id, IncomingAnswers::default()).unwrap_err();
+        assert!(late.contains("timed out"), "{late}");
+        assert!(late.contains("send it as a message"), "{late}");
+    }
+
+    #[test]
+    fn an_answer_that_arrived_with_the_deadline_rides_on_the_timeout() {
+        let questionnaire = Questionnaire {
+            questions: asked(),
+            answers: None,
+        };
+        let answers = Answers {
+            answers: vec![
+                QuestionAnswer {
+                    selected: vec!["SQLite".into()],
+                    ..QuestionAnswer::default()
+                },
+                QuestionAnswer::default(),
+            ],
+            note: None,
+            at: 0,
+        };
+        let value: Value =
+            serde_json::from_str(&answered_too_late(&questionnaire, &answers)).expect("json");
+        assert_eq!(value["code"], "timeout");
+        let message = value["error"].as_str().expect("a sentence");
+        assert!(message.contains("just as the question was answered"), "{message}");
+        assert!(message.contains("\"Which database?\"=\"SQLite\""), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_question_answered_before_its_deadline_reaches_the_model() {
+        let (state, chat_id) = chat_state("question-answered");
+        let task_state = state.clone();
+        let task_chat = chat_id.clone();
+        let pending = tokio::spawn(async move {
+            ask(
+                &task_state,
+                &task_chat,
+                asked(),
+                None,
+                Some(Instant::now() + std::time::Duration::from_secs(30)),
+            )
+            .await
+        });
+        // Wait until the card is on screen, then answer its first question.
+        let mut id = String::new();
+        for _ in 0..100 {
+            if let Ok(chat) = state.store.load(&chat_id) {
+                if let Some(row) = chat.messages.iter().find(|message| message.role == ROLE) {
+                    id = row.id.clone();
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(!id.is_empty(), "the card was written");
+        let saved = answer(
+            &state,
+            &chat_id,
+            &id,
+            IncomingAnswers {
+                answers: vec![IncomingAnswer {
+                    selected: vec!["SQLite".into()],
+                    ..IncomingAnswer::default()
+                }],
+                note: None,
+            },
+        )
+        .expect("the answer is delivered");
+        assert_eq!(saved.status, STATUS_ANSWERED);
+        let reply = pending.await.expect("the ask finished");
+        assert!(reply.contains("\"Which database?\"=\"SQLite\""), "{reply}");
+        assert!(reply.contains("unanswered"), "{reply}");
+    }
+
+    #[tokio::test]
+    async fn a_question_dropped_mid_wait_expires_its_card() {
+        let (state, chat_id) = chat_state("question-drop");
+        // Poll the wait briefly and drop it, as a stopped script does: the card
+        // must not stay answerable when nobody is waiting for the answer.
+        tokio::select! {
+            _ = ask(&state, &chat_id, asked(), None, None) => panic!("an unanswered ask cannot finish"),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(40)) => {}
+        }
+        assert_eq!(question_row(&state, &chat_id).status, STATUS_EXPIRED);
     }
 }

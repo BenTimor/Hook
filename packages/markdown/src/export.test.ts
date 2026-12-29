@@ -10,6 +10,7 @@ import {
   splitMarkdownPages,
   withDocumentMeta,
 } from "./export.ts";
+import { insertPageBreaks } from "./pages.ts";
 
 test("page selections accept every spelling the dialog teaches", () => {
   assert.deepEqual(parsePageSelection("1", 12).pages, [1]);
@@ -97,6 +98,55 @@ test("a page break before a closing fence still opens the block on the next page
   const pages = splitMarkdownPages(":::note[Title]\nbody\n::pagebreak\n:::");
   assert.match(pages[0].markdown, /body\n:::$/);
   assert.match(pages[1].markdown, /^:::note\[Title\]\n:::$/);
+});
+
+test("a measured start inside a fenced code block cuts the page, not the marker", () => {
+  // The editor's measured breaks can fall inside a long code block. A marker
+  // written there is code, so the printed page used to show the literal text
+  // `::pagebreak` and keep the page unbroken.
+  const pages = splitMarkdownPages(insertPageBreaks("```python\none\ntwo\n```", [3]));
+  assert.equal(pages.length, 2);
+  assert.equal(pages[0].markdown, "```python\none\n```");
+  assert.equal(pages[1].markdown, "```python\ntwo\n```");
+});
+
+test("a code block taller than a page prints as pages, never a literal marker", () => {
+  const code = Array.from({ length: 120 }, (_, index) => `print(${index + 1})`);
+  const markdown = [
+    "::meta{pages=a4 direction=rtl}",
+    "# Title",
+    "",
+    "```python",
+    ...code,
+    "```",
+    "",
+    "## After",
+  ].join("\n");
+  const pages = splitMarkdownPages(paginateMarkdown(markdown, "a4"));
+  assert.ok(pages.length > 1, "the code block is cut into more than one page");
+  for (const page of pages) {
+    // No page holds a marker line: those inside the fence are what printed.
+    assert.doesNotMatch(page.markdown, /^::pagebreak(?:\{[^}\n]*\})?[ \t]*$/m);
+    // Every page's fences balance, so a page opens as code only where it ended as code.
+    assert.equal((page.markdown.match(/^```/gm) ?? []).length % 2, 0);
+  }
+});
+
+test("a cut inside a code fence keeps the sheet in force on both pages", () => {
+  const markdown = [
+    "::meta{pages=a4 layout=landscape}",
+    "```python",
+    "one",
+    "two",
+    "```",
+    "::pagebreak{layout=portrait}",
+    "three",
+  ].join("\n");
+  const pages = splitMarkdownPages(insertPageBreaks(markdown, [3]));
+  assert.deepEqual(pages.map((page) => page.layout), ["landscape", "landscape", "portrait"]);
+  assert.equal(pages[0].markdown.split("\n").at(-1), "```");
+  assert.equal(pages[1].markdown, "```python\none\ntwo\n```");
+  assert.equal(pages[2].markdown, "three");
 });
 
 test("every exported page keeps the document's direction line", () => {

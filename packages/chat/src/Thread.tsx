@@ -16,6 +16,9 @@ import { TurnActivity } from "./TurnActivity";
 import { WorkGroup } from "./WorkSteps";
 import { buildBlocks, type AnswerTextPart } from "./turns";
 import type { ChatMessage, ChatQuestionAnswers, StreamStep } from "./types";
+import { questionBlocksOf } from "./chatQuestions";
+import { draftAnsweredCount, pruneDraft } from "./questionDrafts";
+import { useQuestionDraft } from "./useQuestionDraft";
 import "./chat.css";
 
 export interface ThreadProps<M extends ChatMessage> {
@@ -70,6 +73,16 @@ export interface ThreadProps<M extends ChatMessage> {
   onAnswer?: (message: M, answers: ChatQuestionAnswers) => void;
   /** The reader skipped the questions. */
   onDecline?: (message: M) => void;
+  /**
+   * The conversation the thread belongs to: the answers picked on the last
+   * turn's questions live under this key in the chat client store.
+   */
+  conversationId?: string | null;
+  /**
+   * Send the answers picked on the last turn's questions and wake the agent,
+   * with no typing needed. Without it those questions are drawn static.
+   */
+  onSendAnswers?: () => void;
   renderExtras?: (message: M) => ReactNode;
   /**
    * The reader scrolled the conversation down with their own finger. A phone
@@ -108,6 +121,8 @@ export function Thread<M extends ChatMessage>({
   onReport,
   onAnswer,
   onDecline,
+  conversationId,
+  onSendAnswers,
   renderExtras,
   onScrollDown,
   className,
@@ -176,6 +191,41 @@ export function Thread<M extends ChatMessage>({
       turnRunning,
     ],
   );
+
+  // The last turn's questions are the only interactive ones: a question block
+  // inside an older message is a static record, and so is the last turn's once
+  // another message (or a running turn) has taken its place. The turn must be
+  // finished and the message complete - a reply still streaming draws its fence
+  // as the code block it still is.
+  const interactiveMessageId = useMemo(() => {
+    if (turnRunning || !onSendAnswers) return null;
+    const tail = blocks[blocks.length - 1];
+    if (!tail || tail.type !== "answer" || tail.live) return null;
+    const message = tail.message;
+    if (!message || message.status === "streaming" || message.status === "interrupted") {
+      return null;
+    }
+    return questionBlocksOf(message.content).length > 0 ? message.id : null;
+  }, [blocks, turnRunning, onSendAnswers]);
+
+  const interactiveTotal = useMemo(() => {
+    if (!interactiveMessageId) return 0;
+    const message = messages.find((entry) => entry.id === interactiveMessageId);
+    return message
+      ? questionBlocksOf(message.content).reduce((total, questions) => total + questions.length, 0)
+      : 0;
+  }, [messages, interactiveMessageId]);
+
+  const questionDraft = useQuestionDraft(conversationId);
+  const activeDraft =
+    interactiveMessageId && questionDraft?.messageId === interactiveMessageId
+      ? questionDraft
+      : undefined;
+  const answeredCount = draftAnsweredCount(activeDraft);
+
+  useEffect(() => {
+    pruneDraft(conversationId, interactiveMessageId);
+  }, [conversationId, interactiveMessageId]);
 
   const last = blocks[blocks.length - 1];
   // "Text arriving" means the reply that is streaming right now has words the
@@ -396,6 +446,8 @@ export function Thread<M extends ChatMessage>({
                     key={part.key}
                     message={part.message}
                     text={part.text}
+                    conversationId={conversationId}
+                    questionsInteractive={part.message.id === interactiveMessageId}
                     showStats={showStats}
                     showActions={last && lastPart && !tailStatus}
                     isLastAssistant={
@@ -418,6 +470,8 @@ export function Thread<M extends ChatMessage>({
                 <MessageItem
                   key={`${block.key}-status`}
                   message={message}
+                  conversationId={conversationId}
+                  questionsInteractive={message.id === interactiveMessageId}
                   text=""
                   live={block.live}
                   showActions={false}
@@ -435,6 +489,24 @@ export function Thread<M extends ChatMessage>({
             </div>
           );
         })}
+        {interactiveMessageId && onSendAnswers ? (
+          <div className="send-answers">
+            <button
+              type="button"
+              className="pill-btn send-answers-btn"
+              data-primary="true"
+              disabled={answeredCount === 0}
+              onClick={() => onSendAnswers()}
+            >
+              Send answers
+            </button>
+            <span className="q-hint">
+              {answeredCount > 0
+                ? `${answeredCount} of ${interactiveTotal} answered · they ride with your next message`
+                : "Answer at least one question to send"}
+            </span>
+          </div>
+        ) : null}
         {showActivity ? <TurnActivity labels={activity} note={note} /> : null}
       </div>
       <div className="thread-jump" data-hidden={atBottom || undefined}>

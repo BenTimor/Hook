@@ -243,9 +243,21 @@ renderer does not learn that the run is remote.
 - An unanswered RPC expires after 60 seconds and the caller gets `rpc_timeout`.
 - `code.run` is the one execution method: `{chatId, code, timeoutMs,
   maxOutputBytes, maxOutputLines, memoryBytes, stackBytes, maxHostCalls,
-  userInitiated}`. It runs the whole script on the host with the host's tools,
-  caps the sandbox at 50 seconds, and returns the execution record. A sub-agent
-  started inside that script is created on the host; it is not a separate RPC.
+  userInitiated, origin?, originInstance?, cleanup?}`. It runs the whole script
+  on the host with the host's tools, caps the sandbox at 50 seconds, and returns
+  the execution record. A sub-agent started inside that script is created on the
+  host; it is not a separate RPC. `origin`/`originInstance` name the machine
+  and process running the turn the script is part of, so a `cleanup.add`
+  inside it is recorded there (below); `cleanup: true` marks the script itself
+  as a cleanup step (it may not register more cleanup and has no origin).
+- `cleanup.register`, `cleanup.list` and `cleanup.remove` are the one part of
+  the relay that belongs to the machine running a turn rather than the machine a
+  script runs on: a script on another computer forwards its
+  `cleanup.add`/`list`/`remove` here with `{chatId, ...}`, and the origin
+  keeps the step on its board (`cleanup.rs`) and runs it when the turn ends,
+  back on the registering machine through `code.run` with `cleanup: true`.
+  `register` carries `{chatId, name, code, timeoutSecs, machine, machineId,
+  userInitiated}`; `remove` carries `{chatId, name}`.
 - `agent.stop` is `{id}` (or the older `{agentId}`) and stops a child
   conversation the host is running.
 - `projects.list`, `projects.create`, `projects.delete`, `projects.restore`,
@@ -259,12 +271,15 @@ renderer does not learn that the run is remote.
   clients. `question.answer` / `question.decline` remain for a question whose
   turn is parked on a host, including a sub-agent's.
 - `browser.tabs`, `browser.read`, `browser.find`, `browser.waitForText`,
-  `browser.fill`, `browser.upload`, `browser.open`, `browser.show`,
+  `browser.fill`, `browser.type`, `browser.upload`, `browser.open`, `browser.show`,
   `browser.focus`, `browser.close`, `browser.navigate`, `browser.eval`,
   `browser.cdp` and `browser.screenshot` are answered by a machine running Hook
   Browser. The first three read a tab; `waitForText` waits for visible text or a
-  match to appear/disappear; `fill` and `upload` put long text or local files
-  into a field/file input; `screenshot` returns the named tab as a base64 PNG
+  match to appear/disappear; `fill` replaces a field's whole content and
+  `type` types into it character by character, while `upload` puts local files
+  into a file input; a tab blocked by a JavaScript dialog is reported in
+  `browser.tabs` and answered with `browser.cdp` `Page.handleJavaScriptDialog`;
+  `screenshot` returns the named tab as a base64 PNG
   the caller puts in the conversation as a picture message; the rest open (a
   visible tab, or a hidden one with `hidden: true`), reveal, focus, close or
   navigate one, or act in it — `eval` runs a script with the page helpers

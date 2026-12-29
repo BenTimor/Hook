@@ -439,6 +439,17 @@ Contents:
   is exported from `hook-engine` so a job's note reads exactly like its tool
   result would have. Stop is `commands::stop_stream`: local token first, relay
   only in a background task.
+- **Cleanup code at the end of a turn:** `schemas/cleanup.rs` defines
+  `cleanup.add`/`list`/`remove` (`hook-api`'s `FIXED` + `HOT`) → the
+  wrapper (`hook-code/src/wrapper.rs`) turns a `fn` into its own source text →
+  `EngineHost::call` (`engine_turn.rs`) routes `cleanup.*` to
+  `cleanup::host_call` → `cleanup.rs`: the board (`state.cleanup`,
+  `<data>/cleanup.json`), `finish_turn` called from `turn::finish`,
+  `recover` from `boot::start`, and the relay side (`remote.rs`'s
+  `cleanup.register`/`list`/`remove` plus `code.run`'s `origin`/`cleanup`
+  params from `hook-engine`'s `CodeRunRoute`). A step runs through
+  `local_runtime` and `cleanup_host` with `Route::Running`; Hook Web answers
+  `cleanup.*` with `Answer::Refused`.
 
 ## Credits, models and providers
 
@@ -696,8 +707,10 @@ Contents:
   extension can call it only with a matching permission.
 - **New chat-agent function (code mode):** one schema (in
   `crates/hook-api/src/schemas/` — `local.rs`, `tools.rs`, `workspace.rs`,
-  `memory.rs`, `subagents.rs` or `pictures.rs`), one path in
-  `api::path_for_tool` (and the reverse in `tool_for_path`), and one
+  `memory.rs`, `subagents.rs` or `pictures.rs`) with its `documentation`
+  object (`returns` or per-`action` shapes, `errors`, `notes` — the
+  `every_function_documents_its_result_shape` test fails without it), one path
+  in `api::path_for_tool` (and the reverse in `tool_for_path`), and one
   implementation: `local_tools::execute` for a machine-local function, or
   `tools::run`/`execute_async` for a Hook tool. The API section of the prompt is
   generated from the schemas, so there is no prompt edit; a function is
@@ -710,21 +723,32 @@ Contents:
   `Host::take_images` carries it into the user frame after the tool result,
   because a `tool` message is text-only for every provider. The engine host calls
   the same `run`/`execute_async`; there is no second bridge.
-- **The agent asking the user something:** `question.rs` (`Question`,
-  `Questionnaire`, `parse`, `ask_tool`, `envelope`, the statuses) → the tool
-  schema in `tools.rs` (`question_definition`) and the `## Asking the user`
-  prompt section in `turn.rs` → `run_tool` in `turn.rs` (the turn's own token is
-  what Stop cancels) and `EngineHost::call` (the sandbox's turn token is the
-  same one) → `commands.rs` (`answer_question`, `decline_question`) +
-  `generate_handler!` → `bridge.ts` / `types.ts` / `mock.ts` →
+- **The agent asking the user something:** there are two ways, and
+  `docs/questions.md` is the whole story. **Mid-turn `ask`:** `question.rs`
+  (`Question`, `Questionnaire`, `parse`, `ask_tool`, `envelope`, the statuses,
+  the deadline reply) → the tool schema in `crates/hook-api/src/schemas/tools.rs`
+  (`question_definition`) and the `## Asking the person` prompt section in
+  `crates/hook-api/src/prompt.rs` → `run_tool` in `turn.rs` (the turn's own token
+  is what Stop cancels; `EngineHost::call` hands it the script's deadline) →
+  `commands.rs` (`answer_question`, `decline_question`) + `generate_handler!` →
+  `bridge.ts` / `types.ts` / `mock.ts` →
   `packages/chat/src/{QuestionItem.tsx,Thread.tsx,turns.ts,types.ts}` (its own
   block in *both* views, because the turn is parked on it) → the product adapters
   (`apps/chat`, `apps/mobile`, `ChatTransport.answerQuestion` for the docks).
-  A sub-agent's question is a question message in its own chat; the answer goes
-  through the same `answer_question` command. Every new question kind is a change in
-  four places, and `docs/questions.md` lists them. A question message is never
-  replayed to the model (`engine_history` has no arm for it): the *tool result*
-  is the envelope, and the answer is in it.
+  The execution deadline ends the wait too: `quickjs.rs` keeps the host call's
+  timeout sentence, and a dropped wait expires the card. **End-of-turn
+  `question` block:** chat-only syntax parsed by `packages/chat/src/chatQuestions.ts`
+  (same JSON and limits as `ask`), drawn inline by `AnswerBody.tsx` /
+  `InlineQuestions.tsx` (interactive only in the last turn's last message), with
+  picked answers in `questionDrafts.ts` (the `Answers` chip in `Composer.tsx` and
+  the `Send answers` button in `Thread.tsx`) and sent as an ordinary user message
+  starting `Answers:` — no Rust or sync change; each product's send path calls
+  `composeOutgoing` (desktop, mobile, web, `ChatDock`). A sub-agent's question is
+  a question message in its own chat; the answer goes through the same
+  `answer_question` command. Every new question kind is a change in four places,
+  and `docs/questions.md` lists them. A question message is never replayed to
+  the model (`engine_history` has no arm for it): the *tool result* is the
+  envelope, and the answer is in it.
 - **New kind of memory, or a change to how it reaches a chat:**
   `memory.rs` (store, caps, frames) → `turn.rs` (`ensure_memory_frames`,
   `activity_label`, the `## Memory` prompt section) → the tool schemas in

@@ -57,6 +57,9 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
     let product = options.product;
     let capabilities = options.capabilities;
     let events = options.events;
+    // Before the panic log hook below, so Sentry's panic integration wraps it
+    // and a panic is both written to `panic.log` and reported.
+    crate::observability::init(product, options.version);
     std::fs::create_dir_all(&data_dir)?;
     install_panic_log(&data_dir);
 
@@ -93,6 +96,12 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
     // one who signed in is not quietly local because a settings.json from before
     // the pivot says so.
     auth.set_local(settings.local_only());
+    // Error reports carry the signed-in account's subject, or this install's
+    // anonymous analytics id when signed out — never an email or a name.
+    crate::observability::set_user(Some(
+        auth.subject()
+            .unwrap_or_else(|| settings.analytics_id()),
+    ));
     // Mint the git-only token at launch so the first agent that needs git does
     // not have to wait for a sync cycle. A product without a project folder
     // never needs it, and a phone should not hold a credential it cannot use.
@@ -233,6 +242,7 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
         memory,
         subagents: Arc::new(crate::subagents::SubAgentManager::default()),
         jobs: Arc::new(crate::jobs::JobBoard::default()),
+        cleanup: Arc::new(crate::cleanup::CleanupBoard::new(&data_dir)),
         steers: Arc::new(Mutex::new(HashMap::new())),
         preview: Arc::new(crate::preview::PreviewManager::new(preview_emit)),
         streams: Arc::new(Mutex::new(HashMap::new())),
@@ -287,6 +297,9 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
     // is gone, so the row stops claiming to be live and becomes one a Continue
     // picks up from the last round it checkpointed.
     crate::turn::recover_streams(&state.store);
+    // Cleanup a process that quit before its turn ended left on disk: run it
+    // now, or say in its conversation that it could not be run.
+    crate::cleanup::recover(&state);
     sync.spawn();
 
     // One request tells us what the model can see. If the card says images, the

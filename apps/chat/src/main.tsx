@@ -16,10 +16,17 @@ import "../../workspace/src/styles/index.css";
 
 import { setPictureLoader } from "@hook/markdown";
 import { applyTheme, cachedTheme } from "@hook/ui";
+import { initErrorReporting, reactRootOptions } from "@hook/ui/observability";
 
 import App from "./App";
 import { api } from "./lib/bridge";
 import { isMac } from "./lib/utils";
+
+declare const __HOOK_APP_VERSION__: string;
+
+// Before anything renders: report errors from this window to the desktop project.
+// A production build sends to the built-in DSN; dev builds stay quiet.
+initErrorReporting({ project: "hook-desktop", product: "chat", version: __HOOK_APP_VERSION__ });
 
 // Pictures by id everywhere in this window: a document's page, a chat reply,
 // and the side panel. The Workspace half imported above draws through the same
@@ -37,7 +44,7 @@ void api.getSettings().then((settings) => applyTheme(settings.theme)).catch(() =
 // top-left corner to the system. Windows keeps the frameless custom chrome.
 document.documentElement.dataset.platform = isMac ? "mac" : "other";
 
-createRoot(document.getElementById("root")!).render(
+createRoot(document.getElementById("root")!, reactRootOptions()).render(
   <StrictMode>
     <App />
   </StrictMode>,

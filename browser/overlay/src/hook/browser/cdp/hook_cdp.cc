@@ -30,11 +30,12 @@ namespace hook {
 namespace {
 
 // The host stops waiting for an answer after 50 seconds (`CDP_WAIT` in
-// `crates/hook-core/src/browser.rs`) and the relay cuts an RPC at 60, so this
-// gives up in between. A session left attached would keep the user's own DevTools
+// `crates/hook-core/src/browser.rs`). This gives up before that, so the tool
+// gets the browser's own sentence about the page rather than the host's
+// "did not answer". A session left attached would keep the user's own DevTools
 // from opening on that tab for the rest of the browser's life, which is worse
 // than a slow call.
-constexpr base::TimeDelta kTimeout = base::Seconds(60);
+constexpr base::TimeDelta kTimeout = base::Seconds(45);
 
 // Every command this client sends carries this id, and only the frame that has
 // it is the answer: the protocol multiplexes events onto the same wire.
@@ -131,6 +132,15 @@ class CdpSession : public content::DevToolsAgentHostClient {
     Finish(Refused("That tab went away before the call finished."));
   }
 
+  base::WeakPtr<CdpSession> GetWeakPtr() {
+    return weak_factory_.GetWeakPtr();
+  }
+
+  // The caller cancelling a command that will not answer (a dialog opened on
+  // the tab, so the renderer is frozen). Answers the command's callback once,
+  // like any other end of the call.
+  void Cancel(CdpReply reply) { Finish(std::move(reply)); }
+
   // The agent is the person at this browser. `run_js` is the point of the
   // feature, so the protocol's own policy questions are answered yes: reading a
   // local file the page may open, writing a download, and the unsafe operations
@@ -162,6 +172,7 @@ class CdpSession : public content::DevToolsAgentHostClient {
       return;
     }
     base::OnceCallback<void(CdpReply)> done = std::move(done_);
+    weak_factory_.InvalidateWeakPtrs();
     timer_.Stop();
     // The answer goes first: the caller is waiting on it, and detaching cannot
     // change what happened.
@@ -197,6 +208,7 @@ class CdpSession : public content::DevToolsAgentHostClient {
   scoped_refptr<content::DevToolsAgentHost> agent_host_;
   base::OneShotTimer timer_;
   bool attached_ = false;
+  base::WeakPtrFactory<CdpSession> weak_factory_{this};
 };
 
 std::string JsonQuote(const std::string& value) {
@@ -749,18 +761,26 @@ function() {
 
 }  // namespace
 
-void SendCdpCommand(content::WebContents* contents,
-                    const std::string& method,
-                    base::DictValue params,
-                    base::OnceCallback<void(CdpReply)> done) {
+CdpCancel SendCdpCommand(content::WebContents* contents,
+                         const std::string& method,
+                         base::DictValue params,
+                         base::OnceCallback<void(CdpReply)> done) {
   if (!contents) {
     CdpReply reply;
     reply.error = "That tab is no longer open.";
     std::move(done).Run(std::move(reply));
-    return;
+    return CdpCancel();
   }
   // The session deletes itself once it has answered (see Finish).
-  (new CdpSession(method, std::move(params), std::move(done)))->Start(contents);
+  CdpSession* session = new CdpSession(method, std::move(params), std::move(done));
+  CdpCancel cancel =
+      base::BindOnce([](base::WeakPtr<CdpSession> self, CdpReply reply) {
+        if (self) {
+          self->Cancel(std::move(reply));
+        }
+      }, session->GetWeakPtr());
+  session->Start(contents);
+  return cancel;
 }
 
 void SendUploadCommand(content::WebContents* contents,

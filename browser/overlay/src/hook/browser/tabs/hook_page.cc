@@ -2,11 +2,16 @@
 
 #include "hook/browser/tabs/hook_page.h"
 
+#include <memory>
 #include <string>
 #include <utility>
 
+#include "base/functional/bind.h"
 #include "base/json/json_reader.h"
+#include "base/location.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
+#include "base/time/time.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -199,6 +204,12 @@ constexpr char kSelectionScript[] = R"JS(
 })()
 )JS";
 
+// A page with a JavaScript dialog open, or one stuck in a script of its own,
+// never answers ExecuteJavaScriptInIsolatedWorld. The host waits ANSWER_WAIT
+// (20 s) for a read, so this answers before that with the reason instead of
+// letting the tool time out with no idea which tab was busy.
+constexpr base::TimeDelta kReplyTimeout = base::Seconds(12);
+
 // A frame can go away while a script is in flight (the tab is closed, the
 // renderer is killed, the page navigates). `WrapCallbackWithDefaultInvokeIfNotRun`
 // is what keeps a tool call from hanging on a tab that is already gone.
@@ -281,12 +292,41 @@ void ReadPage(content::WebContents* contents, PageReadCallback done) {
   page.title = base::UTF16ToUTF8(contents->GetTitle());
   page.url = PageUrl(contents->GetLastCommittedURL());
 
+  // One answer only: the page's reply or the timeout, whichever comes first.
+  auto slot = std::make_shared<PageReadCallback>(std::move(done));
+  PageReadCallback reply = base::BindOnce(
+      [](std::shared_ptr<PageReadCallback> slot, PageRead answer) {
+        if (*slot) {
+          std::move(*slot).Run(std::move(answer));
+        }
+      },
+      slot);
+  const std::string url = page.url;
   frame->ExecuteJavaScriptInIsolatedWorld(
       base::UTF8ToUTF16(std::string(kReadScript)),
       mojo::WrapCallbackWithDefaultInvokeIfNotRun(
-          base::BindOnce(&OnReadReply, std::move(done), std::move(page)),
+          base::BindOnce(&OnReadReply, std::move(reply), std::move(page)),
           base::Value()),
       ISOLATED_WORLD_ID_CHROME_INTERNAL);
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](std::shared_ptr<PageReadCallback> slot, std::string url) {
+            if (!*slot) {
+              return;
+            }
+            PageRead late;
+            late.url = std::move(url);
+            late.error =
+                "That tab did not answer within 12 seconds. A JavaScript "
+                "dialog or a page stuck in a script of its own is the usual "
+                "reason: check the tabs with browser.tabs, answer a dialog "
+                "with browser.cdp Page.handleJavaScriptDialog, or close the "
+                "tab with browser.close.";
+            std::move(*slot).Run(std::move(late));
+          },
+          slot, url),
+      kReplyTimeout);
 }
 
 void ReadSelection(content::WebContents* contents, SelectionCallback done) {
@@ -296,6 +336,16 @@ void ReadSelection(content::WebContents* contents, SelectionCallback done) {
     std::move(done).Run(std::string());
     return;
   }
+  // The tab list must answer even when this tab never does: the selection is
+  // context, not the answer, so a late page contributes nothing.
+  auto slot = std::make_shared<SelectionCallback>(std::move(done));
+  SelectionCallback reply = base::BindOnce(
+      [](std::shared_ptr<SelectionCallback> slot, const std::string& selection) {
+        if (*slot) {
+          std::move(*slot).Run(selection);
+        }
+      },
+      slot);
   frame->ExecuteJavaScriptInIsolatedWorld(
       base::UTF8ToUTF16(std::string(kSelectionScript)),
       mojo::WrapCallbackWithDefaultInvokeIfNotRun(
@@ -306,9 +356,19 @@ void ReadSelection(content::WebContents* contents, SelectionCallback done) {
                 std::move(callback).Run(
                     CapText(std::move(selection), kMaxSelectionChars));
               },
-              std::move(done)),
+              std::move(reply)),
           base::Value()),
       ISOLATED_WORLD_ID_CHROME_INTERNAL);
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](std::shared_ptr<SelectionCallback> slot) {
+            if (*slot) {
+              std::move(*slot).Run(std::string());
+            }
+          },
+          slot),
+      kReplyTimeout);
 }
 
 }  // namespace hook

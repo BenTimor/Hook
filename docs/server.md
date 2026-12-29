@@ -223,13 +223,31 @@ therefore cannot bypass the approval check, because there is nothing to link to
 
 `https://hookcode.io/admin` is a small read-only view for the two owner
 accounts (the Google subjects in `server/admin.mjs::ADMIN_SUBJECTS`). Sign in
-with the same Google account there; `GET /api/admin/overview` answers
-aggregates of accounts, devices, synced data, Hook-served usage, client and
-anonymous events, and the newest accounts. Any other signed-in account gets
-`403 not_admin`; a request with no account is refused like any API route. The
-page is `public/admin.html` with `admin.js` and `admin.css` (copied into the
-site build by Vite) and is not linked from the site; `robots.txt` disallows
-`/admin`. The funnel in that view excludes the two owner accounts.
+with the same Google account there; every route answers `403 not_admin` to
+any other signed-in account, and a request with no account is refused like any
+API route.
+
+- `GET /api/admin/overview` — aggregates of accounts, devices, synced data,
+  Hook-served usage, client and anonymous events, and the newest accounts. The
+  funnel excludes the two owner accounts.
+- `GET /api/admin/users` — one row per account with its counts (devices,
+  chats, requests, events, personal endpoints, credits) and `lastActive` (the
+  latest of its signup, client event, model request and device `last_seen`).
+- `GET /api/admin/user?subject=…` — one account's journey: its profile,
+  devices, personal endpoints, usage (by model and by day, 30 days), up to 200
+  client events, its 15 newest synced chats (title and message count, read
+  from the synced blob), its 25 newest credit movements, and a `timeline`
+  that merges those into one newest-first list. An unknown subject is
+  `404 not_found`, a missing one `400 missing_subject`.
+- `GET /api/admin/lately?hours=72&limit=120` — what happened across every
+  account in the window: client events, signups, devices first seen, model
+  requests per account per day, non-usage credit movements and AI reports,
+  merged newest first.
+
+The page (tiles, a `Lately` feed, the `Users` table with a per-person
+journey panel, then the aggregate cards) is `public/admin.html` with
+`admin.js` and `admin.css` (copied into the site build by Vite) and is not
+linked from the site; `robots.txt` disallows `/admin`.
 
 **The relay for a browser tab.** A native product opens the relay WebSocket with
 the bearer token and its device id in headers; a page cannot. Hook Web posts

@@ -1044,6 +1044,7 @@ impl AuthStore {
     pub fn save_session(&self, session: &StoredSession) -> Result<(), String> {
         if !self.required {
             *lock(&self.session) = Some(session.clone());
+            crate::observability::set_user(Some(session.subject.clone()));
             return Ok(());
         }
         // The shared file is the one that matters: it is what the other
@@ -1071,6 +1072,8 @@ impl AuthStore {
         }
         fs::rename(&tmp, &self.path).map_err(|e| format!("Could not save sign-in: {e}"))?;
         *lock(&self.session) = Some(session.clone());
+        // Error reports now name this account rather than the install.
+        crate::observability::set_user(Some(session.subject.clone()));
         Ok(())
     }
 
@@ -1079,6 +1082,8 @@ impl AuthStore {
             return;
         }
         *lock(&self.session) = None;
+        // No account any more: a later report must not keep naming it.
+        crate::observability::set_user(None);
         let _ = fs::remove_file(&self.path);
         // Signing out is an account decision, not a product decision: drop the
         // session from the shared file so every Hook product asks again.

@@ -342,6 +342,12 @@ fn finish(state: &Arc<AppState>, job: &Arc<JobHandle>, execution: Execution) {
     job.settled.notify_all();
     emit(state, &job.chat_id);
     deliver(state, job, &output, status, error.as_deref());
+    // A background script may have registered cleanup after its turn ended.
+    // The step belongs to that change, so it runs now that the job is over —
+    // unless a newer turn is running, whose own end will run it.
+    if !state.turns.is_busy(&job.chat_id) {
+        crate::cleanup::finish_turn(state, &job.chat_id);
+    }
 }
 
 /// Tell the window the chat's job list as it now stands.

@@ -82,6 +82,7 @@ round trip.
 | `--signin-state in\|out` | forces the sign-in gate's answer and asserts the matching behaviour — refused and redirected, or committed |
 | `--channel` | asserts the real backend: the page's mojom sees a running Hook app's channel, lists its chats, reads one transcript, and the backend refuses an empty message |
 | `--host` | asserts the browser starting its own host: the descriptor that appears answers `/health`, is not the browser, and is gone once the browser is |
+| `--dialogs` | asserts a tab's JavaScript dialog (beforeunload, alert) is named in `browser.tabs`, refuses reads and alerts at once, and is answered with `Page.handleJavaScriptDialog` without wedging the queue |
 | `--codecs` | asserts the build decodes H.264, AAC and VP9 — the first two come from `args.gn` in the dev build, and from Media Foundation in a shipped one, so losing either is invisible until a page shows a black box |
 | `--shot <png>` | saves a screenshot (`-panel.png` for the side panel) |
 | `--chrome <path>` | points it at another binary |

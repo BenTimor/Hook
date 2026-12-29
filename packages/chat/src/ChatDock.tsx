@@ -10,6 +10,7 @@ import { Thread } from "./Thread";
 import { MessageImages } from "./images";
 import { ModelPicker, type ModelGroup } from "./ModelPicker";
 import { ThinkingPicker } from "./ThinkingPicker";
+import { composeOutgoing, restorePendingAnswers } from "./questionDrafts";
 import type { ChatMessage, ChatPath, ChatQuestionAnswers, ContextUsage, DraftImage, PathKind } from "./types";
 import "./dock.css";
 
@@ -653,7 +654,16 @@ export function ChatDock({
     // A message typed while the agent works steers the running turn: the
     // backend cuts the step in flight short and answers it next.
     if (onAddProvider) return;
-    if ((!text && !images.length && !paths.length) || sending.current || modelWrite.current || chatLoading) return;
+    if (sending.current || modelWrite.current || chatLoading) return;
+    // Answers picked on the last turn's questions ride with this message, or
+    // are the message when nothing was typed.
+    const questionKey = activeRef.current ?? "new";
+    const { text: composed, taken } = composeOutgoing(questionKey, text);
+    const message = composed.trim();
+    if (!message && !images.length && !paths.length) {
+      restorePendingAnswers(questionKey, taken);
+      return;
+    }
     sending.current = true;
     stoppingRef.current = false;
     setStopping(false);
@@ -670,17 +680,18 @@ export function ChatDock({
     // the authoritative one a moment later.
     setMessages((current) => [
       ...current,
-      { id: optimisticId, role: "user", content: text, paths,
+      { id: optimisticId, role: "user", content: message, paths,
         attachments: images.map((image) => ({ id: image.id, mime: image.dataUrl.split(";")[0].slice(5), width: image.width, height: image.height })) },
     ]);
     try {
-      const chatId = await transport.send(targetChatId, text, images, paths);
+      const chatId = await transport.send(targetChatId, message, images, paths);
       if (request === openingChat.current && activeRef.current === targetChatId && chatId !== targetChatId) {
         activeRef.current = chatId;
         setActiveId(chatId);
       }
       void refreshChats();
     } catch (failure) {
+      restorePendingAnswers(questionKey, taken);
       if (request !== openingChat.current) return;
       setActivity(null);
       setError(String(failure));
@@ -900,6 +911,8 @@ export function ChatDock({
       ) : (
         <Thread
           className="dock-thread"
+          conversationId={activeId ?? "new"}
+          onSendAnswers={() => void send()}
           messages={messages}
           streamReasoning={streamReasoning}
           activity={activity ?? undefined}
@@ -982,6 +995,7 @@ export function ChatDock({
           <Composer
             value={draft}
             onChange={setDraft}
+            conversationId={activeId ?? "new"}
             images={draftImages}
             onAddImages={!onAddProvider && transport.readImage ? (images) => setDraftImages((current) => [...current, ...images].slice(0, 6)) : undefined}
             onRemoveImage={(id) => setDraftImages((current) => current.filter((image) => image.id !== id))}

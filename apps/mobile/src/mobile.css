@@ -220,7 +220,25 @@ body {
   max-height: min(32dvh, 190px);
 }
 
-.mobile-composer .composer-row > .composer-model { grid-column: 2; grid-row: 2; min-width: 0; }
+.mobile-composer .composer-row > .composer-model { grid-column: 2; grid-row: 2; min-width: 0; width: 100%; }
+
+/* A long provider/model name shortens with an ellipsis inside its column
+   instead of pushing over the effort chip and the send/stop buttons (the two
+   fixed 34px columns at the end). The effort chip keeps its full size; the
+   model picker is the one that gives way. */
+.mobile-composer .composer-model { gap: 4px; }
+.mobile-composer .composer-model .model-picker {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.mobile-composer .composer-model .model-picker-btn {
+  max-width: 100%;
+  min-width: 0;
+}
+.mobile-composer .composer-model .thinking-picker {
+  flex: 0 0 auto;
+}
 
 .mobile-composer .composer-row .send-btn,
 .mobile-composer .attach-btn {

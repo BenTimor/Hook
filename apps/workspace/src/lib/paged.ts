@@ -251,6 +251,8 @@ export function pagedEditor(paper: PagedPaper) {
       private frame: number | null = null;
       private attempts = 0;
       private resize: ResizeObserver | null = null;
+      /** The horizontal overflow the last measurement saw, in CSS pixels. */
+      private overflow = 0;
 
       constructor(private view: EditorView) {
         this.resize = new ResizeObserver(() => this.schedule(1));
@@ -322,12 +324,16 @@ export function pagedEditor(paper: PagedPaper) {
         // padding: a document that stops three lines into a sheet still shows a
         // whole sheet, the way its PDF does.
         view.dom.style.setProperty("--page-tail", `${next.tail}px`);
+        // Align a sheet that is wider than the pane once, when it starts to
+        // overflow: a reader zoomed in and scrolled sideways must not be put
+        // back at the start by every measurement that follows.
         const scroller = view.scrollDOM;
         const overflow = scroller.scrollWidth - scroller.clientWidth;
-        if (overflow > 0) {
+        if (overflow > 0 && this.overflow <= 0) {
           scroller.scrollLeft =
             getComputedStyle(view.contentDOM).direction === "rtl" ? overflow : 0;
         }
+        this.overflow = overflow;
         const same =
           next.lines.length === applied.lines.length &&
           next.lines.every((from, index) => from === applied.lines[index]) &&
@@ -381,7 +387,14 @@ export function pagedEditor(paper: PagedPaper) {
   ];
 }
 
-/** The widest sheet and the scale that keeps it whole inside the pane. */
+/**
+ * The widest sheet and the scale that keeps it whole inside the pane.
+ *
+ * The pane is measured in the window's own pixels, not the editor's zoomed
+ * ones: a reader who zooms in sees the sheet grow and scroll sideways (the way
+ * a PDF reader does), so the scale that fits the pane at 100% stays the same
+ * at every zoom. `--page-scale` itself is in the editor's zoomed CSS pixels.
+ */
 function fitScale(view: EditorView, paper: PagedPaper): {
   scale: number;
   widest: PageOrientation;
@@ -392,7 +405,9 @@ function fitScale(view: EditorView, paper: PagedPaper): {
     ? "landscape"
     : "portrait";
   const width = pageMetrics(paper.size, widest).widthPx;
-  const available = Math.max(0, view.scrollDOM.clientWidth - 48);
+  // `clientWidth` is in the editor's own (zoomed) CSS pixels, so the pane's
+  // real width is it times the zoom CodeMirror measured (`view.scaleY`).
+  const available = Math.max(0, view.scrollDOM.clientWidth * view.scaleY - 48);
   const scale = available > 0 ? Math.min(1, available / width) : 1;
   return { scale, widest };
 }
@@ -453,6 +468,11 @@ export function measure(
   // A replaced block - a table drawn as one widget - reports the same height
   // from every line it covers. Count it once, or a three-line table is three
   // tables tall and the page breaks early.
+  //
+  // CodeMirror measures in the window's pixels, so on a zoomed document every
+  // height is the zoom factor too tall. Dividing it back gives the editor's
+  // own CSS pixels, which is what the paper, the bands and `--page-scale` use.
+  const zoom = view.scaleY || 1;
   const counted = new Set<string>();
   const height = (lineNumber: number) => {
     const line = doc.line(lineNumber);
@@ -460,7 +480,7 @@ export function measure(
     const key = `${block.from}:${block.to}`;
     if (counted.has(key)) return 0;
     counted.add(key);
-    return block.bottom - block.top - (bandByLine.get(line.from) ?? 0);
+    return (block.bottom - block.top) / zoom - (bandByLine.get(line.from) ?? 0);
   };
 
   // The line after a marker must start the page, even when it is blank: a

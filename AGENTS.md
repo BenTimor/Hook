@@ -284,8 +284,12 @@ Three shapes cover most of them:
   branches must work.
 - **A chat-agent function:** one schema in `crates/hook-api/src/schemas/`, one
   path in `api::path_for_tool` (and the reverse), one implementation in
-  `local_tools::execute` or `tools::run`/`execute_async`. The API section of the
-  prompt is generated; there is no prompt edit. A capability never trims it.
+  `local_tools::execute` or `tools::run`/`execute_async`. The schema entry
+  carries a `documentation` object with the exact result shape (`returns`, or
+  `actions` for an action-dispatch tool), the error wording and per-machine
+  notes; `api.read` serves it and `docs.rs` fails a function without one. The
+  API section of the prompt is generated; there is no prompt edit. A capability
+  never trims it.
 - **A synced document:** the server is the only merger, the client never
   resolves a conflict, and anything a device writes carries its own stamp.
 
@@ -537,6 +541,7 @@ reference lives in `docs/`. Read the document instead of guessing.
   `docs/model-proxy.md`, `docs/relay-protocol.md`, `docs/waitlist.md`
 - Tests and the dependency/license rules → `docs/tests.md`, `docs/license.md`,
   `THIRD_PARTY_NOTICES.md`
+- Sentry error reporting across the four surfaces → `docs/observability.md`
 - The phone and Google Play → `docs/mobile.md`, `play/mobile/README.md`
 
 **Keep docs in sync.** When a change alters commands, config keys, file layout,

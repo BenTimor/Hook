@@ -26,12 +26,13 @@ pub const MACHINE_TOOLS: [&str; 6] = [
 /// first runs a script with [`crate::browser::AGENT_RUNTIME`] installed, the
 /// second sends one raw protocol command. Everything a page can do is behind
 /// one of them, which is why a new capability does not need a new tool here.
-pub const BROWSER_TOOLS: [&str; 13] = [
+pub const BROWSER_TOOLS: [&str; 14] = [
     "list_tabs",
     "read_page",
     "find_in_page",
     "wait_for_text",
     "browser_fill",
+    "browser_type",
     "browser_upload",
     "open_tab",
     "show_tab",

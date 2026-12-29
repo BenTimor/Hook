@@ -124,6 +124,14 @@ bool ShouldBlockUrl(const GURL& url,
   if (!(url.SchemeIsHTTPOrHTTPS() || url.SchemeIsWSOrWSS())) {
     return false;
   }
+  // Hook's own pages — chrome://hook, chrome://hook-newtab, the side panel —
+  // are the browser's UI, not web content: what they load (the dock's error
+  // reports to Sentry, the account calls) is ours and is never an ad. Without
+  // this, EasyPrivacy blocks the dock's own Sentry envelope and the report is
+  // lost to a console error.
+  if (initiator.has_value() && initiator->scheme() == "chrome") {
+    return false;
+  }
   const adblock::AdblockEngine& engine = adblock::AdblockEngine::Get();
   if (!engine.loaded()) {
     return false;

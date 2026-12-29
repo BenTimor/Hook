@@ -220,9 +220,15 @@ pub fn route(path: &str) -> Option<Answer> {
         "jobs.list" | "jobs.get" | "jobs.wait" | "jobs.stop" => Answer::Refused(
             "Background jobs run in Hook on a computer. Run the script in the foreground here, without `background`.",
         ),
+        // Cleanup steps run after the turn on the machine that ran the script,
+        // with that machine's files and shell to put back. A tab has neither,
+        // so it has nothing to register them against.
+        "cleanup.add" | "cleanup.list" | "cleanup.remove" => Answer::Refused(
+            "Cleanup steps run after the turn on the machine that ran the script, with its files and shell to put back. A browser tab has neither; run the script in Hook on a computer.",
+        ),
         "browser.tabs" | "browser.read" | "browser.find" | "browser.waitForText"
         | "browser.open" | "browser.show" | "browser.switch" | "browser.close" | "browser.navigate"
-        | "browser.run" | "browser.fill" | "browser.upload" | "browser.cdp"
+        | "browser.run" | "browser.fill" | "browser.type" | "browser.upload" | "browser.cdp"
         | "browser.screenshot" => {
             Answer::Refused(
                 "This machine has no browser to drive. Ask for a machine that runs Hook Browser.",

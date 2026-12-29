@@ -19,9 +19,15 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use hook_core::{rt, start, Capabilities, NoopSink, Product, StartOptions};
+use hook_core::{
+    init_observability, report_error, rt, start, Capabilities, NoopSink, Product, StartOptions,
+};
 
 fn main() -> ExitCode {
+    // Named before anything can fail, so a startup failure below is reported to
+    // the hook-browser Sentry project; `boot::start` calls this again and the
+    // second call is a no-op.
+    init_observability(Product::Browser, env!("CARGO_PKG_VERSION"));
     // One host per machine (docs/browser-host.md, "One host per machine"): a
     // hook-host that starts while another one already owns the shared
     // descriptor must not replace it. Last writer wins would hand the browser a
@@ -51,6 +57,7 @@ fn main() -> ExitCode {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("hook-host: could not start the runtime: {error}");
+            report_error("startup", &format!("hook-host: runtime: {error}"));
             return ExitCode::FAILURE;
         }
     };
@@ -63,6 +70,7 @@ fn main() -> ExitCode {
         Ok(dir) => dir,
         Err(error) => {
             eprintln!("hook-host: could not resolve the data folder: {error}");
+            report_error("startup", &format!("hook-host: data folder: {error}"));
             return ExitCode::FAILURE;
         }
     };
@@ -85,6 +93,7 @@ fn main() -> ExitCode {
         Ok(state) => state,
         Err(error) => {
             eprintln!("hook-host: could not start: {error}");
+            report_error("startup", &format!("hook-host: start: {error}"));
             return ExitCode::FAILURE;
         }
     };

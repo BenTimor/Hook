@@ -484,6 +484,9 @@ pub(crate) fn memory_set_enabled(
 /// file and everything that was only remembered while signed in.
 pub(crate) async fn sign_out(state: &Arc<AppState>) -> crate::auth::AuthView {
     state.auth.logout().await;
+    // Back to the anonymous install id, the identity a signed-out launch reports
+    // error events under.
+    crate::observability::set_user(Some(state.settings.analytics_id()));
     // Signing out ends this computer's local-only answer: a signed-out window
     // shows the login screen, which is where the two choices are made.
     let _ = state.settings.set_local_only(false);

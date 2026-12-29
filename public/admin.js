@@ -231,6 +231,306 @@ function render(data) {
   );
 }
 
+const EVENT_LABELS = {
+  app_opened: "Opened the app",
+  app_resumed: "Came back to the app",
+  sign_in_started: "Sign-in started",
+  sign_in_finished: "Signed in",
+  sign_in_failed: "Sign-in failed",
+  local_chosen: "Chose local mode (no account)",
+  local_signed_in: "Local mode → signed in",
+  onboarding_step: "Onboarding step",
+  byok_saved: "Saved a personal endpoint",
+  byok_removed: "Removed a personal endpoint",
+  byok_connect_failed: "Personal endpoint failed to connect",
+  byok_turn: "Personal endpoint answered a turn",
+  byok_models_loaded: "Loaded personal endpoint models",
+  model_chosen: "Chose a chat model",
+  thinking_chosen: "Chose a thinking level",
+  sync_enabled: "Turned sync on",
+  sync_disabled: "Turned sync off",
+  turn_refused: "A turn was refused",
+  turn_replied: "A turn was answered",
+};
+
+const eventLabel = (kind) => EVENT_LABELS[kind] ?? String(kind ?? "—");
+
+function usd(micros) {
+  const value = Number(micros || 0) / 1e6;
+  return `${value > 0 ? "+" : ""}$${value.toFixed(2)}`;
+}
+
+function personButton(subject, who) {
+  const button = el("button", { class: "link", type: "button", text: who });
+  button.addEventListener("click", () => void openUser(subject));
+  return button;
+}
+
+function timelineText(item) {
+  switch (item.kind) {
+    case "signup":
+      return `Signed up on the ${item.plan} plan`;
+    case "event":
+      return `${eventLabel(item.event)}${item.detail ? ` (${item.detail})` : ""} · ${text(item.product)}${item.appVersion ? ` ${item.appVersion}` : ""}`;
+    case "device":
+      return `Device: ${item.name} · ${text(item.product)} ${text(item.platform)} ${text(item.appVersion)}`;
+    case "chat":
+      return `Chat updated: ${item.title} · ${fmt(item.messages)} messages`;
+    case "credit":
+      return `Credit movement ${usd(item.deltaMicros)}${item.note ? ` · ${item.note}` : ""}`;
+    case "provider":
+      return `Personal endpoint: ${item.name || "(unnamed)"}${item.model ? ` · ${item.model}` : ""}`;
+    default:
+      return String(item.kind ?? "—");
+  }
+}
+
+function feedText(item) {
+  switch (item.kind) {
+    case "signup":
+      return `Signed up · ${item.plan} plan`;
+    case "device":
+      return `New device: ${item.name} · ${text(item.product)} ${text(item.platform)} ${text(item.appVersion)}`;
+    case "usage":
+      return `${fmt(item.requests)} model request${Number(item.requests) === 1 ? "" : "s"} · ${fmt(item.promptTokens)} in / ${fmt(item.completionTokens)} out (${item.day})`;
+    case "credit":
+      return `Credit movement ${usd(item.deltaMicros)}${item.note ? ` · ${item.note}` : ""}`;
+    case "report":
+      return `Reported AI output · ${item.reason} · ${item.status}`;
+    default:
+      return `${eventLabel(item.event)}${item.detail ? ` (${item.detail})` : ""} · ${text(item.product)}${item.appVersion ? ` ${item.appVersion}` : ""}`;
+  }
+}
+
+function renderLately(data) {
+  const box = $("#lately");
+  if (!data.items.length) {
+    box.replaceChildren(el("p", { class: "empty", text: "Nothing in this window." }));
+    return;
+  }
+  box.replaceChildren(
+    el(
+      "ul",
+      { class: "feed" },
+      data.items.map((item) =>
+        el("li", {}, [
+          el("span", { class: "when", text: when(item.at) }),
+          el("span", { class: "who" }, [personButton(item.subject, item.who)]),
+          el("span", { class: "what", text: feedText(item) }),
+        ]),
+      ),
+    ),
+  );
+}
+
+function renderUsers(data) {
+  const box = $("#users");
+  const table_ = table(
+    [
+      { label: "Email" },
+      { label: "Name" },
+      { label: "Plan" },
+      { label: "Joined" },
+      { label: "Last active" },
+      { label: "Devices", num: true },
+      { label: "Chats", num: true },
+      { label: "Requests", num: true },
+      { label: "Events", num: true },
+    ],
+    data.users.map((user) => [
+      `${user.email}${user.isOwner ? " (owner)" : ""}`,
+      text(user.name),
+      user.plan,
+      when(user.joinedAt),
+      when(user.lastActive),
+      fmt(user.devices),
+      fmt(user.chats),
+      fmt(user.requests),
+      fmt(user.events),
+    ]),
+  );
+  const rows = Array.from(table_.querySelectorAll("tbody tr"));
+  rows.forEach((row, index) => {
+    const user = data.users[index];
+    if (!user) return;
+    row.classList.add("clickable");
+    row.title = "Open this person's journey";
+    row.addEventListener("click", () => void openUser(user.subject));
+  });
+  box.replaceChildren(table_);
+}
+
+function detailTile(label, value, sub) {
+  return tile(label, value, sub);
+}
+
+let detailSubject = null;
+
+async function openUser(subject) {
+  const box = $("#user-detail");
+  detailSubject = subject;
+  box.hidden = false;
+  box.replaceChildren(el("p", { class: "empty", text: "Loading…" }));
+  box.scrollIntoView({ block: "nearest" });
+  let data;
+  try {
+    const response = await fetch(
+      `/api/admin/user?subject=${encodeURIComponent(subject)}`,
+      { credentials: "same-origin" },
+    );
+    if (!response.ok) throw new Error("bad status");
+    data = await response.json();
+  } catch {
+    if (detailSubject === subject) {
+      box.replaceChildren(el("p", { class: "empty", text: "Could not load this account." }));
+    }
+    return;
+  }
+  if (detailSubject !== subject) return;
+  box.replaceChildren(renderUserDetail(data));
+}
+
+function renderUserDetail(data) {
+  const user = data.user;
+  const close = el("button", { class: "button ghost", type: "button", text: "Close" });
+  close.addEventListener("click", () => {
+    detailSubject = null;
+    $("#user-detail").hidden = true;
+    $("#user-detail").replaceChildren();
+  });
+  const head = el("div", { class: "detail-head" }, [
+    el("div", {}, [
+      el("h3", { text: `${user.email}${user.name ? ` · ${user.name}` : ""}` }),
+      el(
+        "div",
+        {
+          class: "hint",
+          text: `${user.plan} plan${user.isOwner ? " · owner" : ""} · joined ${when(user.joinedAt)} · last active ${when(user.lastActive)} · onboarding ${text(user.onboardingStep)}${user.onboardedAt ? " (completed " + when(user.onboardedAt) + ")" : ""}`,
+        },
+      ),
+    ]),
+    close,
+  ]);
+
+  const tiles = el("div", { class: "tiles detail-tiles" }, [
+    detailTile("Devices", fmt(user.devices), user.devices ? (data.devices.slice(0, 3).map((d) => d.name).join(", ")) : "never installed"),
+    detailTile("Chats synced", fmt(user.chats), user.chats ? `last ${when(data.chats[0]?.updatedAt)}` : "none"),
+    detailTile("Model requests", fmt(user.requests), user.requests ? `${fmt(user.inputTokens)} in / ${fmt(user.outputTokens)} out` : "none"),
+    detailTile("Personal endpoints", fmt(user.providers), user.providers ? "own provider" : "none"),
+    detailTile("Credits", usd(user.creditsMicros), "balance"),
+  ]);
+
+  const timeline = el("ol", { class: "timeline" },
+    data.timeline.length
+      ? data.timeline.map((item) =>
+          el("li", {}, [
+            el("span", { class: "when", text: when(item.at) }),
+            el("span", { class: "what", text: timelineText(item) }),
+          ]),
+        )
+      : [el("li", { class: "empty", text: "No activity yet." })],
+  );
+
+  const devicesTable = table(
+    [
+      { label: "Device" },
+      { label: "Product" },
+      { label: "Platform" },
+      { label: "App" },
+      { label: "First seen" },
+      { label: "Last seen" },
+    ],
+    data.devices.map((d) => [
+      d.name,
+      text(d.product),
+      `${text(d.platform)} ${d.arch ? `(${d.arch})` : ""}`,
+      text(d.appVersion),
+      when(d.createdAt),
+      when(d.lastSeenAt),
+    ]),
+  );
+
+  const providers = data.providers.length
+    ? table(
+        [{ label: "Endpoint" }, { label: "Model" }, { label: "Models", num: true }, { label: "Updated" }],
+        data.providers.map((p) => [text(p.name), text(p.model), fmt(p.models), when(p.updatedAt)]),
+      )
+    : el("p", { class: "empty", text: "No personal endpoint." });
+
+  const usageByModel = data.usage.byModel.length
+    ? table(
+        [
+          { label: "Model" },
+          { label: "Requests", num: true },
+          { label: "Input tokens", num: true },
+          { label: "Output tokens", num: true },
+          { label: "Last" },
+        ],
+        data.usage.byModel.map((m) => [m.model, fmt(m.requests), fmt(m.promptTokens), fmt(m.completionTokens), when(m.last)]),
+      )
+    : el("p", { class: "empty", text: "No model requests." });
+
+  const usageByDay = data.usage.byDay.length
+    ? table(
+        [
+          { label: "Day" },
+          { label: "Requests", num: true },
+          { label: "Input tokens", num: true },
+          { label: "Output tokens", num: true },
+        ],
+        data.usage.byDay.map((d) => [d.day, fmt(d.requests), fmt(d.promptTokens), fmt(d.completionTokens)]),
+      )
+    : el("p", { class: "empty", text: "No requests in the last 30 days." });
+
+  const chats = data.chats.length
+    ? table(
+        [{ label: "Chat" }, { label: "Messages", num: true }, { label: "Updated" }],
+        data.chats.map((c) => [c.title, fmt(c.messages), when(c.updatedAt)]),
+      )
+    : el("p", { class: "empty", text: "No synced chats." });
+
+  const events = data.clientEvents.length
+    ? table(
+        [
+          { label: "When" },
+          { label: "Event" },
+          { label: "Detail" },
+          { label: "Product" },
+          { label: "App" },
+        ],
+        data.clientEvents.map((e) => [when(e.createdAt), eventLabel(e.kind), text(e.detail), text(e.product), text(e.appVersion)]),
+      )
+    : el("p", { class: "empty", text: "No client events." });
+
+  const ledger = data.ledger.length
+    ? table(
+        [{ label: "When" }, { label: "Amount", num: true }, { label: "Kind" }, { label: "Note" }],
+        data.ledger.map((l) => [when(l.createdAt), usd(l.deltaMicros), l.kind, text(l.note)]),
+      )
+    : el("p", { class: "empty", text: "No credit movements." });
+
+  return el("div", { class: "detail" }, [
+    head,
+    tiles,
+    el("h4", { text: "Journey" }),
+    timeline,
+    el("div", { class: "two" }, [
+      el("div", {}, [el("h4", { text: "Devices" }), devicesTable]),
+      el("div", {}, [el("h4", { text: "Personal endpoints" }), providers]),
+    ]),
+    el("div", { class: "two" }, [
+      el("div", {}, [el("h4", { text: "Usage by model" }), usageByModel]),
+      el("div", {}, [el("h4", { text: "Usage by day (30 days)" }), usageByDay]),
+    ]),
+    el("h4", { text: "Chats" }),
+    chats,
+    el("h4", { text: "Client events" }),
+    events,
+    el("h4", { text: "Credit ledger" }),
+    ledger,
+  ]);
+}
+
 let profile = null;
 
 function showSignIn(show) {
@@ -275,11 +575,36 @@ async function load() {
     showSignIn(false);
     $("#app").hidden = false;
     render(data);
+    void loadPeople();
   } catch {
     note.textContent = "Could not reach the account service.";
     note.hidden = false;
   }
 }
+
+async function loadPeople() {
+  const hours = $("#lately-hours").value;
+  const [usersResponse, latelyResponse] = await Promise.all([
+    fetch("/api/admin/users", { credentials: "same-origin" }),
+    fetch(`/api/admin/lately?hours=${encodeURIComponent(hours)}`, { credentials: "same-origin" }),
+  ]);
+  if (usersResponse.ok) renderUsers(await usersResponse.json());
+  if (latelyResponse.ok) renderLately(await latelyResponse.json());
+}
+
+async function loadLately() {
+  try {
+    const hours = $("#lately-hours").value;
+    const response = await fetch(`/api/admin/lately?hours=${encodeURIComponent(hours)}`, {
+      credentials: "same-origin",
+    });
+    if (response.ok) renderLately(await response.json());
+  } catch {
+    // Keep whatever the feed showed before.
+  }
+}
+
+$("#lately-hours").addEventListener("change", () => void loadLately());
 
 async function boot() {
   try {

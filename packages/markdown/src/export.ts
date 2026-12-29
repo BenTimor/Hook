@@ -1,4 +1,8 @@
 import {
+  CODE_CLOSE,
+  CODE_OPEN,
+  DIRECTIVE_CLOSE,
+  DIRECTIVE_OPEN,
   documentLayouts,
   insertPageBreaks,
   isPageBreakLine,
@@ -201,14 +205,6 @@ export function splitMarkdownPages(markdown: string): MarkdownPage[] {
   push(false);
   return pages;
 }
-
-const CONTAINER_PREFIX = "(?:(?: {0,3}> ?)* {0,3})";
-const CODE_OPEN = new RegExp(`^(${CONTAINER_PREFIX})(\`{3,}|~{3,})(.*)$`);
-const CODE_CLOSE = new RegExp(`^(${CONTAINER_PREFIX})(\`{3,}|~{3,})\\s*$`);
-const DIRECTIVE_OPEN = new RegExp(
-  `^(${CONTAINER_PREFIX})(:{3,})([A-Za-z][\\w-]*)(?:\\[[^\\]\\n]*\\])?\\s*(?:\\{[^}\\n]*\\})?\\s*$`,
-);
-const DIRECTIVE_CLOSE = new RegExp(`^(${CONTAINER_PREFIX})(:{3,})\\s*$`);
 
 /** `pagebreak` lines before every start the editor measured. Never a reformat. */
 export function paginateMarkdown(markdown: string, size: PageSize): string {

@@ -139,6 +139,7 @@ export function ChatComposer({
       <Composer
         value={draft}
         onChange={setDraft}
+        conversationId={activeId ?? "new"}
         onSend={() => void send()}
         onStop={() => void stop()}
         busy={busy}

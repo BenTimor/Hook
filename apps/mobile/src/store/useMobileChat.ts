@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { applyTheme, type Theme } from "@hook/ui";
+import { composeOutgoing, restorePendingAnswers } from "@hook/chat";
 import type { ChatQuestionAnswers, DraftImage, ModelProviderInput } from "@hook/chat";
 import {
   connectedProvider,
@@ -474,8 +475,16 @@ export const useMobileChat = create<MobileState>((set, get) => ({
   async send() {
     if (!connectedProvider(get().settings)) return;
     const { draft, draftImages, activeId, messages } = get();
-    const text = draft.trim();
-    if (!text && draftImages.length === 0) return;
+    const typed = draft.trim();
+    // Answers picked on the last turn's questions ride with this message, or
+    // are the message when nothing was typed.
+    const questionKey = activeId ?? "new";
+    const { text: composed, taken } = composeOutgoing(questionKey, typed);
+    const text = composed.trim();
+    if (!text && draftImages.length === 0) {
+      restorePendingAnswers(questionKey, taken);
+      return;
+    }
     set({
       draft: "",
       draftImages: [],
@@ -523,7 +532,8 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         set({ chats });
       }
     } catch (error) {
-      set({ draft: text, draftImages, error: message(error) });
+      restorePendingAnswers(questionKey, taken);
+      set({ draft: typed, draftImages, error: message(error) });
     } finally {
       set({ sending: false });
     }

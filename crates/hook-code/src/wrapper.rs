@@ -123,6 +123,19 @@ impl ApiNode {
 fn render_member(out: &mut String, expr: &str, name: &str, node: &ApiNode, path: &str) {
     let full = format!("{path}.{name}");
     if node.leaf && node.children.is_empty() {
+        if full == "cleanup.add" {
+            // `cleanup.add({ name, fn })` takes a function, and a function does
+            // not survive JSON: the binding sends the function's own source
+            // instead, wrapped so the stored step calls it (`return await (fn)()`).
+            // A `code` string passes through untouched, and the host receives
+            // only `{ name, code, timeout }`.
+            out.push_str(&format!(
+                "{expr}[{}]=(a)=>{{const x=(a&&typeof a==='object')?Object.assign({{}},a):{{}};if(x.code===undefined&&typeof x.fn==='function'){{x.code='return await ('+Function.prototype.toString.call(x.fn)+')();'}}else if(x.code===undefined&&typeof x.fn==='string'){{x.code=x.fn}}delete x.fn;return __call({},x)}};",
+                json_string(name),
+                json_string(&full)
+            ));
+            return;
+        }
         out.push_str(&format!(
             "{expr}[{}]=(a)=>__call({},a);",
             json_string(name),
@@ -176,6 +189,19 @@ mod tests {
         assert!(out.contains("fs[\"read\"]"), "{out}");
         assert!(out.contains("workspace[\"tasks\"][\"list\"]"), "{out}");
         assert!(out.contains("const set_title="), "{out}");
+    }
+
+    #[test]
+    fn cleanup_add_sends_a_function_as_its_source() {
+        let (source, _) =
+            wrap(&request("", &["cleanup.add", "cleanup.list"])).expect("a wrapper");
+        assert!(source.contains("Object.assign({},a)"), "{source}");
+        assert!(source.contains("Function.prototype.toString.call(x.fn)"), "{source}");
+        assert!(source.contains("return await ("), "{source}");
+        assert!(
+            source.contains("cleanup[\"list\"]=(a)=>__call(\"cleanup.list\",a)"),
+            "{source}"
+        );
     }
 
     #[test]

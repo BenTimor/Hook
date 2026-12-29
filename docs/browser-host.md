@@ -350,16 +350,52 @@ demand. Two halves make that work, and the split is the point:
   `resources/browser-agent.js` with every call and installs it as `__hook` on
   first use — a page that navigated has the helpers again on the next script,
   without a per-tab install to keep track of. The same runtime powers
-  `browser.fill` (native setter plus input/change, long text in one call,
-  through open shadow roots) and `browser.waitForText` (literal or regex text
-  appearing or disappearing, with a timeout that names the condition, the wait
-  and the page's current snippet). `run_js` has no character cap.
+  `browser.fill` and `browser.type` (one engine for the tool and `__hook`,
+  through open shadow roots). `fill` replaces the whole content: an input or
+  textarea through the native value setter plus input/change, a contenteditable
+  through the editing pipeline (select all, `execCommand('insertText')`, with a
+  text-node/`<br>` fallback), so a newline becomes a real block/`<br>` and
+  editors (Gmail, ProseMirror, Lexical, Quill, Draft) accept it as an edit.
+  `type` is per-character typing — keydown, beforeinput/input through the
+  editing pipeline, keyup — that appends after what the field already holds,
+  with a newline as Enter / line break. Both answer what the field holds
+  afterwards (`value`, `length`, `expected`, `matches`), so a field that
+  truncated or reformatted the text is never a plain success, and disabled,
+  read-only and non-text fields are refused with a clear error. A contenteditable
+  reads back from its DOM (blocks are lines, `<br>` a break) rather than
+  `innerText`, whose empty-block newlines would turn one blank line into two.
+  `browser.waitForText` (literal or regex text appearing or disappearing, with a
+  timeout that names the condition, the wait and the page's current snippet) is
+  the same runtime, and `run_js` has no character cap.
 - **File upload needs its own protocol session.** `browser.upload` attaches one
   CDP session in the browser process to resolve the input (snapshot ref or CSS
   selector), validate the paths and the input's `accept`/`multiple`, run
   `DOM.setFileInputFiles` and read the FileList back. DOM object ids live only
   for that attach, which is why a generic one-command `browser.cdp` call cannot
   provide the same path.
+- **A JavaScript dialog freezes one tab, not the bridge.** An alert,
+  confirm, prompt or beforeunload dialog blocks its tab's renderer, so a read, a
+  script or a protocol command aimed at that tab cannot be answered while it is
+  up. `browser/dialog/hook_dialog.cc` asks the same dialog manager that showed
+  the dialog (`TabModalDialogManager` for alert/confirm/prompt, the app-modal
+  `AppModalDialogQueue` for beforeunload) what blocks a tab — patch 0032 makes
+  the tab-modal manager remember its message — and answers it through that
+  manager. `browser.tabs` still answers, and a blocked row carries
+  `dialog: {kind, message}`; `browser.read`, `browser.upload` and a protocol
+  command that needs the renderer are refused at once with a sentence naming the
+  dialog and how to answer it; `browser.cdp` with method
+  `Page.handleJavaScriptDialog` and `params: {accept: true|false}` (optionally
+  `promptText`) accepts or dismisses it — the protocol's own handler only saw a
+  dialog when an enabled Page domain was attached as it opened, which is why it
+  answered "No dialog is showing" for the dialog on screen. `Page.close`,
+  `Page.bringToFront` and `Target.*`/`Browser.*` still pass while a dialog is
+  up. A command already waiting when a dialog opens (an `Runtime.evaluate` that
+  called `alert()`) is cancelled within a quarter second with the dialog named
+  instead of holding the call until `CDP_WAIT` (50 s); a page read or selection
+  has a 12-second reply timeout because the host waits `ANSWER_WAIT` (20 s) for
+  it; and the host's "did not answer" sentence names a dialog as the likely
+  reason rather than blaming a frozen window. `pnpm browser:smoke --dialogs`
+  proves it end to end.
 - **Open waits, and hidden is still a real page.** `browser.open` resolves only
   after the new tab has a stable id, has committed its address and answers two
   stable ready probes, returning the final title and URL. With `hidden: true`
@@ -390,10 +426,14 @@ The routes are on the same channel and the same token:
 A script's sandbox is a Worker, and a Worker needs a document, so the browser
 process is only the wire: `hook/browser/service/hook_service.cc` finds the page
 that registered a `CodeRunner`, hands the run over, and posts the page's answer
-back to `/browser/tasks/<id>`. No page open means the host is told `no_page` and
-falls back to its own sandbox for that run (`crates/hook-core/src/browser_run.rs`)
-— a closed panel is not a broken machine. `pnpm browser:check --code` is what
-holds all of this to the conformance table's answers.
+back to `/browser/tasks/<id>`. No page open — a closed dock and no
+`chrome://hook` tab — answers `no_page`, and the host runs that script in its
+own QuickJS sandbox instead (`crates/hook-core/src/browser_run.rs`) even while
+the browser is still polling the queue: a closed panel is not a broken machine,
+and the script's host calls are still answered here. `pnpm browser:check --code`
+is what holds all of this to the conformance table's answers, and
+`--dialogs` proves a tab's JavaScript dialog is named and answerable without
+wedging the queue.
 
 **Scripts belong to the host that runs the turn.** A script `execute_code` names
 for this computer runs here — in the page's Worker while a Hook page is open,
@@ -427,9 +467,9 @@ not know the route, which is what an older Hook app is.
 
 The browser tools are machine operations, like the agent ones
 (`docs/machines.md`): `list_tabs`, `read_page`, `find_in_page`,
-`wait_for_text`, `browser_fill`, `browser_upload`, `open_tab`, `show_tab`,
-`switch_tab`, `close_tab`, `navigate`, `run_js`, `browser_cdp` and
-`screenshot_tab` each take a `machine`; every tab-specific tool also requires
+`wait_for_text`, `browser_fill`, `browser_type`, `browser_upload`, `open_tab`,
+`show_tab`, `switch_tab`, `close_tab`, `navigate`, `run_js`, `browser_cdp`
+and `screenshot_tab` each take a `machine`; every tab-specific tool also requires
 a `tab` id (a visible open also requires the source tab; a hidden open does
 not). The machine that has the browser is the one that answers. `list_tabs`
 returns each tab's short stable `id` (`t1`, `t2`, …) and a `hidden` flag, and
@@ -458,7 +498,8 @@ WebContents into a window with `TabStripModel::AddWebContents`.
   `browser.*` call for it goes over the relay to that socket — the chat product's
   own host has no browser, but the machine has one.
 - **Any other device**: the relay carries `browser.tabs` / `browser.read` /
-  `browser.find` / `browser.waitForText` / `browser.fill` / `browser.upload` /
+  `browser.find` / `browser.waitForText` / `browser.fill` / `browser.type` /
+  `browser.upload` /
   `browser.eval` / `browser.cdp` / `browser.open` / `browser.show` /
   `browser.close` / `browser.focus` / `browser.navigate` / `browser.screenshot`
   (`remote.rs`), and the

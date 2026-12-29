@@ -34,6 +34,7 @@ import type {
   JobView,
   TurnView,
 } from "../lib/types";
+import { composeOutgoing, restorePendingAnswers } from "@hook/chat";
 import type { StreamStep } from "@hook/chat";
 
 import { sortMetas, upsertMeta, isCodingChat } from "../lib/utils";
@@ -1332,12 +1333,20 @@ export const useChatStore = create<ChatStore>((set, get) => {
       // that message steers the run instead of waiting for it.
       const chat = get().chats.find((chat) => chat.id === activeId);
       const coding = isCodingChat(chat);
-      const trimmed = text.trim();
+      const typed = text.trim();
       // A coding agent that runs on this computer takes pictures like any other
       // conversation; a cached copy's engine is on another machine.
       const images = coding && chat?.remote ? [] : get().draftImages;
       const paths = get().draftPaths;
-      if (!trimmed && images.length === 0 && paths.length === 0) return;
+      // Answers picked on the last turn's questions ride with this message, or
+      // are the message when nothing was typed.
+      const questionKey = activeId ?? "new";
+      const { text: composed, taken } = composeOutgoing(questionKey, typed);
+      const trimmed = composed.trim();
+      if (!trimmed && images.length === 0 && paths.length === 0) {
+        restorePendingAnswers(questionKey, taken);
+        return;
+      }
       // A message typed while the agent works is sent too: the backend hands it
       // to the running turn, which reads it as the newest word after cutting
       // the step in flight short (and the composer shows the steer hint).
@@ -1363,8 +1372,9 @@ export const useChatStore = create<ChatStore>((set, get) => {
           set({ activeId: id, inspectAgentId: null });
         }
       } catch (error) {
+        restorePendingAnswers(questionKey, taken);
         set({
-          draft: trimmed,
+          draft: typed,
           draftImages: images,
           draftPaths: paths,
           pendingNewChat: false,

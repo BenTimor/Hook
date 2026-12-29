@@ -44,6 +44,10 @@ pub struct AppState {
     /// Scripts a conversation moved to the background (jobs.rs): running on
     /// this process, visible in the window and reachable from `jobs.*`.
     pub jobs: Arc<crate::jobs::JobBoard>,
+    /// Cleanup code a turn registered (cleanup.rs), kept until the turn ends
+    /// and the machine runs it, and on disk so a quit before it ran is
+    /// recovered at the next start.
+    pub cleanup: Arc<crate::cleanup::CleanupBoard>,
     /// The steering channel of each chat whose turn is running right now: the
     /// inbox a new message is pushed into, and the ids of the messages written
     /// into the chat while it runs. Present only while a turn runs.
@@ -377,6 +381,14 @@ pub(crate) fn test_state(tag: &str) -> Arc<AppState> {
         "hook-state-{tag}-{}",
         uuid::Uuid::new_v4()
     ));
+    test_state_at(&data_dir)
+}
+
+/// The same backend on a folder the caller chose: the restart tests point a
+/// second state at the folder the first one wrote.
+#[cfg(test)]
+pub(crate) fn test_state_at(data_folder: &std::path::Path) -> Arc<AppState> {
+    let data_dir = data_folder.to_path_buf();
     let shared = data_dir.join("shared");
     let _ = std::fs::create_dir_all(&shared);
     let store = Arc::new(Store::new(data_dir.clone()).expect("a test store"));
@@ -421,6 +433,7 @@ pub(crate) fn test_state(tag: &str) -> Arc<AppState> {
         memory,
         subagents: Arc::new(SubAgentManager::default()),
         jobs: Arc::new(crate::jobs::JobBoard::default()),
+        cleanup: Arc::new(crate::cleanup::CleanupBoard::new(&data_dir)),
         steers: Arc::new(Mutex::new(HashMap::new())),
         preview: Arc::new(PreviewManager::new(preview_emit)),
         streams: Arc::new(Mutex::new(HashMap::new())),

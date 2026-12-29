@@ -19,11 +19,12 @@ pnpm typecheck                                  # the only static gate: every pa
 pnpm waitlist:test                              # API, auth, proxy, credits, sync, git, devices, relay, preview, workspace
 pnpm test:release                               # "is this tree already published?"
 pnpm test:markdown                              # the document dialect: parser, live editor, renderer, reference
-pnpm test:workspace                             # editor updates, tree/task ordering and board-view save races
+pnpm test:workspace                             # editor updates, reader zoom, tree/task ordering and board-view save races
 pnpm test:onboarding                            # provider readiness, account sync waiting and local-only paths
 pnpm test:greetings                             # greeting windows, boundaries, shuffle rotation and the first-name rule
 pnpm test:usage                                # turn speed formatting and the context meter arithmetic
 pnpm test:turns                                # which reply the thread draws as running, and what continues one
+pnpm test:questions                            # end-of-turn question blocks, the Answers line and the unsent-answer draft
 pnpm test:sandbox                               # the Worker against the same table as QuickJS
 pnpm test:mobile                                # the phone's native appearance policy
 pnpm browser:test                               # the browser tooling: pin, patch series, overlay rule
@@ -93,7 +94,9 @@ assignee/sort/layout changes. The project-library tests verify complete listings
 depth-first tree order, nested folder paths, stable order after edits and safe
 handling of missing or cyclic legacy folder parents.
 The dock geometry tests cover saved wide preferences, minimum working space,
-the drawer breakpoint, narrow windows and invalid stored dimensions.
+the drawer breakpoint, narrow windows and invalid stored dimensions. The
+document zoom tests walk the reader's zoom ladder, the wheel and trackpad-pinch
+accumulation that moves it a step at a time, and the remembered setting.
 `pnpm test:mobile` checks native appearance policy against light/dark canvases,
 sign-in transitions and validated RGB conversion. These host tests do not
 render UIKit; verify the status bar, keyboard accessory and backing surfaces
@@ -106,6 +109,9 @@ presence, host/controller roles, RPC routing and timeout, per-chat fan-out,
 removal and the sync-switch refusal. `server/preview.test.mjs` mints a ticket, tunnels a
 request over the host's socket and checks the response. `server/releases.test.mjs`
 covers the second product's index and its "not published yet" answer.
+`server/errors.test.mjs` checks that tests and local dev never send to Sentry,
+and that one error becomes a signed envelope carrying only the error, the
+environment and the product tag — no request or user data.
 
 ---
 

@@ -3148,3 +3148,80 @@
   text-align: center;
 }
 .composer-wrap[data-disabled="true"] textarea { cursor: not-allowed; opacity: 0.65; }
+
+/* ── End-of-turn questions, inside the message ──────────────────────────── */
+
+/* The `question` blocks an agent writes in its reply: a form on the last turn,
+   a quiet record on older ones. Each question is one card, so the prose the
+   agent wrote between them stays where it put it. */
+.inline-questions {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin: 10px 0 4px;
+}
+
+.q-inline-card {
+  gap: 9px;
+  padding: 12px 14px 11px;
+}
+
+.q-inline-card[data-skipped="true"] {
+  opacity: 0.62;
+}
+
+.q-inline-card[data-settled="true"] {
+  padding: 9px 12px 10px;
+}
+
+.q-static-options {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.q-static-options li {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-inline-start: 9px;
+  border-inline-start: 2px solid var(--line-soft);
+}
+
+.q-skip {
+  flex: 0 0 auto;
+}
+
+/* Right after the last turn: the one action that sends what was picked. */
+.send-answers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0 4px;
+}
+
+.send-answers-btn {
+  padding-inline: 14px;
+}
+
+/* The Answers chip above the composer: the same shape as a path chip, with the
+   conversation icon in the accent so it is not mistaken for a file. */
+.composer-answer-chip svg {
+  color: var(--accent);
+}
+
+/* A sent answer is a record, not conversation: smaller, quieter, dashed. */
+.bubble[data-answers="true"] {
+  max-width: 100%;
+  padding: 7px 12px 8px;
+  border-radius: 14px;
+  background: var(--panel);
+  border-style: dashed;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.45;
+}

@@ -937,7 +937,7 @@ fn host_call(
     let state_for_call = state.clone();
     let chat_id = chat_id.to_string();
     let outcome = crate::rt::handle().block_on(async move {
-        crate::turn::run_tool(&state_for_call, &chat_id, &record, user_initiated, &cancel).await
+        crate::turn::run_tool(&state_for_call, &chat_id, &record, user_initiated, &cancel, None).await
     });
     let value = serde_json::from_str::<Value>(&outcome.text).unwrap_or_else(|_| Value::String(outcome.text));
     if let Some(error) = value.get("error").and_then(Value::as_str) {

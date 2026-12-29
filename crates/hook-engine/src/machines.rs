@@ -307,6 +307,31 @@ pub trait Relay: MaybeSend {
     }
 }
 
+/// Where the turn that sent a remote script lives.
+///
+/// A script's `cleanup.add` is recorded on the machine running the turn, not on
+/// the machine the script happens to run on, so that machine has to be
+/// reachable when the turn ends. The relay address is the device id plus the
+/// process instance, because two processes of one computer can be connected at
+/// once (Hook's window and Hook Browser's host).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteOrigin {
+    pub device: String,
+    pub instance: String,
+}
+
+/// What a remote script needs to know about its turn beyond the code itself.
+#[derive(Clone, Debug, Default)]
+pub struct CodeRunRoute {
+    /// The turn's machine, when this script is part of a turn. Cleanup calls go
+    /// there over the relay; an older controller sends none, and cleanup is
+    /// refused on that machine.
+    pub origin: Option<RemoteOrigin>,
+    /// True when the script is itself a cleanup step: it runs after the turn
+    /// and cannot register or cancel cleanup.
+    pub cleanup: bool,
+}
+
 /// The request a controller sends to run a script on another machine, and how
 /// long it waits for the answer. Fifty seconds is the relay's budget, not the
 /// model's timeout.
@@ -314,9 +339,10 @@ pub fn code_run_params(
     chat_id: &str,
     user_initiated: bool,
     request: &RunRequest,
+    route: &CodeRunRoute,
 ) -> (Value, Duration) {
     let timeout_ms = (request.limits.timeout.as_millis() as u64).clamp(1_000, 50_000);
-    let params = json!({
+    let mut params = json!({
         "chatId": chat_id,
         "userInitiated": user_initiated,
         "code": request.code,
@@ -327,6 +353,15 @@ pub fn code_run_params(
         "stackBytes": request.limits.stack_bytes,
         "maxHostCalls": request.limits.max_host_calls,
     });
+    if let Some(origin) = &route.origin {
+        if !origin.device.trim().is_empty() {
+            params["origin"] = Value::String(origin.device.clone());
+            params["originInstance"] = Value::String(origin.instance.clone());
+        }
+    }
+    if route.cleanup {
+        params["cleanup"] = Value::Bool(true);
+    }
     (params, Duration::from_millis(timeout_ms + 5_000))
 }
 
@@ -367,6 +402,7 @@ pub struct RemoteCodeRuntime {
     host_id: String,
     chat_id: String,
     user_initiated: bool,
+    route: CodeRunRoute,
 }
 
 impl RemoteCodeRuntime {
@@ -381,7 +417,16 @@ impl RemoteCodeRuntime {
             host_id: host_id.into(),
             chat_id: chat_id.into(),
             user_initiated,
+            route: CodeRunRoute::default(),
         }
+    }
+
+    /// Send this script as part of a turn: a cleanup step it registers is
+    /// recorded on the machine running the turn (`origin`), and at the end of
+    /// that turn the step runs on the machine the script ran on.
+    pub fn with_route(mut self, route: CodeRunRoute) -> Self {
+        self.route = route;
+        self
     }
 }
 
@@ -389,7 +434,8 @@ impl RemoteCodeRuntime {
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl CodeRuntime for RemoteCodeRuntime {
     async fn run(&self, request: RunRequest, _host: Arc<dyn Host>) -> Execution {
-        let (params, wait) = code_run_params(&self.chat_id, self.user_initiated, &request);
+        let (params, wait) =
+            code_run_params(&self.chat_id, self.user_initiated, &request, &self.route);
         let call = Box::pin(self.relay.rpc(&self.host_id, "code.run", params, wait));
         let stopped = Box::pin(self.relay.stopped(&request.cancel));
         match futures_util::future::select(call, stopped).await {
@@ -597,6 +643,31 @@ mod tests {
         assert_eq!(sent[0].2["userInitiated"], true);
         assert_eq!(sent[0].2["code"], "return 1");
         assert!(sent[0].2["timeoutMs"].as_u64().unwrap() <= 50_000);
+    }
+
+    #[test]
+    fn a_turn_route_travels_with_the_script() {
+        let route = CodeRunRoute {
+            origin: Some(RemoteOrigin {
+                device: "dev_bmo".into(),
+                instance: "inst_1".into(),
+            }),
+            cleanup: false,
+        };
+        let (params, _) = code_run_params("chat_1", true, &request(), &route);
+        assert_eq!(params["origin"], "dev_bmo");
+        assert_eq!(params["originInstance"], "inst_1");
+        assert!(params.get("cleanup").is_none());
+        let cleanup = CodeRunRoute {
+            origin: None,
+            cleanup: true,
+        };
+        let (params, _) = code_run_params("chat_1", true, &request(), &cleanup);
+        assert_eq!(params["cleanup"], true);
+        assert!(params.get("origin").is_none());
+        let (params, _) = code_run_params("chat_1", true, &request(), &CodeRunRoute::default());
+        assert!(params.get("origin").is_none());
+        assert!(params.get("cleanup").is_none());
     }
 
     #[test]

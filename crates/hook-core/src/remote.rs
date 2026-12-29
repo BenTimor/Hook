@@ -187,6 +187,45 @@ struct CodeRunParams {
     memory_bytes: usize,
     stack_bytes: usize,
     max_host_calls: usize,
+    /// The machine running the turn this script is part of, so a `cleanup.add`
+    /// inside it is recorded there over the relay. Absent from an older
+    /// controller, where cleanup is simply unavailable.
+    #[serde(default)]
+    origin: String,
+    #[serde(default)]
+    origin_instance: String,
+    /// True when the script is itself a cleanup step: it runs after the turn
+    /// and cannot register or cancel cleanup (see cleanup.rs).
+    #[serde(default)]
+    cleanup: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CleanupChatParams {
+    chat_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CleanupRegisterParams {
+    chat_id: String,
+    name: String,
+    code: String,
+    #[serde(default)]
+    timeout_secs: Option<f64>,
+    #[serde(default)]
+    machine: String,
+    machine_id: String,
+    #[serde(default)]
+    user_initiated: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CleanupRemoveParams {
+    chat_id: String,
+    name: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -311,6 +350,13 @@ pub async fn handle(
                 .map_err(|error| fail("stop_failed", error))
         }
         "code.run" => code_run(state, decode(params)?).await,
+        // Cleanup a script on this machine registered while the turn runs
+        // elsewhere: the board belongs to the machine running the turn, so
+        // these three keep the pending steps there and run them when that turn
+        // ends.
+        "cleanup.register" => cleanup_register(state, decode(params)?),
+        "cleanup.list" => cleanup_list(state, decode(params)?),
+        "cleanup.remove" => cleanup_remove(state, decode(params)?),
         "question.answer" => {
             let params: QuestionParams = decode(params)?;
             let _ = state.store.load(&params.chat_id).map_err(|_| {
@@ -361,6 +407,7 @@ pub async fn handle(
         "browser.focus" => browser(state, crate::browser::Op::FocusTab, &params).await,
         "browser.navigate" => browser(state, crate::browser::Op::Navigate, &params).await,
         "browser.fill" => browser(state, crate::browser::Op::Fill, &params).await,
+        "browser.type" => browser(state, crate::browser::Op::Type, &params).await,
         "browser.upload" => browser(state, crate::browser::Op::Upload, &params).await,
         "browser.waitForText" => browser(state, crate::browser::Op::Wait, &params).await,
         // The picture a tab shows now, as base64 PNG: the caller turns it into a
@@ -515,6 +562,19 @@ async fn code_run(state: &Arc<AppState>, params: CodeRunParams) -> Result<Value,
         stack_bytes: params.stack_bytes.min(settings.stack_bytes),
         max_host_calls: params.max_host_calls.min(settings.max_host_calls),
     };
+    // Where a `cleanup.add` inside this script goes: back over the relay to the
+    // machine that sent the script and is running the turn, or a refusal when
+    // this script is itself a cleanup step or there is no turn to attach to.
+    let cleanup = if params.cleanup {
+        crate::cleanup::Route::Running
+    } else if !params.origin.trim().is_empty() {
+        crate::cleanup::Route::Remote {
+            device: params.origin.trim().to_string(),
+            instance: params.origin_instance.trim().to_string(),
+        }
+    } else {
+        crate::cleanup::Route::None
+    };
     let request = hook_code::RunRequest {
         code: params.code,
         functions: crate::api::paths(),
@@ -531,10 +591,53 @@ async fn code_run(state: &Arc<AppState>, params: CodeRunParams) -> Result<Value,
         state.clone(),
         params.chat_id,
         params.user_initiated,
+        cleanup,
     );
     let execution = hook_code::QuickJsRuntime.run(request, host).await;
     serde_json::to_value(execution)
         .map_err(|error| fail("internal", format!("Could not encode the execution: {error}")))
+}
+
+/// A cleanup step a script on this machine registered while the turn runs on
+/// another machine: record it on the machine running the turn.
+fn cleanup_register(
+    state: &Arc<AppState>,
+    params: CleanupRegisterParams,
+) -> Result<Value, RpcFailure> {
+    let mut args = json!({
+        "name": params.name,
+        "code": params.code,
+        "machine": params.machine,
+        "machineId": params.machine_id,
+        "userInitiated": params.user_initiated,
+    });
+    if let Some(timeout) = params.timeout_secs {
+        args["timeout"] = json!(timeout);
+    }
+    crate::cleanup::remote_register(state, &params.chat_id, &args)
+        .map_err(|error| fail("cleanup_failed", error))
+}
+
+/// The pending cleanup steps of a conversation, for a script on this machine.
+fn cleanup_list(state: &Arc<AppState>, params: CleanupChatParams) -> Result<Value, RpcFailure> {
+    let chat_id = params.chat_id.trim();
+    if chat_id.is_empty() {
+        return Err(fail("bad_params", "Name a conversation."));
+    }
+    Ok(crate::cleanup::remote_list(state, chat_id))
+}
+
+/// Cancel one pending cleanup step, for a script on this machine.
+fn cleanup_remove(
+    state: &Arc<AppState>,
+    params: CleanupRemoveParams,
+) -> Result<Value, RpcFailure> {
+    let chat_id = params.chat_id.trim();
+    if chat_id.is_empty() {
+        return Err(fail("bad_params", "Name a conversation."));
+    }
+    crate::cleanup::remote_remove(state, chat_id, &params.name)
+        .map_err(|error| fail("cleanup_failed", error))
 }
 
 /// The browser methods, answered from this machine's queue. Params are the

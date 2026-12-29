@@ -117,6 +117,20 @@ impl CodeRuntime for BrowserRuntime {
             .wait_for_answer(&id, receiver, &request, started)
             .await;
 
+        // A browser that polled is running, but its dock and tabs may be closed:
+        // no Hook page is open to host a Worker. That is a window someone shut,
+        // not a broken machine, so the local sandbox runs the script instead —
+        // the same fallback as when no browser is attached, with every host call
+        // still answered here (browser tools go through the queue and do not
+        // need the page). Never leave the machine unavailable for want of a page.
+        if matches!(
+            &answer,
+            Ok(value) if value.get("no_page").and_then(Value::as_bool) == Some(true)
+        ) {
+            let _ = ticket.take_calls();
+            return self.fallback.run(request, host).await;
+        }
+
         let mut execution = match answer {
             Ok(value) => execution_from(&value),
             Err(error) => Execution {
@@ -455,12 +469,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_browser_with_no_page_says_so_instead_of_failing_the_turn() {
+    async fn a_browser_with_no_page_falls_back_to_the_local_sandbox() {
         let tasks = Arc::new(BrowserTasks::new());
-        let runtime = Arc::new(BrowserRuntime::new(
-            tasks.clone(),
-            Arc::new(hook_code::mock::MockRuntime::new(Vec::new())),
-        ));
+        let fallback = Arc::new(hook_code::mock::MockRuntime::new(vec![Execution::ok(
+            Some(json!(7)),
+            String::new(),
+            String::new(),
+        )]));
+        let runtime = Arc::new(BrowserRuntime::new(tasks.clone(), fallback.clone()));
         let host = CountingHost::new(|_| Ok(json!(null)));
 
         // A poll first: a run only goes to an attached browser.
@@ -486,14 +502,17 @@ mod tests {
             json!({
                 "ok": false,
                 "no_page": true,
-                "error": "Hook has no page open to run a script."
+                "error": "Hook has no page open in this browser to run a script."
             }),
         );
 
+        // A closed dock is not a broken machine: the local sandbox runs the
+        // script, and it is not left "Unavailable" until someone opens a page.
         let execution = run.await.expect("the run finished");
-        let error = execution.error.expect("an error");
-        assert_eq!(error.kind, ScriptErrorKind::Unavailable);
-        assert!(error.message.contains("no page open"));
+        assert!(execution.error.is_none(), "{:?}", execution.error);
+        assert_eq!(execution.value, Some(json!(7)));
+        assert_eq!(fallback.requests().len(), 1);
+        assert!(tasks.next().is_none(), "nothing is left for a browser to run");
     }
 
     #[test]

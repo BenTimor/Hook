@@ -329,6 +329,52 @@ fn sleep_checks_the_deadline() {
     assert!(started.elapsed() < Duration::from_secs(2));
 }
 
+struct DeadlineHost {
+    answer: Result<Value, HostError>,
+}
+
+impl Host for DeadlineHost {
+    fn call(&self, _name: &str, _args: &Value) -> Result<Value, HostError> {
+        // Stay in flight past the script's deadline, then answer the way the
+        // host does when the deadline ended the call (a question waiting for
+        // an answer).
+        thread::sleep(Duration::from_millis(220));
+        self.answer.clone()
+    }
+}
+
+fn run_cut_off(answer: Result<Value, HostError>) -> Execution {
+    let request = RunRequest {
+        code: "const a = await ask({ questions: [] }); return a;".into(),
+        functions: vec!["ask".into()],
+        limits: limits(Duration::from_millis(80)),
+        cancel: Cancellation::new(),
+    };
+    futures::executor::block_on(
+        QuickJsRuntime.run(request, Arc::new(DeadlineHost { answer })),
+    )
+}
+
+#[test]
+fn a_host_call_that_timed_out_at_the_deadline_keeps_its_own_sentence() {
+    let execution = run_cut_off(Err(HostError::failed(
+        "execution exceeded its time limit while a question was waiting for the person to answer. The question was taken off their screen and was not answered - no answer reached you.",
+    )
+    .with_code("timeout")
+    .at("ask")));
+    let error = execution.error.expect("a timeout");
+    assert_eq!(error.kind, ScriptErrorKind::Timeout, "{error:?}");
+    assert!(error.message.contains("not answered"), "{error:?}");
+}
+
+#[test]
+fn a_host_call_that_finishes_after_the_deadline_is_a_plain_timeout() {
+    let execution = run_cut_off(Ok(json!({ "answered": true })));
+    let error = execution.error.expect("a timeout");
+    assert_eq!(error.kind, ScriptErrorKind::Timeout, "{error:?}");
+    assert!(error.message.contains("execution exceeded"), "{error:?}");
+}
+
 #[test]
 fn an_undefined_return_is_not_a_value() {
     let execution = run("console.log('done');", Arc::new(TestHost::new()));

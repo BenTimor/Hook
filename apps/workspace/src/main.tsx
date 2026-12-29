@@ -9,9 +9,16 @@ import "./styles/index.css";
 
 import { setPictureLoader } from "@hook/markdown";
 import { applyTheme, cachedTheme } from "@hook/ui";
+import { initErrorReporting, reactRootOptions } from "@hook/ui/observability";
 
 import App from "./App";
 import { pictureDataUrl } from "./lib/bridge";
+
+declare const __HOOK_APP_VERSION__: string;
+
+// Before anything renders: report errors from this window to the desktop project.
+// A production build sends to the built-in DSN; dev builds stay quiet.
+initErrorReporting({ project: "hook-desktop", product: "workspace", version: __HOOK_APP_VERSION__ });
 
 // One id for every picture: a document's Markdown names it, and this is how
 // this window turns one into something an <img> can draw.
@@ -26,7 +33,7 @@ applyTheme(cachedTheme());
 const isMac = /Mac/.test(navigator.platform) || /Mac OS X/.test(navigator.userAgent);
 document.documentElement.dataset.platform = isMac ? "mac" : "other";
 
-createRoot(document.getElementById("root")!).render(
+createRoot(document.getElementById("root")!, reactRootOptions()).render(
   <StrictMode>
     <App />
   </StrictMode>,

@@ -3,8 +3,9 @@ import { AlertCircle, Check, Copy, Flag, Pencil, RefreshCw } from "lucide-react"
 
 import { copyableMarkdown } from "@hook/markdown";
 
+import { AnswerBody } from "./AnswerBody";
 import { copyText } from "./clipboard";
-import { Markdown } from "./Markdown";
+import { isAnswersMessage } from "./chatQuestions";
 import { MessagePaths } from "./Paths";
 import { TurnStats } from "./usage-ui";
 import { WorkGroup, type WorkStep } from "./WorkSteps";
@@ -51,6 +52,13 @@ export interface MessageItemProps<M extends ChatMessage> {
    * once per message, in the place attachments belong for that role.
    */
   renderExtras?: (message: M) => ReactNode;
+  /** The conversation this message is in, for the unsent-answers draft. */
+  conversationId?: string | null;
+  /**
+   * True only for the last turn's message: the `question` blocks inside it are
+   * a form, and every older one is a static record.
+   */
+  questionsInteractive?: boolean;
 }
 
 function ThinkingDots() {
@@ -87,6 +95,8 @@ export function MessageItem<M extends ChatMessage>({
   onEdit,
   onReport,
   renderExtras,
+  conversationId,
+  questionsInteractive,
 }: MessageItemProps<M>) {
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -173,7 +183,11 @@ export function MessageItem<M extends ChatMessage>({
             with a digit, a quote or an emoji still gets it right, and nothing
             here has to know which languages those are. */}
         {message.content.trim() && (
-          <div className="bubble" dir="auto">
+          <div
+            className="bubble"
+            dir="auto"
+            data-answers={isAnswersMessage(message.content) || undefined}
+          >
             {message.content}
           </div>
         )}
@@ -225,7 +239,17 @@ export function MessageItem<M extends ChatMessage>({
     >
       {steps && steps.length > 0 && <WorkGroup steps={steps} live={workLive} />}
 
-      {empty ? <ThinkingDots /> : <Markdown content={body} streaming={streaming} />}
+      {empty ? (
+        <ThinkingDots />
+      ) : (
+        <AnswerBody
+          messageId={message.id}
+          content={body}
+          streaming={streaming}
+          questionsInteractive={questionsInteractive}
+          conversationId={conversationId}
+        />
+      )}
 
       {renderExtras?.(message)}
 

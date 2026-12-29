@@ -36,39 +36,119 @@ export interface Diagram {
 }
 
 /**
- * A box's name: one word, or `id[Label]` when the words a reader sees are not
- * the id.
+ * A box's name in a diagram line.
+ *
+ * Four spellings name a box, and none of them makes the writer invent an id:
+ *
+ * - a word: `שער`, `gateway`, `OBD-II` — the word is the id and the words;
+ * - `id[Label]`: `esp[ESP32 · Wi-Fi]` — a short id for words that carry a
+ *   comma, a colon, brackets or an arrow, or just a shorter name to write;
+ * - a quoted label: `"שקע אבחון OBD-II"` — the words are the box, the quotes
+ *   only delimit them (a comma, colon or arrow inside is text, not grammar);
+ * - a whole phrase: `שקע אבחון OBD-II` — natural writing puts a sentence on a
+ *   box, and the phrase itself is its id, so the same words on another line
+ *   are the same box.
  *
  * `\p{L}`, not `[A-Za-z]`: a diagram in a Hebrew or Arabic reply names its
- * boxes in the words the reply is about - `מחשב, טלפון --> esp[ESP32]` - and
+ * boxes in the words the reply is about — `מחשב, טלפון --> esp[ESP32]` — and
  * that is the same diagram as `pc, phone --> esp[ESP32]`. A name in ASCII only
  * is what made a good Hebrew diagram fail with `line 1: “מחשב” is not a node`,
  * which is the renderer's rule leaking into what a person may write. A mark is
- * allowed inside a name, so a vocalised Hebrew word is still one word.
+ * allowed inside a word, so a vocalised Hebrew word is still one word.
  */
-const NODE = /^([\p{L}\p{N}_][\p{L}\p{N}\p{M}_-]*)(?:\[([^\]]*)\])?$/u;
+const WORD_ID = /^[\p{L}\p{N}_][\p{L}\p{N}\p{M}_-]*$/u;
+const BRACKETED = /^([\p{L}\p{N}_][\p{L}\p{N}\p{M}_-]*)\[([^\]]*)\]$/u;
+const QUOTED = /^"([^"]*)"$/;
+/** What a phrase written bare may not hold: the grammar's own marks and `"`. */
+const PHRASE_FORBIDDEN = /[[\]":]|-->|->/;
+
+interface ParsedNode {
+  id: string;
+  label: string;
+  /** Written as `id[Label]` here, which may settle an earlier label. */
+  bracketed: boolean;
+}
+
+function parseNode(text: string): ParsedNode | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const quoted = QUOTED.exec(trimmed);
+  if (quoted) {
+    const label = quoted[1].trim();
+    return label ? { id: label, label, bracketed: false } : null;
+  }
+  const bracketed = BRACKETED.exec(trimmed);
+  if (bracketed) {
+    const id = bracketed[1];
+    return { id, label: bracketed[2].trim() || id, bracketed: true };
+  }
+  if (WORD_ID.test(trimmed)) return { id: trimmed, label: trimmed, bracketed: false };
+  // A whole phrase is a box. Its words are the id, so nothing has to be
+  // invented to write `שקע אבחון OBD-II --> שער` — and the same phrase on a
+  // later line is the same box. The grammar's own marks need a spelling that
+  // delimits them: `id[…]` or `"…"`.
+  if (!PHRASE_FORBIDDEN.test(trimmed) && /[\p{L}\p{N}]/u.test(trimmed)) {
+    return { id: trimmed, label: trimmed, bracketed: false };
+  }
+  return null;
+}
+
+/** One node reference on a line, and where it sits in the line. */
+export interface Segment {
+  text: string;
+  start: number;
+  end: number;
+}
 
 export function parseDiagram(body: string): Diagram {
   const nodes = new Map<string, DiagramNode>();
   const edges: DiagramEdge[] = [];
 
-  const node = (text: string, lineNumber: number): DiagramNode | null => {
-    const trimmed = text.trim();
-    if (!trimmed) return null;
-    const match = NODE.exec(trimmed);
-    if (!match) {
-      throw new LineError(lineNumber, `“${trimmed}” is not a node. A node is a word, or id[Label].`);
+  /** An id no box uses yet: the one a suggestion shows. */
+  const freshId = () => {
+    for (let index = 1; ; index += 1) {
+      const candidate = `n${index}`;
+      if (!nodes.has(candidate)) return candidate;
     }
-    const id = match[1];
-    const label = (match[2] ?? id).trim() || id;
-    const existing = nodes.get(id);
-    // A label written anywhere settles the words; the id is the address.
+  };
+
+  /**
+   * How words that could not be a node are written instead: `id[those words]`,
+   * or in quotes when they hold a `]` that would close the bracket early.
+   */
+  const suggested = (text: string, id: string): string | null => {
+    if (!text) return null;
+    if (!text.includes("]")) return `${id}[${text}]`;
+    if (!text.includes('"')) return `"${text}"`;
+    return null;
+  };
+
+  const node = (segment: Segment, lineNumber: number, line: string): DiagramNode => {
+    const text = segment.text.trim();
+    const parsed = parseNode(text);
+    if (!parsed) {
+      const id = freshId();
+      const suggestion = suggested(text, id);
+      if (!suggestion) {
+        throw new LineError(
+          lineNumber,
+          `“${text}” is not a node. A node is a word, id[Label], a phrase or "a label in quotes".`,
+        );
+      }
+      // The corrected line, not only the rule: the suggestion replaces the
+      // words that failed, and the id it invented sits next to them.
+      const corrected = `${line.slice(0, segment.start)}${suggestion}${line.slice(segment.end)}`;
+      const fix = corrected === suggestion ? suggestion : `${suggestion}: ${corrected}`;
+      throw new LineError(lineNumber, `“${text}” is not a node. Write it as ${fix}.`);
+    }
+    const existing = nodes.get(parsed.id);
     if (existing) {
-      if (match[2] !== undefined) existing.label = label;
+      // A label written anywhere settles the words; the id is the address.
+      if (parsed.bracketed) existing.label = parsed.label;
       return existing;
     }
-    const made = { id, label };
-    nodes.set(id, made);
+    const made = { id: parsed.id, label: parsed.label };
+    nodes.set(parsed.id, made);
     return made;
   };
 
@@ -79,14 +159,27 @@ export function parseDiagram(body: string): Diagram {
       if (!line) continue;
       const edge = readEdge(line);
       if (!edge) {
-        node(line, index + 1);
+        node({ text: line, start: 0, end: line.length }, index + 1, line);
         continue;
       }
-      const from = edge.from.map((word) => node(word, index + 1));
-      const to = edge.to.map((word) => node(word, index + 1));
+      // Both sides of an arrow are a box: `A -->` with nothing after it is a
+      // line with a hole in it, not a box on its own.
+      if (edge.from.length === 0 || edge.to.length === 0) {
+        const id = freshId();
+        const corrected =
+          edge.from.length === 0
+            ? `${id}[Label] ${line.slice(edge.arrowStart).trimStart()}`
+            : `${line.slice(0, edge.arrowEnd).trimEnd()} ${id}[Label]`;
+        const side = edge.from.length === 0 ? "left" : "right";
+        throw new LineError(
+          index + 1,
+          `“${line}” has no box on its ${side}. Write ${corrected}.`,
+        );
+      }
+      const from = edge.from.map((segment) => node(segment, index + 1, line));
+      const to = edge.to.map((segment) => node(segment, index + 1, line));
       for (const source of from) {
         for (const target of to) {
-          if (!source || !target) continue;
           edges.push({ from: source.id, to: target.id, label: edge.label });
         }
       }
@@ -106,15 +199,23 @@ class LineError extends Error {
   }
 }
 
+/** `#` starts a comment, except inside a label or a quoted string. */
 function stripComment(line: string): string {
-  let quote: string | null = null;
+  let quote = false;
+  let depth = 0;
   for (let at = 0; at < line.length; at += 1) {
     const character = line[at];
-    if (quote) {
-      if (character === quote) quote = null;
+    if (depth > 0) {
+      if (character === "[") depth += 1;
+      else if (character === "]") depth -= 1;
       continue;
     }
-    if (character === '"') quote = character;
+    if (quote) {
+      if (character === '"') quote = false;
+      continue;
+    }
+    if (character === '"') quote = true;
+    else if (character === "[") depth += 1;
     else if (character === "#") return line.slice(0, at);
   }
   return line;
@@ -123,59 +224,121 @@ function stripComment(line: string): string {
 /**
  * One line, split where the line is data rather than a label.
  *
- * A label is prose - `ets[Member list, roles, presence in ETS]` - so a comma in
+ * A label is prose — `ets[Member list, roles, presence in ETS]` — so a comma in
  * it is a comma, not another node, and a colon in it is a colon, not the words
- * on an arrow. Everything outside `[...]` is the grammar; everything inside is
- * text. Splitting on the raw characters instead is what made a perfectly good
- * diagram fail with "line 9: is not a node".
+ * on an arrow. A quoted label is the same kind of text: `"א, ב" --> ג` is one
+ * box whose words carry a comma. Everything outside `[...]` and `"..."` is the
+ * grammar; everything inside is text. Splitting on the raw characters instead
+ * is what made a perfectly good diagram fail with "line 9: is not a node".
+ *
+ * The node references come back with their offsets in the line, so an error
+ * can show the corrected line with only the words that failed replaced.
  */
-export function readEdge(line: string): { from: string[]; to: string[]; label?: string } | null {
+export function readEdge(line: string): {
+  from: Segment[];
+  to: Segment[];
+  label?: string;
+  /** Where the arrow itself sits in the line. */
+  arrowStart: number;
+  arrowEnd: number;
+} | null {
   const arrow = findOutside(line, (at) => line.startsWith("-->", at) || line.startsWith("->", at));
   if (arrow === null) return null;
   const width = line.startsWith("-->", arrow) ? 3 : 2;
   const left = line.slice(0, arrow);
-  const right = line.slice(arrow + width);
+  const rightStart = arrow + width;
+  const right = line.slice(rightStart);
 
   // `A --> B : what it carries`, with the colon outside a label.
   const colon = findOutside(right, (at) => right[at] === ":");
   const target = colon === null ? right : right.slice(0, colon);
   const label = colon === null ? undefined : right.slice(colon + 1).trim() || undefined;
 
-  return { from: splitOutside(left), to: splitOutside(target), label };
+  return {
+    from: splitSegments(left, 0),
+    to: splitSegments(target, rightStart),
+    label,
+    arrowStart: arrow,
+    arrowEnd: rightStart,
+  };
 }
 
 /** `A, B[label, with a comma]` → `["A", "B[label, with a comma]"]`. */
 export function splitOutside(text: string): string[] {
-  const parts: string[] = [];
+  return splitSegments(text, 0).map((segment) => segment.text);
+}
+
+/** The comma-separated references in `text`, with their offsets plus `offset`. */
+function splitSegments(text: string, offset: number): Segment[] {
+  const segments: Segment[] = [];
   let depth = 0;
+  let quote = false;
   let start = 0;
+  const push = (end: number) => {
+    const raw = text.slice(start, end);
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const lead = raw.length - raw.trimStart().length;
+    segments.push({
+      text: trimmed,
+      start: offset + start + lead,
+      end: offset + start + lead + trimmed.length,
+    });
+  };
   for (let at = 0; at < text.length; at += 1) {
     const character = text[at];
-    if (character === "[") depth += 1;
-    else if (character === "]") depth = Math.max(0, depth - 1);
-    else if (character === "," && depth === 0) {
-      parts.push(text.slice(start, at));
+    if (depth > 0) {
+      if (character === "[") depth += 1;
+      else if (character === "]") depth -= 1;
+      continue;
+    }
+    if (quote) {
+      if (character === '"') quote = false;
+      continue;
+    }
+    if (character === '"') quote = true;
+    else if (character === "[") depth += 1;
+    else if (character === ",") {
+      push(at);
       start = at + 1;
     }
   }
-  parts.push(text.slice(start));
-  return parts.map((part) => part.trim()).filter(Boolean);
+  push(text.length);
+  return segments;
 }
 
 /**
- * The first offset outside a label where `wanted` says yes, or null.
+ * The first offset outside a label (or a quoted label) where `wanted` says yes,
+ * or null.
  *
  * A node id is a word, so the first colon after the arrow is the arrow's label
- * and a colon inside `[...]` is prose: `a[Key: value] --> b` has no label on its
- * arrow, and `a --> b : what it carries` has one.
+ * and a colon inside `[...]` or `"..."` is prose: `a[Key: value] --> b` has no
+ * label on its arrow, and `a --> b : what it carries` has one. A comma or an
+ * arrow inside quotes is the same kind of prose.
  */
 function findOutside(text: string, wanted: (at: number) => boolean): number | null {
   let depth = 0;
+  let quote = false;
   for (let at = 0; at < text.length; at += 1) {
     const character = text[at];
-    if (character === "[") depth += 1;
-    else if (character === "]") depth = Math.max(0, depth - 1);
-    if (depth === 0 && wanted(at)) return at;
+    if (depth > 0) {
+      if (character === "[") depth += 1;
+      else if (character === "]") depth -= 1;
+      continue;
+    }
+    if (quote) {
+      if (character === '"') quote = false;
+      continue;
+    }
+    if (character === '"') {
+      quote = true;
+      continue;
+    }
+    if (character === "[") {
+      depth += 1;
+      continue;
+    }
+    if (wanted(at)) return at;
   }
   return null;
 }

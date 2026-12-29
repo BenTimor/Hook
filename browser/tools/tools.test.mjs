@@ -274,6 +274,7 @@ test("the matrix runs both sign-in states, the sandbox and both halves of the ch
       "signed out",
       "signed in",
       "the sandbox",
+      "a dialog",
       "its own host",
       "the channel",
     ],
@@ -293,6 +294,14 @@ test("the matrix runs both sign-in states, the sandbox and both halves of the ch
   assert.equal(sandbox(matrixPlan({ channelAlive: true, channelProduct: "chat" })).skip, null);
   assert.match(
     sandbox(matrixPlan({ channelAlive: true, channelProduct: "chat", ownHost: true })).skip,
+    /publishes that descriptor/,
+  );
+  // The dialog check publishes the same descriptor, so the same rule applies.
+  const dialog = (plan) => plan.find((check) => check.name === "a dialog");
+  assert.ok(dialog(quiet).argv.includes("--dialogs"));
+  assert.equal(dialog(quiet).skip, null);
+  assert.match(
+    dialog(matrixPlan({ channelAlive: true, channelProduct: "chat", ownHost: true })).skip,
     /publishes that descriptor/,
   );
 });

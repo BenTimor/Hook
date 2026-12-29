@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -129,3 +130,157 @@ test("the analytics overview is for the two owner accounts only", async (t) => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("the per-user journey views answer the owners only and show what happened", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "hook-admin-users-test-"));
+  const dbPath = join(directory, "signups.sqlite");
+  const api = createPlatform(
+    {
+      WAITLIST_ORIGIN: "http://127.0.0.1:5173",
+      WAITLIST_DB_PATH: dbPath,
+      GOOGLE_CLIENT_ID: clientId,
+      GOOGLE_CLIENT_SECRET: "fixture",
+      WAITLIST_SESSION_SECRET: secret,
+    },
+    { verifyGoogle: async () => { throw new Error("unused"); } },
+  );
+  const app = express();
+  app.use("/api", api.router);
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise((done) => server.once("listening", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const db = api.db;
+  assert.ok(db);
+
+  const insert = db.prepare(
+    `INSERT INTO waitlist_signups (google_subject, email, name, waitlist_status, plan, approved_at)
+     VALUES (?, ?, ?, 'approved', ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`,
+  );
+  insert.run(OWNER, "owner@example.test", "Owner", "pro");
+  insert.run("person-1", "person1@example.test", "Person One", "free");
+  insert.run("person-2", "person2@example.test", "", "free");
+
+  db.prepare(
+    `INSERT INTO devices (google_subject, device_id, name, platform, arch, app_version, product)
+     VALUES ('person-1', 'dev-1', 'BMO', 'windows', 'x86_64', '0.6.12', 'chat')`,
+  ).run();
+  db.prepare(
+    `INSERT INTO usage_events (google_subject, status, model, prompt_tokens, completion_tokens, cache_hit_tokens)
+     VALUES ('person-1', 200, 'deepseek-chat', 1000, 50, 400)`,
+  ).run();
+  db.prepare(
+    `INSERT INTO client_events (google_subject, kind, plan, product, app_version, detail)
+     VALUES ('person-1', 'turn_replied', 'free', 'chat', '0.6.12', 'hook')`,
+  ).run();
+  db.prepare(
+    `INSERT INTO client_events (google_subject, kind, plan, product, app_version)
+     VALUES ('person-1', 'app_opened', 'free', 'chat', '0.6.12')`,
+  ).run();
+  const chatBody = gzipSync(
+    Buffer.from(JSON.stringify({ meta: { title: "First chat" }, messages: [{}, {}, {}] })),
+  );
+  db.prepare(
+    `INSERT INTO sync_chats (google_subject, chat_id, seq, updated_at, deleted, hash, body)
+     VALUES ('person-1', 'chat-1', 1, ?, 0, 'hash-1', ?)`,
+  ).run(Date.now(), chatBody);
+  db.prepare(
+    `INSERT INTO account_providers (google_subject, provider_id, name, model, models, updated_at)
+     VALUES ('person-1', 'prov-1', 'My gateway', 'qwen', '["qwen","llama"]', ?)`,
+  ).run(Date.now());
+  db.prepare(
+    `INSERT INTO credit_ledger (google_subject, delta_micros, kind, note, created_at)
+     VALUES ('person-1', 5000000, 'grant', 'welcome credit', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`,
+  ).run();
+  db.prepare(
+    `INSERT INTO ai_reports (google_subject, reason, content)
+     VALUES ('person-1', 'bad_answer', 'the reply') `,
+  ).run();
+
+  const call = (path, note) =>
+    fetch(`${origin}${path}`, {
+      headers: note === null ? {} : { cookie: note },
+    });
+
+  try {
+    await t.test("no account and ordinary accounts are refused", async () => {
+      assert.equal((await call("/api/admin/users", null)).status, 401);
+      assert.equal((await call("/api/admin/users", receiptFor("person-1"))).status, 403);
+      assert.equal((await call("/api/admin/user?subject=person-1", null)).status, 401);
+      assert.equal((await call("/api/admin/user?subject=person-1", receiptFor("person-1"))).status, 403);
+      assert.equal((await call("/api/admin/lately", receiptFor("person-1"))).status, 403);
+    });
+
+    await t.test("the users list carries counts and the last activity", async () => {
+      const response = await call("/api/admin/users", receiptFor(OWNER));
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.equal(body.users.length, 3);
+      const person = body.users.find((user) => user.email === "person1@example.test");
+      assert.ok(person, "person-1 is listed");
+      assert.equal(person.devices, 1);
+      assert.equal(person.chats, 1);
+      assert.equal(person.requests, 1);
+      assert.equal(person.events, 2);
+      assert.equal(person.providers, 1);
+      assert.equal(person.creditsMicros, 5000000);
+      assert.equal(person.plan, "free");
+      assert.equal(person.isOwner, false);
+      assert.ok(person.lastActive, "lastActive is an ISO time");
+      assert.ok(body.users.find((user) => user.email === "owner@example.test").isOwner);
+    });
+
+    await t.test("one account's journey is a timeline of what it did", async () => {
+      const response = await call("/api/admin/user?subject=person-1", receiptFor(OWNER));
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.equal(body.user.email, "person1@example.test");
+      assert.equal(body.devices.length, 1);
+      assert.equal(body.devices[0].name, "BMO");
+      assert.equal(body.providers[0].name, "My gateway");
+      assert.equal(body.providers[0].models, 2);
+      assert.equal(body.usage.requests, 1);
+      assert.equal(body.usage.byModel[0].model, "deepseek-chat");
+      assert.equal(body.usage.byDay.length, 1);
+      assert.equal(body.chats[0].title, "First chat");
+      assert.equal(body.chats[0].messages, 3);
+      assert.equal(body.clientEvents.length, 2);
+      assert.equal(body.ledger[0].deltaMicros, 5000000);
+      const kinds = new Set(body.timeline.map((item) => item.kind));
+      for (const kind of ["signup", "event", "device", "chat", "credit", "provider"]) {
+        assert.ok(kinds.has(kind), `the timeline has a ${kind} entry`);
+      }
+    });
+
+    await t.test("an unknown subject is a plain 404 and a missing one a 400", async () => {
+      const missing = await call("/api/admin/user?subject=nobody", receiptFor(OWNER));
+      assert.equal(missing.status, 404);
+      assert.equal((await missing.json()).error.code, "not_found");
+      const unnamed = await call("/api/admin/user", receiptFor(OWNER));
+      assert.equal(unnamed.status, 400);
+      assert.equal((await unnamed.json()).error.code, "missing_subject");
+    });
+
+    await t.test("lately merges events, signups, devices, usage and reports", async () => {
+      const response = await call("/api/admin/lately?hours=24", receiptFor(OWNER));
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      const kinds = new Set(body.items.map((item) => item.kind));
+      for (const kind of ["event", "signup", "device", "usage", "credit", "report"]) {
+        assert.ok(kinds.has(kind), `lately has a ${kind} item`);
+      }
+      const event = body.items.find((item) => item.kind === "event" && item.event === "turn_replied");
+      assert.equal(event.who, "person1@example.test");
+      assert.equal(event.detail, "hook");
+      const sorted = [...body.items].sort((a, b) => String(b.at).localeCompare(String(a.at)));
+      assert.deepEqual(body.items.map((item) => item.at), sorted.map((item) => item.at));
+      const narrow = await (await call("/api/admin/lately?hours=1", receiptFor(OWNER))).json();
+      assert.ok(Array.isArray(narrow.items));
+      assert.ok(narrow.items.length > 0, "the seeded activity is inside the last hour");
+    });
+  } finally {
+    await new Promise((done) => server.close(done));
+    api.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+

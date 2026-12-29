@@ -125,9 +125,12 @@ Contents:
   name back only for the old dispatcher. `stability::the_declaration_does_not_
   change_by_accident` is a digest of the declaration: a deliberate change updates
   it, an accidental one fails. `src/docs.rs` and `src/schemas/docs.rs` add
-  `api.search` (case-insensitive regex over names, descriptions and parameter
-  names), `api.read` (signature, schema, return notes, usage) and
-  `extensions.call`. The prefix carries only `api::HOT`; extension tools join the
+  `api.search` (case-insensitive regex over names, descriptions, parameter
+  names and the per-function documentation), `api.read` (signature, schema,
+  exact result shape, errors, per-machine notes, usage) and
+  `extensions.call`. Every schema entry carries a `documentation` object
+  (`returns` or per-`action` shapes, `errors`, `notes`) as static data;
+  a test fails when a declared function or action has none. The prefix carries only `api::HOT`; extension tools join the
   same searchable registry.
 - `crates/hook-core/src/extensions.rs` — installed extensions: manifests,
   discovery/install/enable/remove, QuickJS runtimes on their own threads, the
@@ -146,6 +149,14 @@ Contents:
   no capability and the phone answers it as a desktop does. A turn's first
   assistant placeholder is replaced by the engine's first assistant message; a
   cancelled or failed turn leaves an aborted/error message rather than a spinner.
+- `crates/hook-core/src/cleanup.rs` — cleanup steps a turn registers through
+  `cleanup.add({ name, code } | { name, fn })` and the machine runs when the turn
+  ends: the per-conversation board persisted in `<data>/cleanup.json` (`Step`),
+  `host_call` for `cleanup.add/list/remove` (local board or relayed to the machine
+  running the turn), `finish_turn` from `turn::finish` (last-registered first,
+  once each, own timeout, one failing does not stop the rest, results as a hidden
+  system note), `recover` at boot, and `run_remote` through `code.run` with
+  `cleanup: true`. See `docs/agent-engine.md`.
 - `crates/hook-core/src/local_tools.rs` — `fs` (read/write/edit/list/stat/mkdir/
   remove/rename/search), `shell.run` and `cwd.get`/`cwd.set`. Paths resolve
   against `Settings::chat_cwd` on this machine; `cwd` is device-local. `shell.run`
@@ -216,7 +227,11 @@ Contents:
   question whose turn died reads `expired` instead of answerable. `ask_tool` is
   the one door for the chat agent's turn and for a function called from an
   `execute_code` sandbox; `answer_question` / `question.answer` are the two ways
-  in. `docs/questions.md` is the whole story.
+  in. The execution's deadline reaches the wait: when it passes first the card
+  expires at once and the tool result says the question was not answered. An
+  agent that cannot continue asks at the end of its turn instead, with a fenced
+  `question` block inside its message (`packages/chat/src/chatQuestions.ts`).
+  `docs/questions.md` is the whole story.
 - `crates/hook-core/src/browser.rs` — reading a tab, from anywhere, and doing
   something to it. A page belongs to a machine, so the browser tools are machine
   operations like the agent ones and take a `machine`; the machine with the
@@ -227,8 +242,11 @@ Contents:
   crosses the wire — never a whole page — and slicing and searching happen on the
   machine that owns the tab. `list_tabs`/`read_page`/`find_in_page` are the fixed
   vocabulary for reading; `wait_for_text` waits in the page on the same composed
-  text; `browser_fill` and `browser_upload` fill long fields and file inputs
-  (upload through one attached CDP session); `open_tab`/`show_tab`/
+  text; `browser_fill` replaces a field's whole content (an input's value, or
+  a contenteditable through the editing pipeline so newlines are real breaks),
+  `browser_type` types into it character by character after what it holds, and
+  `browser_upload` puts local files into a file input (upload through one
+  attached CDP session); `open_tab`/`show_tab`/
   `switch_tab`/`close_tab`/`navigate` are the strip, and normal open/close/switch
   are protocol calls (`Target.createTarget`, `Page.close`, `Page.bringToFront`,
   `Page.navigate`) because a tab is the browser's to draw — `hidden: true` keeps
@@ -238,9 +256,12 @@ Contents:
   conversation as a picture message (the model sees it, the user sees what it
   looked at); `run_js` evaluates a script with `AGENT_RUNTIME`
   (`resources/browser-agent.js`, installed into the page as `__hook`: shadow-DOM
-  snapshots, top-layer dialogs, fill, wait, state) and `browser_cdp` sends one raw
-  DevTools protocol command, so a new capability is a change here and not a new
-  tool. Both keep the relay's 60-second RPC budget in mind: `CDP_WAIT` is 50s and
+  snapshots, top-layer dialogs, fill and per-character type, wait, state) and
+  `browser_cdp` sends one raw DevTools protocol command, so a new capability is
+  a change here and not a new tool. A tab blocked by a JavaScript dialog is
+  named in `browser.tabs` and refused at once with the dialog's sentence, and
+  `browser_cdp Page.handleJavaScriptDialog` answers it through the browser's own
+  dialog manager (`browser/dialog/hook_dialog.cc`, patch 0032). Both keep the relay's 60-second RPC budget in mind: `CDP_WAIT` is 50s and
   a script is stopped at 40. `Capabilities::browser`
   is what makes a read local; every other product reaches it over the relay
   (`browser.*`).
@@ -310,6 +331,11 @@ Contents:
   compiles none of `commands.rs`, `update.rs` or any Tauri type — so a new IPC
   command needs no host branch, and a capability that only makes sense with a
   window must not be read from the backend's shared code.
+- `crates/hook-core/src/observability.rs` — Sentry error reporting for every
+  product's backend: the DSN per product, `init` (called once from
+  `boot::start`), the account subject or anonymous install id as the user id,
+  `report` for the few explicit failure points, and the `before_send` scrub that
+  keeps events free of request data and content. See [Error reporting](observability.md).
 - `crates/hook-core/src/auth.rs` — device flow, the shared
   `account.json` under `lib.rs::shared_dir()`, per-product mirrors, git-token
   rotation,
@@ -384,6 +410,10 @@ Contents:
   back or adding it to undo history; the same path updates task and milestone
   descriptions. `documentUpdates.ts` keeps unchanged text and cursor positions
   outside the edit intact, with `pnpm test:workspace` covering the mapping.
+  `documentZoom.ts` is the reader's zoom of a document — the step ladder, the
+  wheel/pinch accumulator and the localStorage setting — never part of the
+  document's Markdown; `DocumentEditor` applies it as CSS zoom on the editor
+  and `paged.ts` measures page heights at that zoom.
 - `crates/hook-core/src/{provider,import,update,reports}.rs` — SSE client
   (`ProviderTarget` resolves each turn to Hook's proxy or the user's own
   endpoint), the ChatGPT/Claude export readers, the release index and update
@@ -555,9 +585,12 @@ The packages every product builds its surface from.
   the prompt always says that the final message is the complete answer, so the
   same reply works in both views. A sub-agent uses the same turn and the same
   rule.
-  `QuestionItem.tsx` is the agent's question: a card that is its own thread block
-  in both views (radio list, checkboxes, free text, a note per question, one
-  Submit), because the turn is parked on it — see `docs/questions.md`.
+  `QuestionItem.tsx` is the mid-turn question card: its own thread block in both
+  views (radio list, checkboxes, free text, a note per question, one Submit),
+  because the turn is parked on it. `InlineQuestions.tsx` draws the end-of-turn
+  `question` blocks inside the last turn's message (static on older ones), with
+  the picked answers kept in `questionDrafts.ts` for the `Answers` chip and the
+  `Send answers` button — see `docs/questions.md`.
   `apps/chat/src/components/{Thread,Composer}.tsx` are the thin store adapters;
   a product supplies the pictures (`renderExtras`) and what Report means
   (`onReport`). A `compaction` message is hidden and drawn by `CompactionItem` in
@@ -699,6 +732,10 @@ the roles; the tokens below are the values.
   product shares: grouped categories on the left, one page on the right, and the
   chosen page remembered in `localStorage`. A host supplies the pages and a
   `storageKey`; account, sync and model behaviour stay in the product.
+- `packages/ui/src/observability.ts` — the web frontends' Sentry setup
+  (`@hook/ui/observability`): `initErrorReporting` with the project's DSN,
+  release, environment and scrub, and `reactRootOptions` for React 19 render
+  errors. `docs/observability.md` has the rule.
 - `packages/chat/src/settings/` — the one Settings page directory
   (`pages.tsx`: groups, labels, icons, descriptions and order for General,
   Conversations, Account & Credits, Models, Memory, Data & Sync, Devices &
@@ -746,6 +783,11 @@ the roles; the tokens below are the values.
   it only calls public `https` hosts (a local deployment may call loopback; no
   redirects are followed) and it rate-limits per address. The key is never
   logged, stored or put in an error message.
+- `server/errors.mjs` — Sentry error reporting for the account service
+  (`hook-server`): the DSN and its override, a small envelope client over
+  `fetch`, and `installProcessHandlers` for uncaught exceptions and unhandled
+  rejections. Quiet outside a production container and in tests. See
+  [Error reporting](observability.md).
 - `server/platform.mjs` — mounts signup (the `waitlist_signups` row and its
   `/api/waitlist` routes keep that name; signing up creates an approved `free`
   account, and a first native Google sign-in does too, so there is no waitlist
@@ -891,10 +933,13 @@ the roles; the tokens below are the values.
   started at browser startup by
   `browser/startup/hook_extra_parts.cc`, patch 0021 — not by a page, because a
   read has to work with the side panel closed), `browser/tabs/hook_page.cc` reads
-  a tab's visible text in an isolated world, `browser/cdp/hook_cdp.cc` attaches a
-  `DevToolsAgentHost` to a tab and answers exactly one protocol command (the
+  a tab's visible text in an isolated world (with a 12-second reply timeout so
+  a frozen tab cannot outlast the host's wait), `browser/cdp/hook_cdp.cc` attaches
+  a `DevToolsAgentHost` to a tab and answers exactly one protocol command (the
   browser process is the only place a page can be driven from; nothing listens on
-  a port), and
+  a port), `browser/dialog/hook_dialog.cc` describes and answers the JavaScript
+  dialog blocking a tab (`alert`/`confirm`/`prompt` through
+  `TabModalDialogManager`, `beforeunload` through `AppModalDialogQueue`), and
   `browser/channel/` is the client for a *running* Hook host's loopback channel
   (`crates/hook-core/src/channel.rs`) — the browser process makes those calls
   because a `chrome://` renderer is killed for a cross-scheme request, and that is
@@ -909,7 +954,10 @@ the roles; the tokens below are the values.
   panel, `--newtab`, `--codecs`, the component updater's allowlist
   (`--components`, which fails on a name that should not be there and on one that
   should), `--host` for the launch (the pid, the
-  `browser` product, and the browser's own descriptor file), and `--channel`
+  `browser` product, and the browser's own descriptor file), `--dialogs` for a
+  tab's JavaScript dialog (named in `browser.tabs`, refused at once, answered by
+  `Page.handleJavaScriptDialog`, and an in-flight `alert()` command cancelled
+  with the dialog named), and `--channel`
   against a running app — or against `hook --headless`, the chat app with no
   window. It is one launch per configuration that a launch flag decides and one
   shared launch for the rest, so it costs about a minute and a half; a check that

@@ -65,8 +65,83 @@ test("a body with nothing in it says so", () => {
   assert.match(parseDiagram("   \n\n").problem ?? "", /at least one node/);
 });
 
-test("a word that cannot be a node names its line", () => {
-  assert.match(parseDiagram("A --> B\nthis is not a node").problem ?? "", /line 2: “this is not a node”/);
+test("a line that cannot be a node names it and shows the corrected line", () => {
+  // Words with no grammar in them are a box of their own (see below); what
+  // still cannot be one is told how to be written, with an id to use.
+  const problem = parseDiagram("A --> B\nTime: 10:30 --> B").problem ?? "";
+  assert.match(problem, /line 2: “Time: 10:30” is not a node\./);
+  assert.match(problem, /Write it as n1\[Time: 10:30\]: n1\[Time: 10:30\] --> B\./);
+});
+
+test("the suggestion names an id no box uses yet", () => {
+  const problem = parseDiagram("n1 --> B\nTime: 1 --> B").problem ?? "";
+  assert.match(problem, /Write it as n2\[Time: 1\]: n2\[Time: 1\] --> B\./);
+});
+
+test("a phrase with no arrow is a box of its own, spaces and all", () => {
+  // The diagram from the report: a whole sentence where a single word was
+  // expected failed with “שקע אבחון OBD-II” is not a node.
+  const diagram = parseDiagram(
+    ["שקע אבחון OBD-II --> שער", "שער --> מנוע, תיבת הילוכים, ABS, כריות אוויר"].join("\n"),
+  );
+  assert.equal(diagram.problem, undefined);
+  assert.deepEqual(
+    diagram.nodes.map((node) => node.label),
+    ["שקע אבחון OBD-II", "שער", "מנוע", "תיבת הילוכים", "ABS", "כריות אוויר"],
+  );
+  assert.equal(diagram.edges.length, 5);
+  assert.deepEqual(
+    diagram.edges.slice(0, 2).map((edge) => `${edge.from}>${edge.to}`),
+    ["שקע אבחון OBD-II>שער", "שער>מנוע"],
+  );
+  // The phrase's own words are its id, so it can also be a line by itself.
+  const alone = parseDiagram("שקע אבחון OBD-II\nשקע אבחון OBD-II --> שער");
+  assert.equal(alone.problem, undefined);
+  assert.equal(alone.nodes.length, 2);
+});
+
+test("a quoted label is a node in its own right", () => {
+  const diagram = parseDiagram('"שקע אבחון OBD-II" --> שער');
+  assert.equal(diagram.problem, undefined);
+  assert.deepEqual(
+    diagram.nodes.map((node) => node.label),
+    ["שקע אבחון OBD-II", "שער"],
+  );
+  // Quotes only delimit the words: the same words bare are the same box.
+  const both = parseDiagram('"שקע אבחון OBD-II"\nשקע אבחון OBD-II --> שער');
+  assert.equal(both.nodes.length, 2);
+  assert.equal(both.edges.length, 1);
+  // Inside quotes a comma, a colon and an arrow are prose, not grammar.
+  const prose = parseDiagram('"א, ב" --> "x: y --> z"');
+  assert.equal(prose.problem, undefined);
+  assert.deepEqual(
+    prose.nodes.map((node) => node.label),
+    ["א, ב", "x: y --> z"],
+  );
+  assert.equal(prose.edges[0].label, undefined);
+});
+
+test("an arrow with no box on one side is an error that shows the fix", () => {
+  assert.equal(
+    parseDiagram("שער -->").problem,
+    "line 1: “שער -->” has no box on its right. Write שער --> n1[Label].",
+  );
+  assert.equal(
+    parseDiagram("--> שער").problem,
+    "line 1: “--> שער” has no box on its left. Write n1[Label] --> שער.",
+  );
+  // A colon with nothing before it is the same hole on the right.
+  assert.equal(
+    parseDiagram("A --> : label").problem,
+    "line 1: “A --> : label” has no box on its right. Write A --> n1[Label].",
+  );
+});
+
+test("a hash inside a label or quotes is text, not a comment", () => {
+  const diagram = parseDiagram('a[Issue #5] --> b\n"#1: first" --> a');
+  assert.equal(diagram.problem, undefined);
+  assert.equal(diagram.nodes.find((node) => node.id === "a")?.label, "Issue #5");
+  assert.ok(diagram.nodes.some((node) => node.label === "#1: first"));
 });
 
 test("a box sits one column to the right of whatever feeds it", () => {

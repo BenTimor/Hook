@@ -28,6 +28,8 @@
 #include "base/supports_user_data.h"
 #include "base/timer/timer.h"
 #include "base/values.h"
+#include "hook/browser/cdp/hook_cdp.h"
+#include "hook/browser/dialog/hook_dialog.h"
 #include "hook/common/hook.mojom.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/remote.h"
@@ -97,6 +99,18 @@ class BrowserService : public base::SupportsUserData::Data {
   void Answer(const std::string& id, base::DictValue reply);
   void Schedule(base::TimeDelta delay);
 
+  // A protocol command waiting for its answer, so a JavaScript dialog opening
+  // on its tab can be answered at once instead of freezing the tool call.
+  struct PendingCdp {
+    std::string tab;
+    std::string method;
+    CdpCancel cancel;
+  };
+  // Watches the tabs of commands in flight while one is waiting; see
+  // CheckPendingDialogs.
+  void CheckPendingDialogs();
+  void StopDialogWatchIfIdle();
+
   // A visible tab id or a hidden tab owned by this profile.
   content::WebContents* FindTab(const std::string& id);
   content::WebContents* FindTaskTab(const base::DictValue& task,
@@ -112,6 +126,10 @@ class BrowserService : public base::SupportsUserData::Data {
   std::unique_ptr<CodeRunnerDesk> code_;
   base::OneShotTimer timer_;
   base::OneShotTimer watchdog_;
+  // Commands waiting on a page, by task id, and the watch that notices a
+  // dialog opening on one of their tabs.
+  std::map<std::string, PendingCdp> pending_cdp_;
+  base::RepeatingTimer dialog_timer_;
   bool polling_ = false;
   bool started_ = false;
   // Consecutive polls with no host answering: a browser with no Hook running

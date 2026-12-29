@@ -46,12 +46,15 @@ supply MinGit's corresponding source, which is the upstream release above.
 
 ### Rust crates
 
-The full dependency tree is pinned in `Cargo.lock` (581 crates). All of it is
+The full dependency tree is pinned in `Cargo.lock` (623 crates; the eleven
+`AGPL-3.0-only` entries are Hook's own workspace crates). All of it is
 permissively licensed: predominantly `MIT OR Apache-2.0`, plus BSD-3-Clause,
 ISC, Unicode-3.0, Zlib, Unlicense and a handful of `MPL-2.0` crates. There are
-**no** GPL or AGPL crates in the tree. `MPL-2.0` permits relicensing under the
-AGPL, so it imposes nothing on Hook's own source beyond keeping those files'
-notices.
+**no** third-party GPL or AGPL crates in the tree. `MPL-2.0` permits relicensing
+under the AGPL, so it imposes nothing on Hook's own source beyond keeping those
+files' notices. Error reporting uses the `sentry` crate family (`sentry`,
+`sentry-core`, `sentry-types`, `sentry-backtrace`, `sentry-contexts`,
+`sentry-panic`), all Apache-2.0, with its permissive transport dependencies.
 
 To reproduce the survey:
 
@@ -62,11 +65,15 @@ cargo license --avoid-build-deps --avoid-dev-deps
 
 ### npm packages
 
-The full tree is pinned in `pnpm-lock.yaml` (442 packages). All of it is
+The full tree is pinned in `pnpm-lock.yaml` (414 packages). All of it is
 permissively licensed: MIT, Apache-2.0, BSD-2/3-Clause, ISC, 0BSD, Unlicense,
-BlueOak-1.0.0, OFL-1.1 (two bundled fonts, `@fontsource-variable/inter` and
-`@fontsource-variable/jetbrains-mono`, which are distributed under the SIL Open
-Font License) and two `MPL-2.0` packages. There are **no** GPL or AGPL packages.
+BlueOak-1.0.0, OFL-1.1 (the bundled fonts, `@fontsource-variable/inter`,
+`@fontsource-variable/jetbrains-mono` and
+`@fontsource-variable/instrument-sans`, which are distributed under the SIL
+Open Font License) and two `MPL-2.0` packages. There are **no** GPL or AGPL
+packages. Error reporting in the web frontends uses `@sentry/react` and its
+`@sentry/*` dependencies, all MIT; the account service uses no Sentry package
+(its envelope client in `server/errors.mjs` is Hook's own code).
 
 `OFL-1.1` has one obligation worth knowing: the fonts may not be sold on their
 own, and any modified version must not use the reserved font name.

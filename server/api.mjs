@@ -6,6 +6,7 @@ import { json, Router } from "express";
 import { OAuth2Client } from "google-auth-library";
 import content from "../waitlist/content.json" with { type: "json" };
 import { storeListing } from "./releases.mjs";
+import { captureError } from "./errors.mjs";
 import { createWebAccount, webProduct } from "./web-account.mjs";
 
 const FLOW_SECONDS = 600;
@@ -551,6 +552,7 @@ export function createWaitlistApi(env, { verifyGoogle } = {}) {
     if (error.type === "entity.too.large")
       return res.status(413).json({ error: "too_large" });
     console.error("Hook waitlist: request failed.");
+    captureError(error, env);
     res.status(500).json({ error: "failed" });
   });
 

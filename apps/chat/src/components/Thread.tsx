@@ -40,6 +40,7 @@ export function Thread() {
   const edit = useChatStore((s) => s.edit);
   const answerQuestion = useChatStore((s) => s.answerQuestion);
   const declineQuestion = useChatStore((s) => s.declineQuestion);
+  const send = useChatStore((s) => s.send);
   // A coding agent's replies come from the folder, and its conversation is the
   // engine's own session: there is nothing for Hook to regenerate or rewrite.
   const coding = useChatStore((s) =>
@@ -59,6 +60,8 @@ export function Thread() {
     <>
       <SharedThread
         messages={messages}
+        conversationId={activeId ?? "new"}
+        onSendAnswers={() => void send(useChatStore.getState().draft.trim())}
         streamText={streamText}
         streamReasoning={streamReasoning}
         activity={activity}

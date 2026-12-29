@@ -8,6 +8,9 @@
  *   node browser/tools/smoke.mjs --signin-state out    # the gate refuses, and the
  *                                                    # page draws the shared card
  *   node browser/tools/smoke.mjs --channel             # needs Hook running
+ *   node browser/tools/smoke.mjs --dialogs             # a JS dialog in one tab
+ *                                                      # is named and answerable,
+ *                                                      # and never wedges the queue
  *   node browser/tools/smoke.mjs --codecs              # H.264 and AAC decode,
  *                                                    # claimed and decoded
  *   node browser/tools/smoke.mjs --codecs --media a.mp4  # also that a frame
@@ -80,6 +83,7 @@ const SWITCHES = [
   "host-lifecycle",
   "no-google",
   "code",
+  "dialogs",
   "adblock",
 ];
 
@@ -670,6 +674,105 @@ async function startCodeHost(root) {
   };
 }
 
+/**
+ * A host that queues browser tasks and records their answers, for `--dialogs`.
+ *
+ * Same channel contract as `startCodeHost` — the descriptor goes where the
+ * browser looks for its own host and is put back when the check ends — but each
+ * task is asked for by name and resolved with the browser's answer and how long
+ * it took. That is what lets the check prove a tab's JavaScript dialog is named
+ * and answerable and that no call waits out the host's timeout.
+ */
+async function startDialogHost() {
+  const token = `smoke-dialogs-${Math.random().toString(36).slice(2)}`;
+  let nextId = 0;
+  const queue = [];
+  const waiting = new Map();
+  const json = (res, status, body) => {
+    const text = JSON.stringify(body);
+    res.writeHead(status, {
+      "content-type": "application/json",
+      "content-length": Buffer.byteLength(text),
+    });
+    res.end(text);
+  };
+  const server = createServer(async (req, res) => {
+    const parts = new URL(req.url ?? "/", "http://127.0.0.1").pathname.split("/").filter(Boolean);
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const raw = Buffer.concat(chunks).toString("utf8");
+    let body = {};
+    try {
+      body = raw ? JSON.parse(raw) : {};
+    } catch {
+      return json(res, 400, { ok: false, error: "The body was not JSON." });
+    }
+    if (parts.length === 1 && parts[0] === "health") {
+      return json(res, 200, { ok: true, product: "browser", version: "smoke" });
+    }
+    if (req.headers.authorization !== `Bearer ${token}`) {
+      return json(res, 403, { ok: false, error: "Sign in to use this route." });
+    }
+    if (parts[0] === "browser" && parts[1] === "tasks" && parts.length === 2) {
+      return json(res, 200, { ok: true, task: queue.shift() ?? null });
+    }
+    if (parts[0] === "browser" && parts[1] === "tasks" && parts.length === 3) {
+      const entry = waiting.get(parts[2]);
+      if (entry) {
+        waiting.delete(parts[2]);
+        entry.done({ answer: body, ms: Date.now() - entry.started });
+      }
+      return json(res, 200, { ok: true });
+    }
+    return json(res, 404, { ok: false, error: "No such route." });
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const port = server.address().port;
+  const dir = sharedDir();
+  if (!dir) {
+    server.close();
+    return null;
+  }
+  mkdirSync(dir, { recursive: true });
+  const descriptorPath = join(dir, "browser-channel.browser.json");
+  const replaced = existsSync(descriptorPath) ? readFileSync(descriptorPath, "utf8") : null;
+  writeFileSync(
+    descriptorPath,
+    JSON.stringify({ port, token, pid: process.pid, product: "browser", version: "smoke" }),
+  );
+  return {
+    port,
+    stop() {
+      server.close();
+      try {
+        if (replaced === null) unlinkSync(descriptorPath);
+        else writeFileSync(descriptorPath, replaced);
+      } catch {
+        // A descriptor that cannot be put back reads as "not answering" either way.
+      }
+    },
+    /** Queues one task, `{ id, op, ...extra }`, and resolves its answer or timeout. */
+    ask(op, extra = {}, timeoutMs = 8000) {
+      const id = `dialog${++nextId}`;
+      return new Promise((done) => {
+        const started = Date.now();
+        const timer = setTimeout(() => {
+          waiting.delete(id);
+          done({ answer: null, ms: Date.now() - started, timedOut: true });
+        }, timeoutMs);
+        waiting.set(id, {
+          started,
+          done: (result) => {
+            clearTimeout(timer);
+            done(result);
+          },
+        });
+        queue.push({ id, op, ...extra });
+      });
+    },
+  };
+}
+
 // ------------------------------------------------------- the host lifecycle --
 //
 // W1 of docs/plans/browser-host-and-turn-ownership.md, proved by running it:
@@ -1239,6 +1342,7 @@ export async function main(argv) {
   const componentsCheck = flags.get("components") === true;
   const hostCheck = flags.get("host") === true;
   const codeCheck = flags.get("code") === true;
+  const dialogsCheck = flags.get("dialogs") === true;
   const adblockCheck = flags.get("adblock") === true;
   const noGoogle = flags.get("no-google") === true;
   const media = typeof flags.get("media") === "string" ? flags.get("media") : null;
@@ -1305,6 +1409,27 @@ export async function main(argv) {
     }
     code = await startCodeHost(root);
     if (!code) return 1;
+  }
+
+  // `--dialogs` needs a host that asks for tab tasks and reads the answers; the
+  // same descriptor guard as `--code`: only a live Hook Browser host would own
+  // the file this check publishes.
+  let dialogs = null;
+  if (dialogsCheck) {
+    for (const descriptor of readDescriptors()) {
+      const health = await descriptorAlive(descriptor);
+      if (health?.product === "browser") {
+        console.error(
+          fail(
+            `Hook Browser's own host is already answering on ${descriptor.port}; ` +
+              `--dialogs needs that descriptor.`,
+          ),
+        );
+        return 1;
+      }
+    }
+    dialogs = await startDialogHost();
+    if (!dialogs) return 1;
   }
 
   const profile = mkdtempSync(join(tmpdir(), "hook-smoke-"));
@@ -1534,8 +1659,28 @@ export async function main(argv) {
   <button id="confirm">Confirm changes</button>
   <input id="draft" value="draft">
 </dialog>
+<div id="editor" contenteditable="true" role="textbox" aria-label="Editor"></div>
+<textarea id="notes" aria-label="Notes"></textarea>
+<input id="title" aria-label="Title">
+<textarea id="locked" readonly aria-label="Locked"></textarea>
+<input id="agree" type="checkbox" aria-label="Agree">
+<input id="count" type="number" aria-label="Count">
+<button id="notfield">Not a field</button>
 <script>
 window.__events = [];
+window.__fieldEvents = {};
+function traceField(id) {
+  var row = window.__fieldEvents[id] = { input: 0, change: 0, beforeinput: 0, keydown: 0, keyup: 0, lastInputType: "" };
+  var el = document.getElementById(id);
+  el.addEventListener("input", function (event) { row.input++; row.lastInputType = event.inputType || ""; });
+  el.addEventListener("change", function () { row.change++; });
+  el.addEventListener("beforeinput", function () { row.beforeinput++; });
+  el.addEventListener("keydown", function () { row.keydown++; });
+  el.addEventListener("keyup", function () { row.keyup++; });
+}
+traceField("editor");
+traceField("notes");
+traceField("title");
 class XCard extends HTMLElement {
   constructor() {
     super();
@@ -1604,6 +1749,80 @@ customElements.whenDefined('x-card').then(() => {
             matches: field.value === longText,
             events: fillEvents,
           };
+          // ---- contenteditable / textarea / input: fill replaces, type types ----
+          const resetEvents = (id) => {
+            const row = window.__fieldEvents[id];
+            row.input = 0; row.change = 0; row.beforeinput = 0; row.keydown = 0; row.keyup = 0; row.lastInputType = "";
+          };
+          const eventsFor = (id) => Object.assign({}, window.__fieldEvents[id]);
+          const errorOf = (run) => {
+            try { run(); return ""; } catch (error) { return String((error && error.message) || error); }
+          };
+          const editor = document.getElementById("editor");
+          const notes = document.getElementById("notes");
+          const titleField = document.getElementById("title");
+
+          // fill on a contenteditable with a newline: a real block/<br> break,
+          // two lines in innerText, the returned length/value right, events fired.
+          resetEvents("editor");
+          const editorFill = hook.fill("#editor", "one\\ntwo");
+          const editorFillHtml = editor.innerHTML;
+          const editorFillText = editor.innerText;
+          const editorFillEvents = eventsFor("editor");
+
+          // fill replaces what was there (including a blank line).
+          resetEvents("editor");
+          const editorReplace = hook.fill("#editor", "alpha\\n\\nbeta");
+          const editorReplaceText = editor.innerText;
+          const editorReplaceHtml = editor.innerHTML;
+
+          // fill clears a field with an empty string.
+          const editorClear = hook.fill("#editor", "");
+          const editorCleared = editor.innerText.trim();
+
+          // type appends one character at a time after what the field holds; a
+          // newline is Enter / a real line break.
+          hook.fill("#editor", "one");
+          resetEvents("editor");
+          const editorType = hook.type("#editor", "\\ntwo!");
+          const editorTypeHtml = editor.innerHTML;
+          const editorTypeEvents = eventsFor("editor");
+
+          // textarea: fill replaces, type appends with a newline.
+          resetEvents("notes");
+          const notesFill = hook.fill("#notes", "line one\\nline two");
+          const notesValue = notes.value;
+          const notesFillEvents = eventsFor("notes");
+          resetEvents("notes");
+          const notesType = hook.type("#notes", " end\\nlast");
+          const notesAfterType = notes.value;
+          const notesTypeEvents = eventsFor("notes");
+
+          // input: fill replaces, type appends char by char.
+          titleField.value = "old title";
+          resetEvents("title");
+          const titleFill = hook.fill("#title", "hello");
+          const titleValue = titleField.value;
+          const titleFillEvents = eventsFor("title");
+          resetEvents("title");
+          const titleType = hook.type("#title", " world");
+          const titleAfterType = titleField.value;
+          const titleTypeEvents = eventsFor("title");
+
+          // errors: read-only, checkbox, a button, disabled; and a field that
+          // reformats what it was given is reported as not matching.
+          const disabledField = document.createElement("input");
+          disabledField.id = "disabled-field";
+          disabledField.disabled = true;
+          document.body.appendChild(disabledField);
+          const fieldErrors = {
+            readonly: errorOf(() => hook.fill("#locked", "x")),
+            checkbox: errorOf(() => hook.fill("#agree", "x")),
+            button: errorOf(() => hook.fill("#notfield", "x")),
+            disabled: errorOf(() => hook.type("#disabled-field", "x")),
+          };
+          const numberFill = hook.fill("#count", "abc");
+
           const dialog = document.getElementById("modal");
           dialog.showModal();
           const openText = hook.text();
@@ -1632,6 +1851,34 @@ customElements.whenDefined('x-card').then(() => {
               events: eventsAfterShadow,
             },
             fill,
+            fields: {
+              editorFill,
+              editorFillHtml,
+              editorFillText,
+              editorFillEvents,
+              editorReplace,
+              editorReplaceText,
+              editorReplaceHtml,
+              editorClear,
+              editorCleared,
+              editorType,
+              editorTypeHtml,
+              editorTypeEvents,
+              notesFill,
+              notesValue,
+              notesFillEvents,
+              notesType,
+              notesAfterType,
+              notesTypeEvents,
+              titleFill,
+              titleValue,
+              titleFillEvents,
+              titleType,
+              titleAfterType,
+              titleTypeEvents,
+              fieldErrors,
+              numberFill,
+            },
             closed: {
               dialogText: closedText.includes("Send 3 changes for review?"),
               dialogs: closedState.dialogs.length,
@@ -1657,7 +1904,15 @@ customElements.whenDefined('x-card').then(() => {
         const outcome = await helperClient.evaluate(expression);
         console.log(`    page helpers: ${JSON.stringify(outcome)}`);
         if (outcome?.error) {
-          failures.push(`page helpers: ${outcome.error}`);
+          // Signed out the gate refuses the local fixture page too — that is
+          // the gate working, not the helpers failing. The gate's own checks
+          // are what this launch is for.
+          const gated = signin === "out" || (signin === undefined && !machineSignedIn());
+          if (gated && outcome.error === "shadow controls missing from snapshot") {
+            console.log("    page helpers: skipped — signed out, the gate refuses the local fixture");
+          } else {
+            failures.push(`page helpers: ${outcome.error}`);
+          }
         } else if (outcome) {
           if (!outcome.before?.shadowButton || !outcome.before?.shadowInput) {
             failures.push("a custom-element button or shadow input is missing from snapshot()");
@@ -1676,6 +1931,78 @@ customElements.whenDefined('x-card').then(() => {
           if (!outcome.fill?.events?.includes("shadow-change") ||
               !outcome.fill?.events?.some((event) => event.startsWith("shadow-input:"))) {
             failures.push("fill() did not fire input and change on the shadow input");
+          }
+          const fields = outcome.fields;
+          if (!fields) {
+            failures.push("the contenteditable/textarea/input fill and type checks did not run");
+          } else {
+            const lines = (text) => String(text ?? "").replace(/\r/g, "").trim();
+            const ef = fields.editorFill ?? {};
+            if (!ef.matches || ef.length !== 7 || ef.expected !== 7 || ef.value !== "one\ntwo") {
+              failures.push(`fill() of a contenteditable did not report "one\\ntwo": ${JSON.stringify(ef)}`);
+            }
+            if (!/<div|<br/i.test(fields.editorFillHtml ?? "")) {
+              failures.push(`fill() of a contenteditable left no block/<br> line break in innerHTML: ${JSON.stringify(fields.editorFillHtml)}`);
+            }
+            if (String(fields.editorFillHtml ?? "").includes("one\ntwo")) {
+              failures.push("fill() of a contenteditable left the newline in one raw text node");
+            }
+            if (lines(fields.editorFillText) !== "one\ntwo") {
+              failures.push(`fill() of a contenteditable innerText is not two lines: ${JSON.stringify(fields.editorFillText)}`);
+            }
+            if (!(fields.editorFillEvents?.input > 0) || !(fields.editorFillEvents?.change > 0)) {
+              failures.push(`fill() of a contenteditable did not fire input and change: ${JSON.stringify(fields.editorFillEvents)}`);
+            }
+            if (!fields.editorReplace?.matches || fields.editorReplace?.value !== "alpha\n\nbeta") {
+              failures.push(`fill() did not replace a contenteditable's content with a blank line kept: ${JSON.stringify(fields.editorReplace)}`);
+            }
+            if (!/<div><br><\/div>|<br\s*\/?>/i.test(fields.editorReplaceHtml ?? "")) {
+              failures.push(`fill() of a contenteditable dropped the blank line's <div><br>/<br>: ${JSON.stringify(fields.editorReplaceHtml)}`);
+            }
+            if (!fields.editorClear?.matches || fields.editorCleared !== "") {
+              failures.push("fill() with empty text did not clear the contenteditable");
+            }
+            const et = fields.editorType ?? {};
+            if (!et.matches || et.typed !== 5 || et.value !== "one\ntwo!") {
+              failures.push(`type() into a contenteditable did not append char by char: ${JSON.stringify(et)}`);
+            }
+            if (!/<div|<br/i.test(fields.editorTypeHtml ?? "")) {
+              failures.push(`type() into a contenteditable made no line break for a newline: ${JSON.stringify(fields.editorTypeHtml)}`);
+            }
+            if (!(fields.editorTypeEvents?.keydown >= 5) || !(fields.editorTypeEvents?.keyup >= 5) ||
+                !(fields.editorTypeEvents?.beforeinput >= 5) || !(fields.editorTypeEvents?.input > 0) ||
+                !(fields.editorTypeEvents?.change > 0)) {
+              failures.push(`type() into a contenteditable did not fire per-char key/input events and change: ${JSON.stringify(fields.editorTypeEvents)}`);
+            }
+            if (!fields.notesFill?.matches || fields.notesValue !== "line one\nline two" ||
+                !(fields.notesFillEvents?.input > 0) || !(fields.notesFillEvents?.change > 0)) {
+              failures.push(`fill() on a textarea did not set the value with input and change: ${JSON.stringify(fields.notesFill)} / ${JSON.stringify(fields.notesValue)} / ${JSON.stringify(fields.notesFillEvents)}`);
+            }
+            if (!fields.notesType?.matches || fields.notesType?.typed !== 9 ||
+                fields.notesAfterType !== "line one\nline two end\nlast" ||
+                !(fields.notesTypeEvents?.keydown >= 9) || !(fields.notesTypeEvents?.keyup >= 9) ||
+                !(fields.notesTypeEvents?.beforeinput >= 9)) {
+              failures.push(`type() on a textarea did not append with a newline: ${JSON.stringify(fields.notesType)} / ${JSON.stringify(fields.notesAfterType)} / ${JSON.stringify(fields.notesTypeEvents)}`);
+            }
+            if (!fields.titleFill?.matches || fields.titleValue !== "hello" ||
+                fields.titleFill?.length !== 5 || fields.titleFill?.expected !== 5 ||
+                !(fields.titleFillEvents?.input > 0) || !(fields.titleFillEvents?.change > 0)) {
+              failures.push(`fill() on an input did not replace its value: ${JSON.stringify(fields.titleFill)} / ${JSON.stringify(fields.titleValue)} / ${JSON.stringify(fields.titleFillEvents)}`);
+            }
+            if (!fields.titleType?.matches || fields.titleType?.typed !== 6 ||
+                fields.titleAfterType !== "hello world" ||
+                !(fields.titleTypeEvents?.keydown >= 6) || !(fields.titleTypeEvents?.keyup >= 6) ||
+                !(fields.titleTypeEvents?.beforeinput >= 6)) {
+              failures.push(`type() on an input did not append char by char: ${JSON.stringify(fields.titleType)} / ${JSON.stringify(fields.titleAfterType)} / ${JSON.stringify(fields.titleTypeEvents)}`);
+            }
+            const errs = fields.fieldErrors ?? {};
+            if (!errs.readonly?.includes("read-only")) failures.push(`fill() on a read-only field said: ${JSON.stringify(errs.readonly)}`);
+            if (!errs.checkbox?.includes("checkbox")) failures.push(`fill() on a checkbox said: ${JSON.stringify(errs.checkbox)}`);
+            if (!errs.button?.includes("cannot be filled")) failures.push(`fill() on a button said: ${JSON.stringify(errs.button)}`);
+            if (!errs.disabled?.includes("disabled")) failures.push(`type() on a disabled field said: ${JSON.stringify(errs.disabled)}`);
+            if (fields.numberFill?.matches !== false || fields.numberFill?.value !== "" || !fields.numberFill?.note) {
+              failures.push(`fill() on a number input with letters reported plain success: ${JSON.stringify(fields.numberFill)}`);
+            }
           }
           if (outcome.closed?.dialogText) failures.push("a closed dialog's text is in page text");
           if (outcome.closed?.dialogs !== 0) failures.push("a closed dialog is listed in state().dialogs");
@@ -1706,6 +2033,240 @@ customElements.whenDefined('x-card').then(() => {
           }
         }
         fixtureServer.close();
+      }
+    }
+
+    // ---- a JavaScript dialog in one tab: named, answerable, never a wedge ----
+    //
+    // The incident: a beforeunload dialog on one tab froze its renderer, and
+    // every browser.* call waited out its timeout while Page.handleJavaScriptDialog
+    // answered "No dialog is showing". The fake host asks the browser for tasks
+    // directly (GET /browser/tasks, POST /browser/tasks/<id>) and times each
+    // answer: the tab list must still answer and name the dialog, a read or a
+    // protocol call must be refused at once with the dialog named, and
+    // Page.handleJavaScriptDialog must actually dismiss or accept it.
+    if (dialogsCheck) {
+      const dialogFixture = `<!doctype html><meta charset="utf-8"><title>hook dialog fixture</title>
+<button id="ask">Ask</button>
+<textarea id="draft">unsaved</textarea>
+<script>
+document.getElementById("ask").addEventListener("click", function () { location.reload(); });
+window.addEventListener("beforeunload", function (event) {
+  event.preventDefault();
+  event.returnValue = "";
+});
+</script>`;
+      const dialogServer = createServer((request, response) => {
+        response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        response.end(dialogFixture);
+      });
+      await new Promise((done) => dialogServer.listen(0, "127.0.0.1", done));
+      const dialogFixtureUrl = `http://127.0.0.1:${dialogServer.address().port}/`;
+      let dialogClient = null;
+      let dialogTarget = null;
+      try {
+        const created = await fetch(
+          `http://127.0.0.1:${port}/json/new?${encodeURIComponent(dialogFixtureUrl)}`,
+          { method: "PUT", signal: AbortSignal.timeout(5000) },
+        );
+        dialogTarget = await created.json();
+        dialogClient = connect(dialogTarget.webSocketDebuggerUrl);
+        await dialogClient.opened;
+        // A protocol send can never be left to hang this check: a renderer held
+        // by a dialog does not answer, which is the whole point of it.
+        const cdp = (method, params = {}, ms = 5000) =>
+          Promise.race([
+            dialogClient.send(method, params).then((result) => ({ ok: true, result })),
+            sleep(ms).then(() => ({ ok: false, timedOut: true })),
+          ]);
+        await cdp("Runtime.enable", {}, 3000);
+        for (let i = 0; i < 50; i++) {
+          const ready = await cdp(
+            "Runtime.evaluate",
+            { expression: "document.readyState", returnByValue: true },
+            2000,
+          );
+          if (ready.ok && ready.result?.result?.value === "complete") break;
+          await sleep(100);
+        }
+
+        // 1. The tab list answers and lists the fixture with no dialog field.
+        const listed = await dialogs.ask("tabs", {}, 6000);
+        const fixtureRow = (listed.answer?.tabs ?? []).find((row) =>
+          String(row.url ?? "").startsWith(dialogFixtureUrl),
+        );
+        let dialogTab = "";
+        if (listed.timedOut || listed.answer?.ok !== true || !fixtureRow) {
+          failures.push(`the dialog fixture tab is missing from browser.tabs: ${JSON.stringify(listed).slice(0, 300)}`);
+        } else {
+          dialogTab = fixtureRow.id;
+          if (fixtureRow.dialog) failures.push("a tab with no dialog already carries a dialog field");
+        }
+
+        if (dialogTab) {
+          // 2. No dialog: Page.handleJavaScriptDialog says so.
+          const none = await dialogs.ask(
+            "cdp",
+            { tab: dialogTab, method: "Page.handleJavaScriptDialog", params: { accept: true } },
+            6000,
+          );
+          if (none.answer?.ok !== false || !/no javascript dialog/i.test(none.answer?.error ?? "")) {
+            failures.push(`Page.handleJavaScriptDialog with no dialog said: ${JSON.stringify(none.answer).slice(0, 200)}`);
+          }
+
+          // 3. The incident: a beforeunload dialog, raised by a click on the
+          // page's button inside a user-gesture evaluation (Chrome shows a
+          // beforeunload dialog only after the page has been interacted with).
+          await cdp("Page.bringToFront", {}, 2000);
+          const clicked = await cdp(
+            "Runtime.evaluate",
+            {
+              expression: 'document.getElementById("ask").click()',
+              userGesture: true,
+              returnByValue: true,
+            },
+            3000,
+          );
+          // The evaluation can stay unanswered while the reload's dialog is up
+          // (the dialog freezes the renderer), so a timeout here is expected: the
+          // tab poll below is what proves the dialog opened.
+          void clicked;
+          let dialogRow = null;
+          for (let attempt = 0; attempt < 30; attempt++) {
+            await sleep(150);
+            const probe = await dialogs.ask("tabs", {}, 4000);
+            const found = (probe.answer?.tabs ?? []).find((row) => row.id === dialogTab);
+            if (found?.dialog) {
+              dialogRow = found;
+              break;
+            }
+          }
+          if (!dialogRow) {
+            failures.push("a beforeunload dialog did not show up in browser.tabs");
+          } else {
+            if (dialogRow.dialog.kind !== "beforeunload") {
+              failures.push(`the beforeunload dialog was reported as ${JSON.stringify(dialogRow.dialog.kind)}`);
+            }
+            if (!dialogRow.dialog.message) failures.push("the beforeunload dialog carried no message");
+          }
+
+          // 4. The tab list still answers fast while the dialog is up, and a read
+          // or a protocol call is refused at once, naming the dialog.
+          const tabsWhile = await dialogs.ask("tabs", {}, 6000);
+          if (tabsWhile.timedOut || tabsWhile.answer?.ok !== true) {
+            failures.push(`browser.tabs did not answer with a dialog up (${tabsWhile.ms} ms)`);
+          } else if (tabsWhile.ms > 4000) {
+            failures.push(`browser.tabs took ${tabsWhile.ms} ms with a dialog up`);
+          } else {
+            console.log(`    dialogs: browser.tabs answered in ${tabsWhile.ms} ms with a beforeunload dialog up`);
+          }
+          const readWhile = await dialogs.ask("read", { tab: dialogTab }, 6000);
+          if (readWhile.timedOut) {
+            failures.push("browser.read hung while another tab's dialog was up");
+          } else if (
+            readWhile.answer?.ok !== false ||
+            !/javascript dialog/i.test(readWhile.answer?.error ?? "") ||
+            !/beforeunload/i.test(readWhile.answer?.error ?? "") ||
+            !/Page\.handleJavaScriptDialog/.test(readWhile.answer?.error ?? "")
+          ) {
+            failures.push(`browser.read with a dialog said: ${JSON.stringify(readWhile.answer).slice(0, 300)}`);
+          }
+          const shotWhile = await dialogs.ask(
+            "cdp",
+            { tab: dialogTab, method: "Page.captureScreenshot", params: {} },
+            6000,
+          );
+          if (shotWhile.timedOut || shotWhile.answer?.ok !== false || !/javascript dialog/i.test(shotWhile.answer?.error ?? "")) {
+            failures.push(`a protocol call with a dialog up said: ${JSON.stringify(shotWhile.answer).slice(0, 300)}`);
+          }
+
+          // 5. Dismiss it: the page is readable again and the tab has no dialog.
+          const dismissed = await dialogs.ask(
+            "cdp",
+            { tab: dialogTab, method: "Page.handleJavaScriptDialog", params: { accept: false } },
+            6000,
+          );
+          if (dismissed.timedOut || dismissed.answer?.ok !== true) {
+            failures.push(`Page.handleJavaScriptDialog accept:false said: ${JSON.stringify(dismissed.answer).slice(0, 250)}`);
+          }
+          let recovered = null;
+          for (let attempt = 0; attempt < 20; attempt++) {
+            await sleep(150);
+            recovered = await dialogs.ask("read", { tab: dialogTab }, 6000);
+            if (recovered.answer?.ok === true) break;
+          }
+          if (recovered?.answer?.ok !== true) {
+            failures.push(`browser.read did not recover after the dialog was dismissed: ${JSON.stringify(recovered?.answer).slice(0, 300)}`);
+          }
+          const listedAfter = await dialogs.ask("tabs", {}, 6000);
+          const rowAfter = (listedAfter.answer?.tabs ?? []).find((row) => row.id === dialogTab);
+          if (rowAfter?.dialog) failures.push("the dismissed dialog is still reported on the tab");
+
+          // 6. A command that opens alert() itself: answered at once with the
+          // dialog named instead of holding the call until the host gives up.
+          const alertRun = await dialogs.ask(
+            "cdp",
+            {
+              tab: dialogTab,
+              method: "Runtime.evaluate",
+              params: {
+                expression: 'alert("stopped here"); 1',
+                returnByValue: true,
+                userGesture: true,
+              },
+            },
+            9000,
+          );
+          if (alertRun.timedOut) {
+            failures.push("a command that opened alert() held the call for the whole timeout");
+          } else if (
+            alertRun.answer?.ok !== false ||
+            !/javascript dialog/i.test(alertRun.answer?.error ?? "") ||
+            !/stopped here/.test(alertRun.answer?.error ?? "")
+          ) {
+            failures.push(`a command that opened alert() answered: ${JSON.stringify(alertRun.answer).slice(0, 300)}`);
+          } else if (alertRun.ms > 4000) {
+            failures.push(`the in-flight alert() command was only answered after ${alertRun.ms} ms`);
+          } else {
+            console.log(`    dialogs: an in-flight command blocked by alert() was answered in ${alertRun.ms} ms`);
+          }
+          const alertTabs = await dialogs.ask("tabs", {}, 6000);
+          const alertRow = (alertTabs.answer?.tabs ?? []).find((row) => row.id === dialogTab);
+          if (alertRow?.dialog?.kind !== "alert" || alertRow?.dialog?.message !== "stopped here") {
+            failures.push(`the alert dialog was reported as ${JSON.stringify(alertRow?.dialog)}`);
+          }
+          const accepted = await dialogs.ask(
+            "cdp",
+            { tab: dialogTab, method: "Page.handleJavaScriptDialog", params: { accept: true } },
+            6000,
+          );
+          if (accepted.timedOut || accepted.answer?.ok !== true) {
+            failures.push(`Page.handleJavaScriptDialog accept:true said: ${JSON.stringify(accepted.answer).slice(0, 250)}`);
+          }
+          let afterAlert = null;
+          for (let attempt = 0; attempt < 20; attempt++) {
+            await sleep(150);
+            afterAlert = await dialogs.ask("read", { tab: dialogTab }, 6000);
+            if (afterAlert.answer?.ok === true) break;
+          }
+          if (afterAlert?.answer?.ok !== true) {
+            failures.push(`browser.read did not recover after the alert was accepted: ${JSON.stringify(afterAlert?.answer).slice(0, 300)}`);
+          }
+        }
+      } catch (failure) {
+        failures.push(`the dialog check failed: ${failure}`);
+      } finally {
+        dialogClient?.close();
+        if (dialogTarget?.id) {
+          try {
+            await fetch(`http://127.0.0.1:${port}/json/close/${dialogTarget.id}`, {
+              signal: AbortSignal.timeout(3000),
+            });
+          } catch {
+            // already gone
+          }
+        }
+        dialogServer.close();
       }
     }
 
@@ -2390,6 +2951,7 @@ window.__adblockProbe = (async () => {
     client.close();
   } finally {
     code?.stop();
+    dialogs?.stop();
     stop();
     await sleep(500);
     if (hostPid) {
@@ -2491,6 +3053,15 @@ export function matrixPlan({ channelAlive, channelProduct = null, ownHost = fals
       argv: ["--code"],
       // Another product's host is fine (this check publishes the browser's own
       // descriptor, which the browser prefers); a browser host owns that file.
+      skip:
+        ownHost || channelProduct === "browser"
+          ? "Hook Browser's own host is answering, and this check publishes that descriptor"
+          : null,
+    },
+    {
+      name: "a dialog",
+      why: "a tab's JavaScript dialog is named and answerable, and never wedges a call",
+      argv: ["--dialogs"],
       skip:
         ownHost || channelProduct === "browser"
           ? "Hook Browser's own host is answering, and this check publishes that descriptor"

@@ -11,6 +11,7 @@ import { createDevicesRouter, createPresence } from "./devices.mjs";
 import { createProxyRouter } from "./deepseek.mjs";
 import { createPreviewTunnel } from "./preview-tunnel.mjs";
 import { createRelayTickets } from "./relay-ticket.mjs";
+import { captureError } from "./errors.mjs";
 import { createEventsRouter } from "./events.mjs";
 import { createGitRouter } from "./git.mjs";
 import { createImageRouter } from "./images.mjs";
@@ -255,6 +256,7 @@ export function createPlatform(env, { verifyGoogle } = {}) {
     if (error.type === "entity.too.large")
       return res.status(413).json({ error: "too_large" });
     console.error("Hook API: request failed.", error.message);
+    captureError(error, env);
     res.status(500).json({ error: "failed" });
   });
 

@@ -189,6 +189,10 @@ fn run_in_context(
     let calls = Rc::new(RefCell::new(Vec::<HostCall>::new()));
     let call_count = Rc::new(Cell::new(0usize));
     let last_call = Rc::new(RefCell::new(Option::<String>::None));
+    // The same sentence the wrapper reports when the deadline ends the run, so
+    // a host call that reaches the deadline without its own words says what
+    // the script's timeout says.
+    let limit = request.limits.timeout;
 
     let setup = || -> rquickjs::Result<()> {
         let globals = ctx.globals();
@@ -253,9 +257,12 @@ fn run_in_context(
                 }
                 if Instant::now() >= deadline {
                     return HostResponse::Err {
-                        error: HostError::new(HostErrorKind::Failed, "the execution deadline passed")
-                            .with_code("timeout")
-                            .at(name),
+                        error: HostError::new(
+                            HostErrorKind::Failed,
+                            format!("execution exceeded {} seconds", seconds(limit)),
+                        )
+                        .with_code("timeout")
+                        .at(name),
                     }
                     .encode();
                 }
@@ -290,6 +297,12 @@ fn run_in_context(
                     duration_ms: duration.as_millis() as u64,
                 };
 
+                // A host call that ended because the deadline passed (a question
+                // waiting for an answer) says so with `code: "timeout"`.
+                let timed_out = matches!(
+                    &outcome,
+                    Ok(Err(error)) if error.code.as_deref() == Some("timeout")
+                );
                 let response = match outcome {
                     Ok(Ok(value)) => {
                         record.result = Some(clip(&value, RECORD_VALUE_BYTES));
@@ -314,10 +327,20 @@ fn run_in_context(
                     .encode();
                 }
                 if Instant::now() >= deadline {
+                    // A host call may have ended because the deadline passed
+                    // (a question waiting for an answer): keep its own words
+                    // about what was left unanswered instead of the generic
+                    // sentence. Anything else at the deadline is a timeout.
+                    if timed_out {
+                        return response;
+                    }
                     return HostResponse::Err {
-                        error: HostError::new(HostErrorKind::Failed, "the execution deadline passed")
-                            .with_code("timeout")
-                            .at(name),
+                        error: HostError::new(
+                            HostErrorKind::Failed,
+                            format!("execution exceeded {} seconds", seconds(limit)),
+                        )
+                        .with_code("timeout")
+                        .at(name),
                     }
                     .encode();
                 }
@@ -398,12 +421,17 @@ fn finish_with_error(
     stderr: &Rc<RefCell<Output>>,
     calls: &Rc<RefCell<Vec<HostCall>>>,
 ) -> Captured {
+    let error = shape_exception(ctx, error, transform, &last_call.borrow());
     let shaped = if cancel.is_cancelled() {
         cancelled_error(timeout)
+    } else if error.kind == ScriptErrorKind::Timeout {
+        // The host call already said why the deadline ended it (a question
+        // left unanswered): keep its sentence instead of the bare timeout.
+        error
     } else if Instant::now() >= deadline {
         timeout_error(timeout)
     } else {
-        shape_exception(ctx, error, transform, &last_call.borrow())
+        error
     };
 
     let (stdout_text, stdout_truncated) = stdout.borrow().snapshot();
@@ -437,7 +465,16 @@ fn shape_exception(
             let (kind, message) = match hook {
                 Some(hook) => {
                     let detail: Option<String> = hook.get("message").ok().flatten();
-                    (ScriptErrorKind::Host, detail.unwrap_or(message))
+                    let code: Option<String> = hook.get("code").ok().flatten();
+                    // A host call that ended at the execution's deadline says
+                    // so with `code: timeout`: that is a timeout, and its
+                    // sentence says what the deadline cut short.
+                    let kind = if code.as_deref() == Some("timeout") {
+                        ScriptErrorKind::Timeout
+                    } else {
+                        ScriptErrorKind::Host
+                    };
+                    (kind, detail.unwrap_or(message))
                 }
                 None => (ScriptErrorKind::Runtime, message),
             };

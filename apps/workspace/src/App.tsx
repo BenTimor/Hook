@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Check, Code2, FileDown, FileText, MoreHorizontal, Trash2, X } from "lucide-react";
+import { ArrowLeft, Check, Code2, FileDown, FileText, Minus, MoreHorizontal, Plus, Trash2, X } from "lucide-react";
 import {
   Dialog,
   TextFieldDialog,
@@ -46,6 +46,17 @@ import {
   withPaper,
 } from "./lib/pdf";
 import { rememberOpened } from "./lib/projectShortcuts";
+import {
+  DOCUMENT_ZOOM_MAX,
+  DOCUMENT_ZOOM_MIN,
+  formatZoom,
+  nearestZoom,
+  readDocumentZoom,
+  saveDocumentZoom,
+  stepZoom,
+  wheelDistance,
+  wheelZoom,
+} from "./lib/documentZoom";
 import type { DocumentMeta } from "./lib/types";
 import { WorkspaceOnboarding, useWorkspaceOnboarding } from "./components/WorkspaceOnboarding";
 import { stopPolling, useWorkspaceStore } from "./store/useWorkspaceStore";
@@ -548,6 +559,15 @@ function DocumentPage({
   const [exportError, setExportError] = useState("");
   const [exporting, setExporting] = useState(false);
   const editor = useRef<DocumentEditorHandle>(null);
+  // The reader's zoom (1 = 100%). It belongs to this reader on this machine —
+  // remembered in localStorage, never written into the document — and it is
+  // the whole document page that scales, so the bar and the window keep their
+  // own size.
+  const [zoom, setZoom] = useState(readDocumentZoom);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const root = useRef<HTMLDivElement>(null);
+  const wheelCarry = useRef(0);
   // The sheet on its way to a PDF: the copy the writer draws, and the element
   // the pictures and diagrams finish in before it is handed over.
   const sheet = useRef<HTMLDivElement>(null);
@@ -564,6 +584,73 @@ function DocumentPage({
   // else's version.
   const baseRev = useRef(0);
   const saveEpoch = useRef(0);
+
+  /**
+   * Change the reader's zoom, keeping the document point at `point` (a
+   * viewport coordinate; the scroller's centre without one) under the cursor.
+   */
+  const zoomTo = (next: number, point?: { x: number; y: number }) => {
+    const wanted = nearestZoom(next);
+    if (wanted === zoomRef.current) return;
+    let anchor = point;
+    if (!anchor) {
+      const scroller = root.current?.querySelector<HTMLElement>(".cm-scroller");
+      if (scroller) {
+        const rect = scroller.getBoundingClientRect();
+        anchor = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      }
+    }
+    if (anchor) editor.current?.rememberZoomPoint(anchor.x, anchor.y);
+    zoomRef.current = wanted;
+    setZoom(wanted);
+  };
+  const zoomToRef = useRef(zoomTo);
+  zoomToRef.current = zoomTo;
+  const ready = loaded !== null;
+
+  // Ctrl + wheel (and Cmd + wheel, and a Mac trackpad pinch, which the browser
+  // reports as ctrl+wheel) zooms the document rather than the window. It is a
+  // native listener because the browser only lets a non-passive one cancel the
+  // window's own zoom.
+  useEffect(() => {
+    const node = root.current;
+    if (!ready || !node) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      const delta = wheelDistance(event.deltaY, event.deltaMode);
+      const next = wheelZoom(zoomRef.current, wheelCarry.current, delta);
+      wheelCarry.current = next.carry;
+      if (next.zoom !== null) zoomToRef.current(next.zoom, { x: event.clientX, y: event.clientY });
+    };
+    node.addEventListener("wheel", onWheel, { passive: false });
+    return () => node.removeEventListener("wheel", onWheel);
+  }, [ready]);
+
+  // The keyboard side of the same zoom: Ctrl/Cmd +, − and 0, the shortcuts a
+  // browser teaches. They work wherever focus is on the document page, the
+  // editor included, and 0 is always exactly 100%.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      if (event.key === "0") {
+        event.preventDefault();
+        zoomToRef.current(1);
+      } else if (event.key === "=" || event.key === "+") {
+        event.preventDefault();
+        zoomToRef.current(stepZoom(zoomRef.current, 1));
+      } else if (event.key === "-" || event.key === "_") {
+        event.preventDefault();
+        zoomToRef.current(stepZoom(zoomRef.current, -1));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  useEffect(() => {
+    saveDocumentZoom(zoom);
+  }, [zoom]);
 
   useEffect(() => {
     setRaw(false);
@@ -780,7 +867,7 @@ function DocumentPage({
   };
 
   return (
-    <div className="ws-document">
+    <div className="ws-document" ref={root}>
       <div className="ws-document-bar">
         <div className="ws-document-heading">
           <span className="ws-page-kicker">Document</span>
@@ -834,6 +921,36 @@ function DocumentPage({
                 : "Scroll"}
           </span>
         </button>
+        <div className="ws-document-zoom" role="group" aria-label="Zoom">
+          <button
+            type="button"
+            aria-label="Zoom out"
+            title="Zoom out (Ctrl+-)"
+            disabled={zoom <= DOCUMENT_ZOOM_MIN}
+            onClick={() => zoomTo(stepZoom(zoom, -1))}
+          >
+            <Minus aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="ws-zoom-value"
+            data-zoomed={zoom !== 1}
+            title="Reset zoom to 100% (Ctrl+0)"
+            aria-label={`Document zoom ${Math.round(zoom * 100)} percent. Reset zoom.`}
+            onClick={() => zoomTo(1)}
+          >
+            {formatZoom(zoom)}
+          </button>
+          <button
+            type="button"
+            aria-label="Zoom in"
+            title="Zoom in (Ctrl+=)"
+            disabled={zoom >= DOCUMENT_ZOOM_MAX}
+            onClick={() => zoomTo(stepZoom(zoom, 1))}
+          >
+            <Plus aria-hidden="true" />
+          </button>
+        </div>
         {raw && (
           <button type="button" className="ws-source-indicator" onClick={() => setRaw(false)} title="Return to the formatted document">
             <Code2 aria-hidden="true" /> <span>Markdown</span><span className="ws-source-return">Back to document</span>
@@ -933,6 +1050,7 @@ function DocumentPage({
         document={loaded}
         raw={raw}
         readOnly={readOnly}
+        zoom={zoom}
         forceSave={forceSave}
         onChange={setDirty}
         onSave={async (markdown) => {

@@ -119,6 +119,14 @@ impl Child {
     }
 }
 
+/// A child that finished while its parent's turn was still running: the note
+/// is in the parent's chat already. The note's id lets the wake be dropped
+/// when a fold put that note into a summary before the wake got its turn.
+struct Wake {
+    child: String,
+    note: String,
+}
+
 /// The live children of this process, and the parents waiting for a note.
 #[derive(Default)]
 pub struct SubAgentManager {
@@ -127,8 +135,8 @@ pub struct SubAgentManager {
     /// synchronous store work, never across an await.
     slots: Mutex<()>,
     /// A parent with a finished child whose turn was still running. The note is
-    /// in the store already; this is the child id that should wake it.
-    wakes: Mutex<HashMap<String, Vec<String>>>,
+    /// in the store already; this is the child and the note that should wake it.
+    wakes: Mutex<HashMap<String, Vec<Wake>>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -539,7 +547,7 @@ pub fn wait(
             // the store, but it must not start a second turn just to repeat it.
             lock(&state.subagents.wakes)
                 .get_mut(parent)
-                .map(|list| list.retain(|candidate| candidate != id));
+                .map(|list| list.retain(|wake| wake.child != id));
             return Ok(json!({
                 "id": id,
                 "state": if settled.stopped { STOPPED } else if settled.error.is_some() { FAILED } else { DONE },
@@ -568,6 +576,15 @@ pub fn wait(
         .agent
         .as_ref()
         .ok_or_else(|| "That conversation is not a sub-agent.".to_string())?;
+    if agent.state != RUNNING {
+        // The parent has the result in this turn, even though the child is
+        // already gone from the live map: the queued wake goes the same way as a
+        // parked wait's, so the note does not start a second turn just to
+        // repeat what was just read.
+        lock(&state.subagents.wakes)
+            .get_mut(parent)
+            .map(|list| list.retain(|wake| wake.child != id));
+    }
     Ok(json!({
         "id": id,
         "state": agent.state,
@@ -707,14 +724,8 @@ pub fn finish(state: &Arc<AppState>, parent: &str, child_id: &str, result: TurnR
         }
         chat.meta.updated_at = now_ms();
     });
-    if let Some(child) = lock(&state.subagents.children).remove(child_id) {
-        child.settle(
-            if final_state == DONE { Some(summary.clone()) } else { None },
-            error.clone(),
-            final_state == STOPPED,
-        );
-    }
     if updated.is_err() {
+        settle_child(state, child_id, final_state, &summary, error.as_deref());
         emit(state);
         return;
     }
@@ -724,11 +735,12 @@ pub fn finish(state: &Arc<AppState>, parent: &str, child_id: &str, result: TurnR
     if owned {
         let note = completion_note(state, child_id, final_state, &summary, error.as_deref());
         if let Ok(note) = note {
+            let mut message = Message::new("system", &note, "complete");
+            message.hidden = true;
+            let note_id = message.id.clone();
             if state
                 .store
                 .update(parent, |chat| {
-                    let mut message = Message::new("system", &note, "complete");
-                    message.hidden = true;
                     chat.messages.push(message);
                     chat.meta.updated_at = now_ms();
                 })
@@ -737,10 +749,17 @@ pub fn finish(state: &Arc<AppState>, parent: &str, child_id: &str, result: TurnR
                 lock(&state.subagents.wakes)
                     .entry(parent.to_string())
                     .or_default()
-                    .push(child_id.to_string());
+                    .push(Wake {
+                        child: child_id.to_string(),
+                        note: note_id,
+                    });
             }
         }
     }
+    // The live handle closes only after the note and its wake exist: a `wait`
+    // parked on the child wakes from `settle` and drops the wake itself, so the
+    // entry has to be queued before it looks.
+    settle_child(state, child_id, final_state, &summary, error.as_deref());
     emit(state);
     state.sync.wake();
     if owned {
@@ -748,21 +767,55 @@ pub fn finish(state: &Arc<AppState>, parent: &str, child_id: &str, result: TurnR
     }
 }
 
-/// The parent has just ended a turn. A child that finished while it was busy
-/// gets its wake now, so the note is answered instead of sitting unread.
+/// Close the live handle of a child that ended, waking any parked `wait`.
+fn settle_child(
+    state: &AppState,
+    child_id: &str,
+    final_state: &str,
+    summary: &str,
+    error: Option<&str>,
+) {
+    if let Some(child) = lock(&state.subagents.children).remove(child_id) {
+        child.settle(
+            if final_state == DONE { Some(summary.to_string()) } else { None },
+            error.map(str::to_string),
+            final_state == STOPPED,
+        );
+    }
+}
+
+/// The parent has just ended a turn. Children that finished while it was busy
+/// get one wake turn now, together, so none of their notes sits unread — and
+/// none of them starts a turn of its own.
 pub fn parent_turn_finished(state: &Arc<AppState>, parent: &str) {
     if state.turns.is_busy(parent) || state.turns.is_queued(parent) {
         return;
     }
-    let due = {
-        let mut wakes = lock(&state.subagents.wakes);
-        match wakes.get_mut(parent) {
-            Some(list) if !list.is_empty() => Some(list.remove(0)),
-            _ => None,
-        }
-    };
-    if due.is_some() {
+    if drain_wakes(state, parent) {
         crate::turn::kick(state.clone(), parent.to_string());
+    }
+}
+
+/// Take every queued wake of `parent` and say whether any of them still
+/// points at a note the model will read. A note folded into a summary is
+/// already part of the context the next turn starts from: waking the parent
+/// for it would only produce a turn with nothing new to answer.
+fn drain_wakes(state: &AppState, parent: &str) -> bool {
+    let due = lock(&state.subagents.wakes)
+        .remove(parent)
+        .unwrap_or_default();
+    if due.is_empty() {
+        return false;
+    }
+    match state.store.load(parent) {
+        Ok(chat) => {
+            let live = &chat.messages[crate::compact::context_start(&chat)..];
+            due.iter()
+                .any(|wake| live.iter().any(|message| message.id == wake.note))
+        }
+        // Without the chat there is no telling which note survived: keep the
+        // wake rather than drop an answer a child left for its parent.
+        Err(_) => true,
     }
 }
 
@@ -1255,5 +1308,103 @@ mod tests {
         chat.messages.push(Message::new("user", "go", "complete"));
         assert_eq!(display_state(&child(RUNNING), &chat), RUNNING);
         assert_eq!(display_state(&child(DONE), &chat), DONE);
+    }
+
+    fn new_parent(state: &Arc<AppState>) -> String {
+        let mut chat = Chat::new();
+        let id = chat.meta.id.clone();
+        state.store.create(&mut chat).expect("a parent chat");
+        id
+    }
+
+    fn new_child(state: &Arc<AppState>, parent: &str) -> String {
+        let mut chat = Chat::new();
+        let id = chat.meta.id.clone();
+        let mut agent = child(RUNNING);
+        agent.parent = parent.to_string();
+        chat.meta.agent = Some(agent);
+        state.store.create(&mut chat).expect("a child chat");
+        id
+    }
+
+    fn queued_wakes(state: &Arc<AppState>, parent: &str) -> Vec<String> {
+        lock(&state.subagents.wakes)
+            .get(parent)
+            .map(|list| list.iter().map(|wake| wake.child.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_wait_that_finds_the_child_already_finished_still_drops_its_wake() {
+        let state = crate::state::test_state("wakes-wait-store");
+        let parent = new_parent(&state);
+        let child_id = new_child(&state, &parent);
+        assert!(state.turns.begin(&parent));
+        finish(&state, &parent, &child_id, TurnResult::done("finished"));
+        assert_eq!(queued_wakes(&state, &parent), vec![child_id.clone()]);
+
+        // wait() finds the child already finished - it left the live map when it
+        // settled - so it answers from the store: the result comes back and the
+        // queued wake goes with it.
+        let result = wait(&state, &parent, &child_id, Some(1)).expect("the result");
+        assert_eq!(result["state"], DONE);
+        assert!(result["summary"].as_str().unwrap_or("").contains("finished"));
+        assert!(queued_wakes(&state, &parent).is_empty(), "the wake goes with the result");
+
+        // The turn ends: nothing is left to wake for.
+        crate::turn::finish(&state, &parent);
+        assert!(!drain_wakes(&state, &parent));
+        parent_turn_finished(&state, &parent);
+        assert!(!state.turns.is_busy(&parent) && !state.turns.is_queued(&parent));
+    }
+
+    #[test]
+    fn a_finished_turn_drains_every_pending_wake_into_one_turn() {
+        let state = crate::state::test_state("wakes-drain-one");
+        let parent = new_parent(&state);
+        let children: Vec<String> = (0..3).map(|_| new_child(&state, &parent)).collect();
+        // Three children finish during the parent's turn: three notes, three wakes.
+        assert!(state.turns.begin(&parent));
+        for child_id in &children {
+            finish(&state, &parent, child_id, TurnResult::done("done"));
+        }
+        assert_eq!(queued_wakes(&state, &parent).len(), 3);
+        crate::turn::finish(&state, &parent);
+
+        // One turn end takes all three wakes and asks for one wake turn; the next
+        // turn end finds nothing left to ask for.
+        parent_turn_finished(&state, &parent);
+        assert!(queued_wakes(&state, &parent).is_empty(), "every wake is taken, not one");
+        assert!(!drain_wakes(&state, &parent), "nothing left for the next turn end");
+        parent_turn_finished(&state, &parent);
+        assert!(queued_wakes(&state, &parent).is_empty());
+    }
+
+    #[test]
+    fn a_wake_for_a_note_folded_into_a_summary_does_not_start_a_turn() {
+        let state = crate::state::test_state("wakes-folded");
+        let parent = new_parent(&state);
+        let child_id = new_child(&state, &parent);
+        assert!(state.turns.begin(&parent));
+        finish(&state, &parent, &child_id, TurnResult::done("done"));
+        // A fold lands before the turn ends: the note is now behind the
+        // compaction marker, part of the summary the next request starts from.
+        state
+            .store
+            .update(&parent, |chat| {
+                let mut marker = Message::compaction("the summary");
+                marker.status = "complete".into();
+                chat.messages.push(marker);
+            })
+            .expect("the fold");
+        crate::turn::finish(&state, &parent);
+
+        assert_eq!(queued_wakes(&state, &parent).len(), 1);
+        parent_turn_finished(&state, &parent);
+        assert!(queued_wakes(&state, &parent).is_empty(), "the folded wake is dropped");
+        assert!(
+            !state.turns.is_busy(&parent) && !state.turns.is_queued(&parent),
+            "no turn starts for a note the summary already carries"
+        );
     }
 }

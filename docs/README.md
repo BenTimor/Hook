@@ -24,7 +24,7 @@ behind it are [the repository map](repo-map.md) and [the change map](change-map.
 | [Hook on a phone](mobile.md) | The same account and chat surface, first-run sign-in and provider onboarding, account-only code on the phone, no folder |
 | [Your machines](machines.md) | Running work on another computer of the same account, and reading a page through Hook Browser |
 | [Pictures](pictures.md) | One id per picture: where the bytes live, how a document references one, and the agent's `pictures` tool |
-| [Questions](questions.md) | The agent stopping to ask: written choices, free text, notes, and the turn that waits for the answer |
+| [Questions](questions.md) | The agent asking two ways: a mid-turn `ask` that can time out, and end-of-turn questions inside the reply that come back as an `Answers:` message |
 
 ## How it works
 
@@ -61,6 +61,7 @@ behind it are [the repository map](repo-map.md) and [the change map](change-map.
 
 | Document | What it answers |
 | --- | --- |
+| [Error reporting](observability.md) | The four Sentry projects, what is sent and what is never sent, and how to disable it |
 | [Tests](tests.md) | What each suite proves, and the commands that run them |
 | [License](license.md) | AGPL-3.0-only, the trademark, bundled third-party programs, the CLA, commercial licensing |
 

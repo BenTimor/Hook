@@ -50,6 +50,11 @@ pub struct Function {
     pub description: String,
     /// The JSON Schema the tool already declares.
     pub parameters: Value,
+    /// Structured documentation of what the function returns, the errors it
+    /// can answer and what differs on another machine or surface. It is the
+    /// `documentation` object of the schema entry, served by `api.read` and
+    /// searched by `api.search`; static data, so every product builds the same.
+    pub documentation: Value,
 }
 
 /// The few functions every turn can call without a lookup. Everything else is
@@ -71,6 +76,9 @@ pub const HOT: &[&str] = &[
     "context.compact",
     "jobs.list",
     "jobs.wait",
+    "cleanup.add",
+    "cleanup.list",
+    "cleanup.remove",
 ];
 
 /// The tools whose names do not map mechanically. Everything else is a
@@ -111,6 +119,9 @@ const FIXED: &[(&str, &str)] = &[
     ("jobs_get", "jobs.get"),
     ("jobs_wait", "jobs.wait"),
     ("jobs_stop", "jobs.stop"),
+    ("cleanup_add", "cleanup.add"),
+    ("cleanup_list", "cleanup.list"),
+    ("cleanup_remove", "cleanup.remove"),
     ("list_coding_sessions", "sessions.list"),
     ("list_tabs", "browser.tabs"),
     ("read_page", "browser.read"),
@@ -122,6 +133,7 @@ const FIXED: &[(&str, &str)] = &[
     ("navigate", "browser.navigate"),
     ("run_js", "browser.run"),
     ("browser_fill", "browser.fill"),
+    ("browser_type", "browser.type"),
     ("browser_upload", "browser.upload"),
     ("wait_for_text", "browser.waitForText"),
     ("browser_cdp", "browser.cdp"),
@@ -193,6 +205,9 @@ pub fn functions() -> Vec<Function> {
     for value in schemas::jobs::definitions() {
         add(&mut out, &mut seen, &value);
     }
+    for value in schemas::cleanup::definitions() {
+        add(&mut out, &mut seen, &value);
+    }
     if let Some(list) = schemas::tools::definitions().as_array() {
         for value in list {
             add(&mut out, &mut seen, value);
@@ -258,6 +273,10 @@ fn add(out: &mut Vec<Function>, seen: &mut BTreeSet<String>, value: &Value) {
         description,
         tool: tool.to_string(),
         parameters,
+        documentation: value
+            .get("documentation")
+            .cloned()
+            .unwrap_or(Value::Null),
     });
 }
 
@@ -568,6 +587,7 @@ mod tests {
         out.extend(schemas::local::definitions());
         out.extend(schemas::history::definitions());
         out.extend(schemas::subagents::definitions());
+        out.extend(schemas::cleanup::definitions());
         if let Some(list) = schemas::tools::definitions().as_array() {
             out.extend(list.iter().cloned());
         }
@@ -718,7 +738,7 @@ mod stability {
         }
         assert_eq!(
             (text.len(), format!("{hash:016x}")),
-            (24396, String::from("6f9cebd4917816a8")),
+            (25441, String::from("d08dd198b193593b")),
             "the declaration changed; if that is intended, update this digest"
         );
     }

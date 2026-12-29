@@ -153,6 +153,46 @@ export function documentLayouts(markdown: string): PageOrientation[] {
   return layouts;
 }
 
+/** The container prefix a fenced line can carry: blockquote markers and indent. */
+export const CONTAINER_PREFIX = "(?:(?: {0,3}> ?)* {0,3})";
+
+/** The line that opens a fenced code block, with its prefix, marks and info. */
+export const CODE_OPEN = new RegExp(`^(${CONTAINER_PREFIX})(\`{3,}|~{3,})(.*)$`);
+/** The line that closes one: the same marks, at least as many, nothing after. */
+export const CODE_CLOSE = new RegExp(`^(${CONTAINER_PREFIX})(\`{3,}|~{3,})\\s*$`);
+/** The line that opens a directive block, `:::note[Title]{attr=value}`. */
+export const DIRECTIVE_OPEN = new RegExp(
+  `^(${CONTAINER_PREFIX})(:{3,})([A-Za-z][\\w-]*)(?:\\[[^\\]\\n]*\\])?\\s*(?:\\{[^}\\n]*\\})?\\s*$`,
+);
+/** The line that closes one: colons alone. */
+export const DIRECTIVE_CLOSE = new RegExp(`^(${CONTAINER_PREFIX})(:{3,})\\s*$`);
+
+/** The fenced code block a line is inside of, as the print copy has to reopen it. */
+interface OpenFence {
+  /** The opening line, written again where the next page continues the block. */
+  open: string;
+  /** The fence that closes it: same prefix, same marks. */
+  close: string;
+  char: string;
+  size: number;
+}
+
+function fenceOf(line: string): OpenFence | null {
+  const open = CODE_OPEN.exec(line);
+  if (!open) return null;
+  return {
+    open: line,
+    close: `${open[1]}${open[2][0].repeat(open[2].length)}`,
+    char: open[2][0],
+    size: open[2].length,
+  };
+}
+
+function closesFence(fence: OpenFence, line: string): boolean {
+  const close = CODE_CLOSE.exec(line);
+  return Boolean(close && close[2][0] === fence.char && close[2].length >= fence.size);
+}
+
 /**
  * The document with a `::pagebreak` before every automatic page start.
  *
@@ -161,6 +201,11 @@ export function documentLayouts(markdown: string): PageOrientation[] {
  * they cut at the same line instead of guessing from a different layout. A
  * start that already has a marker above it is left alone, and a start past the
  * last line (the empty page a final marker opens) needs nothing added.
+ *
+ * A start inside a fenced code block closes the fence above the marker and
+ * opens it again (same marks, same language) below it: a marker written inside
+ * the fence would be code, and the printed page would show the marker's words
+ * instead of ending the page.
  *
  * `starts` are 1-based Markdown line numbers, the same numbering the dialect's
  * own `pageBreakMarks` uses. The text is only ever given a line the dialect
@@ -171,19 +216,72 @@ export function insertPageBreaks(markdown: string, starts: readonly number[]): s
   const lines = markdown.split(/\r?\n/);
   const startsAt = new Set(starts);
   const out: string[] = [];
-  const markerAbove = () => {
-    let previous = out.length - 1;
-    while (previous >= 0 && !out[previous].trim()) previous -= 1;
-    return previous >= 0 && isPageBreakLine(out[previous]);
+  // The fence the print copy is inside of, and whether the last thing above
+  // this line is a break: a marker already in the text, or one written here.
+  // A blank line under a marker belongs to the same break. A `::pagebreak`
+  // inside a code fence is code, never a break — and a marker written there is
+  // exactly what this function must not leave behind, because the reader would
+  // print it as a line of the program.
+  const state: { fence: OpenFence | null; breakAbove: boolean } = {
+    fence: null,
+    breakAbove: false,
+  };
+
+  const emit = (line: string) => {
+    out.push(line);
+    const open = state.fence;
+    if (open) {
+      if (closesFence(open, line)) {
+        state.fence = null;
+        state.breakAbove = false;
+      }
+      return;
+    }
+    const next = fenceOf(line);
+    if (next) {
+      state.fence = next;
+      state.breakAbove = false;
+    } else if (isPageBreakLine(line)) {
+      state.breakAbove = true;
+    } else if (line.trim()) {
+      state.breakAbove = false;
+    }
   };
 
   for (let index = 0; index < lines.length; index += 1) {
-    if (startsAt.has(index + 1) && !markerAbove()) out.push(pageBreakLine());
-    out.push(lines[index]);
+    const line = lines[index];
+    if (startsAt.has(index + 1) && !state.breakAbove) {
+      const open = state.fence;
+      if (!open) {
+        emit(pageBreakLine());
+      } else if (closesFence(open, line)) {
+        // A start on the closing fence itself: the block ends on the page
+        // above and the break follows it, instead of opening an empty block
+        // at the top of the next page.
+        emit(line);
+        emit(pageBreakLine());
+        continue;
+      } else {
+        // A measured start inside a fenced block: the fence closes above the
+        // marker and opens again below it, with the same language, so both
+        // pages hold code instead of one holding the literal marker text.
+        out.push(open.close);
+        out.push(pageBreakLine());
+        out.push(open.open);
+        state.breakAbove = false;
+      }
+    }
+    emit(line);
   }
   // A start beyond the last line is a page the document already opens with a
   // trailing marker: there is no text line to put anything in front of.
-  if (starts.some((line) => line > lines.length) && !markerAbove()) out.push(pageBreakLine());
+  if (starts.some((line) => line > lines.length) && !state.breakAbove) {
+    if (state.fence) {
+      out.push(state.fence.close);
+      state.fence = null;
+    }
+    emit(pageBreakLine());
+  }
   return out.join("\n");
 }
 

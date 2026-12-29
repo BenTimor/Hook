@@ -31,6 +31,7 @@ export function Conversation() {
   const back = useMobileChat((s) => s.back);
   const answerQuestion = useMobileChat((s) => s.answerQuestion);
   const declineQuestion = useMobileChat((s) => s.declineQuestion);
+  const send = useMobileChat((s) => s.send);
   const continueTurn = useMobileChat((s) => s.continueTurn);
   const showDetails = useMobileChat((s) => Boolean(s.settings?.advancedMode));
 
@@ -68,6 +69,8 @@ export function Conversation() {
 
       <Thread
         messages={messages}
+        conversationId={activeId ?? "new"}
+        onSendAnswers={() => void send()}
         streamText={stream?.text}
         streamReasoning={stream?.reasoning}
         activity={labels}

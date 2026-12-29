@@ -29,6 +29,31 @@
       <div id="app" hidden>
         <section id="tiles" class="tiles"></section>
 
+        <section class="card" id="lately-card">
+          <div class="card-head">
+            <h2>Lately</h2>
+            <span class="hint">
+              What happened across accounts ·
+              <select id="lately-hours" aria-label="Window">
+                <option value="6">last 6 hours</option>
+                <option value="24">last 24 hours</option>
+                <option value="72" selected>last 3 days</option>
+                <option value="168">last 7 days</option>
+              </select>
+            </span>
+          </div>
+          <div id="lately"></div>
+        </section>
+
+        <section class="card" id="users-card">
+          <div class="card-head">
+            <h2>Users</h2>
+            <span class="hint">Click a person to see their journey</span>
+          </div>
+          <div id="users"></div>
+          <div id="user-detail" hidden></div>
+        </section>
+
         <section class="card">
           <div class="card-head">
             <h2>Other users</h2>

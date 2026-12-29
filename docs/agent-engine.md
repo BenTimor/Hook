@@ -26,6 +26,7 @@ Phases 0–6 are in the tree.
 | A conversation's own scratch and working folder | `crates/hook-core/src/scratch.rs` |
 | Machine targeting over the relay (`code.run`, 50 s) | `engine_turn.rs`, `remote.rs` |
 | Sub-agents: `agents.spawn/list/send/wait/stop`, child chats, completion notes and wakes | `crates/hook-core/src/subagents.rs` |
+| Cleanup code registered in a turn and run when it ends (`cleanup.add/list/remove`) | `crates/hook-core/src/cleanup.rs`, `hook-api`'s `schemas/cleanup.rs`, `wrapper.rs` |
 | One universal system message | `prompt.rs::system_prompt` + `api::bootstrap_declaration` + `api::docs` |
 | The code box | `packages/chat/src/WorkSteps.tsx`, `chat.css` |
 | The agent tree and inspector, now fed by sub-agent conversations | `apps/chat/src/components/{AgentTree,AgentInspector}.tsx` |
@@ -100,6 +101,7 @@ functions.
 | UI | The transcript stores the code and its output; `packages/chat` draws a card inside the turn's one work fold. Every call carries a required `title` (three to eight words, the model's own), which is the card's heading and what the status line says while it runs; `progress.note` replaces that line mid-script. The card is closed until the reader opens it, and the fold itself closes when the turn ends — nothing keeps it open because it ran code. `EngineEvent::ToolStarted` freezes the live reasoning and narration behind that script, so the next thought lands after the code card; the stored message draws the same order after the turn. |
 | Security | The boundary is respected from the first commit; hardening is a later project and is not in scope here. |
 | Sub-agents | `agents.spawn({ task, cwd?, title? })` starts another conversation of the same engine where the script runs, with its own task and working directory. `agents.list/send/wait/stop` drive it; a completion appends a note and wakes the parent. |
+| Cleanup | `cleanup.add({ name, code } \| { name, fn })` registers a step for the end of the turn; the board lives on the machine running the turn (`cleanup.json`), runs from `turn::finish` last-registered first with its own timeout, reports as a hidden system note, and is recovered at the next start if the app quit first. |
 | `pi` | Deleted in phase 5 with `agent.rs`, `coding.rs`, `bridge.rs`, `guard.rs`, `runtime.rs`, `hook-guard.mjs` and `resources/pi-runtime`. |
 | Repository | Both generic crates live in this repo first. Extracting them to their own repository is phase 7, and is a move rather than a refactor. |
 
@@ -244,6 +246,76 @@ Three things follow from that and they share one mechanism.
   of overwriting it with its own empty board; a finished job's note is already
   in the chat.
 
+## Cleanup at the end of a turn
+
+An agent changes a machine to test something — marks a window always-on-top to
+click it, writes a temporary file, starts a server, toggles a setting — and the
+change outlives the turn unless something puts it back. Waiting for the agent to
+remember is not enough: the turn can end first (Stop, an error, a new message).
+So the agent registers the undo inside the same script:
+
+```ts
+await cleanup.add({ name: "restore window topmost", code: "..." }) // or { name, fn }
+await cleanup.list()        // pending steps, last-registered first
+await cleanup.remove({ name })
+```
+
+`cleanup.add` is a host function under `cleanup.*` (`hook-api`'s
+`schemas/cleanup.rs`, in the hot set; the prompt has a **Cleanup** section).
+`fn` cannot cross the JSON host boundary, so the wrapper
+(`hook-code/src/wrapper.rs`) turns a function into its own source text
+(`return await (fn)()`): it runs as its own script later and sees no variables
+from the scope that registered it; `code` is script text in the same dialect
+and can inline the values it needs.
+
+**The board lives on the machine running the turn** (`hook-core/src/cleanup.rs`,
+`state.cleanup`): the pending steps, persisted in `<data>/cleanup.json`, keyed
+by conversation and step name (a second registration with the same name
+replaces the first). A script on the machine running the turn answers
+`cleanup.*` from this process's board (`EngineHost` route `Local`). A script
+on another machine reaches the same board over the relay: `code.run` carries
+the turn's origin device and process instance (the `origin`/`originInstance`
+params, from `hook-engine`'s `CodeRunRoute`), and that host forwards
+`cleanup.add`/`list`/`remove` as `cleanup.register`/`cleanup.list`/
+`cleanup.remove` RPCs to the origin (`remote.rs`, route `Remote`). Cleanup
+code itself runs with route `Running`: it cannot register or cancel cleanup.
+
+**When it runs.** `turn::finish` — the one door every way out of a turn goes
+through: the final answer, Stop, a failed model call, the step limit, a panic
+in the spawned turn — calls `cleanup::finish_turn`, after the reply's
+`Done`/`Error` event is out and the chat is handed back. The steps are claimed
+once (last-registered first) and run in a spawned task, never holding up the
+reply. Each step gets its own `RunRequest` with a fresh `Cancellation` (a
+stopped turn still puts back what it changed), its own timeout (default 20 s, at
+most 120 s) and the same host functions the turn had (`cleanup_host`, route
+`Running`): locally on the machine's own runtime (`local_runtime`: the
+browser's Worker on Hook Browser's host, QuickJS elsewhere), or for a step that
+was registered on another machine back over the relay as a `code.run` with
+`cleanup: true` and no origin, to the same device the turn used. A failing or
+hanging step is reported and the rest still run; a step is dropped from the file
+only after it ran, so a crash mid-run retries it at the next start.
+
+**Visible.** The results (`done`, `failed` with the error, `timed out`,
+`not run` with the reason) become a hidden system note in the conversation —
+the same shape a finished background job's note takes — written after the steps
+and synced like any message; the model reads it next turn and `chats.read`
+returns it. The window gets `Done` so an open thread refreshes, and
+`turn::trace` logs each step.
+
+**Not kept across restarts as live state — and never lost silently.**
+`boot::start` calls `cleanup::recover` after `turn::recover_streams`: a step
+still on disk (the app quit before the turn ended, or crashed mid-step) runs at
+the next start — a remote one over the relay if its machine is reachable — and
+one that cannot run (its machine offline, no relay) is reported as *not run* in
+its conversation instead of being left pending forever.
+
+The always-on-top acceptance case is an ignored Windows test in `cleanup.rs`
+(`the_always_on_top_example_is_restored_even_when_the_turn_is_stopped`, run
+with `-- --ignored`): a real off-screen window, a real `SetWindowPos` through
+`shell.run` from the sandbox, the `cleanup.add` undo, the turn's cancel token
+pulled and `turn::finish` called — and `WS_EX_TOPMOST` read back from
+outside as cleared.
+
 ## The sandbox
 
 The one model-facing tool is deliberately plain:
@@ -357,7 +429,11 @@ a machine cannot serve returns a clear error, because the API is the same
 everywhere.
 
 `ask` is the existing `question.rs`: writing the question as a message, parking
-the call, and throwing inside the sandbox if the turn is stopped.
+the call, and throwing inside the sandbox if the turn is stopped or the
+script's deadline passes (the question is then expired at once and the timeout
+says it was not answered). A question the agent cannot continue without is
+written into its own message as a fenced `question` block instead — see
+`docs/questions.md`.
 
 Every call also records **where it ran**: the machine's name, that machine's
 platform, and the directory the paths resolved against. It is stored as a field
@@ -387,11 +463,13 @@ the browser and a host, so the same conversation has one prefix wherever it is
 read.
 
 Everything else is found through `api.search({ pattern })` — a
-case-insensitive regular expression over function names, descriptions and
-parameter names — and read with `api.read({ path })`, which returns the typed
-declaration, parameters, full description, return notes and usage. Those
-results are ordinary host results in history, so the prefix stays stable while
-extension tools and the long tail come and go. Extension tool docs join the
+case-insensitive regular expression over function names, descriptions,
+parameter names and the function's own documentation (result shape, errors and
+surface notes) — and read with `api.read({ path })`, which returns the typed
+declaration, parameters, full description, the exact result shape, the errors
+it can throw and what differs on another machine or surface. Those results are
+ordinary host results in history, so the prefix stays stable while extension
+tools and the long tail come and go. Extension tool docs join the
 same registry and are called through `extensions.call`. Built-in guides share
 that registry too (`guide.extensions`); `api.search` matches their text and
 `api.read` returns the Markdown. Extension management (`extensions.list`,
@@ -411,16 +489,30 @@ deliberate and visible rather than a side effect.
 A function is a list entry:
 
 ```
-path      "workspace.tasks.list"
-summary   one line
-params    JSON Schema (already written for every tool today)
-returns   JSON Schema or `unknown`
+path          "workspace.tasks.list"
+summary       one line
+parameters    JSON Schema (already written for every tool today)
+documentation { returns | actions, errors, notes }
 ```
 
+The documentation is static data beside the schema — every schema entry in
+`crates/hook-api/src/schemas/` carries a top-level `documentation` object:
+`returns` is the exact result shape (field names, types, what is null or absent
+when there is nothing), or `actions` holds one result shape per `action`
+value; `errors` quotes the error wording the handler answers; `notes` records
+what differs on a phone, in Hook Web, on a named machine or through the relay.
+`api.read` serves it and `api.search` searches it (a documentation hit carries
+`matched: "returns" | "actions" | "errors" | "notes"`).
+`every_function_documents_its_result_shape` in `docs.rs` fails when a declared
+function or action has no shape, or when the documented actions drift from the
+schema's enum. The shapes are documentation, not a TypeScript check of the
+script: the sandbox still runs what the model wrote.
+
 Namespaces group by the first segment. The generated `.d.ts` is terse — types
-collapse to the schema's shape, returns to `Promise<T>` — because its job is to
-be *callable*, not to be documentation prose. `set_title` and `ask` are
-top-level verbs; domains are namespaces.
+collapse to the schema's shape, returns stay `Promise<unknown>` — because its
+job is to be *callable*, not to be documentation prose; the result shape is in
+`api.read`. `set_title` and `ask` are top-level verbs; domains are
+namespaces.
 
 **What a machine can do is not a property of the API.** `fs.read` exists
 everywhere; on a phone with no filesystem it returns "this machine has no
@@ -660,7 +752,9 @@ sidebar tree and the read-only inspector draw it on every device.
   wakes the parent if it is idle. The note carries the child's final answer, not
   its tool log. A parent that is already in a turn sees the note on its next
   turn; one waiting in `agents.wait` gets the result directly and the queued wake
-  is dropped.
+  is dropped. However many children finished during the turn, the parent wakes
+  once: one turn for every note still in its context, and a note a fold already
+  put into a summary wakes nobody.
 - A child started by a script **relayed to another machine** has
   `parent_owned = false`: it runs and syncs there, and its host never wakes the
   parent's copy. The parent's own device remains the one that answers. A script
@@ -668,6 +762,8 @@ sidebar tree and the read-only inspector draw it on every device.
 - `ask` and `set_title` belong to the conversation. A child's question is a
   message in the child chat; its title is the child's. Both reach the person
   through sync, and `question.answer` reaches the host that owns the parked turn.
+  End-of-turn questions in a child's reply are answered by the parent's next
+  ordinary message to the child, so they need no extra hop.
 - The tree groups children under the conversation that started them. A child is
   not a coding chat and has no `kind`: it is the same loop with a narrower
   conversation. Deleting the parent deletes its children; stopping the board
@@ -725,7 +821,8 @@ and a tab start telling the model different things about the same machine.
 `ask` and `set_title` belong to the conversation, not to the computer. When a
 script runs on a PC and the person is on a phone, the question is a message in
 the chat and the title is the chat's, so both reach the phone through sync; the
-answer travels back by `question.answer`.
+answer travels back by `question.answer`. End-of-turn questions in a reply are
+plain message content: the phone draws them and answers with its next message.
 
 In Hook Browser the runtime is a Worker; from another device the browser's host
 is just another machine name. The same engine crate, a different `CodeRuntime`:

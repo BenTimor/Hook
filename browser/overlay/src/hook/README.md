@@ -29,6 +29,7 @@ overlay/src/hook/
     adblock/          the built-in network ad/tracker blocker (see browser/adblock/)
     cdp/              one raw DevTools protocol command, attached from the browser process
     channel/          the client for a running Hook host's loopback channel
+    dialog/           a tab's JavaScript dialog: what blocks it and answering it
     host/             starts and reaps `hook-host` when its own channel is not answering
     navigation/       the sign-in gate (a NavigationThrottle)
     service/          the task poller, one per profile, started at browser startup

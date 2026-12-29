@@ -553,6 +553,19 @@
   opacity: 1;
 }
 
+.dock .inline-questions {
+  margin: 8px 0 2px;
+}
+
+.dock .q-inline-card {
+  padding: 10px 11px 10px;
+  border-radius: 14px;
+}
+
+.dock .send-answers {
+  gap: 8px;
+}
+
 @media screen {
   [data-theme="dark"] .dock {
     background: var(--canvas);

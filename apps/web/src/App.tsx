@@ -18,6 +18,8 @@ import {
   ChatList,
   Composer,
   Hero,
+  composeOutgoing,
+  restorePendingAnswers,
   ModelPicker,
   Thread,
   groupChats,
@@ -465,8 +467,17 @@ export function App({ account, authError }: { account: AccountUser | null; authE
 
   const send = useCallback(async (text = draft.trim(), startNew = false) => {
     const current = engineRef.current;
-    if (!current || !text || state.busy) return;
+    if (!current || state.busy) return;
     const chatId = startNew ? null : state.chatId;
+    // Answers picked on the last turn's questions ride with this message, or
+    // are the message when nothing was typed.
+    const questionKey = chatId ?? "new";
+    const { text: composed, taken } = composeOutgoing(questionKey, text);
+    const message = composed.trim();
+    if (!message) {
+      restorePendingAnswers(questionKey, taken);
+      return;
+    }
 
     // A placeholder assistant message, `streaming`, is what makes this a live
     // turn: `turns.ts` draws the work fold — the reasoning now, and each code
@@ -486,7 +497,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
       messages: [
         ...(startNew ? [] : now.messages),
         // The question is drawn immediately; the reply fills in below it.
-        { id: `${live}-user`, role: "user", content: text },
+        { id: `${live}-user`, role: "user", content: message },
         { id: `${live}-reply`, role: "assistant", content: "", status: "streaming" },
       ],
     }));
@@ -506,7 +517,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
 
     let sent = false;
     try {
-      const summary = parse<TurnSummary>(await current.send(chatId, text));
+      const summary = parse<TurnSummary>(await current.send(chatId, message));
       sent = true;
       rememberOpen(summary.chat_id);
       if (!chatId) void current.setDraft("", "");
@@ -530,6 +541,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
       void refreshFootprint(current);
     } catch (error: unknown) {
       if (!sent) {
+        restorePendingAnswers(questionKey, taken);
         setDraft(text);
         void current.setDraft(chatId ?? "", text);
       }
@@ -1034,6 +1046,8 @@ export function App({ account, authError }: { account: AccountUser | null; authE
             <>
               <Thread
                 messages={state.messages}
+                conversationId={state.chatId ?? "new"}
+                onSendAnswers={() => void send()}
                 streamText={state.streamText || undefined}
                 streamReasoning={state.streamReasoning || undefined}
                 streamSteps={state.streamSteps}
@@ -1051,6 +1065,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
                   focusKey={focusKey}
                   value={draft}
                   onChange={changeDraft}
+                  conversationId={state.chatId ?? "new"}
                   onSend={() => void send()}
                   onStop={stop}
                   busy={state.busy}
@@ -1074,6 +1089,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
                     focusKey={focusKey}
                     value={draft}
                     onChange={changeDraft}
+                    conversationId={state.chatId ?? "new"}
                     onSend={() => void send()}
                     onStop={stop}
                     busy={state.busy}

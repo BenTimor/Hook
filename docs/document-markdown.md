@@ -293,7 +293,10 @@ word processor does:
 - A break written here is exact: the page ends there on screen, in the preview
   and in the PDF. A page that fills up by itself breaks wherever the text runs
   out, and a line that does not fit — a heading, a table, a picture — moves down
-  to the next page rather than hanging over the edge.
+  to the next page rather than hanging over the edge. Inside a fenced code
+  block a `::pagebreak` line is code, never a break, so a long block is cut by
+  the page itself: the printed page closes the fence where it ends and opens it
+  again, with the same language, at the top of the next page.
 - In a document that is not laid out as pages the marker draws a seam in the
   column, so a break written today still means the same thing tomorrow.
 
@@ -453,18 +456,25 @@ gw[Gateway] --> Auth[Authentication]
 ```
 
 - `A --> B` draws an arrow from one box to the other. A box shows the word
-  itself, so `Gateway --> Service` needs no labels.
+  itself, so `Gateway --> Service` needs no labels. Both sides of an arrow need
+  a box: `A -->` with nothing after it is an error that names the line and
+  shows the corrected line.
 - `id[Label]` is a box whose words differ from its id: write `gw[Gateway]` once
   and every later `gw` draws "Gateway".
+- **A name can be a whole phrase.** `שקע אבחון OBD-II --> שער` is a diagram:
+  the words on a box do not have to be one word, and no id has to be invented
+  for them — the phrase itself is the box, so writing the same phrase again
+  (or quoted, `"שקע אבחון OBD-II"`) names the same box. Quote a label that
+  carries a comma, a colon, brackets or an arrow (`"א, ב" --> ג`); a bare
+  phrase with one of those is an error, and the message shows the corrected
+  line with an id it invented: `n1[…] --> …`.
 - **A name is a word in any language.** `מחשב, טלפון --> esp[ESP32]` is the same
   diagram as `pc, phone --> esp[ESP32]`: the id is one word in the script the
   reader reads, so a reply in Hebrew or Arabic names its boxes in Hebrew or
-  Arabic. Words with a space in them go inside the brackets —
-  `esp[לוח ESP32]` — which is also where the words go when they differ from the
-  id.
+  Arabic. `esp[לוח ESP32]` is the bracketed spelling of the same thing.
 - **One into several, and several into one.** `Gateway --> Service, Cache` fans
   out; `Auth, Gateway --> Service` joins; `A, B --> C, D` is all four arrows on
-  one line.
+  one line. Commas split boxes outside brackets and quotes.
 - `A --> B : what it carries` puts a word on the arrow. The words sit in the
   gap between the two columns, so that gap widens to hold the longest one on an
   arrow: a long label makes the drawing wider (and, on a narrow page, smaller)
@@ -475,10 +485,10 @@ gw[Gateway] --> Auth[Authentication]
   with several sources sits with its sources. That is the whole layout: a
   diagram cannot place a box by hand. One that needs exact positions is a
   `:::sketch`.
-- **A label is prose.** Commas, colons and dashes inside the brackets are just
-  words: `ets[Member list, roles, presence in ETS]` is one box, and
-  `a[Key: value] --> b` has no word on its arrow. Long labels wrap inside their
-  box.
+- **A label is prose.** Commas, colons and dashes inside the brackets (or
+  inside quotes) are just words: `ets[Member list, roles, presence in ETS]` is
+  one box, and `a[Key: value] --> b` has no word on its arrow. Long labels wrap
+  inside their box.
 - **A wide diagram is drawn smaller**, because it has to fit the page. Six or
   more columns of long labels come out at a few pixels of type: split a big
   diagram into two, or shorten the labels, rather than reading a tiny one.

@@ -847,6 +847,10 @@ pub(crate) fn finish(state: &Arc<AppState>, chat_id: &str) {
         // Something arrived while this turn was running.
         spawn_turn(state.clone(), chat_id.to_string());
     }
+    // Cleanup the turn's scripts registered runs now, after the reply is out
+    // and off this path: a stopped or failed turn still puts back what it
+    // changed, and the person never waits for a cleanup script to finish.
+    crate::cleanup::finish_turn(state, chat_id);
 }
 
 /// The single system message: Hook's instructions. Everything volatile —
@@ -1349,6 +1353,10 @@ pub(crate) fn activity_label(name: &str, arguments: &str) -> Option<String> {
             Some(value) => format!("Filling the field with {} characters…", value.chars().count()),
             None => "Filling the field…".into(),
         },
+        "browser_type" => match text("text") {
+            Some(value) => format!("Typing {} characters into the field…", value.chars().count()),
+            None => "Typing into the field…".into(),
+        },
         "browser_upload" => "Uploading files to the page…".into(),
         "browser_cdp" => match text("method") {
             Some(method) => format!("Asking the browser for {method}…"),
@@ -1642,13 +1650,18 @@ pub(crate) async fn run_tool(
     call: &ToolCallRecord,
     user_initiated: bool,
     cancel: &crate::provider::CancelToken,
+    deadline: Option<std::time::Instant>,
 ) -> ToolOutcome {
     let args = serde_json::from_str::<serde_json::Value>(&call.arguments)
         .unwrap_or_else(|_| json!({}));
     // The turn parks here until the answer arrives: a question is the one tool
     // that waits for a person, and Stop reaches it through the turn's token.
+    // The script's own deadline reaches it too: a question cannot outlive the
+    // execution that asked it.
     if call.name == crate::question::TOOL {
-        return ToolOutcome::text(crate::question::ask_tool(state, chat_id, &args, Some(cancel)).await);
+        return ToolOutcome::text(
+            crate::question::ask_tool(state, chat_id, &args, Some(cancel), deadline).await,
+        );
     }
     if call.name == "web_search" {
         return ToolOutcome::text(web_search(state, &args).await);

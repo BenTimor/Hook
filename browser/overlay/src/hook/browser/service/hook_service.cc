@@ -40,6 +40,38 @@ constexpr char kBrowserServiceKey[] = "hook.browser.service";
 constexpr base::TimeDelta kIdleRetry = base::Seconds(10);
 constexpr base::TimeDelta kFirstRetry = base::Seconds(2);
 
+// A tab whose page is frozen by a JavaScript dialog says which dialog blocks
+// it, so the model sees it in browser.tabs instead of only timing out.
+void AddDialogField(base::DictValue* row, content::WebContents* contents) {
+  if (!contents) {
+    return;
+  }
+  DialogInfo dialog = DescribeDialog(contents);
+  if (!dialog.showing) {
+    return;
+  }
+  base::DictValue field;
+  field.Set("kind", dialog.kind);
+  field.Set("message", dialog.message);
+  row->Set("dialog", std::move(field));
+}
+
+// The sentence a tool gets when a tab's page is frozen by a JavaScript dialog.
+// One tab's dialog must not silence the rest of the queue: the call is refused
+// at once, naming the dialog and how to answer it.
+std::string DialogSentence(const std::string& tab,
+                           const std::string& kind,
+                           const std::string& message) {
+  const std::string said =
+      message.empty() ? std::string() : " \"" + message + "\"";
+  return "Tab " + tab + " has a JavaScript dialog open (" +
+         (kind.empty() ? "dialog" : kind) + ")" + said +
+         ". The page is frozen until it is answered: call browser.cdp with "
+         "method Page.handleJavaScriptDialog and params {\"accept\": true} to "
+         "accept it or {\"accept\": false} to dismiss it, or close the tab with "
+         "browser.close.";
+}
+
 base::DictValue TabsAnswer(
     const std::map<std::string, std::unique_ptr<content::WebContents>>&
         hidden_tabs) {
@@ -54,6 +86,7 @@ base::DictValue TabsAnswer(
     row.Set("url", tab.url);
     row.Set("active", tab.active);
     row.Set("hidden", false);
+    AddDialogField(&row, FindTabById(tab.id));
     rows.Append(std::move(row));
   }
   for (const auto& entry : hidden_tabs) {
@@ -66,6 +99,7 @@ base::DictValue TabsAnswer(
     row.Set("domain", std::string(contents->GetLastCommittedURL().host()));
     row.Set("active", false);
     row.Set("hidden", true);
+    AddDialogField(&row, contents);
     rows.Append(std::move(row));
   }
 
@@ -376,6 +410,12 @@ void BrowserService::RunTask(const base::DictValue& task) {
       Answer(*id, std::move(answer));
       return;
     }
+    // A page frozen by a dialog cannot report a selection; the tab list is
+    // still the answer, and its row says which dialog blocks the tab.
+    if (DescribeDialog(active).showing) {
+      Answer(*id, std::move(answer));
+      return;
+    }
     const std::string task_id = *id;
     base::WeakPtr<BrowserService> self = weak_factory_.GetWeakPtr();
     ReadSelection(active, base::BindOnce(
@@ -448,6 +488,15 @@ void BrowserService::RunTask(const base::DictValue& task) {
       Answer(*id, std::move(answer));
       return;
     }
+    const std::string* tab_name = task.FindString("tab");
+    if (const DialogInfo dialog = DescribeDialog(contents); dialog.showing) {
+      base::DictValue answer;
+      answer.Set("ok", false);
+      answer.Set("error", DialogSentence(tab_name ? *tab_name : std::string(),
+                                         dialog.kind, dialog.message));
+      Answer(*id, std::move(answer));
+      return;
+    }
     const std::string task_id = *id;
     base::WeakPtr<BrowserService> self = weak_factory_.GetWeakPtr();
     ReadPage(contents,
@@ -491,17 +540,92 @@ void BrowserService::RunTask(const base::DictValue& task) {
       Answer(*id, std::move(answer));
       return;
     }
+    const std::string* tab_name = task.FindString("tab");
+    const std::string tab = tab_name ? *tab_name : std::string();
+    const base::DictValue* given = task.FindDict("params");
+
+    if (*method == "Page.handleJavaScriptDialog") {
+      // Answer the dialog through the manager that showed it. A per-command
+      // DevTools session is not attached when the dialog opens, so the Page
+      // domain never learned about it and the protocol's own handler answered
+      // "No dialog is showing" for the dialog on screen (patch 0032 makes the
+      // tab-modal manager remember its message; the app-modal queue already
+      // knows beforeunload). Everything else about the protocol stays the
+      // same: accept is required, promptText overrides a prompt.
+      base::DictValue answer;
+      std::optional<bool> accept = given ? given->FindBool("accept")
+                                         : std::optional<bool>();
+      if (!accept) {
+        answer.Set("ok", false);
+        answer.Set("error",
+                   "Page.handleJavaScriptDialog needs accept: true or false "
+                   "in params.");
+        Answer(*id, std::move(answer));
+        return;
+      }
+      std::u16string prompt;
+      const std::u16string* prompt_override = nullptr;
+      if (given) {
+        if (const std::string* text = given->FindString("promptText")) {
+          prompt = base::UTF8ToUTF16(*text);
+          prompt_override = &prompt;
+        }
+      }
+      std::string why;
+      if (AnswerDialog(contents, *accept, prompt_override, &why)) {
+        base::DictValue result;
+        answer.Set("ok", true);
+        answer.Set("result", std::move(result));
+      } else {
+        const DialogInfo dialog = DescribeDialog(contents);
+        answer.Set("ok", false);
+        answer.Set(
+            "error",
+            dialog.showing ? DialogSentence(tab, dialog.kind, dialog.message)
+                           : why);
+      }
+      Answer(*id, std::move(answer));
+      return;
+    }
+
+    if (const DialogInfo dialog = DescribeDialog(contents); dialog.showing) {
+      // Only commands the browser process answers without the frozen renderer
+      // go through: Page.close is how a wedged tab is closed, and the strip's
+      // Target/Browser calls keep working. Anything else would wait on a page
+      // that cannot answer, so it is refused at once with the dialog named.
+      const bool browser_side =
+          *method == "Page.close" || *method == "Page.bringToFront" ||
+          method->rfind("Target.", 0) == 0 ||
+          method->rfind("Browser.", 0) == 0;
+      if (!browser_side) {
+        base::DictValue answer;
+        answer.Set("ok", false);
+        answer.Set("error",
+                   DialogSentence(tab, dialog.kind, dialog.message));
+        Answer(*id, std::move(answer));
+        return;
+      }
+    }
+
     base::DictValue params;
-    if (const base::DictValue* given = task.FindDict("params")) {
+    if (given) {
       params = given->Clone();
     }
     const std::string task_id = *id;
     base::WeakPtr<BrowserService> self = weak_factory_.GetWeakPtr();
-    SendCdpCommand(
+    // Registered before the command starts: a dialog that opens while it is
+    // waiting for the page cancels it with the dialog's name, instead of
+    // holding the call until CDP_WAIT runs out.
+    pending_cdp_[task_id] = PendingCdp{tab, *method, CdpCancel()};
+    CdpCancel cancel = SendCdpCommand(
         contents, *method, std::move(params),
         base::BindOnce(
             [](base::WeakPtr<BrowserService> service, std::string task_id,
                CdpReply reply) {
+              if (service) {
+                service->pending_cdp_.erase(task_id);
+                service->StopDialogWatchIfIdle();
+              }
               base::DictValue answer;
               answer.Set("ok", reply.ok);
               if (reply.ok) {
@@ -514,6 +638,18 @@ void BrowserService::RunTask(const base::DictValue& task) {
               }
             },
             self, task_id));
+    auto pending = pending_cdp_.find(task_id);
+    if (pending != pending_cdp_.end()) {
+      pending->second.cancel = std::move(cancel);
+      if (!dialog_timer_.IsRunning()) {
+        // Watch the tab while the command waits: one timer for every command
+        // in flight, stopped as soon as the last one is answered.
+        dialog_timer_.Start(
+            FROM_HERE, base::Milliseconds(250),
+            base::BindRepeating(&BrowserService::CheckPendingDialogs,
+                                base::Unretained(this)));
+      }
+    }
     return;
   }
 
@@ -524,6 +660,15 @@ void BrowserService::RunTask(const base::DictValue& task) {
       base::DictValue answer;
       answer.Set("ok", false);
       answer.Set("error", error);
+      Answer(*id, std::move(answer));
+      return;
+    }
+    if (const DialogInfo dialog = DescribeDialog(contents); dialog.showing) {
+      const std::string* tab_name = task.FindString("tab");
+      base::DictValue answer;
+      answer.Set("ok", false);
+      answer.Set("error", DialogSentence(tab_name ? *tab_name : std::string(),
+                                         dialog.kind, dialog.message));
       Answer(*id, std::move(answer));
       return;
     }
@@ -598,6 +743,54 @@ void BrowserService::RunTask(const base::DictValue& task) {
   answer.Set("ok", false);
   answer.Set("error", "The browser does not know that request.");
   Answer(*id, std::move(answer));
+}
+
+void BrowserService::CheckPendingDialogs() {
+  if (pending_cdp_.empty()) {
+    dialog_timer_.Stop();
+    return;
+  }
+  for (auto it = pending_cdp_.begin(); it != pending_cdp_.end();) {
+    if (!it->second.cancel) {
+      ++it;
+      continue;
+    }
+    content::WebContents* contents = FindTab(it->second.tab);
+    const DialogInfo dialog = DescribeDialog(contents);
+    if (!dialog.showing) {
+      ++it;
+      continue;
+    }
+    // A dialog opened while this command was waiting for the page: answer the
+    // command now with the dialog named (and cancel the DevTools session), so
+    // the tool call returns at once instead of waiting out CDP_WAIT, and the
+    // dialog stays there to be accepted or dismissed.
+    const std::string tab = it->second.tab;
+    const std::string method = it->second.method;
+    CdpCancel cancel = std::move(it->second.cancel);
+    it = pending_cdp_.erase(it);
+    CdpReply reply;
+    reply.ok = false;
+    reply.error = "Tab " + tab + " opened a JavaScript dialog while " + method +
+                  " was waiting (" +
+                  (dialog.kind.empty() ? "dialog" : dialog.kind) + "): \"" +
+                  dialog.message +
+                  "\". The page is frozen until it is answered: call "
+                  "browser.cdp with method Page.handleJavaScriptDialog and "
+                  "params {\"accept\": true} to accept it or "
+                  "{\"accept\": false} to dismiss it, then run the command "
+                  "again.";
+    std::move(cancel).Run(std::move(reply));
+  }
+  if (pending_cdp_.empty()) {
+    dialog_timer_.Stop();
+  }
+}
+
+void BrowserService::StopDialogWatchIfIdle() {
+  if (pending_cdp_.empty()) {
+    dialog_timer_.Stop();
+  }
 }
 
 void BrowserService::Answer(const std::string& id, base::DictValue reply) {

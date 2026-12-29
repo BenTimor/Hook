@@ -130,6 +130,11 @@ jobs:
       - name: Test the thread's turn builder
         run: pnpm test:turns
 
+      # End-of-turn questions: the fenced `question` block inside a reply, the
+      # `Answers:` line sent back, and the picked-but-unsent answer draft.
+      - name: Test the chat question blocks
+        run: pnpm test:questions
+
       # The browser sandbox is the same contract as QuickJS, so it is held to the
       # same table (`crates/hook-code/tests/conformance.json`). It needs no Rust
       # toolchain: the wrapped source each case runs is in the table, and the

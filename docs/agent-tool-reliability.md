@@ -161,14 +161,16 @@ Tests: round-trip across a reopened store, missing key, conversation isolation,
 both caps, `clear` removing values and files, folder creation, key and chat-id
 validation, and deletion with the conversation.
 
-## 4. API surface (idea only)
+## 4. API surface
 
-Recorded as *"Explore on-demand API docs and helper scripts for the agent
-prompt"* on the Hook Roadmap board (Backlog, unassigned). No implementation is
-decided. [The agent engine](agent-engine.md) already states the escape hatch:
-a one-line index in the system prompt plus `api.read(path)` returning the full
-signature as an ordinary append-only tool result. Do not build it until a
-measurement shows the prompt cost is a problem.
+Built: the system prompt carries only the hot set, and every other function is
+found through `api.search` and read with `api.read` as an ordinary append-only
+tool result. Each schema entry carries its own `documentation` object with the
+exact result shape, the error wording and per-machine notes, so `api.read`
+answers what a call returns as well as what it takes; see
+[the agent engine](agent-engine.md). The optional idea of type-checking the
+script against these shapes before running it is not built — the sandbox runs
+what the model wrote and the shapes are documentation.
 
 ## Order the work was done in
 

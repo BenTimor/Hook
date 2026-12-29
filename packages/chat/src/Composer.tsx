@@ -6,6 +6,7 @@ import {
   FolderClosed,
   ImagePlus,
   Loader2,
+  MessageSquareText,
   Plus,
   Square,
   X,
@@ -14,6 +15,9 @@ import {
 import { AttachmentMenu } from "./AttachmentMenu";
 import { pathLabel } from "./Paths";
 import { ContextMeter } from "./usage-ui";
+import { answerSummary } from "./chatQuestions";
+import { clearQuestionDraft, draftAnsweredCount } from "./questionDrafts";
+import { useQuestionDraft } from "./useQuestionDraft";
 import type { ChatPath, ContextUsage, DraftImage, PathKind, SlashCommand } from "./types";
 import "./chat.css";
 
@@ -130,6 +134,12 @@ export interface ComposerProps {
    * while advanced mode is on; absent, no context row is drawn under the box.
    */
   context?: ContextUsage | null;
+  /**
+   * The conversation whose unsent answers ride above the box: the `Answers`
+   * chip appears here once a question of the last turn has an answer, and the
+   * message sent next takes it along.
+   */
+  conversationId?: string | null;
   className?: string;
 }
 
@@ -166,6 +176,7 @@ export function Composer({
   modelPlacement = "inline",
   layout = "inline",
   context,
+  conversationId,
   className,
 }: ComposerProps) {
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -310,16 +321,28 @@ export function Composer({
     if (usable.length) onAddImages(usable);
   };
 
+  // Answers picked on the last turn's questions: the chip above the box says
+  // they ride with the next message, and an empty box can send them alone.
+  const questionDraft = useQuestionDraft(conversationId);
+  const answered = questionDraft ? draftAnsweredCount(questionDraft) : 0;
+  const hasAnswers = answered > 0;
+  const answersTitle = questionDraft
+    ? questionDraft.items
+        .filter((item) => !item.skipped && (item.answer.selected.length > 0 || item.answer.text.trim() !== ""))
+        .map((item) => `${item.question.question} — ${answerSummary(item.answer)}`)
+        .join("\n")
+    : "";
+
   const submit = () => {
     const text = value.trim();
-    if ((!text && images.length === 0 && paths.length === 0) || !ready) return;
+    if ((!text && images.length === 0 && paths.length === 0 && !hasAnswers) || !ready) return;
     if (busy && !steer) return;
     onSend();
     if (ref.current) ref.current.style.height = "auto";
   };
 
   const canSend =
-    (value.trim().length > 0 || images.length > 0 || paths.length > 0) && ready;
+    (value.trim().length > 0 || images.length > 0 || paths.length > 0 || hasAnswers) && ready;
 
   // The model control has two homes: in the row, or hung under the box. The
   // block under the box is drawn inside it, so it hangs off the input's own
@@ -390,6 +413,28 @@ export function Composer({
                 </button>
               </figure>
             ))}
+          </div>
+        )}
+        {hasAnswers && (
+          <div className="composer-paths composer-answers">
+            <span
+              className="composer-path composer-answer-chip"
+              title={`These answers ride with your next message:\n${answersTitle}`}
+            >
+              <MessageSquareText size={12} strokeWidth={1.9} />
+              <span className="composer-path-label" dir="auto">
+                Answers · {answered}
+              </span>
+              <button
+                type="button"
+                className="composer-path-x"
+                title="Discard answers"
+                aria-label="Discard answers"
+                onClick={() => clearQuestionDraft(conversationId)}
+              >
+                <X strokeWidth={2.6} />
+              </button>
+            </span>
           </div>
         )}
         {paths.length > 0 && (

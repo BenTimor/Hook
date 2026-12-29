@@ -331,6 +331,12 @@ impl SyncEngine {
                         Err(error) => {
                             failures = failures.saturating_add(1);
                             eprintln!("hook: sync failed: {error}");
+                            // One report per failing streak, and never for a
+                            // machine that is merely offline: "Could not reach
+                            // Hook" is a network state, not a bug.
+                            if failures == 1 && !error.starts_with("Could not reach") {
+                                crate::observability::report("sync", &error);
+                            }
                             let mut view = lock(&self.view);
                             view.state = "error".into();
                             view.message = Some(error);
@@ -438,6 +444,7 @@ impl SyncEngine {
         match self.auth.refresh().await {
             crate::auth::RefreshOutcome::Revoked(message) => {
                 self.auth.clear_session();
+                crate::observability::set_user(Some(self.settings.analytics_id()));
                 let view = crate::auth::AuthView::signed_out(Some(message));
                 if let Ok(value) = serde_json::to_value(view) {
                     let _ = (self.emit)("hook://auth", value);

@@ -37,6 +37,7 @@ mod boot;
 mod browser;
 mod browser_run;
 mod channel;
+mod cleanup;
 #[cfg(feature = "desktop")]
 mod commands;
 mod compact;
@@ -55,6 +56,7 @@ mod lease;
 mod local_tools;
 mod markdown_edit;
 mod memory;
+mod observability;
 #[cfg(feature = "desktop")]
 mod pdf;
 mod pictures;
@@ -94,6 +96,9 @@ use tauri::Manager;
 pub use crate::boot::{start, StartOptions};
 pub use crate::channel::{live_sibling, LiveHost};
 pub use crate::events::{EventSink, NoopSink};
+// Sentry error reporting: Hook Browser's host names its DSN before booting,
+// and both entry points report a startup failure they are about to return.
+pub use crate::observability::{init as init_observability, report as report_error};
 pub use crate::state::AppState;
 
 // The release app has no console for background helpers to inherit.
@@ -629,14 +634,23 @@ fn setup(
     // command thread still works (`Handle::spawn` needs no reactor).
     crate::rt::set(tauri::async_runtime::handle().inner().clone());
 
-    let state = boot::start(boot::StartOptions {
+    let state = match boot::start(boot::StartOptions {
         data_dir: resolve_data_dir(app)?,
         resource_dir: app.path().resource_dir().ok(),
         product,
         capabilities,
         events: Arc::new(events::TauriSink::new(app.handle().clone())),
         version,
-    })?;
+    }) {
+        Ok(state) => state,
+        Err(error) => {
+            crate::observability::report(
+                "startup",
+                &format!("hook-core: could not start: {error}"),
+            );
+            return Err(error);
+        }
+    };
     app.manage(state.clone());
 
     // `--headless` is the host without a face: the window is never shown and no

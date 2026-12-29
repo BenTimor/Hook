@@ -71,7 +71,9 @@ puts a row of its own on the list — see **Hook Web** below.
   from `list_tabs` (`t3`, not a strip position), with no implicit active tab.
   `screenshot_tab` captures that tab into the conversation as a picture the model
   can see; `wait_for_text` waits for text to appear or disappear;
-  `browser_fill` and `browser_upload` fill a long field or a file input;
+  `browser_fill` replaces a field's whole content, `browser_type` types into
+  it character by character, and `browser_upload` puts local files into a file
+  input;
   `run_js` evaluates a script with the page helpers installed and
   `browser_cdp` sends one raw DevTools protocol command; `open_tab`,
   `show_tab`, `switch_tab`, `close_tab` and `navigate` are the strip, and

@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { Dialog, TextFieldDialog } from "@hook/ui";
@@ -121,6 +121,11 @@ export interface DocumentEditorHandle {
   setPages: (size: PageSize | null) => void;
   /** Turn every sheet the same way; per-page breaks are made to follow it. */
   setLayout: (layout: PageOrientation) => void;
+  /**
+   * Remember the document point under a viewport point, so the next zoom
+   * change can keep that point under the cursor instead of jumping away.
+   */
+  rememberZoomPoint: (x: number, y: number) => void;
 }
 
 const MAX_MARKDOWN_BYTES = 512 * 1024;
@@ -157,6 +162,7 @@ export function DocumentEditor({
   onPages,
   compact = false,
   minimal = false,
+  zoom = 1,
 }: {
   /** Reaches the buffer for a copy nothing else can take: "Export as PDF". */
   ref?: Ref<DocumentEditorHandle>;
@@ -173,6 +179,12 @@ export function DocumentEditor({
   compact?: boolean;
   /** Bold, italic, underline and direction only: a description, not a page. */
   minimal?: boolean;
+  /**
+   * The reader's zoom, 1 for 100%. It scales the page and its words (a reader
+   * preference of this window), never the Markdown: see `documentZoom.ts`.
+   * The compact editors (a task description, a milestone note) leave it at 1.
+   */
+  zoom?: number;
 }) {
   const host = useRef<HTMLDivElement>(null);
   // The document's own text direction, from its `::meta{direction=…}` line: it
@@ -214,6 +226,10 @@ export function DocumentEditor({
   const linkSelection = useRef<{ from: number; to: number; label?: string } | null>(null);
   const view = useRef<EditorView | null>(null);
   const pendingImages = useRef<{ editor: EditorView; position: number } | null>(null);
+  // The point a zoom change is holding still (`rememberZoomPoint`), and the
+  // zoom it is coming from.
+  const zoomPoint = useRef<{ pos: number; x: number; y: number; dx: number; dy: number } | null>(null);
+  const previousZoom = useRef(zoom);
   const rawCompartment = useRef(new Compartment());
   const pageCompartment = useRef(new Compartment());
   const saveRef = useRef(onSave);
@@ -278,7 +294,47 @@ export function DocumentEditor({
       editor.dispatch(setDocumentLayout(editor.state, next));
       editor.focus();
     },
+    rememberZoomPoint: (x, y) => {
+      const editor = view.current;
+      if (!editor) return;
+      const pos = editor.posAtCoords({ x, y }, false);
+      if (pos == null) return;
+      const at = editor.coordsAtPos(pos);
+      if (!at) return;
+      zoomPoint.current = { pos, x, y, dx: x - at.left, dy: y - at.top };
+    },
   }), []);
+
+  // Reader zoom: after the new zoom is in the DOM, put the remembered point
+  // back under the cursor and let CodeMirror measure the new scale. CodeMirror
+  // reports heights and coordinates in the window's pixels, so it has to be
+  // told (through its own measure pass) that its CSS scale changed.
+  useLayoutEffect(() => {
+    const editor = view.current;
+    const before = previousZoom.current;
+    previousZoom.current = zoom;
+    if (!editor || before === zoom) return;
+    const point = zoomPoint.current;
+    zoomPoint.current = null;
+    if (!point) {
+      editor.requestMeasure();
+      return;
+    }
+    // Ask for the measure, then read it through coordsAtPos: a scheduled
+    // measure is run synchronously there, so the coordinates below are the
+    // zoomed ones and the scroll adjustment lands before the frame paints.
+    editor.requestMeasure();
+    const at = editor.coordsAtPos(point.pos);
+    if (!at) return;
+    const ratio = zoom / before;
+    const targetX = point.x - point.dx * ratio;
+    const targetY = point.y - point.dy * ratio;
+    editor.scrollDOM.scrollBy({
+      left: (at.left - targetX) / zoom,
+      top: (at.top - targetY) / zoom,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [zoom]);
 
   useEffect(() => {
     const next = document.markdown ?? "";
@@ -1091,6 +1147,8 @@ export function DocumentEditor({
         className="ws-editor"
         data-source={raw}
         data-layout={layout}
+        data-zoom={zoom === 1 ? "false" : "true"}
+        style={zoom === 1 ? undefined : ({ "--doc-zoom": zoom } as CSSProperties)}
         ref={host}
         onPasteCapture={(event) => {
           const editor = view.current;

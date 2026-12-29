@@ -20,7 +20,7 @@
 (function () {
   'use strict';
 
-  var VERSION = 3;
+  var VERSION = 4;
   var MAX_ELEMENTS = 200;
   var MAX_NAME = 120;
   var MAX_HITS = 20;
@@ -472,44 +472,129 @@
     else el.value = value;
   }
 
-  function type(target, value, options) {
-    options = options || {};
-    var el = resolve(target);
-    if (!el) {
-      throw new Error('Nothing on the page matches ' + JSON.stringify(String(target)) + '.');
-    }
-    scrollIntoView(el);
-    if (el.focus) {
-      try {
-        el.focus({ preventScroll: true });
-      } catch (error) {
-        el.focus();
-      }
-    }
-    var text = value === null || value === undefined ? '' : String(value);
-    if (el.isContentEditable) {
-      el.textContent = text;
-      el.dispatchEvent(new InputEvent('input', {
-        bubbles: true, composed: true, data: text, inputType: 'insertText'
-      }));
-    } else if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') {
-      setValue(el, text);
-      el.dispatchEvent(new InputEvent('input', {
-        bubbles: true, composed: true, data: text, inputType: 'insertText'
-      }));
-      el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-    } else {
-      el.textContent = text;
-      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-    }
-    var value_now = el.value !== undefined && el.value !== null ? el.value : el.textContent;
-    return { ok: true, ref: refOf(el), value: String(value_now) };
+  var VALUE_ECHO = 500;
+
+  // Line endings and the non-breaking spaces editors paste in are not what a
+  // caller means by "the text"; everything else is compared exactly.
+  function normalizeText(value) {
+    return String(value === null || value === undefined ? '' : value)
+      .replace(/\r\n?/g, '\n')
+      .replace(/\u00a0/g, ' ');
   }
 
-  // Fill a text field the way typing or pasting would: the native value
-  // setter, then input and change events that React/Angular controls see. This
-  // is also what makes a long description one call instead of a huge run_js.
-  function fill(target, value, options) {
+  // The DOM's reading of a contenteditable: text as written, <br> as a line
+  // break, block children as lines. Chrome's innerText is not used because it
+  // renders an empty block (<div><br></div>, how an editor stores a blank line)
+  // as two newlines, so "a\n\nb" would read back as "a\n\n\nb".
+  function editableText(el) {
+    var BLOCK = /^(P|DIV|SECTION|ARTICLE|MAIN|HEADER|FOOTER|LI|UL|OL|DL|DT|DD|TR|TD|TH|TABLE|H[1-6]|BLOCKQUOTE|PRE|FIGURE|FIGCAPTION|ADDRESS|DETAILS|SUMMARY|DIALOG|FORM|FIELDSET)$/;
+    function inline(node) {
+      if (node.nodeType === 3) return node.nodeValue || '';
+      if (node.nodeType !== 1) return '';
+      var tag = node.tagName;
+      if (tag === 'BR') return '\n';
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEMPLATE') return '';
+      var out = '';
+      for (var child = node.firstChild; child; child = child.nextSibling) out += inline(child);
+      return out;
+    }
+    var lines = [];
+    var current = '';
+    // Whether a line is open (a block opened one even when it is empty).
+    var hasLine = false;
+    var hasContent = false;
+    function endLine() {
+      lines.push(current);
+      current = '';
+      hasLine = false;
+    }
+    function appendText(text) {
+      var parts = String(text).split('\n');
+      current += parts[0];
+      for (var i = 1; i < parts.length; i++) {
+        endLine();
+        current = parts[i];
+      }
+      if (current !== '') hasContent = true;
+    }
+    for (var node = el.firstChild; node; node = node.nextSibling) {
+      if (node.nodeType === 3) {
+        appendText(node.nodeValue || '');
+        continue;
+      }
+      if (node.nodeType !== 1) continue;
+      if (node.tagName === 'BR') {
+        endLine();
+        continue;
+      }
+      if (BLOCK.test(node.tagName)) {
+        var body = inline(node);
+        // A block holding only a <br> is the editor's empty line, not a break.
+        if (body === '\n') body = '';
+        if (current !== '' || hasLine) endLine();
+        var blockParts = body.split('\n');
+        for (var b = 0; b < blockParts.length - 1; b++) {
+          lines.push(blockParts[b]);
+          if (blockParts[b] !== '') hasContent = true;
+        }
+        current = blockParts[blockParts.length - 1];
+        hasLine = true;
+        if (current !== '') hasContent = true;
+        continue;
+      }
+      appendText(inline(node));
+    }
+    if (hasLine || current !== '') lines.push(current);
+    // A field holding nothing but placeholder line breaks (a lone <br> or one
+    // or two empty blocks) is empty.
+    if (!hasContent && lines.length <= 2) return '';
+    return normalizeText(lines.join('\n'));
+  }
+
+  // What a field holds now: what the answer reports and what "matches" is
+  // compared against. A contenteditable's text is read from its DOM (see
+  // editableText), because its textContent has no line breaks at all.
+  function readField(el, kind) {
+    if (kind === 'contenteditable') return editableText(el);
+    return normalizeText(el.value === null || el.value === undefined ? '' : String(el.value));
+  }
+
+  function echoText(text) {
+    if (text.length <= VALUE_ECHO) return { value: text, truncated: false };
+    return { value: text.slice(0, VALUE_ECHO), truncated: true };
+  }
+
+  // What kind of field an element is, or a sentence saying why it cannot take
+  // text. Shared by fill() and type() so a checkbox or a <select> is refused
+  // with the same clear error either way.
+  function fieldKind(el, verb) {
+    if (el.isContentEditable) return 'contenteditable';
+    var tag = el.tagName;
+    if (tag === 'INPUT') {
+      var type = (el.type || 'text').toLowerCase();
+      if (/^(file|checkbox|radio|submit|button|reset|hidden|image|range|color)$/.test(type)) {
+        throw new Error('That input is type "' + type + '" and cannot be ' + verb + ' as text.');
+      }
+      return type;
+    }
+    if (tag === 'TEXTAREA') return 'textarea';
+    throw new Error('That element is a ' + tag.toLowerCase() +
+      ' and cannot be ' + verb + ': use a text input, textarea or contenteditable field.');
+  }
+
+  function checkWritable(el, verb) {
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') {
+      throw new Error('That field is disabled, so it cannot be ' + verb + '.');
+    }
+    if (el.readOnly || el.getAttribute('aria-readonly') === 'true') {
+      throw new Error('That field is read-only, so it cannot be ' + verb + '.');
+    }
+    if (el.getAttribute('contenteditable') === 'false') {
+      throw new Error('That field is contenteditable="false", so it cannot be ' + verb + '.');
+    }
+  }
+
+  function targetElement(target, options) {
     options = options || {};
     var el;
     if (options.refOnly) {
@@ -522,6 +607,10 @@
     if (!el) {
       throw new Error('Nothing on the page matches ' + JSON.stringify(String(target)) + '.');
     }
+    return el;
+  }
+
+  function focusField(el) {
     scrollIntoView(el);
     if (el.focus) {
       try {
@@ -530,42 +619,311 @@
         el.focus();
       }
     }
-    var text = value === null || value === undefined ? '' : String(value);
-    var tag = el.tagName;
-    if (el.isContentEditable) {
-      el.textContent = text;
-      el.dispatchEvent(new InputEvent('input', {
-        bubbles: true, composed: true, data: text, inputType: 'insertText'
-      }));
-      el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-      return {
-        ok: true,
-        ref: refOf(el),
-        tag: tag.toLowerCase(),
-        input: 'contenteditable',
-        length: String(el.textContent || '').length
-      };
-    }
-    if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
-      throw new Error('That element is a ' + tag.toLowerCase() +
-        ', not a text input, textarea or contenteditable field.');
-    }
-    var type = tag === 'INPUT' ? (el.type || 'text').toLowerCase() : 'textarea';
-    if (tag === 'INPUT' && /^(file|checkbox|radio|submit|button|reset|hidden|image|range|color)$/.test(type)) {
-      throw new Error('That input is type "' + type + '" and cannot be filled as text.');
-    }
-    setValue(el, text);
+  }
+
+  function fireInput(el, data, inputType) {
     el.dispatchEvent(new InputEvent('input', {
-      bubbles: true, composed: true, data: text, inputType: 'insertText'
+      bubbles: true, composed: true, data: data, inputType: inputType || 'insertText'
     }));
+  }
+
+  function fireBeforeInput(el, data, inputType) {
+    var event;
+    try {
+      event = new InputEvent('beforeinput', {
+        bubbles: true, cancelable: true, composed: true, data: data, inputType: inputType
+      });
+    } catch (error) {
+      event = new Event('beforeinput', { bubbles: true, cancelable: true, composed: true });
+    }
+    return el.dispatchEvent(event);
+  }
+
+  function fireChange(el) {
     el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-    return {
+  }
+
+  function selectContents(el) {
+    var doc = el.ownerDocument || document;
+    var win = doc.defaultView || window;
+    var selection = win.getSelection ? win.getSelection() : null;
+    if (!selection) return false;
+    try {
+      var range = doc.createRange();
+      range.selectNodeContents(el);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function collapseToEnd(el) {
+    var doc = el.ownerDocument || document;
+    var win = doc.defaultView || window;
+    var selection = win.getSelection ? win.getSelection() : null;
+    if (!selection) return false;
+    try {
+      var range = doc.createRange();
+      range.selectNodeContents(el);
+      range.collapse(false);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function inputCaretToEnd(el) {
+    try {
+      var length = el.value === null || el.value === undefined ? 0 : String(el.value).length;
+      if (typeof el.setSelectionRange === 'function') el.setSelectionRange(length, length);
+    } catch (error) {
+      // Number and email inputs refuse setSelectionRange; focus already put the
+      // caret at the end of what they hold.
+    }
+  }
+
+  // The last resort for a contenteditable when the editing pipeline refuses:
+  // put the node in at the caret ourselves.
+  function insertNodeAtCaret(el, node) {
+    var doc = el.ownerDocument || document;
+    var win = doc.defaultView || window;
+    var selection = win.getSelection ? win.getSelection() : null;
+    if (!selection || selection.rangeCount === 0) {
+      el.appendChild(node);
+      return true;
+    }
+    try {
+      var range = selection.getRangeAt(0);
+      if (!el.contains(range.startContainer)) {
+        el.appendChild(node);
+        return true;
+      }
+      range.deleteContents();
+      range.insertNode(node);
+      range.setStartAfter(node);
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return true;
+    } catch (error) {
+      el.appendChild(node);
+      return true;
+    }
+  }
+
+  // The fallback for a document that refuses execCommand: rebuild the field as
+  // text nodes with a <br> between lines. A trailing newline needs one more
+  // <br>, or its empty last line has nothing to sit on.
+  function rebuildEditable(el, text) {
+    var doc = el.ownerDocument || document;
+    while (el.firstChild) el.removeChild(el.firstChild);
+    var lines = normalizeText(text).split('\n');
+    for (var i = 0; i < lines.length; i++) {
+      if (i) el.appendChild(doc.createElement('br'));
+      if (lines[i]) el.appendChild(doc.createTextNode(lines[i]));
+    }
+    if (lines.length > 1 && lines[lines.length - 1] === '') el.appendChild(doc.createElement('br'));
+    collapseToEnd(el);
+  }
+
+  // Put text into a contenteditable the way selecting all and typing would:
+  // the browser's own editing pipeline, so a newline becomes a real block or
+  // <br> and editors (Gmail, ProseMirror, Lexical, Quill, Draft) see an edit
+  // instead of a raw text node whose newlines render as spaces. Returns true
+  // when the editor took the text.
+  function replaceEditable(el, text) {
+    var doc = el.ownerDocument || document;
+    var before = readField(el, 'contenteditable');
+    selectContents(el);
+    var done = false;
+    try {
+      done = doc.execCommand('insertText', false, text);
+    } catch (error) {
+      done = false;
+    }
+    // execCommand can say yes and leave the old text: compare, do not trust it.
+    if (!done || (normalizeText(text) !== before && readField(el, 'contenteditable') === before)) {
+      rebuildEditable(el, text);
+      fireBeforeInput(el, text, 'insertText');
+      fireInput(el, text, 'insertText');
+      return true;
+    }
+    return false;
+  }
+
+  // One character through the editing pipeline in a contenteditable. False when
+  // the document refused it or it changed nothing, so the caller can fall back.
+  function insertEditableChar(el, doc, ch, enter) {
+    var snapshot = null;
+    try {
+      snapshot = el.innerHTML;
+    } catch (error) {}
+    var done = false;
+    try {
+      done = doc.execCommand(enter ? 'insertLineBreak' : 'insertText', false, enter ? null : ch);
+    } catch (error) {
+      done = false;
+    }
+    if (!done) return false;
+    if (snapshot !== null) {
+      try {
+        if (el.innerHTML === snapshot) return false;
+      } catch (error) {}
+    }
+    return true;
+  }
+
+  function insertEditableFallback(el, ch, enter) {
+    var doc = el.ownerDocument || document;
+    var inputType = enter ? 'insertLineBreak' : 'insertText';
+    if (enter) {
+      insertNodeAtCaret(el, doc.createElement('br'));
+      fireInput(el, null, inputType);
+    } else {
+      insertNodeAtCaret(el, doc.createTextNode(ch));
+      fireInput(el, ch, inputType);
+    }
+    return true;
+  }
+
+  // One character into an <input> or <textarea>. execCommand('insertText') at
+  // the caret is the native path (it fires beforeinput/input itself); when it
+  // refuses — a shadow-root field, a type that has no editing commands — the
+  // character is appended with the native value setter and the same events.
+  function insertFieldChar(el, ch) {
+    var doc = el.ownerDocument || document;
+    var before = el.value === null || el.value === undefined ? '' : String(el.value);
+    var done = false;
+    try {
+      done = doc.execCommand('insertText', false, ch);
+    } catch (error) {
+      done = false;
+    }
+    var after = el.value === null || el.value === undefined ? '' : String(el.value);
+    if (done && after !== before) return true;
+    setValue(el, before + ch);
+    fireInput(el, ch, 'insertText');
+    return true;
+  }
+
+  // The answer both fill() and type() give: what the field actually holds now
+  // (value, length), what was asked for, and whether the two agree. A field
+  // that truncated or reformatted the text is never a plain success.
+  function fieldResult(el, kind, requested) {
+    var actual = readField(el, kind);
+    var wanted = normalizeText(requested);
+    var shown = echoText(actual);
+    var result = {
       ok: true,
       ref: refOf(el),
-      tag: tag.toLowerCase(),
-      input: type,
-      length: String(el.value === undefined || el.value === null ? '' : el.value).length
+      tag: el.tagName.toLowerCase(),
+      input: kind,
+      length: actual.length,
+      expected: wanted.length,
+      matches: actual === wanted,
+      value: shown.value
     };
+    if (shown.truncated) result.value_truncated = true;
+    if (!result.matches) {
+      result.note = 'The field does not hold the requested text after the write. Some editors truncate or reformat what they accept: value is what it holds now.';
+    }
+    return result;
+  }
+
+  // Fill a text field: replace its whole content. An <input> or <textarea> gets
+  // the native value setter plus input and change events that React/Vue/Angular
+  // controls see; a contenteditable is replaced through the editing pipeline so
+  // newlines become real blocks/<br> (see replaceEditable). This is also what
+  // makes a long description one call instead of a huge run_js.
+  function fill(target, value, options) {
+    options = options || {};
+    var el = targetElement(target, options);
+    var text = value === null || value === undefined ? '' : String(value);
+    var kind = fieldKind(el, 'filled');
+    checkWritable(el, 'filled');
+    focusField(el);
+    if (kind === 'contenteditable') {
+      replaceEditable(el, text);
+    } else {
+      setValue(el, text);
+      fireInput(el, text, 'insertText');
+    }
+    fireChange(el);
+    return fieldResult(el, kind, text);
+  }
+
+  // Type into a field one character at a time, as a person would: keydown for
+  // the character, the editing pipeline for the insertion (beforeinput/input),
+  // then keyup. What the field already holds stays; the caret goes to the end
+  // of it first (use fill() to replace the content). A newline is Enter /
+  // insertLineBreak in a textarea or contenteditable. A keydown a page cancels
+  // skips the character; a beforeinput it cancels is left to the page, as it
+  // would be for real typing.
+  function type(target, value, options) {
+    options = options || {};
+    var el = targetElement(target, options);
+    var text = value === null || value === undefined ? '' : String(value);
+    var kind = fieldKind(el, 'typed into');
+    checkWritable(el, 'typed into');
+    focusField(el);
+    if (kind === 'contenteditable') collapseToEnd(el);
+    else inputCaretToEnd(el);
+    var doc = el.ownerDocument || document;
+    var before = readField(el, kind);
+    var chars = Array.from ? Array.from(text) : text.split('');
+    var insertedText = '';
+    var typed = 0;
+    var skipped = 0;
+    for (var i = 0; i < chars.length; i++) {
+      var ch = chars[i];
+      if (ch === '\r') continue;
+      var enter = ch === '\n';
+      var keyInit = {
+        key: enter ? 'Enter' : ch,
+        bubbles: true, cancelable: true, composed: true
+      };
+      if (enter) {
+        keyInit.keyCode = 13;
+        keyInit.which = 13;
+      }
+      var allowed = el.dispatchEvent(new KeyboardEvent('keydown', keyInit));
+      var done = false;
+      if (allowed) {
+        var inputType = enter ? 'insertLineBreak' : 'insertText';
+        if (kind === 'input' && enter) {
+          // A single-line input has no newline to insert: Enter is the key
+          // press and nothing more, as it is for a keyboard.
+          done = false;
+        } else if (!fireBeforeInput(el, enter ? '\n' : ch, inputType)) {
+          // The page took the edit itself and cancelled the default, as an
+          // editor does with a real beforeinput. Do not insert a second time:
+          // the read-back below is what proves whether it landed.
+          done = true;
+        } else if (kind === 'contenteditable') {
+          done = insertEditableChar(el, doc, ch, enter) || insertEditableFallback(el, ch, enter);
+        } else if (kind === 'textarea') {
+          done = insertFieldChar(el, enter ? '\n' : ch);
+        } else {
+          done = insertFieldChar(el, ch);
+        }
+      }
+      if (done) {
+        typed++;
+        insertedText += enter ? '\n' : ch;
+      } else {
+        skipped++;
+      }
+      el.dispatchEvent(new KeyboardEvent('keyup', keyInit));
+    }
+    fireChange(el);
+    var result = fieldResult(el, kind, before + insertedText);
+    result.typed = typed;
+    if (skipped) result.skipped = skipped;
+    return result;
   }
 
   var KEY_CODES = {
@@ -726,7 +1084,7 @@
   globalThis.__hook = {
     // Keep this line in step with RUNTIME_VERSION in browser.rs; the test
     // there fails when the two drift apart.
-    version: 3,
+    version: 4,
     snapshot: snapshot,
     find: find,
     text: text,

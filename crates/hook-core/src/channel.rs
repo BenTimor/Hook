@@ -663,13 +663,23 @@ impl Channel {
             Ok(port) => port,
             Err(error) => {
                 eprintln!("hook: the browser channel is unavailable: {error}");
+                crate::observability::report(
+                    "channel",
+                    &format!("browser channel unavailable: {error}"),
+                );
                 return;
             }
         };
         if let Some(path) = descriptor_path(shared, backend.product()) {
             match write_descriptor(&path, port, &self.token, backend.as_ref()) {
                 Ok(()) => *lock(&self.descriptor) = Some(path),
-                Err(error) => eprintln!("hook: could not publish the browser channel: {error}"),
+                Err(error) => {
+                    eprintln!("hook: could not publish the browser channel: {error}");
+                    crate::observability::report(
+                        "channel",
+                        &format!("could not publish the browser channel: {error}"),
+                    );
+                }
             }
         }
     }
@@ -698,6 +708,10 @@ impl Channel {
                 Ok(listener) => listener,
                 Err(error) => {
                     eprintln!("hook: the browser channel failed: {error}");
+                    crate::observability::report(
+                        "channel",
+                        &format!("browser channel listener failed: {error}"),
+                    );
                     return;
                 }
             };

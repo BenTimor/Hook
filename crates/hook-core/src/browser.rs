@@ -92,6 +92,17 @@ const OPEN_READY_WAIT: Duration = Duration::from_secs(20);
 /// asks every few seconds; this is what "it is running" means to a tool.
 const ATTACHED_FOR: Duration = Duration::from_secs(12);
 
+/// What a tool is told when the browser is polling (so it is running) but did
+/// not answer a task in time. It must not blame a frozen window: the usual
+/// cause is one tab blocked by a JavaScript dialog or a script that never
+/// finishes, and closing or answering that tab is the way out.
+fn unanswered(wait: Duration) -> String {
+    format!(
+        "Hook Browser did not answer within {} seconds. A JavaScript dialog on the tab, a script that never finishes or a page busy with its own work is the usual reason: call browser.tabs to see the tabs (one with a dialog open says so), answer it with browser.cdp Page.handleJavaScriptDialog, or close the tab with browser.close.",
+        wait.as_secs()
+    )
+}
+
 struct Queued {
     id: String,
     task: Value,
@@ -208,7 +219,7 @@ impl BrowserTasks {
             Err(_) => {
                 self.forget(id);
                 Err(if self.attached() {
-                    "Hook Browser did not answer in time. Try again, or check that its window is not frozen.".into()
+                    unanswered(wait)
                 } else {
                     "Hook Browser is not running on that machine.".into()
                 })
@@ -455,8 +466,11 @@ pub enum Op {
     Find,
     /// A script the model wrote, run with [`AGENT_RUNTIME`] installed.
     Eval,
-    /// Fill one text field through the native setter and input/change events.
+    /// Fill one text field: replace its whole content (native setter plus
+    /// input/change for inputs, the editing pipeline for contenteditable).
     Fill,
+    /// Type into one field, one character at a time, after what it holds.
+    Type,
     /// Put local files into a page's file input through one CDP session.
     Upload,
     /// One raw DevTools protocol command.
@@ -483,6 +497,7 @@ impl Op {
             "find_in_page" | "browser.find" => Some(Op::Find),
             "run_js" | "browser.eval" => Some(Op::Eval),
             "browser_fill" | "browser.fill" => Some(Op::Fill),
+            "browser_type" | "browser.type" => Some(Op::Type),
             "browser_upload" | "browser.upload" => Some(Op::Upload),
             "browser_cdp" | "browser.cdp" => Some(Op::Cdp),
             "open_tab" | "browser.open" => Some(Op::OpenTab),
@@ -505,6 +520,7 @@ impl Op {
             Op::Find => "browser.find",
             Op::Eval => "browser.eval",
             Op::Fill => "browser.fill",
+            Op::Type => "browser.type",
             Op::Upload => "browser.upload",
             Op::Cdp => "browser.cdp",
             Op::OpenTab => "browser.open",
@@ -523,20 +539,28 @@ impl Op {
     pub fn budget(self) -> Duration {
         match self {
             Op::Tabs | Op::Read | Op::Find | Op::CloseTab | Op::ShowTab | Op::FocusTab => ANSWER_WAIT,
-            Op::Eval | Op::Fill | Op::Upload | Op::Cdp | Op::OpenTab | Op::Navigate | Op::Wait | Op::Screenshot => CDP_WAIT,
+            Op::Eval | Op::Fill | Op::Type | Op::Upload | Op::Cdp | Op::OpenTab | Op::Navigate | Op::Wait | Op::Screenshot => CDP_WAIT,
         }
     }
 }
 
 /// One tab, as the model sees it: its short stable id plus the page identity.
 fn tab_row(row: &Value) -> Value {
-    json!({
+    let mut out = json!({
         "id": row.get("id").cloned().unwrap_or(Value::Null),
         "title": row.get("title").cloned().unwrap_or(Value::Null),
         "url": row.get("url").cloned().unwrap_or(Value::Null),
         "active": row.get("active").cloned().unwrap_or(json!(false)),
         "hidden": row.get("hidden").and_then(Value::as_bool).unwrap_or(false),
-    })
+    });
+    // A tab whose page is blocked by a JavaScript dialog says so, so the model
+    // sees which tab needs an answer instead of only a timeout.
+    if let Some(dialog) = row.get("dialog") {
+        if !dialog.is_null() {
+            out["dialog"] = dialog.clone();
+        }
+    }
+    out
 }
 
 /// Runs a page tool on the machine that has the browser. Shared by the local
@@ -601,7 +625,7 @@ pub async fn perform(state: &AppState, op: Op, params: &Value) -> Result<Value, 
             }
         }
         Op::Eval => eval(state, params).await,
-        Op::Fill => fill(state, params).await,
+        Op::Fill | Op::Type => write_field(state, params, op).await,
         Op::Upload => upload(state, params).await,
         Op::Cdp => cdp(state, params).await,
         Op::OpenTab => open_tab(state, params).await,
@@ -733,7 +757,7 @@ pub const AGENT_RUNTIME: &str = include_str!("../resources/browser-agent.js");
 /// The version marker the runtime installs into `__hook.version`. A document
 /// that already carries an older copy is upgraded in place; the unit test below
 /// keeps this number and the file from drifting apart.
-const RUNTIME_VERSION: u32 = 3;
+const RUNTIME_VERSION: u32 = 4;
 
 /// The short stable id every page tool names, from `browser.tabs` (for example
 /// `t3`). There is no implicit active tab: the caller has to say which one.
@@ -802,7 +826,7 @@ async fn eval(state: &AppState, params: &Value) -> Result<Value, String> {
     .map_err(|error| {
         if error.contains("did not answer") {
             format!(
-                "{error} A script that navigates the page, or one that never finishes, is the usual reason."
+                "{error} A script that navigates the page, opens a dialog, or one that never finishes, is the usual reason."
             )
         } else {
             error
@@ -811,25 +835,45 @@ async fn eval(state: &AppState, params: &Value) -> Result<Value, String> {
     shape_eval(answer)
 }
 
-/// The expression `browser.fill` runs in the page: one long JSON string can
-/// carry a whole Store description without going through run_js's script path.
-fn fill_expression(target: &str, text: &str, options: &Value) -> String {
+/// The expression `browser.fill` or `browser.type` runs in the page: one
+/// JSON string can carry a whole Store description without going through
+/// run_js's script path. Both call the same in-page engine that `__hook`
+/// exposes, so the tool and a script behave the same.
+fn write_expression(call: &str, target: &str, text: &str, options: &Value) -> String {
     let target = serde_json::to_string(target).unwrap_or_default();
     let text = serde_json::to_string(text).unwrap_or_default();
     let options = serde_json::to_string(options).unwrap_or_else(|_| "{}".to_string());
-    eval_expression(&format!("return __hook.fill({target}, {text}, {options});"))
+    eval_expression(&format!("return __hook.{call}({target}, {text}, {options});"))
 }
 
-/// `browser.fill`: put a long string into a text input, textarea or
-/// contenteditable, with the native setter and input/change events the
-/// frameworks watch. Naming a field by snapshot ref resolves inside shadow DOM;
-/// naming it by selector searches there too.
-async fn fill(state: &AppState, params: &Value) -> Result<Value, String> {
+fn fill_expression(target: &str, text: &str, options: &Value) -> String {
+    write_expression("fill", target, text, options)
+}
+
+fn type_expression(target: &str, text: &str, options: &Value) -> String {
+    write_expression("type", target, text, options)
+}
+
+/// `browser.fill` and `browser.type`: the two ways to put text into an
+/// <input>, <textarea> or contenteditable field, named by a snapshot `ref`
+/// (which resolves inside open shadow DOM) or a CSS `selector` (searched there
+/// too). `fill` replaces the field's whole content — the native value setter
+/// plus input/change for inputs, the editing pipeline for contenteditable so a
+/// newline is a real block/<br>; `type` types one character at a time after
+/// what the field already holds. Both answer what the field holds afterwards:
+/// `value`, `length`, `expected` and whether they `match`, so a field that
+/// refused or collapsed the text is never reported as a plain success.
+async fn write_field(state: &AppState, params: &Value, op: Op) -> Result<Value, String> {
     let tab = tab_arg(params)?;
-    let text = params
-        .get("text")
-        .and_then(Value::as_str)
-        .ok_or("Pass the text to put in the field as `text`.")?;
+    let verb = if op == Op::Fill { "fill" } else { "type into" };
+    let text = params.get("text").and_then(Value::as_str).ok_or_else(|| {
+        if op == Op::Fill {
+            "Pass the text to put in the field as `text`.".to_string()
+        } else {
+            "Pass the text to type into the field as `text` (use fill to replace the field's content)."
+                .to_string()
+        }
+    })?;
     let reference = params
         .get("ref")
         .and_then(Value::as_str)
@@ -844,25 +888,34 @@ async fn fill(state: &AppState, params: &Value) -> Result<Value, String> {
         (Some(id), None) => (id, json!({ "refOnly": true })),
         (None, Some(selector)) => (selector, json!({ "selectorOnly": true })),
         (Some(_), Some(_)) => {
-            return Err("Pass either a snapshot `ref` or a CSS `selector` to fill, not both.".to_string())
+            return Err(format!(
+                "Pass either a snapshot `ref` or a CSS `selector` to {verb}, not both."
+            ))
         }
         (None, None) => {
-            return Err("Name the field to fill with a snapshot `ref` or a CSS `selector`.".to_string())
+            return Err(format!(
+                "Name the field to {verb} with a snapshot `ref` or a CSS `selector`."
+            ))
         }
+    };
+    let expression = if op == Op::Fill {
+        fill_expression(target, text, &options)
+    } else {
+        type_expression(target, text, &options)
     };
     let answer = cdp_call(
         state,
         &tab,
         "Runtime.evaluate",
         json!({
-            "expression": fill_expression(target, text, &options),
+            "expression": expression,
             "awaitPromise": true,
             "returnByValue": true,
             // Frameworks watch the user gesture too; a large paste into some
             // custom widgets is ignored without it.
             "userGesture": true,
         }),
-        Op::Fill.budget(),
+        op.budget(),
     )
     .await?;
     let shaped = shape_eval(answer)?;
@@ -1482,11 +1535,18 @@ async fn settle(state: &AppState, tab: &str) -> Result<Value, String> {
     let deadline = Instant::now() + SETTLE_WAIT;
     let mut last = json!({});
     loop {
-        if let Ok(value) = probe(state, tab).await {
-            if value.get("ready").and_then(Value::as_str) == Some("complete") {
-                return Ok(value);
+        match probe(state, tab).await {
+            Ok(value) => {
+                if value.get("ready").and_then(Value::as_str) == Some("complete") {
+                    return Ok(value);
+                }
+                last = value;
             }
-            last = value;
+            // A JavaScript dialog freezes the page, so a probe that reports one
+            // is the answer: say which dialog blocks the tab instead of waiting
+            // out the settle budget and calling it "still loading".
+            Err(error) if error.contains("JavaScript dialog") => return Err(error),
+            Err(_) => {}
         }
         if Instant::now() >= deadline {
             let mut answer = last;
@@ -1739,6 +1799,8 @@ mod tests {
         assert_eq!(Op::parse("run_js"), Some(Op::Eval));
         assert_eq!(Op::parse("browser_fill"), Some(Op::Fill));
         assert_eq!(Op::parse("browser.fill"), Some(Op::Fill));
+        assert_eq!(Op::parse("browser_type"), Some(Op::Type));
+        assert_eq!(Op::parse("browser.type"), Some(Op::Type));
         assert_eq!(Op::parse("browser_upload"), Some(Op::Upload));
         assert_eq!(Op::parse("browser.upload"), Some(Op::Upload));
         assert_eq!(Op::parse("browser.cdp"), Some(Op::Cdp));
@@ -1761,6 +1823,7 @@ mod tests {
             Op::Find,
             Op::Eval,
             Op::Fill,
+            Op::Type,
             Op::Upload,
             Op::Cdp,
             Op::OpenTab,
@@ -1891,6 +1954,39 @@ mod tests {
     }
 
     #[test]
+    fn a_type_expression_carries_the_text_and_target_mode() {
+        let text = "typed ".repeat(1_500);
+        let expression = type_expression("#compose", &text, &json!({ "selectorOnly": true }));
+        assert!(expression.contains("return __hook.type(\"#compose\","));
+        assert!(expression.contains("\"selectorOnly\":true"));
+        assert!(expression.contains(&"typed ".repeat(1_500)));
+        // type is its own engine, never an alias of fill.
+        assert!(!expression.contains("__hook.fill("));
+    }
+
+    #[test]
+    fn a_tab_row_carries_the_dialog_that_blocks_it() {
+        let row = tab_row(&json!({
+            "id": "t4", "title": "Compose", "url": "https://mail.example", "active": true,
+            "dialog": { "kind": "beforeunload", "message": "Reload site?" },
+        }));
+        assert_eq!(row["dialog"]["kind"], "beforeunload");
+        assert_eq!(row["dialog"]["message"], "Reload site?");
+
+        let plain = tab_row(&json!({ "id": "t5", "title": "", "url": "", "active": false }));
+        assert!(plain.get("dialog").is_none());
+    }
+
+    #[test]
+    fn an_unanswered_call_says_what_to_check_instead_of_a_frozen_window() {
+        let message = unanswered(Duration::from_secs(20));
+        assert!(message.contains("did not answer"));
+        assert!(message.contains("JavaScript dialog"));
+        assert!(message.contains("browser.cdp Page.handleJavaScriptDialog"));
+        assert!(!message.contains("frozen"));
+    }
+
+    #[test]
     fn a_wait_script_carries_the_condition_mode_and_timeout() {
         let js = wait_expression("Ready \"now\"", true, true, 2500);
         assert!(js.contains("var source = \"Ready \\\"now\\\"\";"), "{js}");
@@ -1958,6 +2054,7 @@ mod tests {
 
         let html = r#"<!doctype html><meta charset="utf-8"><title>Rust probe</title>
 <input id="plain">
+<div id="editor" contenteditable="true"></div>
 <input id="file" type="file" accept=".txt" multiple>
 <p id="late"></p><p id="second"></p>
 <script>
@@ -2171,6 +2268,35 @@ setTimeout(function () {
             )
             .await?;
             assert_eq!(evaluated["value"], long_text.chars().count());
+
+            // browser.type: per-character typing appends to what the field holds,
+            // and fill on a contenteditable keeps a newline a real line break.
+            let replaced = perform(
+                &state,
+                Op::Fill,
+                &json!({ "tab": tab, "selector": "#plain", "text": "hello" }),
+            )
+            .await?;
+            assert_eq!(replaced["value"], "hello");
+            assert_eq!(replaced["matches"], true);
+            let typed = perform(
+                &state,
+                Op::Type,
+                &json!({ "tab": tab, "selector": "#plain", "text": " world" }),
+            )
+            .await?;
+            assert_eq!(typed["value"], "hello world");
+            assert_eq!(typed["matches"], true);
+            assert_eq!(typed["typed"], 6);
+            let editor = perform(
+                &state,
+                Op::Fill,
+                &json!({ "tab": tab, "selector": "#editor", "text": "one\ntwo" }),
+            )
+            .await?;
+            assert_eq!(editor["matches"], true);
+            assert_eq!(editor["length"], 7);
+            assert_eq!(editor["value"], "one\ntwo");
 
             let upload_path = root.join("upload.txt");
             std::fs::write(&upload_path, b"upload body").unwrap();

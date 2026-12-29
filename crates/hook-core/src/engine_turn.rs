@@ -517,6 +517,20 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     });
     let view = state.relay.view();
     let local = local_machine_name(&state);
+    // Where a cleanup step a remote script registers is recorded: this machine
+    // and this process (`instance_id`), because two processes of one computer
+    // can be connected at once.
+    let origin = machines::RemoteOrigin {
+        device: {
+            let self_id = view.self_id.trim();
+            if self_id.is_empty() {
+                crate::devices::local_id(&state)
+            } else {
+                self_id.to_string()
+            }
+        },
+        instance: state.instance_id.clone(),
+    };
     let mut remote = HashMap::new();
     for (name, id) in remote_hosts(&view) {
         remote.insert(
@@ -526,21 +540,14 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
                 id,
                 chat_id.clone(),
                 user_initiated,
-            ),
+            )
+            .with_route(machines::CodeRunRoute {
+                origin: Some(origin.clone()),
+                cleanup: false,
+            }),
         );
     }
-    // On Hook Browser's host the sandbox that runs a script is the browser's own
-    // page (`browser_run.rs`): the same `@hook/sandbox` Hook Web runs, with every
-    // API call answered back here. A browser with no page open falls back to the
-    // local sandbox for that run, so a script never fails for want of a window.
-    let local_runtime: Arc<dyn CodeRuntime> = if state.capabilities.browser {
-        Arc::new(crate::browser_run::BrowserRuntime::new(
-            state.browser.clone(),
-            Arc::new(hook_code::QuickJsRuntime),
-        ))
-    } else {
-        Arc::new(hook_code::QuickJsRuntime)
-    };
+    let local_runtime = local_runtime(&state);
     let runtime: Arc<dyn RuntimeBook> = Arc::new(MachineBook {
         local,
         local_runtime,
@@ -582,6 +589,7 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
             cancel.clone(),
             true,
             mid_turn,
+            crate::cleanup::Route::Local,
         )
         .with_sink(sink.clone()),
     );
@@ -2398,6 +2406,10 @@ struct EngineHost {
     /// picture it showed, a question it asked — shared with the sink so the
     /// next checkpoint puts them after the rows completed by then.
     mid_turn: Arc<Mutex<Vec<String>>>,
+    /// Where this host's `cleanup.*` calls go: the local board for a script on
+    /// the machine running the turn, the relay to that machine for a script on
+    /// another one, or a refusal for cleanup code itself.
+    cleanup: crate::cleanup::Route,
 }
 
 impl EngineHost {
@@ -2408,6 +2420,7 @@ impl EngineHost {
         cancel: CancelToken,
         parent_owned: bool,
         mid_turn: Arc<Mutex<Vec<String>>>,
+        cleanup: crate::cleanup::Route,
     ) -> Self {
         let machine = local_machine_name(&state);
         Self {
@@ -2427,6 +2440,7 @@ impl EngineHost {
             rewritten: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             mid_turn,
             sink: None,
+            cleanup,
         }
     }
 
@@ -2502,8 +2516,14 @@ impl EngineHost {
                 tokio::time::sleep(Duration::from_millis(15)).await;
             }
         });
-        let (params, wait) =
-            machines::code_run_params(&self.chat_id, self.user_initiated, &request);
+        // A forwarded single call is not part of a turn's origin: no cleanup
+        // can be registered through it.
+        let (params, wait) = machines::code_run_params(
+            &self.chat_id,
+            self.user_initiated,
+            &request,
+            &machines::CodeRunRoute::default(),
+        );
         let answer = crate::rt::handle()
             .block_on(self.state.relay.rpc(&view.self_id, "code.run", params, wait))
             .map_err(|failure| RelayFailure {
@@ -2577,6 +2597,21 @@ impl Host for EngineHost {
         if path.starts_with("jobs.") {
             return crate::jobs::call(&self.state, &self.chat_id, path, args, &self.stop)
                 .map_err(|error| error.at(path));
+        }
+
+        // Cleanup steps are the conversation's own too: a script on another
+        // machine has them recorded on the machine running the turn, over the
+        // relay, and cleanup code itself may not register more cleanup.
+        if path.starts_with("cleanup.") {
+            return crate::cleanup::host_call(
+                &self.state,
+                &self.chat_id,
+                &self.cleanup,
+                &self.context.machine,
+                self.user_initiated,
+                path,
+                args,
+            );
         }
 
         // Extension tools and API documentation are model-level functions.
@@ -2878,6 +2913,12 @@ impl Host for EngineHost {
         let chat_id = self.chat_id.clone();
         let cancel = self.cancel.clone();
         let user_initiated = self.user_initiated;
+        // The script's deadline, so a question the script is waiting on ends
+        // with the script instead of outliving it.
+        let deadline = *self
+            .deadline
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let record = ToolCallRecord {
             id: "code".into(),
             name: tool,
@@ -2888,7 +2929,15 @@ impl Host for EngineHost {
         // the runtime that answers the call. `run_tool` is the one dispatcher
         // the old loop uses, so a function keeps exactly its current behaviour.
         let outcome = crate::rt::handle().block_on(async move {
-            turn::run_tool(&state, &chat_id, &record, user_initiated, &cancel).await
+            turn::run_tool(
+                &state,
+                &chat_id,
+                &record,
+                user_initiated,
+                &cancel,
+                deadline,
+            )
+            .await
         });
 
         // A question the turn asked is a message the reader saw while the turn
@@ -2961,15 +3010,30 @@ impl Host for EngineHost {
 
         let value = serde_json::from_str::<Value>(&outcome.text)
             .unwrap_or_else(|_| Value::String(outcome.text));
+        // A host call that ended because the script's deadline passed carries
+        // `code: "timeout"`: the sandbox needs it to keep the call's own words
+        // (a question left unanswered) in the timeout it reports.
+        let timed_out = value.get("code").and_then(Value::as_str) == Some("timeout");
         let result = if let Some(error) = value.get("error").and_then(Value::as_str) {
             Err(error.to_string())
         } else {
             Ok(value)
         };
-        self.state
+        let after = self
+            .state
             .extensions
-            .run_tool_after(path, args, result, &self.chat_id, self.user_initiated)
-            .map_err(|error| HostError::failed(error).at(path))
+            .run_tool_after(path, args, result, &self.chat_id, self.user_initiated);
+        match after {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                let failure = HostError::failed(error).at(path);
+                Err(if timed_out {
+                    failure.with_code("timeout")
+                } else {
+                    failure
+                })
+            }
+        }
     }
 
     fn context(&self) -> HostContext {
@@ -3033,6 +3097,7 @@ impl Host for EngineHost {
             rewritten: self.rewritten.clone(),
             sink: self.sink.clone(),
             mid_turn: self.mid_turn.clone(),
+            cleanup: self.cleanup.clone(),
         }))
     }
 
@@ -3678,11 +3743,15 @@ impl Relay for StateRelay {
     }
 }
 
-/// The host a remote `code.run` uses: this machine, this chat.
+/// The host a remote `code.run` uses: this machine, this chat. `cleanup` says
+/// where the script's `cleanup.*` calls go — back over the relay to the machine
+/// running the turn, or a refusal when there is no turn (an older controller,
+/// or a cleanup step itself).
 pub(crate) fn remote_host(
     state: Arc<AppState>,
     chat_id: String,
     user_initiated: bool,
+    cleanup: crate::cleanup::Route,
 ) -> Arc<dyn Host> {
     Arc::new(EngineHost::new(
         state,
@@ -3691,6 +3760,54 @@ pub(crate) fn remote_host(
         CancelToken::new(),
         false,
         Arc::new(Mutex::new(Vec::new())),
+        cleanup,
+    ))
+}
+
+/// The sandbox a script runs in when it runs in this process: the browser's
+/// own page on Hook Browser's host (`browser_run.rs`, the same
+/// `@hook/sandbox` Hook Web runs, with every API call answered back here), and
+/// QuickJS everywhere else. Shared with the cleanup runner so a cleanup step
+/// runs in the same sandbox the script that registered it did.
+pub(crate) fn local_runtime(state: &AppState) -> Arc<dyn CodeRuntime> {
+    if state.capabilities.browser {
+        Arc::new(crate::browser_run::BrowserRuntime::new(
+            state.browser.clone(),
+            Arc::new(hook_code::QuickJsRuntime),
+        ))
+    } else {
+        Arc::new(hook_code::QuickJsRuntime)
+    }
+}
+
+/// A conversation's turn host on this process, for the cleanup tests: the
+/// same host `engine_turn::run` gives a script, with `cleanup.*` landing on
+/// this machine's board.
+#[cfg(test)]
+pub(crate) fn test_turn_host(state: Arc<AppState>, chat_id: &str) -> Arc<dyn Host> {
+    Arc::new(EngineHost::new(
+        state,
+        chat_id.to_string(),
+        true,
+        CancelToken::new(),
+        true,
+        Arc::new(Mutex::new(Vec::new())),
+        crate::cleanup::Route::Local,
+    ))
+}
+
+/// The host a cleanup step runs with: this machine, the step's conversation and
+/// the same permissions the turn's script had. `cleanup.*` is refused here — a
+/// step runs after the turn and cannot register more cleanup.
+pub(crate) fn cleanup_host(state: Arc<AppState>, step: &crate::cleanup::Step) -> Arc<dyn Host> {
+    Arc::new(EngineHost::new(
+        state,
+        step.chat_id.clone(),
+        step.user_initiated,
+        CancelToken::new(),
+        true,
+        Arc::new(Mutex::new(Vec::new())),
+        crate::cleanup::Route::Running,
     ))
 }
 

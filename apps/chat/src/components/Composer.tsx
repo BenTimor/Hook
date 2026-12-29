@@ -100,6 +100,7 @@ export function Composer() {
     <SharedComposer
       value={draft}
       onChange={setDraft}
+      conversationId={activeId ?? "new"}
       onSend={() => void send(draft.trim())}
       onStop={() => void stop()}
       busy={streaming}
