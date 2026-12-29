@@ -49,8 +49,9 @@ product's own (`apps/chat/package.json`, `apps/workspace/package.json`,
   explicit reports where a failure means something went wrong rather than a
   person being offline: a failed startup (the window's setup, or `hook-host`
   failing before `boot::start`), the first failure of a sync streak (an
-  offline `Could not reach Hook` is not reported), and browser channel
-  lifecycle failures (bind, listener, descriptor publish).
+  offline `Could not reach Hook` or a gateway 502/503/504 while the server
+  restarts for a deploy is not reported), and browser channel lifecycle
+  failures (bind, listener, descriptor publish).
 - **Web frontends (`packages/ui/src/observability.ts`)**: the three React apps
   (chat, Workspace, mobile) report unhandled errors and
   unhandled promise rejections (`@sentry/react`'s global handlers) and React

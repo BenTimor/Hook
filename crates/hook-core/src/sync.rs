@@ -331,10 +331,11 @@ impl SyncEngine {
                         Err(error) => {
                             failures = failures.saturating_add(1);
                             eprintln!("hook: sync failed: {error}");
-                            // One report per failing streak, and never for a
-                            // machine that is merely offline: "Could not reach
-                            // Hook" is a network state, not a bug.
-                            if failures == 1 && !error.starts_with("Could not reach") {
+                            // One report per failing streak, and never for the
+                            // weather: a machine that is merely offline, or a
+                            // gateway answering 502/503/504 while the server
+                            // restarts for a deploy.
+                            if failures == 1 && !transient_sync_failure(&error) {
                                 crate::observability::report("sync", &error);
                             }
                             let mut view = lock(&self.view);
@@ -637,6 +638,7 @@ impl SyncEngine {
     }
 
     // ── push ────────────────────────────────────────────────────────────
+
     /// Push the existence of this machine's direct coding chats. The stub is
     /// deliberately tiny: a viewer learns there is a conversation, which host
     /// owns it and that it is running, and asks that host for the transcript
@@ -1794,6 +1796,15 @@ impl SyncEngine {
     }
 }
 
+/// Whether a sync failure is the weather rather than a bug: no connection at
+/// all, or a gateway status (502, 503, 504) while the server restarts for a
+/// deploy. `parse` reports the bare status code when the response carried no
+/// JSON error of its own, which is what a gateway's own page looks like.
+fn transient_sync_failure(error: &str) -> bool {
+    error.starts_with("Could not reach")
+        || matches!(error, "Hook sync: 502" | "Hook sync: 503" | "Hook sync: 504")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1801,6 +1812,18 @@ mod tests {
     use crate::store::Message;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn offline_and_gateway_failures_are_the_weather_not_a_sentry_report() {
+        assert!(transient_sync_failure("Could not reach Hook: connection refused"));
+        assert!(transient_sync_failure("Hook sync: 502"));
+        assert!(transient_sync_failure("Hook sync: 503"));
+        assert!(transient_sync_failure("Hook sync: 504"));
+        // A server answering with its own error is a real failure to report.
+        assert!(!transient_sync_failure("Hook sync: failed"));
+        assert!(!transient_sync_failure("Hook sync: 500"));
+        assert!(!transient_sync_failure("Hook sync: 409"));
+    }
 
     fn header_end(bytes: &[u8]) -> Option<usize> {
         bytes.windows(4).position(|window| window == b"\r\n\r\n")
