@@ -110,15 +110,31 @@ pub fn unsubscribe_chat(state: State<'_, Arc<AppState>>, chat_id: String) {
     state.sync.note_closed(&chat_id);
 }
 
-/// Open a conversation: its meta and the newest page of its rows this machine
-/// holds (`messages` is empty for a chat only the account's list has named so
-/// far). The account's newer rows follow as hook://chat-rows events; older
-/// history is read backwards with chat_before.
-#[tauri::command(async)]
-pub fn open_chat(state: State<'_, Arc<AppState>>, chat_id: String) -> Result<ChatView, String> {
-    let view = state.store.tail(&chat_id, OPEN_TAIL)?;
+/// Open a conversation: its meta and the newest page of its rows. A chat only
+/// the account's list has named so far is loaded from the account first, so
+/// the selection shows its conversation rather than an empty thread. Newer
+/// rows follow as hook://chat-rows events; older history is read backwards
+/// with chat_before.
+#[tauri::command]
+pub async fn open_chat(
+    state: State<'_, Arc<AppState>>,
+    chat_id: String,
+) -> Result<ChatView, String> {
+    let mut view = state.store.tail(&chat_id, OPEN_TAIL)?;
     state.sync.note_open(&chat_id);
-    state.sync.wake_chat(&chat_id);
+    if view.messages.is_empty() && !view.ordered && !view.meta.is_local_only() {
+        // The list named this chat but this machine has never loaded it: fetch
+        // its newest page now, so selecting it shows the conversation instead
+        // of an empty thread that fills in later.
+        if let Err(error) = state.sync.refresh_chat_now(&chat_id).await {
+            eprintln!("hook: could not load a chat's first page: {error}");
+        }
+        if let Ok(fresh) = state.store.tail(&chat_id, OPEN_TAIL) {
+            view = fresh;
+        }
+    } else {
+        state.sync.wake_chat(&chat_id);
+    }
     Ok(view)
 }
 

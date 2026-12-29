@@ -701,6 +701,9 @@ pub fn on_exit(app: &tauri::AppHandle) {
 pub fn app_resumed(app: &tauri::AppHandle) {
     if let Some(state) = app.try_state::<Arc<AppState>>() {
         crate::analytics::app_resumed(&state);
+        // Back in front of the person: run the sync cycle now instead of
+        // waiting out the interval, or a failing streak's backoff.
+        state.sync.wake();
     }
 }
 

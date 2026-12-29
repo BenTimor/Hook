@@ -415,15 +415,19 @@ impl SyncEngine {
         // per-chat revisions yet: compare it with the account once (hashes
         // only) before anything is pushed or pulled.
         self.reconcile(&token).await?;
+        // What the account changed comes down before anything here goes up:
+        // a new chat's title has to reach every device's list at once, and a
+        // slow or refused upload must not hold the pull back.
+        self.pull(&token).await?;
+        // A window that was just opened wants its newest rows before anything
+        // else this cycle does.
+        self.refresh_wanted(&token).await;
         self.push_chats(&token).await?;
         // A stub is a convenience for other devices; an older account service
         // without the route must not stop ordinary chats from syncing.
         if let Err(error) = self.push_remote_stubs(&token).await {
             eprintln!("hook: remote chat stubs: {error}");
         }
-        // A window that was just opened wants its newest rows before anything
-        // else this cycle does.
-        self.refresh_wanted(&token).await;
         self.push_projects(&token).await?;
         self.push_memory(&token).await?;
         // The personal endpoint is small but is a credential: push what this
@@ -431,7 +435,6 @@ impl SyncEngine {
         if let Err(error) = self.sync_provider(&token).await {
             eprintln!("hook: personal endpoint: {error}");
         }
-        self.pull(&token).await?;
         self.prepare_projects().await;
         Ok(())
     }
