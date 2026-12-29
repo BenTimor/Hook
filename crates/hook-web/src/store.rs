@@ -159,6 +159,19 @@ pub struct Chat {
     pub messages: Vec<Message>,
 }
 
+impl ChatMeta {
+    /// What a list row shows for this meta: an unnamed chat is `Untitled`,
+    /// exactly as on a desktop — the model names it with `set_title`, and
+    /// until then a guess at the first words is not a title.
+    pub fn display_title(&self) -> String {
+        if self.title.trim().is_empty() {
+            DEFAULT_TITLE.into()
+        } else {
+            self.title.clone()
+        }
+    }
+}
+
 impl Chat {
     pub fn new(id: impl Into<String>) -> Self {
         let now = crate::now_ms();
@@ -186,11 +199,7 @@ impl Chat {
     /// desktop — the model names it with `set_title`, and until then a guess at
     /// the first words is not a title.
     pub fn display_title(&self) -> String {
-        if self.meta.title.trim().is_empty() {
-            DEFAULT_TITLE.into()
-        } else {
-            self.meta.title.clone()
-        }
+        self.meta.display_title()
     }
 
     pub fn push(&mut self, message: Message) {
@@ -280,12 +289,18 @@ pub struct Endpoint {
 /// One conversation as a sidebar row. The list and the event that tells the
 /// page a chat was just created both draw this shape.
 pub fn row(chat: &Chat) -> Value {
+    meta_row(&chat.meta)
+}
+
+/// One conversation's row, from its meta alone: what a sidebar draws and what
+/// a `rows` event carries when a chat's meta changed.
+pub fn meta_row(meta: &ChatMeta) -> Value {
     json!({
-        "id": chat.meta.id,
-        "title": chat.display_title(),
-        "preview": chat.meta.preview,
-        "updated_at": chat.meta.updated_at,
-        "pinned": chat.meta.pinned,
+        "id": meta.id,
+        "title": meta.display_title(),
+        "preview": meta.preview,
+        "updated_at": meta.updated_at,
+        "pinned": meta.pinned,
     })
 }
 

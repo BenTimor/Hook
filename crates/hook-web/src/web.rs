@@ -18,12 +18,19 @@
 //!   byokProxy: "https://byok.hookcode.io", // where a personal endpoint is relayed
 //!   appVersion: "0.1.0",             // this page's version (X-Hook-App-Version)
 //!   workerUrl: "/sandbox-worker.js", // @hook/sandbox's worker entry
-//!   http(method, path, bodyJson) -> Promise<json|null>,
+//!   http(method, path, bodyJson) -> Promise<{ status, body }>, // one account call
 //!   load(key) -> Promise<json|null>,
 //!   save(key, json) -> Promise<void>,
 //!   note(text) -> void,              // the turn's status line
-//!   event(json) -> void              // one stream event, as it arrives
+//!   event(json) -> void              // one event, as it happens: a stream
+//!                                    // delta, the rows of a chat that changed,
+//!                                    // a turn started or finished
 //! }
+//!
+//! `http` answers with the status and the parsed body rather than throwing on a
+//! non-2xx: a few answers are the account saying "this conversation is gone"
+//! (404) or "its order moved" (409), which the row sync tells apart from a
+//! failure. A transport failure rejects, and that is an error.
 //! ```
 //!
 //! Storage and the account call are the page's because that is where IndexedDB
@@ -133,6 +140,15 @@ struct PageBackend;
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl Backend for PageBackend {
     async fn http(&self, request: HttpCall) -> Result<serde_json::Value, String> {
+        let (status, body) = self.http_status(request).await?;
+        if (200..300).contains(&status) {
+            Ok(body)
+        } else {
+            Err(crate::rows::http_error(status, &body))
+        }
+    }
+
+    async fn http_status(&self, request: HttpCall) -> Result<(u16, serde_json::Value), String> {
         let body = request
             .body
             .map(|body| body.to_string())
@@ -150,7 +166,24 @@ impl Backend for PageBackend {
         // answer. Awaiting it here is what makes a stored document visible to
         // Rust at all — without it every `load` read an empty object.
         let answer = call(Ok(answer)).await?;
-        Ok(parsed(answer)?.unwrap_or(serde_json::Value::Null))
+        let value = parsed(answer)?.unwrap_or(serde_json::Value::Null);
+        // The page answers `{ status, body }`. A bare object is a 200, which is
+        // what an older page returned.
+        let envelope = value.as_object().filter(|object| {
+            object.get("status").map(|status| status.is_number()).unwrap_or(false)
+                && object.contains_key("body")
+        });
+        match envelope {
+            Some(object) => {
+                let code = object
+                    .get("status")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(200) as u16;
+                let body = object.get("body").cloned().unwrap_or(serde_json::Value::Null);
+                Ok((code, body))
+            }
+            None => Ok((200, value)),
+        }
     }
 
     async fn load(&self, key: &str) -> Result<Option<serde_json::Value>, String> {
@@ -200,6 +233,14 @@ impl Backend for PageBackend {
 
     fn chat(&self, row: &serde_json::Value) {
         let payload = serde_json::json!({ "kind": "chat", "chat": row }).to_string();
+        let _ = with_page(|page| {
+            page.event
+                .call1(&JsValue::NULL, &JsValue::from_str(&payload))
+        });
+    }
+
+    fn emit(&self, event: &serde_json::Value) {
+        let payload = event.to_string();
         let _ = with_page(|page| {
             page.event
                 .call1(&JsValue::NULL, &JsValue::from_str(&payload))
@@ -527,13 +568,18 @@ fn promise_of<T: serde::Serialize + 'static>(work: impl std::future::Future<Outp
     })
 }
 
-/// Runs one turn. Resolves to a summary; the deltas arrive through `event`.
+/// Runs one turn. Resolves to a summary; the deltas arrive through `event`,
+/// and the rows the turn stores arrive as `rows` events.
+///
+/// `messageId` is the id the page gave its optimistic message row (a client
+/// uuid): the stored row carries the same id, so the message on screen IS the
+/// stored one.
 #[wasm_bindgen]
-pub fn send(chat_id: Option<String>, text: String) -> Promise {
+pub fn send(chat_id: Option<String>, text: String, message_id: Option<String>) -> Promise {
     future_to_promise(async move {
         let session = session().map_err(|error| JsValue::from_str(&error))?;
         let summary = session
-            .send(chat_id.as_deref(), &text, &PageEvents)
+            .send_message(chat_id.as_deref(), &text, message_id.as_deref(), &PageEvents)
             .await
             .map_err(|error| JsValue::from_str(&error))?;
         let value = serde_json::json!({
@@ -613,6 +659,54 @@ pub fn history(chat_id: String) -> Promise {
         let session = session()?;
         session.history(&chat_id).await
     })
+}
+
+/// Opens one conversation the way the desktop's open_chat does: its meta and
+/// the newest page of rows (30) this device holds, answered at once and
+/// without a request. `ordered: false` means only the meta is here yet — the
+/// rows arrive as a `rows` event. The chat becomes the one the tab follows,
+/// and its refresh runs in the background so the page never waits for the
+/// network.
+#[wasm_bindgen(js_name = openChat)]
+pub fn open_chat(chat_id: String) -> Promise {
+    future_to_promise(async move {
+        let session = session().map_err(|error| JsValue::from_str(&error))?;
+        let view = session
+            .open_chat(&chat_id)
+            .await
+            .map_err(|error| JsValue::from_str(&error))?;
+        // After the local view is on its way: the delta (or the tail window,
+        // for a chat this device never held) reaches the page as a rows event.
+        let waking = session.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = waking.refresh_open().await;
+        });
+        serde_json::to_string(&view)
+            .map(|text| JsValue::from_str(&text))
+            .map_err(|error| JsValue::from_str(&error.to_string()))
+    })
+}
+
+/// A page of older history directly before `beforeId`, in order, and whether
+/// older history sits above it (`{ messages, hasMoreBefore }`). Answered from
+/// this device when it holds the whole page, otherwise from the account's
+/// history endpoint and kept here. An error string (`stale_window`, offline)
+/// clears the page's loading flag and allows a retry.
+#[wasm_bindgen(js_name = chatBefore)]
+pub fn chat_before(chat_id: String, before_id: String, limit: Option<u32>) -> Promise {
+    promise_of(async move {
+        let session = session()?;
+        session.chat_before(&chat_id, &before_id, limit).await
+    })
+}
+
+/// Which conversation the tab is looking at (`null` on the new-chat screen):
+/// only its rows are followed by a sync cycle.
+#[wasm_bindgen(js_name = setOpenChat)]
+pub fn set_open_chat(chat_id: Option<String>) {
+    if let Ok(session) = session() {
+        session.set_open(chat_id.as_deref());
+    }
 }
 
 #[wasm_bindgen(js_name = deleteChat)]

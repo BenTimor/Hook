@@ -37,6 +37,7 @@ mod boot;
 mod browser;
 mod browser_run;
 mod channel;
+mod chatdb;
 mod cleanup;
 #[cfg(feature = "desktop")]
 mod commands;
@@ -297,6 +298,8 @@ pub fn builder(
             commands::haptic_feedback,
             commands::list_chats,
             commands::get_chat,
+            commands::open_chat,
+            commands::chat_before,
             commands::chat_context,
             commands::rename_chat,
             commands::set_pinned,

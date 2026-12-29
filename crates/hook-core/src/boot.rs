@@ -64,6 +64,13 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
     install_panic_log(&data_dir);
 
     let store = Arc::new(crate::store::Store::new(data_dir.clone()).map_err(std::io::Error::other)?);
+    // Every local write that changes a chat's rows, order or meta is announced
+    // as hook://chat-rows, so an open window applies the changed rows and never
+    // reloads a conversation.
+    {
+        let events = events.clone();
+        store.on_change(Arc::new(move |event, payload| events.emit_value(event, payload)));
+    }
     // A conversation's scratch sits beside its chat document in the same data
     // folder, and is removed with it.
     let scratch = Arc::new(crate::scratch::ScratchStore::new(data_dir.clone()));
@@ -281,6 +288,7 @@ pub fn start(options: StartOptions) -> Result<Arc<AppState>, Box<dyn std::error:
     state.channel.serve(
         Arc::new(crate::channel::LiveBackend {
             state: state.clone(),
+            rows_watch: Default::default(),
         }),
         shared.as_deref(),
     );

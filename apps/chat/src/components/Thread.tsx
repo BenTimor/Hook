@@ -35,6 +35,11 @@ export function Thread() {
   const streamSteps = useChatStore((s) =>
     s.activeId ? s.streams[s.activeId]?.steps : undefined,
   );
+  // The store holds the newest page of the conversation: the rest is read
+  // backwards as the reader scrolls to the top.
+  const hasMoreBefore = useChatStore((s) => s.hasMoreBefore);
+  const loadingBefore = useChatStore((s) => s.loadingBefore);
+  const loadBefore = useChatStore((s) => s.loadBefore);
   const regenerate = useChatStore((s) => s.regenerate);
   const continueTurn = useChatStore((s) => s.continueTurn);
   const edit = useChatStore((s) => s.edit);
@@ -77,6 +82,9 @@ export function Thread() {
         onAnswer={(message, answers) => void answerQuestion(message.id, answers)}
         onDecline={(message) => void declineQuestion(message.id)}
         renderExtras={(message) => <MessageImages message={message} />}
+        hasMoreBefore={hasMoreBefore}
+        loadingBefore={loadingBefore}
+        onLoadBefore={() => void loadBefore()}
         showStats={showDetails}
       />
       {reporting && activeId ? (

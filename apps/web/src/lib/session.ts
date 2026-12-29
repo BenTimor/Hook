@@ -10,7 +10,7 @@
 
 import { byokRoot } from "@hook/account";
 import { version as appVersion } from "../../package.json";
-import { http, serviceRoot, token, type AccountUser } from "./api";
+import { request, serviceRoot, token, type AccountUser } from "./api";
 import { parse, type ChatRow, loadEngine } from "./engine";
 import { MACHINE_NAME, rpc, startRelay, view } from "./relay";
 import { sandboxWorker } from "./sandbox";
@@ -68,7 +68,14 @@ async function bootEngine(): Promise<{ session: Session; engine: Awaited<ReturnT
     // proxy — the desktop sends its build's version in the same header.
     appVersion,
     worker: sandboxWorker,
-    http: (method: string, path: string, body: string) => http(method, path, body),
+    // The status and the parsed body, never a throw on a non-2xx: the row sync
+    // has to tell a 404 ("this conversation is gone") from a failed request,
+    // and a 409 ("its order moved") from a retry. A transport failure still
+    // rejects, and the engine reads it as the error it is.
+    http: async (method: string, path: string, body: string) => {
+      const answer = await request(method, path, body, { allowError: true });
+      return { status: answer.status, body: answer.body ?? null };
+    },
     load: (key: string) => load(key),
     save: (key: string, value: unknown) => save(key, value),
     note: (text: string) => {

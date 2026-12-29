@@ -1070,11 +1070,12 @@ Contents:
   hands it to `take_dropped`, the way a folder removed in Explorer is deleted. A
   deletion on one computer keeps another computer's copy, which pushes the
   project back.
-- **A field on the stored chat or message document:** every product reads
-  the same `Chat` back through `serde_json::from_value::<Chat>`, and the desktop's
-  pull logs "skipping an unreadable synced chat" and advances its cursor past a
-  chat it cannot parse — so a shape only one product writes is a chat only that
-  product sees. A tool call's `arguments` is the JSON text the provider sent
+- **A field on the stored message document:** every product reads the same
+  `Message` back through `serde_json::from_value::<Message>` — from a row of
+  `chats.db` (hook-core), from a chat document in Hook Web's KV store, or from a
+  row of `sync_chat_messages` on the account — so a shape only one product
+  writes is a row only that product sees (an unreadable row is skipped with a
+  log line, an unreadable chat document in the feed is skipped the same way). A tool call's `arguments` is the JSON text the provider sent
   (`ToolCallRecord` in `hook-core/src/store.rs`, written by
   `hook-web/src/session.rs::from_engine` through
   `hook_engine::history::arguments_text`); an unnamed chat's title is
@@ -1088,18 +1089,39 @@ Contents:
   `store::repair` replaces an empty, unsafe or duplicated id with `next_id("m")`.
   A tab keeps one conversation per document (`chat/<id>`, through
   `hook-web::chats`) with each chat's `meta` in the `chats` index — nothing else
-  reads or writes `chats` — so opening a chat stays one document read; the
-  account's synced copy is still one `Chat` object per conversation. Add the raw JSON a client writes to
-  `hook-core`'s store tests and `server/sync.test.mjs` when the document grows a
-  field, and remember the desktop's sidebar row appears when a turn starts only
-  because `started` carries `meta` — the tab's equivalent is
-  `Backend::chat` → `apps/web`'s `"chat"` event.
+  reads or writes `chats` — and its per-chat sync standing (rev, orderRev, which
+  rows are dirty) in `chat/<id>/sync`; the desktop and phone keep the same
+  state in `chats.db`. On the account a conversation is rows
+  (`sync_chats` meta+order+rev, `sync_chat_messages` one row per message), and
+  row bodies are canonical JSON (sorted keys, compact) on every side because the
+  manifest hash is taken over them. Add the raw JSON a client writes to
+  `hook-core`'s store tests and `server/sync.test.mjs` when a message grows a
+  field, and remember the desktop's sidebar row appears when a turn starts
+  because the store's `hook://chat-rows` (or `hook://sync`) carries `meta` — the
+  tab's equivalent is `Backend::chat` → `apps/web`'s `"chat"` event.
 - **A turn that seems to never answer:** run the app with `HOOK_DEBUG_TURN=1`
   and watch stderr — every step (placeholder saved, calling the model, model
   returned) is logged. `%APPDATA%\app.hook.chat\panic.log` catches panics (a
   debug build keeps it in `%APPDATA%\hook-dev\app.hook.chat\panic.log`).
   `finish()` converts any message still marked `streaming` into an error, so a
   dead turn can no longer leave the window spinning.
+- **The chat sync protocol (rows):** one change crosses every layer:
+  `server/sync.mjs` (the v2 routes `/api/sync/v2/changes`, `/chats`,
+  `/chats/<id>/messages`, `/chats/<id>/window`; `mergeOrder`,
+  `keepToolPairsTogether`; canonical JSON and `manifestHash`; the v1 adapter
+  over the same rows) → `server/api.mjs` (`sync_chats` columns, the
+  `sync_chat_messages` table, `migrateSyncV2`, `purgeAccountData`) →
+  `crates/hook-core/src/chatdb.rs` (SQLite schema, `apply_window`,
+  `apply_delta`, `push_payload`, `clear_sent`, `save_chat`'s diff) →
+  `store.rs` (the Store API + the `hook://chat-rows` emitter) → `sync.rs`
+  (`reconcile` manifest compare, `push_chats` v2, `pull` meta feed + open
+  chats, `refresh_chat`, `pull_delta_from`, `page_before`,
+  `ensure_complete`) → `commands.rs` (`open_chat`, `chat_before`,
+  `send_message`'s `message_id`) → `apps/chat`, `apps/mobile` and
+  `crates/hook-web/src/sync.rs` + `apps/web`. Keep the merge rules ONE set (the
+  server's) and the v1 adapter covering old clients; tests live in
+  `server/sync.test.mjs` and `sync.rs`/`store.rs` (the fake account in
+  `sync.rs` tests speaks v2).
 - **Git/sync behavior:** `server/sync.mjs` + `server/git.mjs` (limits, merge
   rules, endpoints) → `crates/hook-core/src/{sync,git}.rs` → the engine's `shell.run`
   and the agent's own `git` → Settings status →

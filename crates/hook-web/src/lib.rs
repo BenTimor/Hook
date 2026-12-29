@@ -26,6 +26,9 @@ pub mod host;
 pub mod memory;
 pub mod model;
 pub mod relay;
+/// A conversation's rows on this device, and how its copy stands against the
+/// account's (sync v2).
+pub mod rows;
 pub mod session;
 pub mod sse;
 pub mod store;

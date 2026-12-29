@@ -26,6 +26,7 @@
 //!   product's own (`Settings::model`), the same write the chat window's picker
 //!   makes on its own product.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::io::ErrorKind;
 use std::path::PathBuf;
@@ -102,6 +103,59 @@ pub trait ChannelBackend: Send + Sync {
     /// One conversation with its messages, or `None` for a chat this channel
     /// does not serve (a coding chat belongs to the engine on its machine).
     fn chat(&self, id: &str) -> Result<Option<Value>, String>;
+    /// True when every row of the conversation is on this machine. A chat the
+    /// account's list only named so far is still loading: the dock's stream
+    /// waits for it (and asks the host to fetch it) instead of ending on an
+    /// empty list. Hosts without lazy loading answer true.
+    fn chat_ready(&self, _id: &str) -> bool {
+        true
+    }
+    /// Ask the host to fetch whatever the conversation is still missing from
+    /// the account. Called while chat_ready is false.
+    fn nudge_chat(&self, _id: &str) {}
+    /// The newest page of a conversation for a dock that keeps rows (the
+    /// `chat-open` request): `{ chat, messages, hasMoreBefore, ordered, order }`
+    /// with the messages as store rows. `None` for a host that predates rows;
+    /// the dock then opens on `chat` (the whole conversation).
+    fn chat_open(&self, _id: &str, _limit: usize) -> Result<Option<Value>, String> {
+        Ok(None)
+    }
+    /// A page of older history before `before` (the `chat-before` request):
+    /// `{ messages, hasMoreBefore }` with the messages as store rows. `None`
+    /// for a host that predates rows; the dock then offers no paging.
+    fn chat_before(
+        &self,
+        _id: &str,
+        _before: &str,
+        _limit: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Value>, String>> + Send + '_>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// One-shot: the dock just asked to open `id` as rows, so its event stream
+    /// should speak rows (`stream_rows`) rather than the whole-chat frames an
+    /// older page reads.
+    fn take_rows_watch(&self, _id: &str) -> bool {
+        false
+    }
+    /// A rows-mode stream's look at the chat: `{ chat, seq }`, `seq` being the
+    /// latest row change (see `chat_changes`). `None` for a chat that is gone
+    /// or not served here.
+    fn chat_watch(&self, _id: &str) -> Result<Option<Value>, String> {
+        Ok(None)
+    }
+    /// Row changes after `since`, as `hook://chat-rows` payloads, plus the new
+    /// sequence. `truncated` when changes after `since` were dropped: the
+    /// stream then resyncs from a fresh window.
+    fn chat_changes(&self, _id: &str, since: u64) -> (Vec<Value>, u64, bool) {
+        (Vec::new(), since, false)
+    }
+    /// The conversation's whole order of message ids (for a rows resync).
+    fn chat_order(&self, _id: &str) -> Vec<String> {
+        Vec::new()
+    }
+    /// A page began watching the chat's stream, and stopped watching it.
+    fn chat_watch_begin(&self, _id: &str) {}
+    fn chat_watch_end(&self, _id: &str) {}
     /// How full one conversation's context window is, for the dock's meter:
     /// `{ usedTokens, windowTokens, thresholdPercent, auto }`. An older host
     /// that does not know the route answers `None`, and the page draws no
@@ -181,6 +235,54 @@ pub trait ChannelBackend: Send + Sync {
 /// The live backend: the running app's store, turn state and account.
 pub struct LiveBackend {
     pub state: Arc<crate::state::AppState>,
+    /// Chats whose dock just sent `chat-open` over the settings-action route:
+    /// the stream opened right behind it should speak rows. One-shot; the
+    /// marker expires so an open with no stream behind it leaks nothing.
+    pub rows_watch: Mutex<HashMap<String, std::time::Instant>>,
+}
+
+/// How long a `chat-open` marks its conversation for a rows-mode stream.
+const ROWS_WATCH_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn page_json(page: &crate::store::ChatPage) -> Value {
+    json!({
+        "messages": page.messages,
+        "hasMoreBefore": page.has_more_before,
+    })
+}
+
+impl LiveBackend {
+    /// The chat row the dock draws: meta plus whether a turn runs here and
+    /// whether this account's cloud sync is off.
+    fn rows_chat(&self, meta: &crate::store::ChatMeta) -> Value {
+        let unsynced = !self.state.sync.status().enabled;
+        meta_json(meta, self.state.turns.is_busy(&meta.id), unsynced)
+    }
+
+    /// `chat-open`: the newest page of a conversation plus its whole order.
+    fn open_view(&self, id: &str, limit: usize) -> Result<Option<Value>, String> {
+        let tail = match self.state.store.tail(id, limit) {
+            Ok(tail) => tail,
+            Err(error) if error.to_lowercase().contains("not found") => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if tail.meta.kind.as_deref() == Some("coding") {
+            return Ok(None);
+        }
+        // Opening is what wakes the chat: a conversation this machine only has
+        // as a meta row fetches its newest page now, and the rows stream the
+        // dock opens right behind it carries the rows that land.
+        self.state.sync.note_open(id);
+        self.state.sync.wake_chat(id);
+        let order = self.state.store.order(id).unwrap_or_default();
+        Ok(Some(json!({
+            "chat": self.rows_chat(&tail.meta),
+            "messages": tail.messages,
+            "hasMoreBefore": tail.has_more_before,
+            "ordered": tail.ordered,
+            "order": order,
+        })))
+    }
 }
 
 fn message_json(message: &crate::store::Message) -> Value {
@@ -452,6 +554,55 @@ impl ChannelBackend for LiveBackend {
                     let view = crate::preferences::sign_out(state).await;
                     Ok(Some(json!({ "auth": view })))
                 }
+                // The chat-row requests the typed mojom page handler has no
+                // method for yet travel through this route as plain JSON:
+                // opening a conversation on its newest page, and reading the
+                // page of history before a message. An older host answers
+                // "Unknown settings action" and the page falls back to the
+                // whole chat through GetChat.
+                "chat-open" => {
+                    let chat_id = body
+                        .get("chatId")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .ok_or("chat-open needs a chatId.")?;
+                    let limit = body
+                        .get("limit")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(ROWS_TAIL as u64)
+                        .clamp(1, 200) as usize;
+                    match self.open_view(chat_id, limit)? {
+                        Some(view) => {
+                            self.rows_watch
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(chat_id.to_string(), std::time::Instant::now());
+                            Ok(Some(view))
+                        }
+                        None => Ok(None),
+                    }
+                }
+                "chat-before" => {
+                    let chat_id = body
+                        .get("chatId")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .ok_or("chat-before needs a chatId.")?;
+                    let before = body
+                        .get("beforeId")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .ok_or("chat-before needs a beforeId.")?;
+                    let limit = body
+                        .get("limit")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(40)
+                        .clamp(1, 200) as usize;
+                    self.chat_before(chat_id, before, limit).await
+                }
                 other => Err(format!("Unknown settings action: {other}")),
             }
         })
@@ -475,7 +626,85 @@ impl ChannelBackend for LiveBackend {
         Ok(Value::Array(rows))
     }
 
+    fn chat_ready(&self, id: &str) -> bool {
+        self.state.store.is_complete(id) || self.state.store.is_local_only(id)
+    }
+
+    fn nudge_chat(&self, id: &str) {
+        if self.state.sync.status().enabled && !self.state.store.is_complete(id) {
+            self.state.sync.wake_chat(id);
+        }
+    }
+
+    fn chat_open(&self, id: &str, limit: usize) -> Result<Option<Value>, String> {
+        self.open_view(id, limit)
+    }
+
+    fn chat_before(
+        &self,
+        id: &str,
+        before: &str,
+        limit: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Value>, String>> + Send + '_>> {
+        let state = self.state.clone();
+        let id = id.to_string();
+        let before = before.to_string();
+        Box::pin(async move {
+            if let Ok(Some(page)) = state.store.page_before(&id, &before, limit) {
+                if page.complete {
+                    return Ok(Some(page_json(&page)));
+                }
+            }
+            match state.sync.page_before(&id, &before, limit).await {
+                Ok(page) => Ok(Some(page_json(&page))),
+                Err(error) if error == "stale_window" => Err("stale_window".into()),
+                Err(error) if error.to_lowercase().contains("not found") => Ok(None),
+                Err(error) => Err(error),
+            }
+        })
+    }
+
+    fn take_rows_watch(&self, id: &str) -> bool {
+        let mut watch = self.rows_watch.lock().unwrap_or_else(|e| e.into_inner());
+        match watch.remove(id) {
+            Some(at) => at.elapsed() < ROWS_WATCH_TTL,
+            None => false,
+        }
+    }
+
+    fn chat_watch(&self, id: &str) -> Result<Option<Value>, String> {
+        let Some(head) = self.state.store.head(id)? else {
+            return Ok(None);
+        };
+        if head.trashed || head.meta.kind.as_deref() == Some("coding") {
+            return Ok(None);
+        }
+        Ok(Some(json!({
+            "chat": self.rows_chat(&head.meta),
+            "seq": self.state.store.change_head(id),
+        })))
+    }
+
+    fn chat_changes(&self, id: &str, since: u64) -> (Vec<Value>, u64, bool) {
+        self.state.store.changes_since(id, since)
+    }
+
+    fn chat_order(&self, id: &str) -> Vec<String> {
+        self.state.store.order(id).unwrap_or_default()
+    }
+
+    fn chat_watch_begin(&self, id: &str) {
+        self.state.sync.note_open(id);
+        self.state.sync.wake_chat(id);
+    }
+
+    fn chat_watch_end(&self, id: &str) {
+        self.state.sync.note_closed(id);
+    }
+
     fn chat(&self, id: &str) -> Result<Option<Value>, String> {
+        // A chat only the account has named yet (this machine has never opened
+        // it) is fetched while the dock waits for it: see chat_ready/nudge_chat.
         let chat = self.state.store.load(id)?;
         if chat.meta.kind.as_deref() == Some("coding") {
             return Ok(None);
@@ -1065,6 +1294,281 @@ fn view_parts(view: &Value) -> (bool, Vec<Value>, Value) {
     (busy, messages, chat)
 }
 
+/// How many rows of a conversation a rows-mode stream opens with.
+const ROWS_TAIL: usize = 30;
+
+/// The newest assistant row in a set of rows: the baseline a delta frame grows
+/// from after a snapshot or a resync.
+fn answer_baseline(rows: &[Value]) -> (Option<String>, String) {
+    let mut id = None;
+    let mut text = String::new();
+    for row in rows {
+        if row.get("role").and_then(Value::as_str) == Some("assistant") {
+            id = row.get("id").and_then(Value::as_str).map(str::to_string);
+            text = row
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+        }
+    }
+    (id, text)
+}
+
+/// One conversation kept as rows: the dock opened it with `chat-open` and this
+/// stream is its subscription until the page drops the observer.
+///
+/// A `rows` frame is the same payload `hook://chat-rows` carries (the rows
+/// written or changed, the ids removed, the order when it moved, the meta when
+/// it changed), so the page applies only what moved. A growing reply's text is
+/// sent as `delta` frames exactly like the whole-chat stream; `started` and
+/// `done` only announce a turn and its meta.
+async fn stream_rows(
+    stream: &mut tokio::net::TcpStream,
+    backend: Arc<dyn ChannelBackend>,
+    id: &str,
+) -> std::io::Result<()> {
+    // The sequence is read before the snapshot: a change that lands between
+    // the two is then sent after it (applying a row twice is harmless, a row
+    // skipped for good is not).
+    let start_seq = match backend.chat_watch(id) {
+        Ok(Some(watch)) => watch.get("seq").and_then(Value::as_u64).unwrap_or(0),
+        Ok(None) => {
+            return respond(
+                stream,
+                404,
+                &json!({ "ok": false, "error": "That conversation is not served here." }),
+            )
+            .await
+        }
+        Err(error) => {
+            return respond(stream, 500, &json!({ "ok": false, "error": error })).await
+        }
+    };
+    let open = match backend.chat_open(id, ROWS_TAIL) {
+        Ok(Some(open)) => open,
+        Ok(None) => {
+            return respond(
+                stream,
+                404,
+                &json!({ "ok": false, "error": "That conversation is not served here." }),
+            )
+            .await
+        }
+        Err(error) => {
+            return respond(stream, 500, &json!({ "ok": false, "error": error })).await
+        }
+    };
+    stream
+        .write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nX-Accel-Buffering: no\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+        )
+        .await?;
+    stream.flush().await?;
+    backend.chat_watch_begin(id);
+    let result = stream_rows_loop(stream, backend.as_ref(), id, open, start_seq).await;
+    backend.chat_watch_end(id);
+    result
+}
+
+async fn stream_rows_loop(
+    stream: &mut tokio::net::TcpStream,
+    backend: &dyn ChannelBackend,
+    id: &str,
+    open: Value,
+    start_seq: u64,
+) -> std::io::Result<()> {
+    let mut order: Vec<String> =
+        serde_json::from_value(open.get("order").cloned().unwrap_or(Value::Null)).unwrap_or_default();
+    let opened: Vec<Value> = open
+        .get("messages")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let (mut answer_id, mut answer_text) = answer_baseline(&opened);
+    let mut written = std::time::Instant::now();
+    sse(
+        stream,
+        "rows",
+        &json!({
+            "kind": "rows",
+            "chatId": id,
+            "rows": opened,
+            "removed": [],
+            "order": order,
+            "meta": open.get("chat").cloned().unwrap_or(Value::Null),
+            "hasMoreBefore": open.get("hasMoreBefore").and_then(Value::as_bool).unwrap_or(false),
+        }),
+    )
+    .await?;
+    let mut seq = start_seq;
+    let mut seen_busy = false;
+    let mut sent_title = open
+        .get("chat")
+        .and_then(|chat| chat.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let mut context_sent: Option<Value> = None;
+    let mut context_at: Option<std::time::Instant> = None;
+    loop {
+        let watch = match backend.chat_watch(id) {
+            Ok(Some(watch)) => watch,
+            Ok(None) => {
+                sse(
+                    stream,
+                    "error",
+                    &json!({ "kind": "error", "error": "That conversation is not served here." }),
+                )
+                .await?;
+                return Ok(());
+            }
+            Err(error) => {
+                sse(stream, "error", &json!({ "kind": "error", "error": error })).await?;
+                return Ok(());
+            }
+        };
+        let chat = watch.get("chat").cloned().unwrap_or(Value::Null);
+        let busy = chat.get("busy").and_then(Value::as_bool).unwrap_or(false);
+        let title = chat.get("title").and_then(Value::as_str).unwrap_or_default();
+        if title != sent_title {
+            sent_title = title.to_string();
+            sse(stream, "title", &json!({ "kind": "title", "chat": &chat })).await?;
+            written = std::time::Instant::now();
+        }
+        if busy && !seen_busy {
+            sse(stream, "started", &json!({ "kind": "started", "chat": &chat })).await?;
+            written = std::time::Instant::now();
+        }
+        if !busy && seen_busy {
+            sse(
+                stream,
+                "done",
+                &json!({ "kind": "done", "chat": &chat, "running": false }),
+            )
+            .await?;
+            written = std::time::Instant::now();
+        }
+        seen_busy = busy;
+        // The meter fills while the turn runs; a reading is a whole-chat
+        // estimate, so it is taken a few times a second at most.
+        if busy
+            && context_at.map_or(true, |at| at.elapsed() >= std::time::Duration::from_millis(900))
+        {
+            if let Ok(Some(context)) = backend.chat_context(id) {
+                if context_sent.as_ref() != Some(&context) {
+                    sse(
+                        stream,
+                        "context",
+                        &json!({ "kind": "context", "context": &context }),
+                    )
+                    .await?;
+                    context_sent = Some(context);
+                    written = std::time::Instant::now();
+                }
+            }
+            context_at = Some(std::time::Instant::now());
+        }
+        let (changes, next_seq, truncated) = backend.chat_changes(id, seq);
+        seq = next_seq;
+        if truncated {
+            // The change ring dropped what this stream had not read yet: start
+            // over from a fresh window, removing ids the new order no longer has.
+            if let Ok(Some(fresh)) = backend.chat_open(id, ROWS_TAIL) {
+                let fresh_rows = fresh.get("messages").cloned().unwrap_or(json!([]));
+                let fresh_order: Vec<String> =
+                    serde_json::from_value(fresh.get("order").cloned().unwrap_or(Value::Null))
+                        .unwrap_or_default();
+                let removed: Vec<String> = order
+                    .iter()
+                    .filter(|old| !fresh_order.contains(old))
+                    .cloned()
+                    .collect();
+                order = fresh_order;
+                let row_list = fresh_rows.as_array().cloned().unwrap_or_default();
+                let (id_now, text_now) = answer_baseline(&row_list);
+                answer_id = id_now;
+                answer_text = text_now;
+                sse(
+                    stream,
+                    "rows",
+                    &json!({
+                        "kind": "rows",
+                        "chatId": id,
+                        "rows": fresh_rows,
+                        "removed": removed,
+                        "order": order,
+                        "meta": fresh.get("chat").cloned().unwrap_or(Value::Null),
+                        "hasMoreBefore": fresh.get("hasMoreBefore").and_then(Value::as_bool).unwrap_or(false),
+                    }),
+                )
+                .await?;
+                written = std::time::Instant::now();
+            }
+        } else {
+            for payload in changes {
+                let rows = payload
+                    .get("rows")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                if let Some(next_order) = payload
+                    .get("order")
+                    .cloned()
+                    .and_then(|value| serde_json::from_value::<Vec<String>>(value).ok())
+                {
+                    order = next_order;
+                }
+                let mut frame = payload;
+                frame["kind"] = json!("rows");
+                sse(stream, "rows", &frame).await?;
+                written = std::time::Instant::now();
+                for row in &rows {
+                    if row.get("role").and_then(Value::as_str) != Some("assistant") {
+                        continue;
+                    }
+                    let row_id = row.get("id").and_then(Value::as_str).unwrap_or_default();
+                    let content = row.get("content").and_then(Value::as_str).unwrap_or_default();
+                    let streaming = row.get("status").and_then(Value::as_str) == Some("streaming");
+                    if answer_id.as_deref() != Some(row_id) {
+                        // A fresh round's placeholder: the rows frame above
+                        // already carried its whole text, so no delta.
+                        answer_id = Some(row_id.to_string());
+                        answer_text = content.to_string();
+                        continue;
+                    }
+                    if streaming
+                        && content.len() > answer_text.len()
+                        && content.starts_with(answer_text.as_str())
+                    {
+                        let delta = content[answer_text.len()..].to_string();
+                        sse(
+                            stream,
+                            "delta",
+                            &json!({ "kind": "delta", "id": row_id, "text": delta }),
+                        )
+                        .await?;
+                        answer_text = content.to_string();
+                        written = std::time::Instant::now();
+                    } else if content != answer_text {
+                        // Edited or rewritten in place: the rows frame is the
+                        // whole truth; only the baseline moves.
+                        answer_text = content.to_string();
+                    }
+                }
+            }
+        }
+        if written.elapsed() >= STREAM_KEEPALIVE {
+            stream.write_all(b": keep-alive
+
+").await?;
+            stream.flush().await?;
+            written = std::time::Instant::now();
+        }
+        tokio::time::sleep(STREAM_TICK).await;
+    }
+}
+
 /// One turn, written as it happens: `started` with the whole conversation the
 /// first time a reply appears, `delta` with only the text that grew, `done` with
 /// the authoritative list at the end.
@@ -1078,6 +1582,13 @@ async fn stream_chat(
     backend: Arc<dyn ChannelBackend>,
     id: &str,
 ) -> std::io::Result<()> {
+    // A dock that opened the chat with `chat-open` keeps rows: its stream
+    // speaks `rows` frames and never sends the whole conversation, and it
+    // stays open until the page lets go. An older page never sends
+    // `chat-open`, so its stream below is unchanged.
+    if backend.take_rows_watch(id) {
+        return stream_rows(stream, backend, id).await;
+    }
     // A chat this channel does not serve is a plain answer, not an open stream
     // that says nothing.
     let mut view = match backend.chat(id) {
@@ -1107,6 +1618,12 @@ async fn stream_chat(
         .await?;
     stream.flush().await?;
 
+    // A conversation whose rows are still coming from the account: the stream
+    // stays open (keep-alives only) until they are here, rather than ending on
+    // an empty or half list the dock would draw as the whole chat.
+    if !backend.chat_ready(id) {
+        backend.nudge_chat(id);
+    }
     let opened = std::time::Instant::now();
     let mut written = std::time::Instant::now();
     let mut seen_busy = false;
@@ -1209,9 +1726,15 @@ async fn stream_chat(
             }
         }
 
+        if !backend.chat_ready(id) {
+            backend.nudge_chat(id);
+        }
         // The end carries the authoritative list, so whatever a delta missed is
         // drawn once more and only once.
-        if !busy && (seen_busy || answer_id.is_some() || opened.elapsed() >= STREAM_GRACE) {
+        if !busy
+            && backend.chat_ready(id)
+            && (seen_busy || answer_id.is_some() || opened.elapsed() >= STREAM_GRACE)
+        {
             sse(
                 stream,
                 "done",
@@ -1624,6 +2147,19 @@ mod tests {
         /// What a Stop answers: `(stopped, owner)`, or the sentence a stop
         /// that could not be delivered fails with.
         stop_answer: Mutex<Result<(bool, Option<String>), String>>,
+        /// The rows-mode state a `chat-open` test drives: the chat as the
+        /// dock would draw it, and the change payloads after the open.
+        rows: Mutex<RowsFake>,
+    }
+
+    struct RowsFake {
+        watched: bool,
+        title: String,
+        busy: bool,
+        /// The rows the open window holds, in order.
+        messages: Vec<Value>,
+        /// The change payloads after the open, in order.
+        log: Vec<Value>,
     }
 
     impl Fake {
@@ -1634,6 +2170,13 @@ mod tests {
                 turns: AtomicUsize::new(0),
                 chosen_model: Mutex::new(None),
                 stop_answer: Mutex::new(Ok((true, None))),
+                rows: Mutex::new(RowsFake {
+                    watched: false,
+                    title: "First".into(),
+                    busy: false,
+                    messages: Vec::new(),
+                    log: Vec::new(),
+                }),
             })
         }
 
@@ -1641,6 +2184,24 @@ mod tests {
             let fake = Self::new();
             fake.growing.store(true, Ordering::SeqCst);
             fake
+        }
+
+        fn rows_chat(rows: &RowsFake) -> Value {
+            json!({
+                "id": "c1",
+                "title": rows.title,
+                "updatedAt": 1,
+                "busy": rows.busy,
+                "unsynced": false,
+                "model": "",
+            })
+        }
+
+        fn rows_order(rows: &RowsFake) -> Vec<String> {
+            rows.messages
+                .iter()
+                .filter_map(|row| row.get("id").and_then(Value::as_str).map(str::to_string))
+                .collect()
         }
     }
 
@@ -1692,6 +2253,104 @@ mod tests {
                 } ],
             })))
         }
+        fn chat_open(&self, id: &str, _limit: usize) -> Result<Option<Value>, String> {
+            if id != "c1" {
+                return Ok(None);
+            }
+            let rows = self.rows.lock().unwrap();
+            Ok(Some(json!({
+                "chat": Self::rows_chat(&rows),
+                "messages": rows.messages,
+                "hasMoreBefore": false,
+                "ordered": true,
+                "order": Self::rows_order(&rows),
+            })))
+        }
+
+        fn chat_before(
+            &self,
+            id: &str,
+            _before: &str,
+            _limit: usize,
+        ) -> Pin<Box<dyn Future<Output = Result<Option<Value>, String>> + Send + '_>> {
+            let known = id == "c1";
+            Box::pin(async move {
+                if !known {
+                    return Ok(None);
+                }
+                Ok(Some(json!({ "messages": [], "hasMoreBefore": false })))
+            })
+        }
+
+        fn take_rows_watch(&self, id: &str) -> bool {
+            if id != "c1" {
+                return false;
+            }
+            let mut rows = self.rows.lock().unwrap();
+            std::mem::replace(&mut rows.watched, false)
+        }
+
+        fn chat_watch(&self, id: &str) -> Result<Option<Value>, String> {
+            if id != "c1" {
+                return Ok(None);
+            }
+            let rows = self.rows.lock().unwrap();
+            Ok(Some(json!({
+                "chat": Self::rows_chat(&rows),
+                "seq": rows.log.len() as u64,
+            })))
+        }
+
+        fn chat_changes(&self, id: &str, since: u64) -> (Vec<Value>, u64, bool) {
+            if id != "c1" {
+                return (Vec::new(), since, false);
+            }
+            let rows = self.rows.lock().unwrap();
+            let events = rows.log.iter().skip(since as usize).cloned().collect();
+            (events, rows.log.len() as u64, false)
+        }
+
+        fn chat_order(&self, id: &str) -> Vec<String> {
+            if id != "c1" {
+                return Vec::new();
+            }
+            Self::rows_order(&self.rows.lock().unwrap())
+        }
+
+        fn settings_action(
+            &self,
+            action: &str,
+            body: &Value,
+        ) -> Pin<Box<dyn Future<Output = Result<Option<Value>, String>> + Send + '_>> {
+            let action = action.to_string();
+            let body = body.clone();
+            Box::pin(async move {
+                match action.as_str() {
+                    "chat-open" => {
+                        let id = body
+                            .get("chatId")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string();
+                        let view = self.chat_open(&id, 30)?;
+                        if view.is_some() {
+                            self.rows.lock().unwrap().watched = true;
+                        }
+                        Ok(view)
+                    }
+                    "chat-before" => {
+                        let id = body
+                            .get("chatId")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string();
+                        self.chat_before(&id, "m1", 40).await
+                    }
+                    _ => Ok(None),
+                }
+            })
+        }
+
         fn models(
             &self,
         ) -> Pin<Box<dyn Future<Output = Result<Option<Value>, String>> + Send + '_>>
@@ -1943,6 +2602,161 @@ mod tests {
         // And the end carries the finished transcript, once.
         assert_eq!(raw.matches("event: done").count(), 1, "{raw}");
         assert!(raw.contains("\"content\":\"abcdef\""), "{raw}");
+    }
+
+    /// Read a live SSE response until `needle` shows up, or the deadline runs
+    /// out; true when it did.
+    async fn read_until(
+        socket: &mut tokio::net::TcpStream,
+        seen: &mut String,
+        needle: &str,
+        within: std::time::Duration,
+    ) -> bool {
+        use tokio::io::AsyncReadExt as _;
+        let deadline = tokio::time::Instant::now() + within;
+        while !seen.contains(needle) {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            let mut buf = [0u8; 4096];
+            match tokio::time::timeout(left, socket.read(&mut buf)).await {
+                Ok(Ok(0)) | Err(_) => return seen.contains(needle),
+                Ok(Ok(n)) => seen.push_str(&String::from_utf8_lossy(&buf[..n])),
+                Ok(Err(_)) => return seen.contains(needle),
+            }
+        }
+        true
+    }
+
+    #[tokio::test]
+    async fn a_rows_dock_opens_on_a_page_and_follows_changed_rows_only() {
+        let fake = Fake::new();
+        let (port, token) = serve(fake.clone());
+
+        // The dock opens the chat the way its page does: chat-open over the
+        // settings-action tunnel. That marks the stream behind it for rows.
+        let (status, body) = call(
+            port,
+            "POST",
+            "/settings/action",
+            Some(&token),
+            Some(r#"{"action":"chat-open","body":{"chatId":"c1","limit":30}}"#),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["messages"], json!([]));
+        assert_eq!(body["hasMoreBefore"], false);
+        assert_eq!(body["chat"]["title"], "First");
+        assert_eq!(body["order"], json!([]));
+
+        // A page of older history goes through the same tunnel.
+        let (status, body) = call(
+            port,
+            "POST",
+            "/settings/action",
+            Some(&token),
+            Some(r#"{"action":"chat-before","body":{"chatId":"c1","beforeId":"m1","limit":40}}"#),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["messages"], json!([]));
+        assert_eq!(body["hasMoreBefore"], false);
+
+        // The stream the page opens right behind it speaks rows.
+        let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect");
+        let request = format!(
+            "GET /chats/c1/events HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Length: 0\r\n\r\n"
+        );
+        socket.write_all(request.as_bytes()).await.expect("write");
+        let mut seen = String::new();
+        assert!(
+            read_until(&mut socket, &mut seen, "\"kind\":\"rows\"", std::time::Duration::from_secs(2)).await,
+            "{seen}"
+        );
+        assert!(seen.contains("\"chatId\":\"c1\""), "{seen}");
+        assert!(seen.contains("\"title\":\"First\""), "{seen}");
+        assert!(!seen.contains("event: done"), "an idle subscription does not end: {seen}");
+
+        // A turn: the user row and the reply placeholder.
+        let user = json!({"id":"m1","role":"user","content":"hi","status":"complete"});
+        let placeholder = json!({"id":"m2","role":"assistant","content":"","status":"streaming"});
+        {
+            let mut rows = fake.rows.lock().unwrap();
+            rows.busy = true;
+            rows.messages = vec![user.clone(), placeholder.clone()];
+            rows.log.push(json!({
+                "chatId": "c1",
+                "rows": [user, placeholder],
+                "removed": [],
+                "order": ["m1", "m2"],
+                "meta": { "id": "c1", "title": "First", "updatedAt": 1, "busy": true, "unsynced": false, "model": "" },
+            }));
+        }
+        assert!(
+            read_until(&mut socket, &mut seen, "\"kind\":\"started\"", std::time::Duration::from_secs(2)).await,
+            "{seen}"
+        );
+        assert!(seen.contains("\"id\":\"m1\""), "{seen}");
+
+        // The placeholder's text grows on disk: the rows frame carries the row
+        // and a delta carries only the new suffix.
+        {
+            let mut rows = fake.rows.lock().unwrap();
+            let mut grown = placeholder.clone();
+            grown["content"] = json!("hel");
+            rows.messages[1] = grown.clone();
+            rows.log.push(json!({ "chatId": "c1", "rows": [grown], "removed": [] }));
+        }
+        assert!(
+            read_until(&mut socket, &mut seen, "\"text\":\"hel\"", std::time::Duration::from_secs(2)).await,
+            "{seen}"
+        );
+        {
+            let mut rows = fake.rows.lock().unwrap();
+            let mut grown = placeholder.clone();
+            grown["content"] = json!("hello");
+            rows.messages[1] = grown.clone();
+            rows.log.push(json!({ "chatId": "c1", "rows": [grown], "removed": [] }));
+        }
+        assert!(
+            read_until(&mut socket, &mut seen, "\"text\":\"lo\"", std::time::Duration::from_secs(2)).await,
+            "{seen}"
+        );
+        let delta_at = seen.find("\"kind\":\"delta\"").unwrap_or_else(|| panic!("{seen}"));
+
+        // The turn ends: the settled row, and `done` with running false.
+        {
+            let mut rows = fake.rows.lock().unwrap();
+            let mut settled = placeholder.clone();
+            settled["content"] = json!("hello");
+            settled["status"] = json!("complete");
+            rows.messages[1] = settled.clone();
+            rows.busy = false;
+            rows.log.push(json!({ "chatId": "c1", "rows": [settled], "removed": [] }));
+        }
+        assert!(
+            read_until(&mut socket, &mut seen, "\"kind\":\"done\"", std::time::Duration::from_secs(2)).await,
+            "{seen}"
+        );
+        assert!(seen.contains("\"running\":false"), "{seen}");
+        assert!(seen.find("\"kind\":\"done\"").unwrap() > delta_at, "{seen}");
+        // No whole conversation list ever travels in a rows stream.
+        assert!(!seen.contains("\"messages\""), "{seen}");
+
+        // The subscription stays open after the turn: a rename still arrives.
+        {
+            let mut rows = fake.rows.lock().unwrap();
+            rows.title = "Renamed".into();
+        }
+        assert!(
+            read_until(&mut socket, &mut seen, "\"kind\":\"title\"", std::time::Duration::from_secs(2)).await,
+            "{seen}"
+        );
+        drop(socket);
     }
 
     #[tokio::test]

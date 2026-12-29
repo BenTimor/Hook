@@ -16,9 +16,10 @@ export type Role = "user" | "assistant" | "system" | "tool" | "compaction";
 /** A message as the store writes it; `ChatMessage` is the part the surface needs. */
 export interface Message extends ChatMessage {
   /**
-   * Client-only: the optimistic copy of a just-sent message. It is dropped the
-   * moment the turn's `started` event carries the saved message, so the first
-   * message of a new chat cannot appear twice. Never sent to the backend.
+   * Client-only: the optimistic copy of a just-sent message, shown before the
+   * backend has stored it under the id we gave `send_message`. The stored row
+   * arrives in `hook://chat-rows` under the same id and replaces it, which is
+   * what clears the flag. Never sent to the backend.
    */
   pending?: boolean;
   createdAt?: number;
@@ -93,6 +94,43 @@ export interface RemoteTarget {
 export interface Chat {
   meta: ChatMeta;
   messages: Message[];
+}
+
+/**
+ * What `open_chat` answers: the chat's meta and the newest page of its rows
+ * this machine holds. `ordered` is false when only the meta is local yet —
+ * `messages` is empty and `hasMoreBefore` is true; the rows arrive shortly as
+ * a `hook://chat-rows` event.
+ */
+export interface ChatView {
+  meta: ChatMeta;
+  messages: Message[];
+  hasMoreBefore: boolean;
+  rev: number;
+  orderRev: number;
+  ordered: boolean;
+}
+
+/** One page of older history, directly before a message, ascending. */
+export interface ChatPage {
+  messages: Message[];
+  hasMoreBefore: boolean;
+}
+
+/**
+ * `hook://chat-rows`: the persisted rows of one chat that changed. Emitted for
+ * every change (a turn's rows, a steered message, a compaction fold, a question
+ * card, a rename, a sync delta from another device) so an open chat is updated
+ * in place and never reloaded whole.
+ */
+export interface ChatRowsEvent {
+  chatId: string;
+  rows: Message[];
+  removed: string[];
+  /** The chat's order when it changed; absent for a row-only patch. */
+  order?: string[];
+  /** The chat's meta when it changed (also an upsert for the list). */
+  meta?: ChatMeta;
 }
 
 /** How full a conversation's context window is, for the meter under it. */
@@ -221,6 +259,8 @@ export interface SyncView {
 /** What the background sync applied from the account. */
 export interface SyncEvent {
   chats: boolean;
+  /** The chat ids that changed when `chats` is true (informational). */
+  ids?: string[];
   projects: boolean;
   memory: boolean;
   /** The personal model endpoint arrived from another device. */
@@ -258,7 +298,7 @@ export interface DevicesView {
 }
 
 export type StreamEvent =
-  | { kind: "started"; messages: Message[]; meta: ChatMeta }
+  | { kind: "started"; meta: ChatMeta }
   | { kind: "delta"; text: string }
   | { kind: "reasoning"; text: string }
   | { kind: "activity"; label: string | null }
@@ -268,8 +308,8 @@ export type StreamEvent =
   | { kind: "tool"; id: string; name: string; arguments: string; machine: string }
   | { kind: "toolDone"; id: string; output: string; isError: boolean }
   | { kind: "context"; usedTokens: number; windowTokens: number; thresholdPercent: number; auto: boolean }
-  | { kind: "done"; messages: Message[] }
-  | { kind: "error"; message: string };
+  | { kind: "done"; meta: ChatMeta; running: boolean }
+  | { kind: "error"; message: string; meta: ChatMeta };
 
 export type WorkspacePreviewKind = "document" | "task" | "board" | "roadmap" | "brainstorm";
 

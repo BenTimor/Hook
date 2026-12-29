@@ -17,6 +17,9 @@ import type {
   AuthView,
   Chat,
   ChatMeta,
+  ChatPage,
+  ChatRowsEvent,
+  ChatView,
   CustomProvider,
   DeviceView,
   DevicesView,
@@ -466,6 +469,99 @@ function build(): Record<string, Chat> {
     msg("assistant", "Short, one syllable, and easy to type: Hook, Loom, Drift, Slate, Quill, Nook, Riff, Pane, Trace, Ember.", now - 22 * DAY),
   ]);
 
+  // A conversation longer than one window, so the scroll-up paging has
+  // something to page: the newest thirty rows open with the chat and the rest
+  // comes back from `chatBefore`, the way the backend reads history backwards.
+  const journey: [string, string][] = [
+    [
+      "I want to walk the West Highland Way in May. Where do I start?",
+      "With the calendar: seven days for the 96 miles is comfortable, and the first day out of Milngavie is the flattest, so start there fresh rather than arriving the night before.",
+    ],
+    [
+      "Seven days it is. How far is each day?",
+      "Roughly 12, 19, 13, 19, 19, 13 and 16 miles, ending at Fort William. Day two is the long flat one to Balmaha — the loch keeps you company and the going is easy.",
+    ],
+    [
+      "Do I need to book accommodation now?",
+      "Yes, May fills fast, especially the small places at Crianlarich and Kinlochleven. Book rooms you can cancel, because a wet April shifts everyone's plan.",
+    ],
+    [
+      "What about the midges?",
+      "In May they are awake but not at their worst. Take a head net for the evenings and keep the tent zipped at dusk — the camp sites near water are where they gather.",
+    ],
+    [
+      "Tent or bothy?",
+      "Walk with a tent and sleep in one bothy on the Loch Lomond stretch as a treat. Bothies are first come, first served, and a tent means you never depend on that.",
+    ],
+    [
+      "What should I wear on my feet?",
+      "Trail shoes with good tread. The route is mostly a path, and the one real bog south of Bridge of Orchy is short. Boots only if you roll your ankles.",
+    ],
+    [
+      "How heavy should the pack be?",
+      "Under nine kilos with water. Weigh everything once, then leave a third of the just-in-case behind — you pass shops at Tyndrum and Kinlochleven.",
+    ],
+    [
+      "What food should I carry?",
+      "Two days at a time. Oats and nuts for the mornings, cured sausage and cheese for lunch, and treat the pubs at Rowardennan and Crianlarich as planned stops.",
+    ],
+    [
+      "Is the Loch Lomond section as slow as people say?",
+      "The east shore is slower than the map suggests: roots, rocks and little climbs around the bays. Add an hour to whatever you planned, and enjoy it anyway.",
+    ],
+    [
+      "Where does it get hard?",
+      "The climb out of Kinlochleven to the Devil's Staircase is the day people remember. Start early, take it slowly, and the view back over the loch does the rest.",
+    ],
+    [
+      "What is the Devil's Staircase actually like?",
+      "A wide zigzag of a path, steep but never technical, with a cairn at the top and a long descent after it. Two hours up for most people with a pack.",
+    ],
+    [
+      "What if it rains every day?",
+      "The route stays walkable when wet — the rocks are the only hazard. A spare pair of socks and a dry layer for the evening saves the trip when nothing else does.",
+    ],
+    [
+      "Can I take a day off in the middle?",
+      "Take it at Tyndrum: there are trains south, shops, a pub and the Green Welly for a second breakfast. Resting there keeps the rest of the walk fun.",
+    ],
+    [
+      "What is the best train back?",
+      "The Caledonian Sleeper from Fort William to London, or a local train to Glasgow and on from there. Book the sleeper the moment your dates are fixed.",
+    ],
+    [
+      "How do I get to the start?",
+      "A train to Milngavie, then a short walk from the station to the official start. You can leave the city after breakfast and still make a gentle first day.",
+    ],
+    [
+      "Do I need a map and compass?",
+      "Carry the paper map as a backup, but the phone's offline download is what you will use. Signal drops in Glen Nevis, and the phone battery is what actually fails.",
+    ],
+    [
+      "How do I keep the battery alive?",
+      "A 10,000 mAh power bank and aeroplane mode in the glens. Charge in the evening where you sleep, and keep the phone warm in a pocket at night.",
+    ],
+    [
+      "What about water along the way?",
+      "Fill from burns and taps as you go; the dozens of streams are clean enough for most people. Carry a filter or tablets for anything that runs beside a village.",
+    ],
+    [
+      "Any wildlife to watch for?",
+      "Red deer on the moor past Bridge of Orchy, ravens overhead, and the occasional seal in the loch at Balmaha. Nothing that is a threat except a curious cow.",
+    ],
+    [
+      "What do you wish you had brought?",
+      "A second dry bag for the tent, and more patience for day two. Everything else you will either find in Tyndrum or carry without needing it.",
+    ],
+  ];
+  const long: Message[] = [];
+  journey.forEach(([ask, answer], index) => {
+    const at = now - 9 * HOUR + index * 6 * 60_000;
+    long.push(msg("user", ask, at));
+    long.push(msg("assistant", answer, at + 25_000));
+  });
+  add("c9", "Planning a walking holiday in Scotland", now - 6 * HOUR, false, long);
+
   return chats;
 }
 
@@ -494,6 +590,43 @@ function sorted(): ChatMeta[] {
 
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
+}
+
+/** How many rows `openChat` answers with, the backend's OPEN_TAIL. */
+const MOCK_TAIL = 30;
+
+/** Each chat's pretend server revision: it moves when its rows or order do. */
+const MOCK_REVS: Record<string, { rev: number; orderRev: number }> = {};
+
+/** Windows listening for hook://chat-rows in the browser preview. */
+const rowListeners = new Set<(event: ChatRowsEvent) => void>();
+
+/**
+ * Announce the rows of a chat that just changed, the way the desktop backend's
+ * hook://chat-rows does: the rows themselves, the ids that went, the chat's
+ * whole order when that is the truth to follow, and the chat's meta.
+ */
+function announce(
+  chat: Chat,
+  change: { rows?: Message[]; removed?: string[]; order?: boolean } = {},
+) {
+  const rows = change.rows ?? [];
+  const removed = change.removed ?? [];
+  const rev = MOCK_REVS[chat.meta.id] ?? { rev: 0, orderRev: 0 };
+  MOCK_REVS[chat.meta.id] = {
+    rev: rev.rev + (rows.length || removed.length ? 1 : 0),
+    orderRev: rev.orderRev + (change.order ? 1 : 0),
+  };
+  const event: ChatRowsEvent = {
+    chatId: chat.meta.id,
+    rows: clone(rows),
+    removed: [...removed],
+    ...(change.order
+      ? { order: chat.messages.map((message) => message.id) }
+      : {}),
+    meta: clone(chat.meta),
+  };
+  for (const listener of rowListeners) listener(event);
 }
 
 function plain(input: string): string {
@@ -893,6 +1026,49 @@ export const mock = {
   },
 
   /**
+   * The browser preview's hook://chat-rows: the backend emits these events
+   * itself, so here the mock keeps the list of windows asking for them.
+   */
+  onChatRows(listener: (event: ChatRowsEvent) => void): () => void {
+    rowListeners.add(listener);
+    return () => rowListeners.delete(listener);
+  },
+
+  /**
+   * The newest page of a conversation, as `open_chat` answers it: the last
+   * thirty rows, with the older ones read backwards through `chatBefore`.
+   */
+  async openChat(chatId: string): Promise<ChatView> {
+    const chat = chats[chatId];
+    if (!chat) throw "Chat not found";
+    const page = chat.messages.slice(-MOCK_TAIL);
+    const rev = MOCK_REVS[chatId] ?? { rev: 0, orderRev: 0 };
+    return {
+      meta: clone(chat.meta),
+      messages: clone(page),
+      hasMoreBefore: chat.messages.length > page.length,
+      rev: rev.rev,
+      orderRev: rev.orderRev,
+      ordered: true,
+    };
+  },
+
+  /** The rows directly before `beforeId`, ascending, for the thread's scroll-up. */
+  async chatBefore(
+    chatId: string,
+    beforeId: string,
+    limit = 40,
+  ): Promise<ChatPage> {
+    const chat = chats[chatId];
+    if (!chat) throw "Chat not found";
+    const at = chat.messages.findIndex((message) => message.id === beforeId);
+    if (at === -1) throw "stale_window: that message is not in this chat.";
+    const older = chat.messages.slice(0, at);
+    const page = older.slice(-Math.max(1, limit));
+    return { messages: clone(page), hasMoreBefore: older.length > page.length };
+  },
+
+  /**
    * The browser preview's context meter. It answers with an estimate over the
    * chat's own messages so the design can be looked at; the real numbers come
    * from the backend's compaction estimate and the model's card.
@@ -928,6 +1104,7 @@ export const mock = {
     const chat = chats[chatId];
     if (!chat) throw "Chat not found";
     chat.meta.title = title.trim() || "Untitled";
+    announce(chat);
     return clone(chat.meta);
   },
 
@@ -936,6 +1113,7 @@ export const mock = {
     if (!chat) throw "Chat not found";
     chat.meta.pinned = pinned;
     chat.meta.pinnedAt = pinned ? Date.now() : undefined;
+    announce(chat);
     return clone(chat.meta);
   },
 
@@ -950,6 +1128,7 @@ export const mock = {
     if (!chat) throw "Chat not found";
     chats[chatId] = chat;
     delete trashed[chatId];
+    announce(chat);
     return clone(chat.meta);
   },
 
@@ -1030,6 +1209,7 @@ export const mock = {
       const paths = Array.isArray(args.paths) ? (args.paths as MessagePath[]) : [];
       if (!text && images.length === 0 && paths.length === 0) throw "Message is empty";
       chat = chatId ? chats[chatId] : undefined;
+      let created = false;
       if (!chat) {
         const freshId = id("c");
         chat = {
@@ -1045,6 +1225,7 @@ export const mock = {
           messages: [],
         };
         chats[freshId] = chat;
+        created = true;
       }
       reply = /grid|css|overflow/i.test(text) ? SHORT_REPLY : REPLY;
       const attachments = images.map((image, index) => {
@@ -1062,16 +1243,30 @@ export const mock = {
         };
       });
       const userMessage = msg("user", text, Date.now());
+      // The window made the row's id before it sent, so the row stored here is
+      // the very one already on screen — nothing to swap out when it catches up.
+      const messageId = typeof args.messageId === "string" ? args.messageId : "";
+      if (messageId) userMessage.id = messageId;
       if (attachments.length) userMessage.attachments = attachments;
       if (paths.length) userMessage.paths = paths;
       chat.messages.push(userMessage);
+      chat.meta.updatedAt = Date.now();
+      rehash(chat);
+      // A new chat's order is the truth to follow, the way the backend's create
+      // announces it; into a chat that exists the row is appended to the end.
+      announce(chat, { rows: [userMessage], order: created });
     } else if (command === "regenerate") {
       if (!chatId) throw "Chat not found";
       chat = chats[chatId];
       if (!chat) throw "Chat not found";
       const lastAssistant = chat.messages.map((m) => m.role).lastIndexOf("assistant");
       if (lastAssistant === -1) throw "Nothing to regenerate yet.";
+      const dropped = chat.messages.slice(lastAssistant);
       chat.messages = chat.messages.slice(0, lastAssistant);
+      announce(chat, {
+        removed: dropped.map((message) => message.id),
+        order: true,
+      });
       reply = REPLY;
     } else if (command === "continue_turn") {
       if (!chatId) throw "Chat not found";
@@ -1087,8 +1282,15 @@ export const mock = {
       const messageId = String(args.messageId ?? "");
       const index = chat.messages.findIndex((m) => m.id === messageId);
       if (index === -1) throw "Message not found";
+      const dropped = chat.messages.slice(index);
       chat.messages = chat.messages.slice(0, index);
-      chat.messages.push(msg("user", String(args.text ?? ""), Date.now()));
+      const edited = msg("user", String(args.text ?? ""), Date.now());
+      chat.messages.push(edited);
+      announce(chat, {
+        rows: [edited],
+        removed: dropped.map((message) => message.id),
+        order: true,
+      });
       reply = REPLY;
     } else if (command === "answer_question" || command === "decline_question") {
       if (!chatId) throw "Chat not found";
@@ -1106,6 +1308,9 @@ export const mock = {
           answers: args.answers as Message["question"] extends { answers?: infer A } ? A : never,
         };
       }
+      // The card is one row of the chat and it just changed: the window is
+      // told the row, not the conversation.
+      announce(chat, { rows: [asked] });
       reply = ANSWERED_REPLY;
     }
 
@@ -1124,17 +1329,21 @@ export const mock = {
     // the state the backend asks it, so the surface can be looked at without a
     // model that decides to ask something.
     if (command === "send_message" && /\bquestion/i.test(lastUser)) {
-      target.messages.push({
+      const card: Message = {
         id: id("m"),
         role: "question",
         content: "",
         createdAt: Date.now(),
         status: "waiting",
         question: DEMO_QUESTION,
-      });
+      };
+      target.messages.push(card);
       target.meta.updatedAt = Date.now();
       rehash(target);
-      onEvent({ kind: "started", messages: clone(target.messages), meta: clone(target.meta) });
+      // The card is a row of the chat and it lands before the turn announces
+      // itself, the way the backend writes it.
+      announce(target, { rows: [card] });
+      onEvent({ kind: "started", meta: clone(target.meta) });
       if (freshTitle) {
         target.meta.title = freshTitle;
         target.meta.updatedAt = Date.now();
@@ -1156,7 +1365,11 @@ export const mock = {
     rehash(target);
     cancelled.delete(target.meta.id);
 
-    onEvent({ kind: "started", messages: clone(target.messages), meta: clone(target.meta) });
+    // The streaming placeholder is a row before it is a stream: the window
+    // draws the bubble from the row and its words from the deltas, exactly as
+    // the backend writes it (hook://chat-rows, then the started event).
+    announce(target, { rows: [assistant] });
+    onEvent({ kind: "started", meta: clone(target.meta) });
     if (freshTitle) {
       target.meta.title = freshTitle;
       target.meta.updatedAt = Date.now();
@@ -1208,10 +1421,10 @@ export const mock = {
           "Could not connect to api.example.com. Check the endpoint in the build config.";
         target.meta.updatedAt = Date.now();
         rehash(target);
+        announce(target, { rows: [assistant] });
         onEvent({
           kind: "error",
           message: assistant.error,
-          messages: clone(target.messages),
           meta: clone(target.meta),
         });
         return target.meta.id;
@@ -1237,7 +1450,10 @@ export const mock = {
     };
     target.meta.updatedAt = Date.now();
     rehash(target);
-    onEvent({ kind: "done", messages: clone(target.messages), meta: clone(target.meta) });
+    // The settled row lands before the turn says it is over: the window draws
+    // the finished reply from the row and only then drops its live line.
+    announce(target, { rows: [assistant] });
+    onEvent({ kind: "done", meta: clone(target.meta), running: false });
     return target.meta.id;
   },
 
@@ -1423,7 +1639,10 @@ export const mock = {
   async setChatModel(chatId: string, model: string | null): Promise<ChatMeta> {
     MOCK_MODEL = model;
     const chat = chats[chatId];
-    if (chat) chat.meta.model = model ?? undefined;
+    if (chat) {
+      chat.meta.model = model ?? undefined;
+      announce(chat);
+    }
     return chat?.meta ?? { ...Object.values(chats)[0].meta };
   },
 
@@ -1433,7 +1652,10 @@ export const mock = {
   ): Promise<ChatMeta | null> {
     MOCK_THINKING = thinking;
     const chat = chatId ? chats[chatId] : null;
-    if (chat) chat.meta.thinking = thinking ?? undefined;
+    if (chat) {
+      chat.meta.thinking = thinking ?? undefined;
+      announce(chat);
+    }
     return chat?.meta ?? null;
   },
 
@@ -1742,6 +1964,7 @@ export const mock = {
       messages: [],
     };
     chats[chatId] = chat;
+    announce(chat);
     return clone(chat.meta);
   },
 
@@ -1750,6 +1973,7 @@ export const mock = {
     if (!chat) throw "Chat not found";
     chat.meta.projectPath = folder;
     chat.meta.sessionId = undefined;
+    announce(chat);
     return clone(chat.meta);
   },
 
@@ -1780,7 +2004,9 @@ export const mock = {
       remote: true,
       stubState: "idle",
     };
-    chats[chatId] = { meta, messages: [] };
+    const chat: Chat = { meta, messages: [] };
+    chats[chatId] = chat;
+    announce(chat);
     return clone(meta);
   },
 
@@ -1790,18 +2016,18 @@ export const mock = {
     if (!chat.meta.remote) return clone(chat);
     if (!chat.messages.length) {
       const now = Date.now();
-      chat.messages = [
-        {
-          id: id("m"),
-          role: "assistant",
-          content:
-            "I am on the other machine, in that project. This is a cached copy of the conversation; the engine and the folder stay there.",
-          createdAt: now,
-          status: "complete",
-        },
-      ];
+      const cached: Message = {
+        id: id("m"),
+        role: "assistant",
+        content:
+          "I am on the other machine, in that project. This is a cached copy of the conversation; the engine and the folder stay there.",
+        createdAt: now,
+        status: "complete",
+      };
+      chat.messages = [cached];
       chat.meta.updatedAt = now;
       chat.meta.messageCount = 1;
+      announce(chat, { rows: [cached], order: true });
     }
     return clone(chat);
   },

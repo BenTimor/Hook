@@ -185,6 +185,45 @@ export interface Chat {
 }
 
 /**
+ * What opening a conversation answers with (`open_chat`): its meta and the
+ * newest page of the rows this machine holds. `ordered: false` means only the
+ * meta is local so far — the rows arrive as a `hook://chat-rows` event.
+ */
+export interface ChatView {
+  meta: ChatMeta;
+  messages: Message[];
+  /** Older rows exist than the ones here, to be read with `chat_before`. */
+  hasMoreBefore: boolean;
+  /** The chat's server revision this copy is based on. */
+  rev: number;
+  orderRev: number;
+  /** The local order is the whole order, not just a page of it. */
+  ordered: boolean;
+}
+
+/** A page of older history, read backwards from an anchor message. */
+export interface ChatPage {
+  messages: Message[];
+  hasMoreBefore: boolean;
+}
+
+/**
+ * The persisted rows of one chat that changed (`hook://chat-rows`): a turn's
+ * rows, a steered message, a question card, a fold, a rename, a delta from
+ * another device, or the window of a chat that had none here yet. Without
+ * `order` the rows are merged by id; with it, the order is the chat's whole
+ * order and the rows here are the ones on screen that it names.
+ */
+export interface ChatRowsEvent {
+  chatId: string;
+  rows: Message[];
+  /** Rows that no longer exist. */
+  removed: string[];
+  order?: string[];
+  meta?: ChatMeta;
+}
+
+/**
  * How full a conversation's context window is, for the meter under the thread:
  * the tokens the next request would carry and the window they are measured
  * against, with where automatic folding happens.
@@ -285,6 +324,8 @@ export interface SyncView {
 
 export interface SyncEvent {
   chats: boolean;
+  /** The chats whose meta changed. Their rows arrive as `hook://chat-rows`. */
+  ids: string[];
   projects: boolean;
   /** Memories arrived from another computer. */
   memory?: boolean;
@@ -684,8 +725,14 @@ export interface PreviewClosed {
 
 export type PreviewEvent = PreviewView | PreviewClosed;
 
+/**
+ * One live turn. The rows a turn writes — its placeholder, the round it
+ * settled, the question card it asked — arrive as `hook://chat-rows`; these
+ * events announce the turn and carry what is not a row: its streaming text,
+ * what it is doing, and whether it is still running.
+ */
 export type StreamEvent =
-  | { kind: "started"; messages: Message[]; meta: ChatMeta }
+  | { kind: "started"; meta: ChatMeta }
   | { kind: "delta"; text: string }
   | { kind: "reasoning"; text: string }
   | { kind: "activity"; label: string | null }
@@ -695,8 +742,9 @@ export type StreamEvent =
   | { kind: "tool"; id: string; name: string; arguments: string; machine: string }
   | { kind: "toolDone"; id: string; output: string; isError: boolean }
   | { kind: "context"; usedTokens: number; windowTokens: number; thresholdPercent: number; auto: boolean }
-  | { kind: "done"; messages: Message[]; meta: ChatMeta }
-  | { kind: "error"; message: string; messages: Message[]; meta: ChatMeta }
+  /** `running`: the turn goes on (another round, still streaming). */
+  | { kind: "done"; meta: ChatMeta; running: boolean }
+  | { kind: "error"; message: string; meta: ChatMeta }
   | { kind: "jobs"; jobs: JobView[] };
 
 export interface ChatEvent {

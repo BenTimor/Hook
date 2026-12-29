@@ -461,6 +461,11 @@ async fn turn_start(state: &Arc<AppState>, params: TurnStartParams) -> Result<Va
     if let Err(error) = state.sync.pull_now().await {
         crate::turn::trace(&format!("turn.start could not pull first: {error}"));
     }
+    // The chat is not open in a window here: pull its own rows (the message
+    // the controller just wrote, the rounds a stopped machine checkpointed).
+    if let Err(error) = state.sync.refresh_chat_now(&chat_id).await {
+        crate::turn::trace(&format!("turn.start could not refresh the chat: {error}"));
+    }
     let chat = state
         .store
         .load(&chat_id)

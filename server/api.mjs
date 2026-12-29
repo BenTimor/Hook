@@ -2,7 +2,14 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { gunzipSync } from "node:zlib";
 import { json, Router } from "express";
+import {
+  canonicalJson,
+  canonicalMessage,
+  manifestHash,
+  messageDigest,
+} from "./sync.mjs";
 import { OAuth2Client } from "google-auth-library";
 import content from "../waitlist/content.json" with { type: "json" };
 import { storeListing } from "./releases.mjs";
@@ -589,6 +596,156 @@ export function createWaitlistApi(env, { verifyGoogle } = {}) {
   };
 }
 
+const SYNC_SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+function migrateSyncV2(db) {
+  // The columns are added separately from CREATE TABLE so an older database
+  // keeps its existing sync_chats rows and only grows the new ones.
+  const columns = new Set(
+    db
+      .prepare("PRAGMA table_info(sync_chats)")
+      .all()
+      .map((column) => column.name),
+  );
+  for (const [name, definition] of Object.entries({
+    meta: "TEXT",
+    rev: "INTEGER NOT NULL DEFAULT 0",
+    order_rev: "INTEGER NOT NULL DEFAULT 0",
+    ord: "TEXT",
+    manifest: "TEXT",
+  })) {
+    if (!columns.has(name)) {
+      db.exec(`ALTER TABLE sync_chats ADD COLUMN ${name} ${definition}`);
+    }
+  }
+  db.exec(`
+    -- One row per message, with a per-chat revision that moved it last. Rows
+    -- are canonical JSON so their SHA-256 agrees with the clients.
+    CREATE TABLE IF NOT EXISTS sync_chat_messages (
+      google_subject TEXT NOT NULL REFERENCES waitlist_signups(google_subject) ON DELETE CASCADE,
+      chat_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      row_rev INTEGER NOT NULL DEFAULT 0,
+      deleted INTEGER NOT NULL DEFAULT 0,
+      visible INTEGER NOT NULL DEFAULT 1,
+      body TEXT NOT NULL DEFAULT '',
+      digest TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (google_subject, chat_id, message_id)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS sync_chat_message_rev
+      ON sync_chat_messages (google_subject, chat_id, row_rev);
+
+    -- One-time data migrations that cannot be expressed as a schema change.
+    CREATE TABLE IF NOT EXISTS sync_migrations (
+      name TEXT PRIMARY KEY NOT NULL,
+      applied_at TEXT NOT NULL DEFAULT (${NOW})
+    ) STRICT;
+  `);
+  const applied = db
+    .prepare("SELECT 1 AS present FROM sync_migrations WHERE name = 'sync-v2-rows'")
+    .get();
+  if (applied) return;
+
+  const legacy = db.prepare("SELECT * FROM sync_chats WHERE rev = 0").all();
+  const insertRow = db.prepare(
+    `INSERT INTO sync_chat_messages
+       (google_subject, chat_id, message_id, row_rev, deleted, visible, body, digest)
+     VALUES (?, ?, ?, 1, 0, ?, ?, ?)
+     ON CONFLICT(google_subject, chat_id, message_id) DO UPDATE SET
+       row_rev = 1, deleted = 0, visible = excluded.visible,
+       body = excluded.body, digest = excluded.digest`,
+  );
+  const updateLive = db.prepare(
+    `UPDATE sync_chats
+        SET meta = ?, rev = 1, order_rev = 1, ord = ?, manifest = ?,
+            hash = ?, body = NULL, deleted = 0
+      WHERE google_subject = ? AND chat_id = ?`,
+  );
+  const validMessage = (message) =>
+    message &&
+    typeof message === "object" &&
+    typeof message.id === "string" &&
+    SYNC_SAFE_ID.test(message.id) &&
+    typeof message.role === "string" &&
+    typeof message.content === "string" &&
+    typeof message.status === "string" &&
+    Number.isFinite(message.createdAt);
+
+  for (const row of legacy) {
+    // A v1 tombstone holds no document; it is already v2-shaped once its
+    // revision is 1.
+    if (row.deleted === 1 || row.body == null) {
+      db.prepare(
+        `UPDATE sync_chats
+            SET rev = 1, deleted = 1, body = NULL, hash = ''
+          WHERE google_subject = ? AND chat_id = ?`,
+      ).run(row.google_subject, row.chat_id);
+      continue;
+    }
+    let doc = null;
+    try {
+      doc = JSON.parse(gunzipSync(row.body).toString("utf8"));
+    } catch (error) {
+      console.error(`hook: could not convert legacy chat ${row.chat_id}.`, error.message);
+    }
+    if (
+      !doc ||
+      typeof doc !== "object" ||
+      !doc.meta ||
+      typeof doc.meta !== "object" ||
+      !Array.isArray(doc.messages)
+    ) {
+      // Unreadable legacy document: leave a tombstone rather than failing the
+      // whole startup.
+      db.prepare(
+        `UPDATE sync_chats
+            SET meta = NULL, rev = 1, order_rev = 0, ord = NULL, manifest = '',
+                hash = '', body = NULL, deleted = 1
+          WHERE google_subject = ? AND chat_id = ?`,
+      ).run(row.google_subject, row.chat_id);
+      continue;
+    }
+    const meta = { ...doc.meta };
+    if (typeof meta.id !== "string" || !SYNC_SAFE_ID.test(meta.id)) {
+      meta.id = row.chat_id;
+    }
+    const order = [];
+    const seen = new Set();
+    const digests = new Map();
+    for (const rawMessage of doc.messages) {
+      if (!validMessage(rawMessage)) continue;
+      const body = canonicalMessage(rawMessage);
+      const digest = messageDigest(body);
+      const message = JSON.parse(body);
+      const visible = !message.hidden && message.role !== "tool" ? 1 : 0;
+      insertRow.run(
+        row.google_subject,
+        row.chat_id,
+        rawMessage.id,
+        visible,
+        body,
+        digest,
+      );
+      if (!seen.has(rawMessage.id)) {
+        seen.add(rawMessage.id);
+        order.push(rawMessage.id);
+      }
+      digests.set(rawMessage.id, digest);
+    }
+    const ord = JSON.stringify(order);
+    const manifest = manifestHash(order, digests);
+    updateLive.run(
+      canonicalJson(meta),
+      ord,
+      manifest,
+      manifest,
+      row.google_subject,
+      row.chat_id,
+    );
+  }
+  db.prepare("INSERT INTO sync_migrations (name) VALUES ('sync-v2-rows')").run();
+}
+
 function openWaitlist(dbPath = "waitlist-data/signups.sqlite") {
   const file = resolve(dbPath);
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
@@ -1102,6 +1259,7 @@ function openWaitlist(dbPath = "waitlist-data/signups.sqlite") {
     );
     if (!leaseColumns.has("owner_instance"))
       db.exec("ALTER TABLE turn_leases ADD COLUMN owner_instance TEXT");
+    migrateSyncV2(db);
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");

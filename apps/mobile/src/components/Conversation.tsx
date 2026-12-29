@@ -21,6 +21,9 @@ import { ChatComposer } from "./ChatComposer";
 export function Conversation() {
   const activeId = useMobileChat((s) => s.activeId);
   const messages = useMobileChat((s) => s.messages);
+  const hasMoreBefore = useMobileChat((s) => s.hasMoreBefore);
+  const loadingBefore = useMobileChat((s) => s.loadingBefore);
+  const loadBefore = useMobileChat((s) => s.loadBefore);
   const chats = useMobileChat((s) => s.chats);
   const streams = useMobileChat((s) => s.streams);
   const activity = useMobileChat((s) => s.activity);
@@ -69,6 +72,9 @@ export function Conversation() {
 
       <Thread
         messages={messages}
+        hasMoreBefore={hasMoreBefore}
+        loadingBefore={loadingBefore}
+        onLoadBefore={() => void loadBefore()}
         conversationId={activeId ?? "new"}
         onSendAnswers={() => void send()}
         streamText={stream?.text}

@@ -823,15 +823,8 @@ fn report_chat(state: &Arc<AppState>, chat_id: &str, text: &str) {
         chat.meta.updated_at = crate::store::now_ms();
     });
     match result {
-        Ok(chat) => {
-            crate::turn::emit(
-                state,
-                chat_id,
-                crate::turn::StreamEvent::Done {
-                    messages: chat.messages.clone(),
-                    meta: chat.meta.clone(),
-                },
-            );
+        Ok(_chat) => {
+            crate::turn::emit_done(state, chat_id);
             state.sync.wake();
         }
         Err(error) => {

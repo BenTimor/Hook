@@ -394,14 +394,7 @@ pub async fn ask(
             },
         );
     }
-    turn::emit(
-        state,
-        chat_id,
-        StreamEvent::Done {
-            messages: chat.messages.clone(),
-            meta: chat.meta.clone(),
-        },
-    );
+    turn::emit_done(state, chat_id);
 
     // From here until the wait settles, every way out of this function must
     // leave the card honest: a dropped future (the script was cut short) and
@@ -650,14 +643,7 @@ fn settle(
             },
         );
     }
-    turn::emit(
-        state,
-        chat_id,
-        StreamEvent::Done {
-            messages: saved.messages.clone(),
-            meta: saved.meta.clone(),
-        },
-    );
+    turn::emit_done(state, chat_id);
     saved
         .messages
         .into_iter()

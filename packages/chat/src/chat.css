@@ -70,6 +70,65 @@
   transform: scale(0.85);
 }
 
+/* The top of a thread that holds only the newest page of its history: the one
+   before it is being read. It is the activity line's quiet cousin — the same
+   dots, muted, never a message — and it pulls the first message a little
+   closer so it reads as a note on the thread, not a reply. */
+.thread-earlier {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: -13px;
+  font-size: 12.5px;
+  color: var(--ink-3);
+  user-select: none;
+}
+
+.thread-earlier-dots {
+  display: flex;
+  gap: 3px;
+  flex: 0 0 auto;
+}
+
+.thread-earlier-dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  animation: thinkBounce 1.15s var(--ease) infinite;
+}
+
+.thread-earlier-dots i:nth-child(2) {
+  animation-delay: 0.14s;
+}
+
+.thread-earlier-dots i:nth-child(3) {
+  animation-delay: 0.28s;
+}
+
+/* The other end of the scroll: a quiet line between two hairlines saying the
+   history has reached its beginning. Drawn only for a thread the reader has
+   paged through, so a short chat never announces its own start. */
+.thread-start {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: -13px;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  color: var(--ink-3);
+  user-select: none;
+}
+
+.thread-start::before,
+.thread-start::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
 /* One assistant turn in advanced mode: its messages and the folds between them,
    kept in the order they happened. The outer thread gap is what separates
    turns; the inner gap only separates a turn's own parts. */

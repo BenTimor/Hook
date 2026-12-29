@@ -140,8 +140,10 @@ const MAX_BATCH_IMAGES: usize = 4;
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum StreamEvent {
+    /// A turn began on this chat. The rows it wrote (the placeholder, the
+    /// continue frame, memory frames) reach windows through hook://chat-rows;
+    /// this event only announces the turn and the chat's new meta.
     Started {
-        messages: Vec<Message>,
         meta: ChatMeta,
     },
     Delta {
@@ -208,13 +210,17 @@ pub enum StreamEvent {
         threshold_percent: u8,
         auto: bool,
     },
+    /// One model call (or the checkpoint between two rounds) ended. `running`
+    /// is true while the turn goes on — the window keeps its live block.
+    /// The rows the round wrote have already arrived as hook://chat-rows.
     Done {
-        messages: Vec<Message>,
         meta: ChatMeta,
+        running: bool,
     },
+    /// The turn failed or was stopped with an error to show. The rows it
+    /// settled are in hook://chat-rows.
     Error {
         message: String,
-        messages: Vec<Message>,
         meta: ChatMeta,
     },
     /// The background jobs of a conversation changed: one started, finished or
@@ -650,6 +656,11 @@ async fn compact_turn(
     if !state.turns.begin(&chat_id) {
         return;
     }
+    // Folding rewrites the conversation's history: every row has to be here.
+    if let Err(error) = state.sync.ensure_complete(&chat_id).await {
+        fail_compact(&state, &chat_id, error);
+        return;
+    }
     let cancel = CancelToken::new();
     lock(&state.streams).insert(chat_id.clone(), cancel.clone());
 
@@ -701,44 +712,50 @@ async fn compact_turn(
     .await
     {
         trace(&format!("compact failed: {error}"));
-        if let Ok(chat) = state.store.load(&chat_id) {
-            emit(
-                &state,
-                &chat_id,
-                StreamEvent::Error {
-                    message: error,
-                    messages: chat.messages.clone(),
-                    meta: chat.meta.clone(),
-                },
-            );
-        }
-    } else if let Ok(chat) = state.store.load(&chat_id) {
-        emit(
-            &state,
-            &chat_id,
-            StreamEvent::Done {
-                messages: chat.messages.clone(),
-                meta: chat.meta.clone(),
-            },
-        );
+        emit_error(&state, &chat_id, error);
+    } else {
+        emit_done(&state, &chat_id);
     }
     finish(&state, &chat_id);
 }
 
 /// Say why nothing was compacted, then let the chat go back to normal.
 fn fail_compact(state: &Arc<AppState>, chat_id: &str, error: String) {
-    if let Ok(chat) = state.store.load(chat_id) {
-        emit(
-            state,
-            chat_id,
-            StreamEvent::Error {
-                message: error,
-                messages: chat.messages.clone(),
-                meta: chat.meta.clone(),
-            },
-        );
-    }
+    emit_error(state, chat_id, error);
     finish(state, chat_id);
+}
+
+/// A finished round (or turn) for a chat as the store now holds it: the meta a
+/// window draws its list row from, and whether a reply is still streaming into
+/// the chat (the turn goes on, or another machine is writing it).
+pub(crate) fn emit_done(state: &AppState, chat_id: &str) {
+    let Ok(Some(head)) = state.store.head(chat_id) else {
+        return;
+    };
+    let running = state.store.has_streaming(chat_id);
+    emit(
+        state,
+        chat_id,
+        StreamEvent::Done {
+            meta: head.meta,
+            running,
+        },
+    );
+}
+
+/// A failure to show for a chat; nothing when the chat is gone.
+pub(crate) fn emit_error(state: &AppState, chat_id: &str, message: String) {
+    let Ok(Some(head)) = state.store.head(chat_id) else {
+        return;
+    };
+    emit(
+        state,
+        chat_id,
+        StreamEvent::Error {
+            message,
+            meta: head.meta,
+        },
+    );
 }
 
 /// Put a message the turn did not write into the chat where the reader saw
@@ -804,15 +821,8 @@ fn fail_turn(state: &AppState, chat_id: &str, message: &str) {
     if !failed {
         return;
     }
-    emit(
-        state,
-        chat_id,
-        StreamEvent::Error {
-            message: message.to_string(),
-            messages: chat.messages.clone(),
-            meta: chat.meta.clone(),
-        },
-    );
+    let _ = chat;
+    emit_error(state, chat_id, message.to_string());
 }
 
 /// One turn, on the engine. The old JSON-tool loop is gone; this is the only
@@ -2291,20 +2301,17 @@ pub(crate) async fn run_picture_tool(
     };
     // The picture is a message in the conversation, written where every other
     // writer writes: this chat is not necessarily Hook's own turn.
-    let Ok(chat) = state.store.update(chat_id, |chat| {
-        chat.messages.push(picture_message(&caption, pictures));
-        chat.meta.updated_at = now_ms();
-    }) else {
+    if state
+        .store
+        .update(chat_id, |chat| {
+            chat.messages.push(picture_message(&caption, pictures));
+            chat.meta.updated_at = now_ms();
+        })
+        .is_err()
+    {
         return outcome.text;
-    };
-    emit(
-        state,
-        chat_id,
-        StreamEvent::Done {
-            messages: chat.messages.clone(),
-            meta: chat.meta.clone(),
-        },
-    );
+    }
+    emit_done(state, chat_id);
     outcome.text
 }
 

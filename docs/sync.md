@@ -10,41 +10,73 @@ the account has switched cloud sync off (see
 no account does not sync at all — the same page says why.
 Several independent mechanisms are at work:
 
-- **Conversations.** Each device pushes changed chats to `/api/sync/chats` and
-  pulls everything newer than its cursor from `/api/sync/changes`. The server is
-  the only merger, so every machine converges on the same answer: messages are
-  unioned by id in transcript order (a tool result stays next to the call that
-  asked for it — creation time is not message order, because the memory frame
-  is written at the top of a chat although it is created after the question),
-  a finished copy beats a stale in-flight one, titles and pins
-  follow the newer chat, a deletion is a tombstone, and an explicit restore
-  revives it. **Ownership outranks the clock:** a chat written while a turn
-  ran carries the turn lease it ran under (`leaseDevice`, `leaseEpoch`), and a
-  copy with the higher epoch wins the merge whatever its `updatedAt` says — so a
-  phone suspended mid-reply cannot push its stale rounds over the laptop that
-  took the conversation on (see [the relay protocol](relay-protocol.md), turn
-  leases). A copy with no lease yet loses to one that carries one. A chat that is streaming is never uploaded, and never overwritten:
-  the check is on the copy **on this machine**, because the incoming copy cannot
-  show a turn that has not been uploaded yet. A chat running under a turn lease
-  is the exception: its finished rounds and its in-flight placeholder travel, the
-  placeholder marked `interrupted` so another host can adopt the chat if this one
-  goes away — which is why another device holding that copy draws the reply as
-  interrupted until it hears that a turn is running. Before that fix, the account's
-  older copy could land on top of a reply mid-stream, the reply would be lost,
-  and the window waited forever for a message that no longer existed. Pictures travel by SHA-256 through `/api/sync/media`, so the same
-  screenshot is stored once. A sub-agent's conversation is an ordinary chat and
-  syncs the same way; `ChatMeta.agent` carries only its parent, task, state and
-  summary, never a path. A direct `pi` chat from an older build is migrated into
-  an ordinary conversation at boot. The desktop polls every 15 seconds and immediately
-  after sign-in, window focus, a finished turn or a sub-agent note. Settings
-  has the account switch, a small status line and a manual nudge for support.
-  **Hook Web is one of those devices** (`crates/hook-web/src/sync.rs`): signed in
-  at chat.hookcode.io, a tab pushes and pulls the same conversations, tombstones
-  and memories against the same routes, and adopts the account's advanced mode and
-  personal endpoint. It cycles on boot, after a turn, after a rename or pin, and
-  when it is looked at again — not on a timer. It stores the **desktop's chat
-  document** (and keeps the fields it does not draw), because two shapes for one
-  conversation is two merge rules.
+- **Conversations.** A conversation is a small list of **message rows**, not
+  one JSON document. The account keeps, per chat: its `meta` (the list row —
+  title, pin, preview, count, updatedAt, the turn lease), its canonical
+  `order` of message ids, a per-chat `rev` and `orderRev`, and one row per
+  message. A device pushes only what changed (`POST /api/sync/v2/chats`: the
+  meta, the rows a turn wrote, the order when it moved, removed ids as
+  tombstones) and pulls only what it lacks: `GET /api/sync/v2/changes?since=`
+  is a **meta-only** feed — that is how a sidebar learns every chat's name in
+  kilobytes — and a chat's rows are fetched when the chat is on screen:
+  `GET /api/sync/v2/chats/<id>/window` returns the newest page first (and
+  older pages on demand with `?before=<id>`), and
+  `GET /api/sync/v2/chats/<id>/messages?since=<rev>&orev=<orderRev>` returns
+  the rows changed since the device's revision. The server is still the only
+  merger, with the same rules v1 had, applied to the rows a push carries:
+  messages are unioned by id in transcript order (a tool result stays next to
+  the call that asked for it — creation time is not message order, because the
+  memory frame is written at the top of a chat although it is created after the
+  question), a finished copy beats a stale in-flight one (`complete` over
+  `streaming`/`interrupted`/`aborted`), titles and pins follow the newer chat,
+  a deletion is a tombstone and an explicit restore revives it. **Ownership
+  outranks the clock:** a chat written while a turn ran carries the turn lease
+  it ran under (`leaseDevice`, `leaseEpoch`), and the higher epoch wins the
+  merge whatever its `updatedAt` says — so a phone suspended mid-reply cannot
+  push its stale rounds over the laptop that took the conversation on (see
+  [the relay protocol](relay-protocol.md), turn leases). A chat that is
+  streaming is never uploaded and never overwritten: the check is on the copy
+  **on this machine**. A chat running under a turn lease is the exception: its
+  finished rounds and its in-flight placeholder travel, the placeholder marked
+  `interrupted` so another host can adopt the chat if this one goes away —
+  which is why another device holding that copy draws the reply as interrupted
+  until it hears that a turn is running. Row bodies are **canonical JSON** (keys
+  sorted, compact) on both sides, and every chat carries a **manifest** hash
+  (sha256 over the order and each row's digest) in the feed: after the move
+  from v1 a device compares its local copy with the account's manifest once and
+  adopts the account's revision when they match, instead of re-uploading its
+  archive; when they differ the chat is merged whole once, against base rev 0.
+  The v1 document routes stay as an adapter for older clients (a document is
+  materialised from the rows; a v1 push is merged as a document and written
+  back as rows), and sync replies are gzipped when the caller accepts it.
+  Pictures travel by SHA-256 through `/api/sync/media`, so the same screenshot
+  is stored once; only pictures named by rows being pushed are uploaded. A
+  sub-agent's conversation is an ordinary chat and syncs the same way;
+  `ChatMeta.agent` carries only its parent, task, state and summary, never a
+  path. A direct `pi` chat from an older build is migrated into an ordinary
+  conversation at boot. On the device, conversations live in SQLite
+  (`chats.db`: one row per chat with its rev and dirty flags, one per message,
+  and the order table) — the list reads only metas, a turn step writes only the
+  rows it changed (the streaming placeholder is one row, not a rewritten
+  transcript), and opening a chat reads its newest page while older pages are
+  read backwards as the reader scrolls. Every local change to a chat's rows,
+  order or meta is announced as `hook://chat-rows`, so an open window applies
+  the delta in place and never reloads a conversation; `started`/`done`/
+  `error` stream events carry meta only (`done` carries `running`), never the
+  transcript. A message sent while the chat's history is still loading is
+  written at once — the row is stored and drawn under `Thinking…` — and the
+  turn fetches the history it reads before it starts
+  (`SyncEngine::ensure_complete`). The desktop polls every 15 seconds and
+  immediately after sign-in, window focus, a finished turn, a chat being
+  opened or a sub-agent note; an open chat follows the account on that same
+  wake (its delta is pulled when the feed says it changed). Settings has the
+  account switch, a small status line and a manual nudge for support.
+  **Hook Web is one of those devices** (`crates/hook-web/src/sync.rs`): signed
+  in at chat.hookcode.io, a tab pushes and pulls the same rows, tombstones and
+  memories against the same v2 routes over its IndexedDB-backed store, and
+  adopts the account's advanced mode and personal endpoint. It cycles on boot,
+  after a turn, after a rename or pin, and when it is looked at again — not on
+  a timer.
 - **Code — switched off.** Hook used to keep one bare repository per project on
   the account (`/api/git/<project id>.git`), so an agent pulled before it
   started and pushed when it finished and a project begun on one computer

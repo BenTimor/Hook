@@ -9,9 +9,16 @@ use crate::config;
 use crate::events::EmitExt;
 use crate::preferences::{self, SettingsView, settings_view};
 use crate::preview::PreviewView;
-use crate::session::{account_get, owned_elsewhere, StopOutcome};
+use crate::session::{account_get, owned_elsewhere, owned_elsewhere_meta, StopOutcome};
 use crate::state::AppState;
-use crate::store::{now_ms, Chat, ChatMeta, IncomingImage, Message, MessagePath, PathKind, SearchHit};
+use crate::store::{
+    now_ms, Chat, ChatMeta, ChatPage, ChatView, IncomingImage, Message, MessagePath, PathKind,
+    SearchHit,
+};
+
+/// How many messages opening a chat brings: the newest page, with the rest
+/// read backwards by chat_before as the reader scrolls up.
+const OPEN_TAIL: usize = 30;
 use crate::turn;
 
 #[derive(Serialize)]
@@ -94,11 +101,44 @@ pub fn devices_list(state: State<'_, Arc<AppState>>) -> crate::relay::RelayView 
 #[tauri::command]
 pub fn subscribe_chat(state: State<'_, Arc<AppState>>, chat_id: String) {
     state.relay.subscribe(&chat_id);
+    state.sync.note_open(&chat_id);
 }
 
 #[tauri::command]
 pub fn unsubscribe_chat(state: State<'_, Arc<AppState>>, chat_id: String) {
     state.relay.unsubscribe(&chat_id);
+    state.sync.note_closed(&chat_id);
+}
+
+/// Open a conversation: its meta and the newest page of its rows this machine
+/// holds (`messages` is empty for a chat only the account's list has named so
+/// far). The account's newer rows follow as hook://chat-rows events; older
+/// history is read backwards with chat_before.
+#[tauri::command(async)]
+pub fn open_chat(state: State<'_, Arc<AppState>>, chat_id: String) -> Result<ChatView, String> {
+    let view = state.store.tail(&chat_id, OPEN_TAIL)?;
+    state.sync.note_open(&chat_id);
+    state.sync.wake_chat(&chat_id);
+    Ok(view)
+}
+
+/// A page of older history before one message. The local store answers when it
+/// holds the whole chat; otherwise the account's window endpoint does, and the
+/// rows are kept here.
+#[tauri::command]
+pub async fn chat_before(
+    state: State<'_, Arc<AppState>>,
+    chat_id: String,
+    before_id: String,
+    limit: Option<u32>,
+) -> Result<ChatPage, String> {
+    let limit = limit.unwrap_or(40).clamp(1, 200) as usize;
+    if let Some(page) = state.store.page_before(&chat_id, &before_id, limit)? {
+        if page.complete {
+            return Ok(page);
+        }
+    }
+    state.sync.page_before(&chat_id, &before_id, limit).await
 }
 
 #[tauri::command]
@@ -694,12 +734,15 @@ fn open_url_inner(app: &AppHandle, url: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_chats(state: State<'_, Arc<AppState>>) -> Result<Vec<ChatMeta>, String> {
     state.store.list()
 }
 
-#[tauri::command]
+/// The whole conversation in one answer. Windows open chats with open_chat
+/// (the newest page) and read the rest with chat_before; this stays for a
+/// caller that genuinely wants every row at once (export, a whole-store read).
+#[tauri::command(async)]
 pub fn get_chat(state: State<'_, Arc<AppState>>, chat_id: String) -> Result<Chat, String> {
     state.store.load(&chat_id)
 }
@@ -721,7 +764,7 @@ pub struct ChatContextView {
     pub auto: bool,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn chat_context(
     state: State<'_, Arc<AppState>>,
     chat_id: String,
@@ -742,8 +785,12 @@ pub async fn rename_chat(
     chat_id: String,
     title: String,
 ) -> Result<ChatMeta, String> {
-    let chat = state.store.load(&chat_id)?;
-    if let Some(name) = owned_elsewhere(state.inner(), &chat) {
+    let head = state
+        .store
+        .head(&chat_id)?
+        .filter(|head| !head.trashed)
+        .ok_or_else(|| "Chat not found".to_string())?;
+    if let Some(name) = owned_elsewhere_meta(state.inner(), &head.meta) {
         return Err(format!(
             "This sub-agent runs on {name}. Rename it on that machine."
         ));
@@ -766,8 +813,12 @@ pub fn set_pinned(
 
 #[tauri::command]
 pub async fn delete_chat(state: State<'_, Arc<AppState>>, chat_id: String) -> Result<(), String> {
-    let chat = state.store.load(&chat_id)?;
-    if let Some(name) = owned_elsewhere(state.inner(), &chat) {
+    let head = state
+        .store
+        .head(&chat_id)?
+        .filter(|head| !head.trashed)
+        .ok_or_else(|| "Chat not found".to_string())?;
+    if let Some(name) = owned_elsewhere_meta(state.inner(), &head.meta) {
         return Err(format!(
             "This sub-agent runs on {name}. Delete it on that machine."
         ));
@@ -847,6 +898,7 @@ pub async fn send_message(
     text: String,
     images: Option<Vec<IncomingImage>>,
     paths: Option<Vec<MessagePath>>,
+    message_id: Option<String>,
 ) -> Result<String, String> {
     let app_state = state.inner().clone();
     let text = text.trim().to_string();
@@ -856,19 +908,33 @@ pub async fn send_message(
         return Err("Message is empty".into());
     }
 
-    let mut chat = match chat_id {
-        Some(id) => state.store.load(&id)?,
-        None => Chat::new(),
+    // The chat's meta is enough to send: a message into a conversation whose
+    // history is still loading is accepted at once, its row is written and
+    // shown, and the turn itself waits for the rows it needs
+    // (SyncEngine::ensure_complete at the top of a turn).
+    let existing = match &chat_id {
+        Some(id) => Some(
+            state
+                .store
+                .head(id)?
+                .filter(|head| !head.trashed)
+                .ok_or_else(|| "Chat not found".to_string())?
+                .meta,
+        ),
+        None => None,
     };
-    if let Some(name) = owned_elsewhere(state.inner(), &chat) {
-        return Err(format!(
-            "This sub-agent runs on {name}. Open its conversation there to continue it."
-        ));
+    if let Some(meta) = &existing {
+        if let Some(name) = owned_elsewhere_meta(state.inner(), meta) {
+            return Err(format!(
+                "This sub-agent runs on {name}. Open its conversation there to continue it."
+            ));
+        }
     }
 
     // A command is not a message: the backend runs it and the window sees the
-    // same events a turn would produce. `/unknown` is still plain text, so a
+    // same events a turn would produce. /unknown is still plain text, so a
     // user who starts a sentence with a slash reaches the model as before.
+    // These paths act on the whole conversation, so they load it.
     if let Some(call) = crate::slash::parse(&text) {
         if !images.is_empty() {
             return Err("A command cannot carry a picture. Send the picture with a message.".into());
@@ -878,6 +944,10 @@ pub async fn send_message(
                 "A command cannot carry a file or folder. Send it with a message.".into(),
             );
         }
+        let chat = match &chat_id {
+            Some(id) => state.store.load(id)?,
+            None => Chat::new(),
+        };
         crate::slash::run(&app_state, &chat, call).await?;
         return Ok(chat.meta.id);
     }
@@ -892,9 +962,17 @@ pub async fn send_message(
             if !paths.is_empty() {
                 return Err("A command cannot carry a file or folder. Send it with a message.".into());
             }
+            let meta = match &existing {
+                Some(meta) => meta.clone(),
+                None => {
+                    let mut chat = Chat::new();
+                    state.store.create(&mut chat)?;
+                    chat.meta
+                }
+            };
             let result = state
                 .extensions
-                .run_command(&call.extension, &call.name, &call.args, &chat.meta.id)?;
+                .run_command(&call.extension, &call.name, &call.args, &meta.id)?;
             let reply = match result {
                 serde_json::Value::String(text) => text,
                 serde_json::Value::Null => String::new(),
@@ -907,28 +985,32 @@ pub async fn send_message(
             if !reply.trim().is_empty() {
                 let mut message = Message::new("assistant", &reply, "complete");
                 message.origin = Some(crate::devices::origin(state.inner()));
-                chat.messages.push(message);
-                chat.meta.updated_at = now_ms();
-                state.store.save(&mut chat)?;
-                crate::turn::emit(
-                    &state,
-                    &chat.meta.id,
-                    crate::turn::StreamEvent::Done {
-                        messages: chat.messages.clone(),
-                        meta: chat.meta.clone(),
-                    },
-                );
+                state.store.append_message(&meta.id, &message)?;
+                crate::turn::emit_done(state.inner(), &meta.id);
             }
-            return Ok(chat.meta.id);
+            return Ok(meta.id);
         }
     }
 
-    chat.meta.updated_at = now_ms();
     let mut message = Message::new("user", &text, "complete");
+    // The window generates the row's id, so the message it draws the moment the
+    // person presses send is the very row the backend stores and the turn
+    // answers — no placeholder to swap out later.
+    if let Some(id) = message_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| crate::store::is_safe_id(id))
+    {
+        message.id = id.to_string();
+    }
     message.origin = Some(crate::devices::origin(state.inner()));
+    let scoped = existing
+        .as_ref()
+        .map(|meta| meta.id.clone())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     message.attachments = state
         .store
-        .save_incoming(&chat.meta.id, &images)?
+        .save_incoming(&scoped, &images)?
         .into_iter()
         .map(|(attachment, _)| attachment)
         .collect();
@@ -937,21 +1019,15 @@ pub async fn send_message(
     // A message typed while the agent is working steers the turn that is
     // running: it interrupts the step in flight (a model stream is cut, a
     // running script moves to the background) and the turn answers it next.
-    if state.turns.is_busy(&chat.meta.id) {
-        if crate::engine_turn::steer(state.inner(), &chat.meta.id, message.clone())? {
-            // Show it in the window now: it is in the chat, under the work that
-            // was running when the person wrote it.
-            if let Ok(shown) = state.store.load(&chat.meta.id) {
-                crate::turn::emit(
-                    state.inner(),
-                    &chat.meta.id,
-                    crate::turn::StreamEvent::Done {
-                        messages: shown.messages,
-                        meta: shown.meta,
-                    },
-                );
-            }
-            return Ok(chat.meta.id);
+    // The steer writes the row itself, mid-turn; a turn that is busy but has
+    // no inbox yet — it is still loading the conversation — keeps the row as
+    // the next thing to answer.
+    if let Some(meta) = &existing {
+        if state.turns.is_busy(&meta.id)
+            && crate::engine_turn::steer(state.inner(), &meta.id, message.clone())?
+        {
+            crate::turn::emit_done(state.inner(), &meta.id);
+            return Ok(meta.id.clone());
         }
     }
 
@@ -959,11 +1035,12 @@ pub async fn send_message(
     // one. The desktop chat window sets no context, so it sends none — whatever
     // the last browser dock message was looking at is not this window's view.
     let context = state.chat_context();
-    // A message a person writes always starts its turn here. A conversation is
-    // still taken over automatically when the machine holding it goes away mid-
-    // turn (the relay's `leaseExpired`, see `start_turn_on`); what is gone is the
-    // choice to send this message somewhere else by hand.
-    crate::session::commit_and_start(state.inner(), &mut chat, message, context.as_deref())
+    crate::session::send_to_chat(
+        state.inner(),
+        existing.as_ref().map(|meta| meta.id.as_str()),
+        message,
+        context.as_deref(),
+    )
 }
 
 /// Append `message` to `chat`, save it, and start the turn. The window and the
@@ -1001,7 +1078,10 @@ fn drop_last_reply(chat: &mut crate::store::Chat) -> bool {
 }
 
 #[tauri::command]
-pub fn regenerate(state: State<'_, Arc<AppState>>, chat_id: String) -> Result<(), String> {
+pub async fn regenerate(state: State<'_, Arc<AppState>>, chat_id: String) -> Result<(), String> {
+    // Regenerate rewrites the end of the conversation: it acts on the whole
+    // chat, so a chat whose history is still loading fetches it first.
+    state.sync.ensure_complete(&chat_id).await?;
     let chat = state.store.load(&chat_id)?;
     if let Some(name) = owned_elsewhere(state.inner(), &chat) {
         return Err(format!(
@@ -1082,13 +1162,15 @@ pub fn continue_turn(state: State<'_, Arc<AppState>>, chat_id: String) -> Result
 }
 
 #[tauri::command]
-pub fn edit_message(
+pub async fn edit_message(
     state: State<'_, Arc<AppState>>,
     chat_id: String,
     message_id: String,
     text: String,
 ) -> Result<(), String> {
     let text = text.trim().to_string();
+    // Editing drops everything after the message: it acts on the whole chat.
+    state.sync.ensure_complete(&chat_id).await?;
     let chat = state.store.load(&chat_id)?;
     // A message that is only a picture or a folder is still a message: editing
     // the words off it must not be refused, and must not lose what it points at.

@@ -22,15 +22,17 @@ import type {
   ChatTransport,
   DockChat,
   DockEvent,
+  DockMeta,
   DockMessage,
   DockModels,
+  DockRowsEvent,
   DockStopOutcome,
 } from "@hook/chat";
 
 import { modelGroupsFrom, modelPrice } from "../../packages/chat/src/ModelPicker";
 
 import { streamChat } from "./mojom";
-import type { ChatMessage, ChatSummary, HookPageHandler } from "./mojom";
+import type { ChatEventFrame, ChatMessage, ChatSummary, HookPageHandler, RowMessage } from "./mojom";
 
 const POLL_MS = 350;
 
@@ -86,6 +88,78 @@ function toChat(summary: ChatSummary): DockChat {
   };
 }
 
+/** One stored row (a `rows` frame's or `chat-open`'s message) as the dock draws it. */
+function toRowMessage(row: RowMessage): DockMessage {
+  // Like `toMessage`: a question row says where it can be answered, since the
+  // dock has no loopback route for answering.
+  const asking = row.role === "question";
+  return {
+    id: row.id,
+    role: (asking ? "assistant" : row.role) as DockMessage["role"],
+    content: asking
+      ? "The agent is waiting for an answer to a question. Answer it in Hook on the computer running this conversation."
+      : row.content ?? "",
+    status: row.status,
+    hidden: row.hidden ?? false,
+    error: row.error ?? null,
+    reasoning: row.reasoning || undefined,
+    toolCalls: row.toolCalls?.length
+      ? row.toolCalls.map((call) => ({
+          id: call.id,
+          name: call.name,
+          arguments:
+            typeof call.arguments === "string"
+              ? call.arguments
+              : JSON.stringify(call.arguments ?? {}),
+        }))
+      : undefined,
+    toolCallId: row.toolCallId || undefined,
+    compaction: row.compaction
+      ? {
+          messages: row.compaction.messages ?? 0,
+          tokensBefore: row.compaction.tokensBefore ?? 0,
+          tokensAfter: row.compaction.tokensAfter ?? 0,
+        }
+      : undefined,
+    usage: row.usage
+      ? {
+          promptTokens: row.usage.promptTokens ?? 0,
+          completionTokens: row.usage.completionTokens ?? 0,
+          contextTokens: row.usage.contextTokens,
+          streamMs: row.usage.streamMs,
+        }
+      : undefined,
+    attachments: row.attachments?.length
+      ? row.attachments.map((attachment) => ({
+          id: attachment.id,
+          mime: attachment.mime,
+          width: attachment.width ?? 0,
+          height: attachment.height ?? 0,
+        }))
+      : undefined,
+    paths: row.paths?.length ? row.paths : undefined,
+  };
+}
+
+/** The chat meta a rows frame or a `chat-open` answer carries, for the list. */
+function toDockMeta(raw: unknown): DockMeta | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const meta = raw as Record<string, unknown>;
+  if (typeof meta.id !== "string" || !meta.id) return undefined;
+  return {
+    id: meta.id,
+    ...(typeof meta.title === "string" ? { title: meta.title } : {}),
+    ...(typeof meta.updatedAt === "number" ? { updatedAt: meta.updatedAt } : {}),
+    ...(meta.model === null || typeof meta.model === "string"
+      ? { model: meta.model as string | null }
+      : {}),
+    ...(meta.thinking === null || typeof meta.thinking === "string"
+      ? { thinking: meta.thinking as string | null }
+      : {}),
+    ...(typeof meta.kind === "string" ? { kind: meta.kind } : {}),
+  };
+}
+
 export function channelTransport(handler: HookPageHandler): ChatTransport {
   const listeners = new Set<(chatId: string, event: DockEvent) => void>();
   const watches = new Map<string, () => void>();
@@ -96,6 +170,190 @@ export function channelTransport(handler: HookPageHandler): ChatTransport {
 
   const lastAnswer = (messages: DockMessage[]): DockMessage | undefined =>
     [...messages].reverse().find((message) => message.role === "assistant");
+
+  // ── rows: the open chat, a page at a time ─────────────────────────────────
+  //
+  // A host that keeps conversations as rows answers `chat-open` with the newest
+  // page and `chat-before` with the page above it (both through the settings
+  // action tunnel, the one JSON request/response the typed page handler has),
+  // and its `/chats/<id>/events` stream is a subscription: a `rows` frame per
+  // change, `started`/`done` with only the chat's meta, `delta` for the text
+  // growing. An older host knows none of those actions: `rowsHost` stays false
+  // and the whole-chat path below runs unchanged.
+  const rowsListeners = new Set<(event: DockRowsEvent) => void>();
+  let rowsHost: boolean | null = null;
+  let observed: { id: string; stop: () => void; closed: boolean } | null = null;
+  let reopenTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const emitRows = (event: DockRowsEvent) => {
+    for (const listener of rowsListeners) listener(event);
+  };
+
+  /** `settingsAction` as the JSON request/response it is; null when the host refuses it. */
+  const rpc = async (action: string, body: unknown): Promise<Record<string, unknown> | null> => {
+    if (!handler.settingsAction) return null;
+    try {
+      const reply = await handler.settingsAction(action, JSON.stringify(body));
+      if (reply.error || !reply.json) return null;
+      const parsed: unknown = JSON.parse(reply.json);
+      return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  interface OpenView {
+    chat?: unknown;
+    messages?: RowMessage[];
+    hasMoreBefore?: boolean;
+  }
+
+  /** `chat-open`: the newest page of the conversation, marking the host for a rows stream. */
+  const openRows = async (id: string, limit = 30): Promise<OpenView | null> => {
+    if (!handler.settingsAction) {
+      rowsHost = false;
+      return null;
+    }
+    try {
+      const reply = await handler.settingsAction("chat-open", JSON.stringify({ chatId: id, limit }));
+      if (reply.json) {
+        const parsed: unknown = JSON.parse(reply.json);
+        if (parsed && typeof parsed === "object" && (parsed as OpenView).chat) {
+          rowsHost = true;
+          return parsed as OpenView;
+        }
+      }
+      // An older host does not know the action: it answers the whole chat only.
+      if (/unknown settings action|no such settings action/i.test(reply.error || "")) {
+        rowsHost = false;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const closeObserved = () => {
+    const entry = observed;
+    observed = null;
+    if (!entry) return;
+    entry.closed = true;
+    entry.stop();
+  };
+
+  const handleRowsFrame = (chatId: string, frame: ChatEventFrame) => {
+    switch (frame.kind) {
+      case "rows": {
+        const meta = toDockMeta(frame.meta);
+        emitRows({
+          chatId: frame.chatId ?? chatId,
+          rows: (frame.rows ?? []).map(toRowMessage),
+          removed: frame.removed ?? [],
+          ...(frame.order ? { order: frame.order } : {}),
+          ...(meta ? { meta } : {}),
+          ...(typeof frame.hasMoreBefore === "boolean" ? { hasMoreBefore: frame.hasMoreBefore } : {}),
+        });
+        return;
+      }
+      case "started": {
+        if (frame.messages) {
+          // An older host's stream carries the whole list.
+          emit(chatId, { kind: "started", messages: frame.messages.map(toMessage) });
+        } else {
+          const meta = toDockMeta(frame.chat);
+          emit(chatId, { kind: "started", ...(meta ? { meta } : {}) });
+        }
+        return;
+      }
+      case "delta":
+        emit(chatId, { kind: "delta", text: frame.text });
+        return;
+      case "done": {
+        const streaming = (frame.messages ?? []).some(
+          (message) => message.role === "assistant" && message.status === "streaming",
+        );
+        const running = frame.running ?? streaming;
+        if (frame.messages) {
+          emit(chatId, { kind: "done", messages: frame.messages.map(toMessage), running });
+        } else {
+          const meta = toDockMeta(frame.chat);
+          emit(chatId, { kind: "done", running, ...(meta ? { meta } : {}) });
+        }
+        if (!running) emit(chatId, { kind: "note", text: null });
+        return;
+      }
+      case "title":
+        if (frame.chat?.title) {
+          emit(chatId, { kind: "title", title: frame.chat.title, updatedAt: frame.chat.updatedAt });
+        }
+        return;
+      case "context":
+        emit(chatId, {
+          kind: "context",
+          usedTokens: frame.context.usedTokens,
+          windowTokens: frame.context.windowTokens,
+          thresholdPercent: frame.context.thresholdPercent,
+          auto: frame.context.autoFold,
+        });
+        return;
+      case "error":
+        emit(chatId, { kind: "error", message: frame.error || "The turn stopped." });
+        return;
+      default:
+        // A frame from a newer host this page does not draw is ignored.
+        return;
+    }
+  };
+
+  function scheduleReopen(id: string) {
+    if (reopenTimer) return;
+    reopenTimer = setTimeout(() => {
+      reopenTimer = null;
+      if (observed) return;
+      void (async () => {
+        const view = await openRows(id);
+        if (!view || observed) return;
+        const meta = toDockMeta(view.chat);
+        emitRows({
+          chatId: id,
+          rows: (view.messages ?? []).map(toRowMessage),
+          removed: [],
+          ...(meta ? { meta } : {}),
+          hasMoreBefore: Boolean(view.hasMoreBefore),
+        });
+        observe(id);
+      })();
+    }, 800);
+  }
+
+  /** Keep one subscription open on the chat the dock has open (rows host). */
+  function observe(id: string) {
+    if (observed?.id === id && !observed.closed) return;
+    closeObserved();
+    const entry: { id: string; stop: () => void; closed: boolean } = {
+      id,
+      stop: () => {},
+      closed: false,
+    };
+    observed = entry;
+    void streamChat(
+      id,
+      (frame) => {
+        if (entry.closed) return;
+        handleRowsFrame(id, frame);
+      },
+      (error) => {
+        if (entry.closed) return;
+        entry.closed = true;
+        if (observed === entry) observed = null;
+        if (error) emit(id, { kind: "error", message: error });
+        if (rowsHost) scheduleReopen(id);
+      },
+    ).then((teardown) => {
+      if (entry.closed) teardown();
+      else entry.stop = teardown;
+    });
+  }
 
   /**
    * Ask one chat while its turn runs, and emit the text as it grows.
@@ -240,7 +498,7 @@ export function channelTransport(handler: HookPageHandler): ChatTransport {
           });
           return;
         }
-        emit(chatId, { kind: "error", message: frame.error });
+        if (frame.kind === "error") emit(chatId, { kind: "error", message: frame.error });
         stop();
       },
       (error) => {
@@ -277,7 +535,30 @@ export function channelTransport(handler: HookPageHandler): ChatTransport {
       return url;
     },
 
-    async getChat(id: string): Promise<{ messages: DockMessage[]; model?: string | null; busy: boolean }> {
+    async getChat(id: string): Promise<{
+      messages: DockMessage[];
+      model?: string | null;
+      busy: boolean;
+      hasMoreBefore?: boolean;
+    }> {
+      // The rows host first: the newest page, and one subscription opened right
+      // behind it for the rows that change while the chat is on screen.
+      if (rowsHost !== false) {
+        const view = await openRows(id);
+        if (view) {
+          const messages = (view.messages ?? []).map(toRowMessage);
+          const meta = view.chat as { model?: string; busy?: boolean } | undefined;
+          observe(id);
+          return {
+            messages,
+            model: meta?.model || null,
+            busy: Boolean(meta?.busy),
+            hasMoreBefore: Boolean(view.hasMoreBefore),
+          };
+        }
+      }
+      // An older host: the whole conversation in one answer, and its stream for
+      // the running turn opened the way it always was.
       const { chat, error } = await handler.getChat(id);
       if (error) throw new Error(error);
       const messages = (chat?.messages ?? []).map(toMessage);
@@ -291,6 +572,33 @@ export function channelTransport(handler: HookPageHandler): ChatTransport {
         watch(id, answer?.id ?? null, (answer?.content ?? "").length);
       }
       return { messages, model: chat?.chat.model || null, busy };
+    },
+
+    async chatBefore(
+      chatId: string,
+      beforeId: string,
+      limit = 40,
+    ): Promise<{ messages: DockMessage[]; hasMoreBefore: boolean }> {
+      if (rowsHost === false) return { messages: [], hasMoreBefore: false };
+      const reply = await rpc("chat-before", { chatId, beforeId, limit });
+      if (!reply) return { messages: [], hasMoreBefore: false };
+      const messages = Array.isArray(reply.messages)
+        ? (reply.messages as RowMessage[]).map(toRowMessage)
+        : [];
+      return { messages, hasMoreBefore: Boolean(reply.hasMoreBefore) };
+    },
+
+    subscribeRows(listener: (event: DockRowsEvent) => void): () => void {
+      rowsListeners.add(listener);
+      return () => rowsListeners.delete(listener);
+    },
+
+    closeChat(): void {
+      if (reopenTimer) {
+        clearTimeout(reopenTimer);
+        reopenTimer = null;
+      }
+      closeObserved();
     },
 
     /**
@@ -355,6 +663,31 @@ export function channelTransport(handler: HookPageHandler): ChatTransport {
       // highlight) is built in the browser process, from the live strip: the
       // page never handles a tab handle, so it cannot point a read at a tab of
       // its choosing.
+      if (rowsHost) {
+        // Open the chat's window and its subscription before the message lands:
+        // the rows the turn writes (the user's row, the reply's placeholder,
+        // the settled reply) reach the dock through them, not in an answer.
+        // A new chat has no window yet: chat-open makes one and marks the host
+        // for the rows stream that observeChat opens right behind it.
+        if (!observed || observed.id !== id) {
+          const view = await openRows(id);
+          if (view) {
+            const meta = toDockMeta(view.chat);
+            emitRows({
+              chatId: id,
+              rows: (view.messages ?? []).map(toRowMessage),
+              removed: [],
+              ...(meta ? { meta } : {}),
+              hasMoreBefore: Boolean(view.hasMoreBefore),
+            });
+          }
+          observe(id);
+        }
+        const sent = await handler.sendMessage(id, text);
+        if (!sent.ok) throw new Error(sent.error);
+        return id;
+      }
+      // An older host: the whole chat after sending, and its stream for the turn.
       const sent = await handler.sendMessage(id, text);
       if (!sent.ok) throw new Error(sent.error);
       const view = await handler.getChat(id);

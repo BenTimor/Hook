@@ -10,6 +10,9 @@
 //!
 //! - `chats` is the index the sidebar draws: every chat's `meta`, no messages.
 //! - `chat/<id>` is one conversation, messages and all.
+//! - `chat/<id>/sync` is where that conversation stands with the account
+//!   (`rows.rs`: its revision, its order, what changed here and has not been
+//!   pushed).
 //! - `chat/<id>/title` is the title an agent chose mid-turn (`host.rs` writes
 //!   it; the turn's final save reads it into the meta).
 //!
@@ -40,12 +43,19 @@ pub fn meta_of(chat: &Chat) -> Chat {
 }
 
 /// Puts a chat's meta in an index held in memory: replaces the entry with the
-/// same id, or adds one.
-pub fn upsert(index: &mut Vec<Chat>, chat: &Chat) {
+/// same id, or adds one. Says whether anything there changed.
+pub fn upsert(index: &mut Vec<Chat>, chat: &Chat) -> bool {
     let meta = meta_of(chat);
     match index.iter_mut().find(|entry| entry.id() == meta.id()) {
-        Some(entry) => *entry = meta,
-        None => index.push(meta),
+        Some(entry) if *entry == meta => false,
+        Some(entry) => {
+            *entry = meta;
+            true
+        }
+        None => {
+            index.push(meta);
+            true
+        }
     }
 }
 
@@ -105,14 +115,17 @@ pub async fn save(backend: &dyn Backend, chat: &Chat) -> Result<(), String> {
     save_index(backend, &index).await
 }
 
-/// Forgets one conversation's documents — the chat and its title — without
-/// reading the index.
+/// Forgets one conversation's documents — the chat, where it stood with the
+/// account, and its title — without reading the index.
 pub async fn delete_doc(backend: &dyn Backend, chat_id: &str) -> Result<(), String> {
     backend
         .save(&chat_key(chat_id), &serde_json::Value::Null)
         .await?;
     backend
         .save(&title_key(chat_id), &serde_json::Value::Null)
+        .await?;
+    backend
+        .save(&crate::rows::sync_key(chat_id), &serde_json::Value::Null)
         .await
 }
 

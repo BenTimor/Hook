@@ -23,7 +23,11 @@ crates/hook-core/src/          the backend every product links
   provider.rs   OpenAI-compatible SSE client + streamed tool_calls, and the
                 per-model /models cards: eyes, window, and the model a name
                 resolves to
-  store.rs      atomic JSON persistence, pin/delete/restore/search
+  chatdb.rs     the SQLite layer of the conversation store (chats, message
+                rows, order, revs, dirty flags)
+  store.rs      the conversation store on chats.db: meta index, tail and
+                backward paging, row diffs, pin/delete/restore/search, the
+                hook://chat-rows change emitter, pictures
   engine_turn.rs  the desktop half of the engine: provider adapter, host,
                   store write-back, compaction, and the machine book
   local_tools.rs  fs, shell and cwd — host functions, not sandbox powers
@@ -52,8 +56,9 @@ crates/hook-core/src/          the backend every product links
   projects.rs   folder scanning, stable account ids, descriptions, containment
   git.rs        bundled git (Windows) or system git, managed config,
                 repository preparation
-  sync.rs       background chat/picture/project/memory/endpoint sync, server-side
-                merge cursor
+  sync.rs       background sync of conversation rows (v2: meta feed, per-chat
+                deltas/windows, row pushes, the v1 reconcile), pictures, projects,
+                memory and the personal endpoint
   auth.rs       device flow and the account file shared by every product
   commands.rs   the IPC surface (feature `desktop`: the only Tauri-typed module)
   boot.rs       start(StartOptions): the backend without a window, for both

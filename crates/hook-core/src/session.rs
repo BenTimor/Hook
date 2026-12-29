@@ -89,55 +89,67 @@ pub(crate) async fn begin_browser_sign_in(state: &Arc<AppState>) -> Result<AuthV
     Ok(view)
 }
 
-/// Append `message` to a conversation and start the turn. The window, the
-/// browser channel and a remote controller all end here, so a message from any
-/// of them looks the same in the store and in the sync queue.
+/// Write a person's message into a chat and start the turn that answers it.
+///
+/// The fast path: only the new row is written (Store::append_message), so a
+/// message into a conversation whose older rows are still loading is accepted
+/// at once and drawn at once; the turn fetches whatever history it needs
+/// before it reads the chat (SyncEngine::ensure_complete at the top of a run).
+/// A new conversation gets its first row with its first message, so a chat the
+/// user opened and left alone never appears in the list.
 ///
 /// `context` is what the sender's window was showing when this message was
 /// written. It is recorded for this chat's next turn only — the turn takes it
 /// when it starts — so it can never outlive the message that came with it. A
 /// send with no context (`None`) clears anything an earlier message left
 /// waiting for this chat.
-///
-/// The append is one `Store::update`, not a load-and-save by the caller: a
-/// rename or a tool result can be written between the caller's load and this
-/// save, and the copy it holds would have put that change back.
-pub(crate) fn commit_and_start(
+pub(crate) fn send_to_chat(
     state: &Arc<AppState>,
-    chat: &mut Chat,
+    chat_id: Option<&str>,
     message: Message,
     context: Option<&str>,
 ) -> Result<String, String> {
-    let id = chat.meta.id.clone();
-    if state.store.load(&id).is_ok() {
-        state.store.update(&id, |stored| {
-            stored.messages.push(message);
-            stored.meta.updated_at = now_ms();
-        })?;
-    } else {
-        // A new conversation: the file is written with its first message, so a
-        // chat the user opened and left alone never appears in the list.
-        chat.messages.push(message);
-        chat.meta.updated_at = now_ms();
-        state.store.create(chat)?;
-    }
+    let existing = match chat_id {
+        Some(id) => Some(
+            state
+                .store
+                .head(id)?
+                .filter(|head| !head.trashed)
+                .map(|head| head.meta.id)
+                .ok_or_else(|| "Chat not found".to_string())?,
+        ),
+        None => None,
+    };
+    let id = match existing {
+        Some(id) => {
+            state.store.append_message(&id, &message)?;
+            id
+        }
+        None => {
+            let mut chat = Chat::new();
+            chat.messages.push(message);
+            chat.meta.updated_at = now_ms();
+            state.store.create(&mut chat)?;
+            chat.meta.id.clone()
+        }
+    };
     state.set_turn_context(&id, context);
     crate::turn::trace("send_message saved");
     state.sync.wake();
     crate::turn::trace("sync woken");
 
     // A message a person writes always starts its turn here. A conversation is
-    // still taken over automatically when the machine holding it goes away mid-
-    // turn — the relay's `leaseExpired`, not this function — but sending a
+    // still taken over automatically when the machine holding it goes away
+    // mid-turn — the relay's `leaseExpired`, not this function — but sending a
     // message to another machine by hand is gone.
-    crate::turn::kick(state.clone(), chat.meta.id.clone());
+    crate::turn::kick(state.clone(), id.clone());
     // Analytics only: the request has already left, and a personal endpoint is
     // the one thing Hook's own metering never sees.
     if state.settings.custom_provider().is_some() && state.auth.required() {
         crate::analytics::track(state, "byok_turn");
     }
     crate::turn::trace("turn kicked");
-    Ok(chat.meta.id.clone())
+    Ok(id)
 }
 
 /// A message typed in Hook Browser's dock: text only, an ordinary chat, and the
@@ -154,7 +166,6 @@ pub(crate) fn send_chat_message(
     if text.is_empty() {
         return Err("Message is empty".into());
     }
-    let mut chat = state.store.load(chat_id)?;
     let mut message = Message::new("user", text, "complete");
     message.origin = Some(crate::devices::origin(state));
     // A message typed while the agent works steers the running turn, the way
@@ -164,7 +175,7 @@ pub(crate) fn send_chat_message(
     {
         return Ok(());
     }
-    commit_and_start(state, &mut chat, message, context)?;
+    send_to_chat(state, Some(chat_id), message, context)?;
     Ok(())
 }
 
@@ -262,16 +273,24 @@ pub(crate) async fn remote_rpc(
 /// open its synced copy and read it, but a local edit would start a second
 /// engine on a stale copy and then be overwritten by the next sync.
 pub(crate) fn owned_elsewhere(state: &AppState, chat: &Chat) -> Option<String> {
-    if chat.meta.agent.is_none() {
+    owned_elsewhere_meta(state, &chat.meta)
+}
+
+/// The same rule on a chat's meta alone, so a command that only needs the meta
+/// does not load the conversation.
+pub(crate) fn owned_elsewhere_meta(
+    state: &AppState,
+    meta: &crate::store::ChatMeta,
+) -> Option<String> {
+    if meta.agent.is_none() {
         return None;
     }
-    let device = chat.meta.device_id.as_deref()?.trim();
+    let device = meta.device_id.as_deref()?.trim();
     if device.is_empty() || device == crate::devices::local_id(state) {
         return None;
     }
     Some(
-        chat.meta
-            .device_name
+        meta.device_name
             .clone()
             .unwrap_or_else(|| "another machine".into()),
     )

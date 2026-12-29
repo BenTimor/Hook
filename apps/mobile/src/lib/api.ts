@@ -10,6 +10,9 @@ import type {
   Chat,
   ChatContextView,
   ChatMeta,
+  ChatPage,
+  ChatRowsEvent,
+  ChatView,
   CreditBalance,
   DeviceView,
   DevicesView,
@@ -172,6 +175,30 @@ export const mobile = {
   getChat: (chatId: string): Promise<Chat> =>
     isTauri() ? invoke<Chat>("get_chat", { chatId }) : demo.getChat(chatId),
 
+  /**
+   * Open a conversation: its meta and the newest page of rows this machine
+   * holds. A chat the account knows but this phone has not loaded yet answers
+   * `ordered: false` with no rows; the rows follow as `hook://chat-rows`.
+   */
+  openChat: (chatId: string): Promise<ChatView> =>
+    isTauri()
+      ? invoke<ChatView>("open_chat", { chatId })
+      : demo.openChat(chatId),
+
+  /** The older page of history directly before `beforeId`, ascending. */
+  chatBefore: (
+    chatId: string,
+    beforeId: string,
+    limit?: number,
+  ): Promise<ChatPage> =>
+    isTauri()
+      ? invoke<ChatPage>("chat_before", {
+          chatId,
+          beforeId,
+          limit: limit ?? null,
+        })
+      : demo.chatBefore(chatId, beforeId, limit),
+
   /** How full this conversation's context window is, for the meter under it. */
   chatContext: (chatId: string): Promise<ChatContextView> =>
     isTauri()
@@ -237,22 +264,37 @@ export const mobile = {
       : demo.createRemoteProject(deviceId, name, description),
 
   renameChat: (chatId: string, title: string): Promise<void> =>
-    isTauri() ? invoke<void>("rename_chat", { chatId, title }) : demo.renameChat(),
+    isTauri()
+      ? invoke<void>("rename_chat", { chatId, title })
+      : demo.renameChat(chatId, title),
 
   setPinned: (chatId: string, pinned: boolean): Promise<void> =>
-    isTauri() ? invoke<void>("set_pinned", { chatId, pinned }) : demo.setPinned(),
+    isTauri()
+      ? invoke<void>("set_pinned", { chatId, pinned })
+      : demo.setPinned(chatId, pinned),
 
   deleteChat: (chatId: string): Promise<void> =>
-    isTauri() ? invoke<void>("delete_chat", { chatId }) : demo.deleteChat(),
+    isTauri() ? invoke<void>("delete_chat", { chatId }) : demo.deleteChat(chatId),
 
+  /**
+   * Send a message. `messageId` is the id of the optimistic row the window
+   * already shows: the backend stores the user's row under it, so the row on
+   * screen IS the stored row.
+   */
   sendMessage: (
     chatId: string | null,
     text: string,
     images: { dataUrl: string; width: number; height: number }[] = [],
+    messageId?: string,
   ): Promise<string> =>
     isTauri()
-      ? invoke<string>("send_message", { chatId, text, images })
-      : demo.sendMessage(chatId, text),
+      ? invoke<string>("send_message", {
+          chatId,
+          text,
+          images,
+          messageId: messageId ?? null,
+        })
+      : demo.sendMessage(chatId, text, images, messageId),
 
   stopStream: (chatId: string): Promise<StopOutcome> =>
     isTauri() ? invoke<StopOutcome>("stop_stream", { chatId }) : demo.stopStream(),
@@ -464,6 +506,10 @@ export const mobile = {
           listener(payload.chatId, payload.event),
         )
       : demo.onChat(listener),
+
+  /** Every persisted change to a chat's rows, order or meta. */
+  onChatRows: (listener: (event: ChatRowsEvent) => void): (() => void) =>
+    isTauri() ? subscribe("hook://chat-rows", listener) : demo.onChatRows(listener),
 
   onPreview: (listener: (event: PreviewEvent) => void): (() => void) =>
     isTauri() ? subscribe("hook://preview", listener) : demo.onPreview(listener),

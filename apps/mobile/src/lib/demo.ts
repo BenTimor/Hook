@@ -6,6 +6,9 @@ import type {
   Chat,
   ChatContextView,
   ChatMeta,
+  ChatPage,
+  ChatRowsEvent,
+  ChatView,
   CreditBalance,
   CustomProvider,
   DevicesView,
@@ -163,6 +166,11 @@ const previewListeners = new Set<(event: PreviewEvent) => void>();
 
 function emit(chatId: string, event: StreamEvent) {
   for (const listener of listeners) listener(chatId, event);
+}
+
+const rowsListeners = new Set<(event: ChatRowsEvent) => void>();
+function emitRows(event: ChatRowsEvent) {
+  for (const listener of rowsListeners) listener(structuredClone(event));
 }
 
 const board = {
@@ -416,6 +424,38 @@ export const demo = {
     return chat ? structuredClone(chat) : { meta: listMeta()[0], messages: [] };
   },
 
+  /** The newest page of rows, the way `open_chat` answers a phone. */
+  async openChat(chatId: string): Promise<ChatView> {
+    const chat = chats.find((item) => item.meta.id === chatId);
+    if (!chat) throw new Error("Chat not found");
+    const tail = chat.messages.slice(-30);
+    return {
+      meta: structuredClone(chat.meta),
+      messages: structuredClone(tail),
+      hasMoreBefore: chat.messages.length > tail.length,
+      rev: 0,
+      orderRev: 0,
+      ordered: true,
+    };
+  },
+
+  /** The older page directly before a message, ascending. */
+  async chatBefore(
+    chatId: string,
+    beforeId: string,
+    limit = 40,
+  ): Promise<ChatPage> {
+    const chat = chats.find((item) => item.meta.id === chatId);
+    if (!chat) throw new Error("Chat not found");
+    const at = chat.messages.findIndex((message) => message.id === beforeId);
+    if (at < 0) return { messages: [], hasMoreBefore: false };
+    const start = Math.max(0, at - Math.max(1, limit));
+    return {
+      messages: structuredClone(chat.messages.slice(start, at)),
+      hasMoreBefore: start > 0,
+    };
+  },
+
   /** The browser demo's context meter, estimated over the chat's text. */
   async chatContext(chatId: string): Promise<ChatContextView> {
     const chat = chats.find((item) => item.meta.id === chatId);
@@ -435,18 +475,24 @@ export const demo = {
     const chat = chats.find((item) => item.meta.id === chatId);
     if (!chat) throw new Error("Chat not found");
     if (chat.meta.remote && chat.messages.length === 0) {
-      chat.messages = [
-        {
-          id: `m_${(seq += 1)}`,
-          role: "assistant",
-          content:
-            "I am on the desktop, in that project. This transcript was fetched over the relay and cached here; the folder and the engine stay there.",
-          createdAt: Date.now(),
-          status: "complete",
-        },
-      ];
+      const row: Message = {
+        id: `m_${(seq += 1)}`,
+        role: "assistant",
+        content:
+          "I am on the desktop, in that project. This transcript was fetched over the relay and cached here; the folder and the engine stay there.",
+        createdAt: Date.now(),
+        status: "complete",
+      };
+      chat.messages = [row];
       chat.meta.messageCount = 1;
       chat.meta.updatedAt = Date.now();
+      emitRows({
+        chatId,
+        rows: [structuredClone(row)],
+        removed: [],
+        order: chat.messages.map((message) => message.id),
+        meta: structuredClone(chat.meta),
+      });
     }
     return structuredClone(chat);
   },
@@ -526,15 +572,34 @@ export const demo = {
     return structuredClone(project);
   },
 
-  async renameChat(): Promise<void> {},
-  async setPinned(): Promise<void> {},
-  async deleteChat(): Promise<void> {},
+  async renameChat(chatId: string, title: string): Promise<void> {
+    const chat = chats.find((item) => item.meta.id === chatId);
+    if (!chat) return;
+    chat.meta.title = title.trim() || chat.meta.title;
+    chat.meta.updatedAt = Date.now();
+    emitRows({ chatId, rows: [], removed: [], meta: structuredClone(chat.meta) });
+  },
+  async setPinned(chatId: string, pinned: boolean): Promise<void> {
+    const chat = chats.find((item) => item.meta.id === chatId);
+    if (!chat) return;
+    chat.meta.pinned = pinned;
+    chat.meta.pinnedAt = pinned ? Date.now() : undefined;
+    emitRows({ chatId, rows: [], removed: [], meta: structuredClone(chat.meta) });
+  },
+  async deleteChat(chatId: string): Promise<void> {
+    chats = chats.filter((item) => item.meta.id !== chatId);
+  },
   async stopStream(): Promise<{ stopped: boolean }> {
     return { stopped: true };
   },
   async noop(): Promise<void> {},
 
-  async sendMessage(chatId: string | null, text: string): Promise<string> {
+  async sendMessage(
+    chatId: string | null,
+    text: string,
+    _images: { dataUrl: string; width: number; height: number }[] = [],
+    messageId?: string,
+  ): Promise<string> {
     const id = chatId ?? `chat_${(seq += 1)}`;
     let chat = chats.find((item) => item.meta.id === id);
     if (!chat) {
@@ -553,7 +618,7 @@ export const demo = {
       chats = [chat, ...chats];
     }
     const user: Message = {
-      id: `m${(seq += 1)}`,
+      id: messageId ?? `m${(seq += 1)}`,
       role: "user",
       content: text,
       status: "complete",
@@ -567,8 +632,16 @@ export const demo = {
     chat.messages = [...chat.messages, user, reply];
     chat.meta.updatedAt = Date.now();
     chat.meta.messageCount = chat.messages.length;
-    const started = chat.messages.map((message) => ({ ...message }));
-    emit(id, { kind: "started", messages: started, meta: chat.meta });
+    // The saved rows first, the way the backend announces a write: a new
+    // chat's rows can arrive before send_message's answer.
+    emitRows({
+      chatId: id,
+      rows: structuredClone([user, reply]),
+      removed: [],
+      order: chat.messages.map((message) => message.id),
+      meta: structuredClone(chat.meta),
+    });
+    emit(id, { kind: "started", meta: structuredClone(chat.meta) });
 
     emit(id, { kind: "activity", label: "Checking the Q1 board" });
 
@@ -626,10 +699,18 @@ export const demo = {
     };
     chat.messages[chat.messages.length - 1] = done;
     chat.meta.preview = "Here is the Q1 board as it stands.";
+    emitRows({
+      chatId: id,
+      rows: [structuredClone(done)],
+      removed: [],
+      order: chat.messages.map((message) => message.id),
+      meta: structuredClone(chat.meta),
+    });
     emit(id, { kind: "activity", label: null });
     emit(id, {
       kind: "done",
-      messages: chat.messages.map((message) => ({ ...message })),
+      meta: structuredClone(chat.meta),
+      running: false,
     });
 
     for (const listener of previewListeners) {
@@ -911,6 +992,11 @@ export const demo = {
   onChat(listener: (chatId: string, event: StreamEvent) => void): () => void {
     listeners.add(listener);
     return () => listeners.delete(listener);
+  },
+
+  onChatRows(listener: (event: ChatRowsEvent) => void): () => void {
+    rowsListeners.add(listener);
+    return () => rowsListeners.delete(listener);
   },
 
   onPreview(listener: (event: PreviewEvent) => void): () => void {

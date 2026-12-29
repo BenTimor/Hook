@@ -94,11 +94,46 @@ export interface ChatView {
   messages: ChatMessage[];
 }
 
-/** One frame of a running turn, as the host writes it. */
+/** One message row as the host's store writes it: empty fields are left out. */
+export interface RowMessage {
+  id: string;
+  role: string;
+  content: string;
+  status: string;
+  createdAt?: number;
+  hidden?: boolean;
+  error?: string | null;
+  reasoning?: string;
+  toolCalls?: { id: string; name: string; arguments: string }[];
+  toolCallId?: string;
+  compaction?: ChatCompaction;
+  usage?: ChatUsage;
+  attachments?: ChatAttachment[];
+  paths?: { path: string; kind: "file" | "folder" }[];
+  question?: unknown;
+}
+
+/**
+ * One frame of a chat's stream, as the host writes it.
+ *
+ * A host that keeps conversations as rows (opened with `chat-open`) sends
+ * `rows` frames — the same payload `hook://chat-rows` carries — and its
+ * `started`/`done` carry only the chat's meta. An older host sends the whole
+ * list in `started`/`done` and never sends `rows`; both shapes arrive here.
+ */
 export type ChatEventFrame =
+  | {
+      kind: "rows";
+      chatId?: string;
+      rows?: RowMessage[];
+      removed?: string[];
+      order?: string[];
+      meta?: ChatSummary & { thinking?: string | null; kind?: string };
+      hasMoreBefore?: boolean;
+    }
   | { kind: "started"; chat?: ChatSummary; messages?: ChatMessage[] }
   | { kind: "delta"; id?: string; text: string }
-  | { kind: "done"; chat?: ChatSummary; messages?: ChatMessage[] }
+  | { kind: "done"; chat?: ChatSummary; messages?: ChatMessage[]; running?: boolean }
   | { kind: "title"; chat?: ChatSummary }
   | { kind: "context"; context: ChatContext }
   | { kind: "error"; error: string };

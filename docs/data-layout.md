@@ -34,14 +34,22 @@ theirs in the application-data root, which nothing virtualizes.
                            once is the normal case
 
 %APPDATA%\app.hook.chat\      Hook's own data
-  chats\<id>.json          one readable JSON file per conversation; a child
-                           started as a sub-agent has an `"agent"` block (parent,
-                           task, state), and its messages sync like any other
-                           chat. A legacy `"kind": "coding"` file is migrated
-                           into an ordinary chat at boot
-  trash\                   undoable deletions: a chat is <chat id>.json, and
-                           projects\<project id>\ is a removed project's folder,
-                           listed in projects.json and deleted after seven days
+  chats.db                 every conversation, in SQLite: one row per chat
+                           (its meta JSON, account revision, dirty flags), one
+                           per message (canonical JSON), and the chat's
+                           message-id order. The sidebar reads only the metas;
+                           opening a chat reads its newest page and pages
+                           backwards. A child started as a sub-agent has an
+                           `"agent"` block in its meta, and its messages sync
+                           like any other chat. Files from before this store
+                           (`chats\<id>.json`, trash\<chat id>.json) are read
+                           into it once at boot and removed; a legacy
+                           `"kind": "coding"` chat is migrated into an ordinary
+                           conversation there
+  trash\                   undoable deletions: a removed chat is kept in
+                           chats.db (trashed, a week) and projects\<project id>\
+                           is a removed project's folder, listed in projects.json
+                           and deleted after seven days
   pictures\                every picture this computer holds, one file per
                            picture named by its id (`pic_….png`); a chat, a
                            document and a tool call all name the same file

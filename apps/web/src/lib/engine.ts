@@ -34,7 +34,30 @@ export type EngineEvent =
   | { kind: "usage"; input: number; output: number; cached: number }
   | { kind: "title"; chatId: string; title: string }
   /** A conversation exists or changed: add or update its row in the sidebar. */
-  | { kind: "chat"; chat: ChatRow };
+  | { kind: "chat"; chat: ChatRow }
+  /**
+   * The persisted rows of one conversation changed: a turn's rows, a window
+   * for a chat opened for the first time here, a delta from the account, a
+   * rename. Merge them into the open chat in place — never reload it whole.
+   */
+  | {
+      kind: "rows";
+      chatId: string;
+      rows: StoredMessage[];
+      removed: string[];
+      /** The conversation's whole order, when it changed or became known. */
+      order?: string[];
+      /** The sidebar row, when the conversation's meta changed. */
+      meta?: ChatRow;
+    }
+  /** A turn began in this conversation: its meta, no rows (they came as rows). */
+  | { kind: "started"; chatId: string; meta: ChatRow }
+  /** A turn ended. `running` false means nothing of it is left running. */
+  | { kind: "done"; chatId: string; meta: ChatRow; running: boolean }
+  /** A turn failed; the failed rows already arrived as a rows event. */
+  | { kind: "error"; chatId: string; message: string; meta: ChatRow | null }
+  /** A conversation is gone from this device (deleted here or on another). */
+  | { kind: "chat_deleted"; chatId: string };
 
 /** What a finished turn did. */
 export interface TurnSummary {
@@ -45,16 +68,32 @@ export interface TurnSummary {
   usage: { input: number; output: number; cached: number };
 }
 
+/** One tool call an assistant row asked for, arguments as the JSON text. */
+export interface StoredToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+/**
+ * One stored message row, as the engine keeps it (the desktop's Message JSON):
+ * `openChat`, `chatBefore` and every `rows` event carry this shape.
+ */
 export interface StoredMessage {
   id: string;
-  role: "user" | "assistant" | "system" | "tool" | "compaction";
+  role: "user" | "assistant" | "system" | "tool" | "compaction" | "question" | string;
   content: string;
   reasoning?: string | null;
-  images?: string[];
-  created_at: number;
-  /** complete | streaming | error | aborted | interrupted */
+  reasoningField?: string | null;
+  createdAt: number;
+  /** complete | streaming | error | aborted | interrupted | waiting | … */
   status?: string;
   error?: string | null;
+  toolCalls?: StoredToolCall[] | null;
+  toolCallId?: string | null;
+  /** Internal traffic the thread never draws in the simple view. */
+  hidden?: boolean;
+  kind?: string | null;
   /** What the turn spent, on its final answer: the same block the desktop stores. */
   usage?: {
     promptTokens?: number;
@@ -62,13 +101,30 @@ export interface StoredMessage {
     contextTokens?: number;
     streamMs?: number;
   } | null;
+  /** Everything else a desktop's row carries (attachments, paths, origin…). */
+  [key: string]: unknown;
 }
 
-export interface ChatHistory {
-  chat_id: string;
-  title: string;
-  model: string | null;
+/**
+ * A conversation as opening it answers: its meta and the newest page of rows
+ * this device holds. `ordered: false` means only the meta is here yet —
+ * `messages` is empty and the rows arrive as a `rows` event.
+ */
+export interface ChatView {
+  chatId: string;
+  meta: ChatRow | null;
   messages: StoredMessage[];
+  hasMoreBefore: boolean;
+  rev: number;
+  orderRev: number;
+  ordered: boolean;
+  model: string | null;
+}
+
+/** A page of older history, read backwards from an anchor message. */
+export interface ChatPage {
+  messages: StoredMessage[];
+  hasMoreBefore: boolean;
 }
 
 export interface ChatRow {
@@ -166,7 +222,8 @@ export interface Settings {
 interface EngineModule {
   default: (input?: unknown) => Promise<unknown>;
   boot: (config: unknown) => Promise<string>;
-  send: (chatId: string | null, text: string) => Promise<string>;
+  /** One turn. `messageId` is the optimistic row's id, which the stored row keeps. */
+  send: (chatId: string | null, text: string, messageId?: string) => Promise<string>;
   /** Continue an interrupted reply from the last finished round. */
   continueTurn: (chatId: string) => Promise<string>;
   stop: () => void;
@@ -175,7 +232,14 @@ interface EngineModule {
   setPinned: (chatId: string, pinned: boolean) => Promise<void>;
   syncNow: () => Promise<string>;
   catalogue: () => Promise<string | null>;
+  /** The whole conversation in one answer (the page opens chats with openChat). */
   history: (chatId: string) => Promise<string>;
+  /** Open a chat: the local newest page at once, rows follow as an event. */
+  openChat: (chatId: string) => Promise<string>;
+  /** A page of older history before `beforeId`, from this device or the account. */
+  chatBefore: (chatId: string, beforeId: string, limit?: number) => Promise<string>;
+  /** Which chat the tab is looking at; only its rows are followed. */
+  setOpenChat: (chatId: string | null) => void;
   /** How many tokens the next request for this conversation would carry. */
   contextUsed: (chatId: string) => Promise<string>;
   deleteChat: (chatId: string) => Promise<void>;

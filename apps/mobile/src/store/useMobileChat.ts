@@ -17,6 +17,7 @@ import type {
   AuthView,
   ChatContextView,
   ChatMeta,
+  ChatRowsEvent,
   DevicesView,
   Message,
   PreviewView,
@@ -42,6 +43,8 @@ import type {
  */
 
 interface Stream {
+  /** The assistant row the live text is streaming into, when there is one. */
+  messageId: string | null;
   text: string;
   reasoning: string;
 }
@@ -57,6 +60,10 @@ interface MobileState {
   /** The open conversation, or null on the home screen. */
   activeId: string | null;
   messages: Message[];
+  /** Older history exists before the first message on screen (chat_before). */
+  hasMoreBefore: boolean;
+  /** One chat_before read is in flight; the thread draws the loading row. */
+  loadingBefore: boolean;
   /** How full each conversation's context window is, for the meter under it. */
   contexts: Record<string, ChatContextView>;
   streams: Record<string, Stream>;
@@ -96,6 +103,8 @@ interface MobileState {
   init: () => Promise<void>;
   refreshChats: () => Promise<void>;
   open: (chatId: string) => Promise<void>;
+  /** Read the next page of older history and prepend it to the thread. */
+  loadBefore: () => Promise<void>;
   newChat: () => void;
   /** Start a direct coding chat on another machine. */
   newRemoteCodingChat: (deviceId: string, target: RemoteTarget) => Promise<void>;
@@ -169,6 +178,8 @@ interface MobileState {
   useLocally: (local: boolean) => Promise<void>;
   handleAuth: (view: AuthView) => void;
   handleSync: (event: SyncEvent) => void;
+  /** A hook://chat-rows patch: the persisted rows of one chat that changed. */
+  handleRows: (event: ChatRowsEvent) => void;
   handleEvent: (chatId: string, event: StreamEvent) => void;
   /** Re-read how full a conversation's context window is, for the meter. */
   refreshContext: (chatId: string) => Promise<void>;
@@ -189,6 +200,13 @@ function reportOnboardingStep(step: "welcome" | "provider" | "complete") {
 
 /** Orders overlapping list reads; higher is newer. */
 let chatRead = 0;
+
+/**
+ * The chat being opened right now, and the rows that landed for it while
+ * open_chat was on its way. They are newer than the window it answers with,
+ * so they are replayed on top of it instead of being overwritten.
+ */
+let opening: { id: string; rows: ChatRowsEvent[] } | null = null;
 
 /**
  * A startup read, retried while the backend has not registered its state yet.
@@ -216,6 +234,8 @@ export const useMobileChat = create<MobileState>((set, get) => ({
   chats: [],
   activeId: null,
   messages: [],
+  hasMoreBefore: false,
+  loadingBefore: false,
   contexts: {},
   streams: {},
   activity: {},
@@ -293,9 +313,10 @@ export const useMobileChat = create<MobileState>((set, get) => ({
   },
 
   /**
-   * Re-read the list, and the open chat when it is idle. The background sync
-   * has already merged the changes; this is only what the screen does about it.
-   * A chat that is streaming here is never replaced by the account's copy.
+   * Re-read the list. The background sync has already merged the changes; this
+   * is only what the screen does about it. An already-loaded chat is never
+   * reloaded from here: its changes arrive row by row as hook://chat-rows, so
+   * the open conversation keeps what is on screen while the list catches up.
    *
    * Reads are numbered: a list read that started before a sync applied must not
    * put its older answer over the one the sync event has just fetched.
@@ -314,27 +335,15 @@ export const useMobileChat = create<MobileState>((set, get) => ({
     const auth = get().auth;
     if (read !== chatRead || (auth && !auth.signedIn && !auth.local)) return;
     set({ chats });
-
+    // The open chat is gone from the list: it was deleted on another computer.
     const activeId = get().activeId;
-    if (!activeId || get().streams[activeId] || get().activity[activeId]) return;
-    // A cached remote chat is refreshed when it is opened; sync replacing it
-    // with the stub would drop the messages this phone already has.
-    if (get().chats.find((chat) => chat.id === activeId)?.remote) return;
-    try {
-      const chat = await mobile.getChat(activeId);
-      if (read !== chatRead) return;
-      if (
-        get().activeId === activeId &&
-        !get().streams[activeId] &&
-        !get().activity[activeId]
-      ) {
-        set({ messages: chat.messages });
-      }
-    } catch {
-      // It was deleted on another computer.
-      if (read === chatRead && get().activeId === activeId) {
-        set({ activeId: null, messages: [] });
-      }
+    if (activeId && !chats.some((chat) => chat.id === activeId)) {
+      set({
+        activeId: null,
+        messages: [],
+        hasMoreBefore: false,
+        loadingBefore: false,
+      });
     }
   },
 
@@ -342,15 +351,33 @@ export const useMobileChat = create<MobileState>((set, get) => ({
     const previous = get().activeId;
     if (previous && previous !== chatId) void mobile.unsubscribeChat(previous);
     void mobile.subscribeChat(chatId);
-    set({ activeId: chatId, error: null });
+    opening = { id: chatId, rows: [] };
+    set({
+      activeId: chatId,
+      messages: [],
+      hasMoreBefore: false,
+      loadingBefore: false,
+      error: null,
+    });
     try {
-      const chat = await mobile.getChat(chatId);
-      // A turn may have started while the list was open; the reload wins only
-      // when nothing is streaming into this chat.
+      // The newest page this phone holds, at once. A chat the account knows
+      // but this phone has not loaded yet answers empty; its rows follow as
+      // hook://chat-rows, and older history through loadBefore.
+      const view = await mobile.openChat(chatId);
+      const buffered = opening?.id === chatId ? opening.rows : [];
+      if (opening?.id === chatId) opening = null;
       if (get().activeId !== chatId) return;
-      if (!get().streams[chatId]) set({ messages: chat.messages });
+      set((state) => ({
+        messages: view.messages,
+        hasMoreBefore: view.hasMoreBefore,
+        loadingBefore: false,
+        chats: upsert(state.chats, view.meta),
+      }));
+      // Rows that changed while the chat was opening are newer than the
+      // window it answered with: they go on top of it, in arrival order.
+      for (const event of buffered) get().handleRows(event);
       void get().refreshContext(chatId);
-      if (chat.meta.remote) {
+      if (view.meta.remote) {
         // The cache is instant; the owner's copy is the truth. Offline leaves
         // the cache on screen rather than an empty conversation.
         void mobile
@@ -383,6 +410,16 @@ export const useMobileChat = create<MobileState>((set, get) => ({
           .catch(() => undefined);
       }
     } catch (error) {
+      if (opening?.id === chatId) opening = null;
+      if (get().activeId === chatId) {
+        void mobile.unsubscribeChat(chatId);
+        set({
+          activeId: null,
+          messages: [],
+          hasMoreBefore: false,
+          loadingBefore: false,
+        });
+      }
       set({ error: message(error) });
     }
   },
@@ -393,6 +430,8 @@ export const useMobileChat = create<MobileState>((set, get) => ({
     set((state) => ({
       activeId: null,
       messages: [],
+      hasMoreBefore: false,
+      loadingBefore: false,
       draft: "",
       error: null,
       composerFocus: state.composerFocus + 1,
@@ -405,6 +444,8 @@ export const useMobileChat = create<MobileState>((set, get) => ({
       chats: upsert(state.chats, meta),
       activeId: meta.id,
       messages: [],
+      hasMoreBefore: false,
+      loadingBefore: false,
       draft: "",
       error: null,
     }));
@@ -414,7 +455,45 @@ export const useMobileChat = create<MobileState>((set, get) => ({
   back() {
     const previous = get().activeId;
     if (previous) void mobile.unsubscribeChat(previous);
-    set({ activeId: null, messages: [], draft: "" });
+    set({
+      activeId: null,
+      messages: [],
+      hasMoreBefore: false,
+      loadingBefore: false,
+      draft: "",
+    });
+  },
+
+  async loadBefore() {
+    const { activeId, hasMoreBefore, loadingBefore, messages } = get();
+    if (!activeId || !hasMoreBefore || loadingBefore || messages.length === 0) {
+      return;
+    }
+    const before = messages[0].id;
+    set({ loadingBefore: true });
+    try {
+      const page = await mobile.chatBefore(activeId, before, 40);
+      // The reader may have left the chat while the page was on its way.
+      if (get().activeId !== activeId) return;
+      set((state) => {
+        if (state.activeId !== activeId) return {};
+        // A chat-rows event that landed meanwhile may have brought some of
+        // these rows already; prepending one twice would duplicate its key.
+        const known = new Set(state.messages.map((message) => message.id));
+        return {
+          messages: [
+            ...page.messages.filter((message) => !known.has(message.id)),
+            ...state.messages,
+          ],
+          hasMoreBefore: page.hasMoreBefore,
+          loadingBefore: false,
+        };
+      });
+    } catch {
+      // Offline, or the window moved on: clear the flag and let a retry come
+      // from the next scroll to the top.
+      if (get().activeId === activeId) set({ loadingBefore: false });
+    }
   },
 
   setDraft(value) {
@@ -465,7 +544,14 @@ export const useMobileChat = create<MobileState>((set, get) => ({
       const open = get().activeId === id;
       set({
         chats: await mobile.listChats(),
-        ...(open ? { activeId: null, messages: [] } : {}),
+        ...(open
+          ? {
+              activeId: null,
+              messages: [],
+              hasMoreBefore: false,
+              loadingBefore: false,
+            }
+          : {}),
       });
     } catch (error) {
       set({ error: message(error) });
@@ -474,7 +560,7 @@ export const useMobileChat = create<MobileState>((set, get) => ({
 
   async send() {
     if (!connectedProvider(get().settings)) return;
-    const { draft, draftImages, activeId, messages } = get();
+    const { draft, draftImages, activeId, commands } = get();
     const typed = draft.trim();
     // Answers picked on the last turn's questions ride with this message, or
     // are the message when nothing was typed.
@@ -485,55 +571,62 @@ export const useMobileChat = create<MobileState>((set, get) => ({
       restorePendingAnswers(questionKey, taken);
       return;
     }
-    set({
+    const images = draftImages.map((image) => ({
+      dataUrl: image.dataUrl,
+      width: image.width,
+      height: image.height,
+    }));
+    // The row the backend stores under the same id, so what appears on screen
+    // IS the stored row; its chat-rows arrival clears `pending`. A command is
+    // run, not stored as a message: no row to show, or none would ever settle.
+    const row: Message | null = isCommand(text, commands)
+      ? null
+      : {
+          id: crypto.randomUUID(),
+          role: "user",
+          content: text,
+          createdAt: Date.now(),
+          status: "complete",
+          pending: true,
+        };
+    set((state) => ({
       draft: "",
       draftImages: [],
       error: null,
       // Only while the chat id is unknown: from an open chat the event already
       // knows which one it belongs to.
       sending: !activeId,
-    });
+      messages: row ? [...state.messages, row] : state.messages,
+      // The line reads "Thinking…" the moment the send leaves; the turn's own
+      // stream events keep it until the turn ends.
+      ...(activeId ? { activity: { ...state.activity, [activeId]: [] } } : {}),
+    }));
     try {
-      const chatId = await mobile.sendMessage(
-        activeId,
-        text,
-        draftImages.map((image) => ({
-          dataUrl: image.dataUrl,
-          width: image.width,
-          height: image.height,
-        })),
-      );
-      // A new conversation answered on another machine streams over the relay:
-      // subscribe to the id the send just made.
-      if (!activeId) void mobile.subscribeChat(chatId);
-      // The `started` event may already have opened this chat (a new chat's
-      // stream can beat the command's return value). Only fill the gap if not.
-      if (get().activeId !== chatId) {
-        set({
-          activeId: chatId,
-          messages: [
-            ...messages,
-            ...(text
-              ? [
-                  {
-                    id: "pending",
-                    role: "user" as const,
-                    content: text,
-                    status: "complete" as const,
-                    pending: true,
-                  },
-                ]
-              : []),
-          ],
-        });
-      }
-      if (!get().chats.some((chat) => chat.id === chatId)) {
-        const chats = await mobile.listChats();
-        set({ chats });
+      const chatId = await mobile.sendMessage(activeId, text, images, row?.id);
+      if (!activeId) {
+        // A new conversation answered on another machine streams over the
+        // relay: subscribe to the id the send just made.
+        void mobile.subscribeChat(chatId);
+        // The new chat's rows can beat the command's return value and have
+        // already opened it; fill the gap only when no chat is open.
+        if (get().activeId === null) set({ activeId: chatId });
+        if (!get().chats.some((chat) => chat.id === chatId)) {
+          const chats = await mobile.listChats();
+          set({ chats });
+        }
       }
     } catch (error) {
       restorePendingAnswers(questionKey, taken);
-      set({ draft: typed, draftImages, error: message(error) });
+      set((state) => ({
+        draft: typed,
+        draftImages,
+        error: message(error),
+        // The optimistic row was never stored: take it back.
+        messages: row
+          ? state.messages.filter((message) => message.id !== row.id)
+          : state.messages,
+        ...(activeId ? { activity: without(state.activity, activeId) } : {}),
+      }));
     } finally {
       set({ sending: false });
     }
@@ -898,6 +991,8 @@ export const useMobileChat = create<MobileState>((set, get) => ({
           chats: [],
           activeId: null,
           messages: [],
+          hasMoreBefore: false,
+          loadingBefore: false,
           draftImages: [],
           sync: null,
           devices: null,
@@ -960,6 +1055,80 @@ export const useMobileChat = create<MobileState>((set, get) => ({
     void get().refreshChats();
   },
 
+  /**
+   * A hook://chat-rows patch: the persisted rows, order and meta that changed.
+   * Applied in place to the open chat; for any other chat only the meta is
+   * worth taking (its list row), since its messages are not on screen.
+   */
+  handleRows(event) {
+    const { chatId, rows, removed, order, meta } = event;
+    // Rows that land while a chat is being opened are newer than the window
+    // open_chat will answer with: they wait and go on top of it.
+    if (opening?.id === chatId) {
+      opening.rows.push(event);
+      return;
+    }
+    const before = get();
+    // A new chat's first rows can beat send_message's answer: while a send is
+    // in flight and no chat is open, the event naming the optimistic row is
+    // the chat being created, so adopt it. Anything else arriving in that
+    // window (a sync delta, a turn in another chat) only updates the list.
+    const pending = new Set(
+      before.messages.filter((message) => message.pending).map((message) => message.id),
+    );
+    const adopt =
+      before.sending &&
+      before.activeId === null &&
+      pending.size > 0 &&
+      (rows.some((row) => pending.has(row.id)) ||
+        Boolean(order?.some((id) => pending.has(id))));
+    set((state) => {
+      const known = state.chats.find((chat) => chat.id === chatId);
+      const chats = meta ? upsert(state.chats, cachedMeta(meta, known)) : state.chats;
+      if (state.activeId !== chatId && !adopt) {
+        return chats === state.chats ? state : { chats };
+      }
+      const live = state.streams[chatId];
+      // A round that wrote its rows streams its next answer into a fresh
+      // placeholder: the live block follows the row it is drawing into and
+      // starts empty, so what settled into the rows above is not drawn twice.
+      const fresh = live
+        ? rows.find(
+            (row) =>
+              row.role === "assistant" &&
+              row.status === "streaming" &&
+              row.id !== live.messageId,
+          )
+        : undefined;
+      const streams = fresh
+        ? {
+            ...state.streams,
+            [chatId]: {
+              messageId: fresh.id,
+              text: fresh.content ?? "",
+              reasoning: fresh.reasoning ?? "",
+            },
+          }
+        : state.streams;
+      // A meta-only event (a rename, a pin) changes no row: the window stays.
+      if (!rows.length && !removed.length && order === undefined) {
+        return { chats, streams };
+      }
+      const patch = applyRows(state.messages, rows, removed, order);
+      return {
+        chats,
+        streams,
+        ...(adopt ? { activeId: chatId } : {}),
+        messages: patch.messages,
+        ...(patch.hasMoreBefore === undefined
+          ? {}
+          : { hasMoreBefore: patch.hasMoreBefore }),
+      };
+    });
+    // Adopted before send_message answered: subscribe now, as send() will.
+    if (adopt) void mobile.subscribeChat(chatId);
+  },
+
   handleEvent(chatId, event) {
     const state = get();
     // A turn this phone did not see start (opened mid-turn, or synced from the
@@ -975,40 +1144,37 @@ export const useMobileChat = create<MobileState>((set, get) => ({
             state.chats.find((chat) => chat.id === chatId),
           ),
         );
-        // This chat is on screen, or it is the one being created right now.
+        // This chat is on screen, or it is the one being created right now
+        // (its rows may not have been adopted yet). The turn's rows arrive via
+        // hook://chat-rows; `started` only announces it and opens its live block.
         const adopt =
-          state.activeId === chatId || (state.sending && state.activeId === null);
-        // A started event in the middle of a running turn is the agent folding
-        // its own context: the reply is still going, so the activity line and
-        // the note it carries stay. The streamed text starts over for the fresh
-        // placeholder the next round streams into.
-        const midTurn =
-          state.activeId === chatId &&
-          state.messages.some(
-            (message) => message.role === "assistant" && message.status === "streaming",
-          ) &&
-          event.messages.some(
-            (message) => message.role === "assistant" && message.status === "streaming",
-          );
+          state.activeId !== chatId &&
+          state.sending &&
+          state.activeId === null;
+        // A started event can announce a rewrite of the same running turn (the
+        // agent folded its own context): when the row the reply is streaming
+        // into is the one the live block already draws into, what it has
+        // streamed so far stays instead of starting over.
+        const placeholder =
+          state.activeId === chatId ? streamingRow(state.messages) : null;
+        const live = state.streams[chatId];
         set({
           chats,
-          streams: { ...state.streams, [chatId]: { text: "", reasoning: "" } },
-          activity: midTurn ? state.activity : { ...state.activity, [chatId]: [] },
-          notes: midTurn ? state.notes : without(state.notes, chatId),
-          ...(adopt
-            ? {
-                activeId: chatId,
-                // The event carries the saved copy of the message this send
-                // optimistically showed. Dropping the optimistic one here (by
-                // its flag, never by its text) is what keeps the first message
-                // of a new chat from appearing twice; identical messages a
-                // person sends on purpose are still each their own row.
-                messages: mergeMessages(
-                  state.messages.filter((message) => !message.pending),
-                  event.messages,
-                ),
-              }
-            : {}),
+          // A new turn opens the activity line with "Thinking"; the next model
+          // call of the same turn leaves what is already queued. A note cannot
+          // outlive the turn it described.
+          activity: state.activity[chatId]
+            ? state.activity
+            : { ...state.activity, [chatId]: [] },
+          notes: state.activity[chatId] ? state.notes : without(state.notes, chatId),
+          streams:
+            live && live.messageId !== null && live.messageId === placeholder
+              ? state.streams
+              : {
+                  ...state.streams,
+                  [chatId]: { messageId: placeholder, text: "", reasoning: "" },
+                },
+          ...(adopt ? { activeId: chatId } : {}),
         });
         return;
       }
@@ -1115,53 +1281,32 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         return;
       }
       case "done": {
-        // A turn's done is sent for more than the end of its reply: a question
-        // card shown or answered and a picture made mid-turn each announce the
-        // chat as it now stands. While a reply is still streaming the turn goes
-        // on, so what it has written so far stays on screen with it.
-        const running = event.messages.some(
-          (message) =>
-            message.role === "assistant" && message.status === "streaming",
+        // The turn's settled rows already arrived via hook://chat-rows; `done`
+        // only says whether the turn goes on. `running` true keeps the live
+        // block and the activity line (another round, or still streaming).
+        const chats = upsert(
+          state.chats,
+          cachedMeta(
+            event.meta,
+            state.chats.find((chat) => chat.id === chatId),
+          ),
         );
         const streams = { ...state.streams };
-        if (!running) delete streams[chatId];
-        else if (state.activeId === chatId) {
-          // A round's rows are written mid-turn and the reply goes on streaming
-          // into a fresh placeholder after them: what streams next belongs to
-          // that placeholder, not to the one whose rows were just written.
-          const previous = [...state.messages]
-            .reverse()
-            .find((message) => message.role === "assistant" && message.status === "streaming");
-          const placeholder = [...event.messages]
-            .reverse()
-            .find((message) => message.role === "assistant" && message.status === "streaming");
-          if (placeholder && previous && placeholder.id !== previous.id) {
-            streams[chatId] = { text: "", reasoning: "" };
-          }
-        }
-        // A reply that ended in a tool call hands the turn to the next model
-        // call, so the activity line keeps what it has — otherwise the fold
-        // collapses and reopens on every tool round. Anything else is the end
-        // of the turn. The desktop store makes the same distinction.
-        const last = [...event.messages]
-          .reverse()
-          .find((message) => message.role === "assistant");
         const activity = { ...state.activity };
-        if (!running && (!last || !last.toolCalls?.length)) delete activity[chatId];
+        if (!event.running) {
+          delete streams[chatId];
+          delete activity[chatId];
+        }
         set({
+          chats,
           streams,
           activity,
-          notes:
-            running || last?.toolCalls?.length
-              ? state.notes
-              : without(state.notes, chatId),
-          ...(state.activeId === chatId
-            ? { messages: mergeMessages(state.messages, event.messages) }
-            : {}),
+          notes: event.running ? state.notes : without(state.notes, chatId),
         });
         // A finished turn is when the title is generated, so the list's order
-        // and the row's preview are stale until it is read again.
-        if (state.activeId === chatId) void get().refreshContext(chatId);
+        // and the row's preview are stale until it is read again. The context
+        // meter is re-read once the turn is over, not at every mid-turn done.
+        if (!event.running && state.activeId === chatId) void get().refreshContext(chatId);
         void mobile
           .listChats()
           .then((chats) => set({ chats }))
@@ -1169,11 +1314,24 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         return;
       }
       case "error": {
+        const chats = upsert(
+          state.chats,
+          cachedMeta(
+            event.meta,
+            state.chats.find((chat) => chat.id === chatId),
+          ),
+        );
         const streams = { ...state.streams };
         delete streams[chatId];
         const activity = { ...state.activity };
         delete activity[chatId];
-        set({ streams, activity, notes: without(state.notes, chatId), error: event.message });
+        set({
+          chats,
+          streams,
+          activity,
+          notes: without(state.notes, chatId),
+          error: event.message,
+        });
         if (state.activeId === chatId) void get().refreshContext(chatId);
         return;
       }
@@ -1226,9 +1384,21 @@ function openStream(
           .find((message) => message.role === "assistant" && message.status === "streaming")
       : undefined;
   return {
+    messageId: streaming?.id ?? null,
     text: streaming?.content ?? "",
     reasoning: streaming?.reasoning ?? "",
   };
+}
+
+/** The assistant row a conversation is streaming a reply into right now. */
+function streamingRow(messages: Message[]): string | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role === "assistant" && message.status === "streaming") {
+      return message.id;
+    }
+  }
+  return null;
 }
 
 /** A turn that ended without this phone seeing its `done`: a row still marked
@@ -1254,6 +1424,80 @@ function without<T>(record: Record<string, T>, key: string): Record<string, T> {
 function mergeMessages(local: Message[], incoming: Message[]): Message[] {
   const known = new Set(incoming.map((message) => message.id));
   return [...incoming, ...local.filter((message) => !known.has(message.id))];
+}
+
+/**
+ * The contract's applyRows: merge a hook://chat-rows patch into the open
+ * chat's messages. Merging by id is safe when a row arrives twice (a question
+ * event also persists its row).
+ */
+function applyRows(
+  messages: Message[],
+  rows: Message[],
+  removed: string[],
+  order?: string[],
+): { messages: Message[]; hasMoreBefore?: boolean } {
+  const gone = new Set(removed);
+  const byId = new Map<string, Message>();
+  for (const message of messages) {
+    if (!gone.has(message.id)) byId.set(message.id, message);
+  }
+  for (const row of rows) byId.set(row.id, row);
+  if (order) {
+    const listed = new Set(order);
+    const next = order
+      .map((id) => byId.get(id))
+      .filter((row): row is Message => Boolean(row));
+    const placed = new Set(next.map((row) => row.id));
+    // Rows the backend has not placed yet — the optimistic row of a send it
+    // has not stored, or a row that arrived without its order slot — stay at
+    // the end, in the order they were on screen.
+    for (const message of messages) {
+      if (listed.has(message.id) || placed.has(message.id)) continue;
+      const row = byId.get(message.id);
+      if (row) {
+        next.push(row);
+        placed.add(row.id);
+      }
+    }
+    for (const row of rows) {
+      if (placed.has(row.id)) continue;
+      next.push(row);
+      placed.add(row.id);
+    }
+    return {
+      messages: next,
+      hasMoreBefore: next.length > 0 && order[0] !== next[0].id,
+    };
+  }
+  const next: Message[] = [];
+  for (const message of messages) {
+    // Removed rows are gone; rows that exist are replaced in place.
+    if (gone.has(message.id)) continue;
+    const row = byId.get(message.id);
+    if (!row) continue;
+    next.push(row);
+    byId.delete(message.id);
+  }
+  // Rows that are new are appended at the end in the order of the rows array.
+  for (const row of rows) {
+    const pending = byId.get(row.id);
+    if (!pending) continue;
+    next.push(pending);
+    byId.delete(row.id);
+  }
+  return { messages: next };
+}
+
+/**
+ * Whether the text names a command the composer offers. The backend runs a
+ * command and stores no message row for it, so no optimistic row is shown.
+ */
+function isCommand(text: string, commands: SlashCommand[]): boolean {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("/")) return false;
+  const word = trimmed.slice(1).split(/\s+/)[0]?.toLowerCase() ?? "";
+  return commands.some((command) => command.name.toLowerCase() === word);
 }
 
 function upsert(chats: ChatMeta[], meta: ChatMeta): ChatMeta[] {

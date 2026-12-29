@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -93,6 +94,19 @@ export interface ThreadProps<M extends ChatMessage> {
   /** Extra classes for the scroller, so a dock can restyle it. */
   className?: string;
   /**
+   * There are older messages than the ones given: what the store holds is the
+   * newest page of the conversation. Scrolling near the top asks for the page
+   * before it, with `onLoadBefore`.
+   */
+  hasMoreBefore?: boolean;
+  /** The older page is on its way right now. */
+  loadingBefore?: boolean;
+  /**
+   * Read the page of history before the first message. Without it the thread
+   * offers no paging at all, whatever `hasMoreBefore` says.
+   */
+  onLoadBefore?: () => void;
+  /**
    * Show the per-turn speed line under a reply. Products pass the account's
    * advanced-mode switch: with it off the line is not drawn at all.
    */
@@ -126,6 +140,9 @@ export function Thread<M extends ChatMessage>({
   renderExtras,
   onScrollDown,
   className,
+  hasMoreBefore = false,
+  loadingBefore = false,
+  onLoadBefore,
   showStats = false,
 }: ThreadProps<M>) {
   const ref = useRef<HTMLDivElement>(null);
@@ -145,6 +162,21 @@ export function Thread<M extends ChatMessage>({
   const pinFrame = useRef(0);
   const knownUsers = useRef<Set<string>>(new Set());
   const [atBottom, setAtBottom] = useState(true);
+  // The thread as it stood when it was last drawn — its first and last row and
+  // its height — so a page of older history can be measured against it. And
+  // the request in flight, so a fast scroll does not send it twice.
+  const older = useRef<{
+    first: string | null;
+    last: string | null;
+    height: number;
+    start: boolean;
+  }>({ first: null, last: null, height: 0, start: false });
+  const asking = useRef(false);
+  const justPrepended = useRef(false);
+  // A page of older history was read into this thread: the quiet line at its
+  // top says the conversation begins here instead of leaving the reader
+  // guessing after an hour of scrolling.
+  const [startReached, setStartReached] = useState(false);
 
   /** Stay at the last message. */
   const pin = useCallback(() => {
@@ -292,6 +324,51 @@ export function Thread<M extends ChatMessage>({
     };
   }, [pin]);
 
+  // Older history read into the thread grows it above the reader, and what
+  // they are reading must not move. The new height is measured before the
+  // browser paints, and the scroll is pushed down by exactly what the page
+  // added above them — the loading row going away is part of that, because the
+  // thread's height is the whole of it. A thread the reader is pinned to the
+  // bottom of is left to its pinning: there is nothing to hold still.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const first = messages[0]?.id ?? null;
+    const last = messages[messages.length - 1]?.id ?? null;
+    const height = el.scrollHeight;
+    const prev = older.current;
+    // Another conversation in the same thread element: nothing to keep still,
+    // and no beginning to announce.
+    if (prev.first !== null && first !== prev.first && last !== prev.last) {
+      setStartReached(false);
+    }
+    const prepended =
+      prev.first !== null && first !== prev.first && last === prev.last;
+    // The line saying the history starts here is drawn above the first row:
+    // it moves what is under it, so it is held still like a page is.
+    const began =
+      startReached && !prev.start && first === prev.first && last === prev.last;
+    if ((prepended || began) && !stick.current) {
+      const added = height - prev.height;
+      if (added > 0) {
+        el.scrollTop += added;
+        lastTop.current = el.scrollTop;
+        selfTop.current = el.scrollTop;
+      }
+    }
+    if (prepended) setStartReached(!hasMoreBefore);
+    justPrepended.current = prepended;
+    // The answer is in (a page, or a failure that left the page where it was):
+    // the next scroll to the top may ask again.
+    if (!loadingBefore) asking.current = false;
+    // The browser's own anchoring is off while the page is on its way (see
+    // onScroll); it goes back on the moment the answer has landed.
+    if (el.style.overflowAnchor === "none" && !asking.current) {
+      el.style.overflowAnchor = "";
+    }
+    older.current = { first, last, height, start: startReached };
+  });
+
   useEffect(() => {
     // A message the reader wrote is the one thing that always comes back into
     // view: they sent it, so it is what they are looking at. Waiting for the
@@ -310,7 +387,11 @@ export function Thread<M extends ChatMessage>({
       if (!knownUsers.current.has(block.key)) sent = true;
     }
     knownUsers.current = users;
-    if (blocks.length > prevCount.current && sent) stick.current = true;
+    // History read above the reader is not a message they sent: it must not
+    // pull the view down to the bottom of the thread.
+    const fromHistory = justPrepended.current;
+    justPrepended.current = false;
+    if (blocks.length > prevCount.current && sent && !fromHistory) stick.current = true;
     prevCount.current = blocks.length;
     if (stick.current) pin();
   }, [blocks, streamText, streamReasoning, pin]);
@@ -344,6 +425,19 @@ export function Thread<M extends ChatMessage>({
     const previous = lastTop.current;
     lastTop.current = top;
     const bottom = el.scrollHeight - top - el.clientHeight < 72;
+    if (!jumping.current && top < 160 && hasMoreBefore && onLoadBefore && !asking.current) {
+      // Near the top of the history and the store holds only the newest page:
+      // ask for the one before it. `asking` keeps a fast scroll from sending
+      // the same request twice before the store has drawn its answer, and the
+      // browser's own scroll anchoring is stood down for the two frames the
+      // page takes to land — the measurement above is the only thing that may
+      // move the reader, or it would be moved twice.
+      if (!loadingBefore) {
+        asking.current = true;
+        el.style.overflowAnchor = "none";
+        onLoadBefore();
+      }
+    }
     // Our own pinning lands here too, and a reply has usually grown underneath
     // it by the time this event arrives: the position is the one we wrote, but
     // the bottom is further down than it was, so `bottom` is false. Reading
@@ -368,6 +462,18 @@ export function Thread<M extends ChatMessage>({
       onScroll={onScroll}
     >
       <div className="thread-inner" ref={innerRef}>
+        {loadingBefore ? (
+          <div className="thread-earlier" role="status">
+            <span className="thread-earlier-dots" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+            <span>Loading earlier messages</span>
+          </div>
+        ) : startReached && !hasMoreBefore && messages.length > 0 ? (
+          <div className="thread-start">Start of conversation</div>
+        ) : null}
         {blocks.map((block) => {
           if (block.type === "compaction") {
             return <CompactionItem key={block.key} message={block.message} />;

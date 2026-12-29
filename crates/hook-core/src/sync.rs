@@ -32,7 +32,7 @@ use crate::git::{self, GitRuntime};
 use crate::memory::{Entry, MemoryStore};
 use crate::projects::ProjectsStore;
 use crate::settings::SettingsStore;
-use crate::store::{now_ms, sha256_hex, Chat, ChatMeta, Store, KIND_CODING};
+use crate::store::{now_ms, sha256_hex, ChatMeta, ChatPage, Message, Store};
 
 const CYCLE: Duration = Duration::from_secs(15);
 const MAX_BACKOFF: Duration = Duration::from_secs(120);
@@ -44,6 +44,8 @@ const MAX_BATCH: usize = 10;
 const MAX_BATCH_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PREPARED_PER_CYCLE: usize = 3;
 const MEDIA_MEMORY: usize = 2000;
+/// How many messages an opening window carries (the thread's first page).
+const TAIL: usize = 30;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -114,6 +116,11 @@ struct SyncState {
     /// Stubs whose chat was deleted here; sent once, then forgotten.
     #[serde(default)]
     pending_stub_deletes: Vec<String>,
+    /// Whether this workspace has been reconciled with the row-protocol
+    /// account state (the one-time manifest compare after the change from
+    /// whole-document sync). Reset when a different account takes over.
+    #[serde(default)]
+    reconciled: bool,
 }
 
 /// What the Settings sheet (and support) can show without exposing any git.
@@ -192,6 +199,12 @@ pub struct SyncEngine {
     /// has never stored one must not be told anything by a device that never
     /// changed one either.
     compact_seed_attempted: AtomicBool,
+    /// Chats whose window is open on this device right now (subscribe_chat):
+    /// their deltas are pulled as soon as the feed says they changed.
+    open_chats: Mutex<HashSet<String>>,
+    /// Chats a window asked to refresh now (open_chat): drained at the top of
+    /// the next cycle, before the rest of its work.
+    refresh: Mutex<HashSet<String>>,
 }
 
 impl SyncEngine {
@@ -246,6 +259,8 @@ impl SyncEngine {
             provider_sync: tokio::sync::Mutex::new(()),
             advanced_seed_attempted: AtomicBool::new(false),
             compact_seed_attempted: AtomicBool::new(false),
+            open_chats: Mutex::new(HashSet::new()),
+            refresh: Mutex::new(HashSet::new()),
         };
         // A device that has never synced uploads the whole local history once.
         if engine.auth.required() && engine.state.lock().map(|s| s.owner.is_empty()).unwrap_or(true) {
@@ -266,12 +281,7 @@ impl SyncEngine {
             view.state = "off".into();
             view.message = None;
         }
-        view.pending = self
-            .state
-            .lock()
-            .map(|s| s.pending_chats.len())
-            .unwrap_or(0)
-            .max(self.store.dirty_count());
+        view.pending = self.store.pending_count();
         view.cursor = lock(&self.state).cursor;
         view
     }
@@ -401,12 +411,19 @@ impl SyncEngine {
         }
         lock(&self.view).state = "syncing".into();
         self.configure_git().await;
+        // A workspace that synced under the whole-document protocol has no
+        // per-chat revisions yet: compare it with the account once (hashes
+        // only) before anything is pushed or pulled.
+        self.reconcile(&token).await?;
         self.push_chats(&token).await?;
         // A stub is a convenience for other devices; an older account service
         // without the route must not stop ordinary chats from syncing.
         if let Err(error) = self.push_remote_stubs(&token).await {
             eprintln!("hook: remote chat stubs: {error}");
         }
+        // A window that was just opened wants its newest rows before anything
+        // else this cycle does.
+        self.refresh_wanted(&token).await;
         self.push_projects(&token).await?;
         self.push_memory(&token).await?;
         // The personal endpoint is small but is a credential: push what this
@@ -609,6 +626,22 @@ impl SyncEngine {
         self.parse(response).await
     }
 
+    /// A GET that answers the status too: a chat that is not on the account
+    /// (404) or a window whose anchor vanished (409) are answers, not failures.
+    async fn get_status(&self, token: &str, path: &str) -> Result<(u16, Value), String> {
+        let response = self
+            .client
+            .get(self.url(path))
+            .bearer_auth(token)
+            .header("x-hook-device", self.auth.device_id())
+            .send()
+            .await
+            .map_err(|e| format!("Could not reach Hook: {e}"))?;
+        let status = response.status().as_u16();
+        let value: Value = response.json().await.unwrap_or(Value::Null);
+        Ok((status, value))
+    }
+
     async fn put(&self, token: &str, path: &str, body: Value) -> Result<Value, String> {
         let response = self
             .client
@@ -780,117 +813,205 @@ impl SyncEngine {
         self.push_chats(&token).await
     }
 
-    async fn push_chats(&self, token: &str) -> Result<(), String> {
-        let mut ids = self.store.dirty_ids();
-        for id in lock(&self.state).pending_chats.clone() {
-            if !ids.contains(&id) {
-                ids.push(id);
-            }
+    /// One-time hand-over from the whole-document sync to rows. A chat this
+    /// store already holds but the account has no revision for (created before
+    /// the change, or here since) is compared with the account by its manifest
+    /// hash: equal means there is nothing to send or fetch for it (only meta
+    /// that differs is uploaded); different means the account has to merge it,
+    /// so the whole local chat is queued against base rev 0.
+    async fn reconcile(&self, token: &str) -> Result<(), String> {
+        if lock(&self.state).reconciled {
+            return Ok(());
         }
-        ids.sort();
-        ids.dedup();
-        // A coding-agent chat is this computer's own: its folder, its session
-        // file and its engine process do not exist elsewhere, so uploading it
-        // would hand another machine a conversation it cannot continue. Ids
-        // still in the queue from an older build (a delete, a restore) are
-        // dropped here rather than retried forever.
-        let local: std::collections::HashSet<String> = self
-            .store
-            .list()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|meta| meta.is_local_only())
-            .map(|meta| meta.id)
-            .collect();
-        if !local.is_empty() {
-            for id in &ids {
-                if local.contains(id) {
-                    self.store.clear_dirty(id);
+        let unsynced = self.store.unsynced_chats()?;
+        if !unsynced.is_empty() {
+            let mut server: HashMap<String, (i64, i64, Option<String>, ChatMeta)> = HashMap::new();
+            let mut cursor = 0i64;
+            let mut pages = 0;
+            loop {
+                let response = self
+                    .get(
+                        token,
+                        &format!("/api/sync/v2/changes?since={cursor}&limit=100"),
+                    )
+                    .await?;
+                for change in response["changes"].as_array().cloned().unwrap_or_default() {
+                    let seq = change["seq"].as_i64().unwrap_or(cursor);
+                    cursor = cursor.max(seq);
+                    if change["kind"] != "chat" || change["deleted"].as_bool() == Some(true) {
+                        continue;
+                    }
+                    let id = change["id"].as_str().unwrap_or_default().to_string();
+                    let Ok(meta) = serde_json::from_value::<ChatMeta>(change["meta"].clone()) else {
+                        continue;
+                    };
+                    let rev = change["rev"].as_i64().unwrap_or(0);
+                    let order_rev = change["orderRev"].as_i64().unwrap_or(0);
+                    let manifest = change["manifest"].as_str().map(str::to_string);
+                    server.insert(id, (rev, order_rev, manifest, meta));
+                }
+                pages += 1;
+                if response["hasMore"].as_bool() != Some(true) || pages > 500 {
+                    break;
                 }
             }
-            ids.retain(|id| !local.contains(id));
+            for (id, meta, manifest) in unsynced {
+                match server.get(&id) {
+                    Some((rev, order_rev, server_manifest, server_meta)) => {
+                        let same = manifest.is_some() && manifest == *server_manifest;
+                        if same {
+                            let meta_dirty = crate::chatdb::canonical_meta(&meta)
+                                != crate::chatdb::canonical_meta(server_meta);
+                            self.store
+                                .adopt_synced(&id, *rev, *order_rev, &meta, meta_dirty)?;
+                        } else {
+                            self.store.mark_chat_dirty(&id)?;
+                        }
+                    }
+                    None => self.store.mark_chat_dirty(&id)?,
+                }
+            }
         }
+        lock(&self.state).reconciled = true;
+        self.save_state()?;
+        Ok(())
+    }
+
+    /// Upload the pictures a pushed batch of rows names, and record the digest
+    /// on any attachment saved before digests were kept.
+    async fn prepare_media(&self, token: &str, payload: &mut crate::chatdb::PushPayload) {
+        for (rid, body) in payload.rows.iter_mut() {
+            let Ok(mut message) = serde_json::from_str::<Message>(body) else {
+                continue;
+            };
+            let mut learned = false;
+            for attachment in &mut message.attachments {
+                let missing = attachment
+                    .sha256
+                    .as_deref()
+                    .map(str::is_empty)
+                    .unwrap_or(true);
+                if !missing {
+                    continue;
+                }
+                if let Ok(path) = self.store.image_file(&payload.id, &attachment.id) {
+                    if let Ok(bytes) = fs::read(&path) {
+                        attachment.sha256 = Some(sha256_hex(&bytes));
+                        learned = true;
+                    }
+                }
+            }
+            if learned {
+                *body = crate::chatdb::canonical_message(&message);
+                let digests: Vec<(String, String)> = message
+                    .attachments
+                    .iter()
+                    .filter_map(|a| a.sha256.clone().map(|d| (a.id.clone(), d)))
+                    .collect();
+                let _ = self.store.update_message(&payload.id, rid, |stored| {
+                    for attachment in &mut stored.attachments {
+                        let missing = attachment.sha256.as_deref().map(str::is_empty).unwrap_or(true);
+                        if !missing {
+                            continue;
+                        }
+                        if let Some((_, digest)) = digests.iter().find(|(id, _)| id == &attachment.id) {
+                            attachment.sha256 = Some(digest.clone());
+                        }
+                    }
+                });
+            }
+            for attachment in &message.attachments {
+                let Some(digest) = attachment.sha256.clone().filter(|d| !d.is_empty()) else {
+                    continue;
+                };
+                if lock(&self.media_seen).contains(digest.as_str()) {
+                    continue;
+                }
+                let Ok(path) = self.store.image_file(&payload.id, &attachment.id) else {
+                    continue;
+                };
+                let Ok(bytes) = fs::read(&path) else {
+                    continue;
+                };
+                let response = self
+                    .client
+                    .put(self.url(&format!("/api/sync/media/{digest}")))
+                    .bearer_auth(token)
+                    .header(reqwest::header::CONTENT_TYPE, attachment.mime.clone())
+                    .body(bytes)
+                    .send()
+                    .await;
+                match response {
+                    Ok(response) if response.status().is_success() => {
+                        self.remember_media(digest.as_str())
+                    }
+                    Ok(response) => {
+                        eprintln!("hook: picture upload failed ({})", response.status())
+                    }
+                    Err(error) => eprintln!("hook: picture upload failed: {error}"),
+                }
+            }
+        }
+    }
+
+    /// One chat's entry in a POST /api/sync/v2/chats body.
+    fn push_entry(payload: &crate::chatdb::PushPayload) -> Value {
+        if payload.tombstone {
+            return json!({ "id": payload.id, "deleted": true, "updatedAt": payload.updated_at });
+        }
+        let mut entry = json!({
+            "id": payload.id,
+            "meta": payload.meta,
+            "baseRev": payload.base_rev,
+            "baseOrderRev": payload.base_order_rev,
+        });
+        if let Some(order) = &payload.order {
+            entry["order"] = json!(order);
+        }
+        if !payload.rows.is_empty() {
+            let rows: Vec<Value> = payload
+                .rows
+                .iter()
+                .filter_map(|(_, body)| serde_json::from_str::<Value>(body).ok())
+                .collect();
+            entry["rows"] = json!(rows);
+        }
+        if !payload.removed.is_empty() {
+            entry["removed"] = json!(payload.removed);
+        }
+        if payload.restored {
+            entry["restored"] = json!(true);
+        }
+        entry
+    }
+
+    /// Upload the chats that changed here: only the rows, the meta and the
+    /// order that changed, never the whole conversation.
+    async fn push_chats(&self, token: &str) -> Result<(), String> {
+        let ids = self.store.dirty_ids();
         if ids.is_empty() {
             return Ok(());
         }
-        // Persist the intention before the first byte: a crash mid-upload then
-        // resumes from the same list instead of forgetting it.
-        lock(&self.state).pending_chats = ids.clone();
-        self.save_state()?;
-
-        // Serialize first, so batches can be split by real size (one chat with
-        // a long tool transcript can be megabytes on its own).
-        let restored = self.store.restored_ids();
-        let mut prepared: Vec<(String, Value, i64)> = Vec::new();
-        let mut retry: Vec<String> = Vec::new();
+        // Build every payload first. A chat whose reply is streaming right here
+        // (without a lease) has nothing to send yet: it waits for its turn.
+        let mut prepared: Vec<crate::chatdb::PushPayload> = Vec::new();
         for id in &ids {
-            match self.store.load(id) {
-                Ok(mut chat) => {
-                    // A reply still streaming is normally kept local until it
-                    // finishes. A chat running under a turn lease is the
-                    // exception: its finished rounds are checkpointed after
-                    // every round, and another of the account's machines needs
-                    // them to take the conversation over if this one stops. The
-                    // lease epoch is what tells the merge whose copy wins.
-                    if chat
-                        .messages
-                        .iter()
-                        .any(|message| message.status == "streaming")
-                        && chat.meta.lease_epoch.is_none()
-                    {
-                        retry.push(id.clone());
-                        continue;
-                    }
-                    self.upload_media(token, &mut chat).await;
-                    let version = chat.meta.updated_at;
-                    let mut value = serde_json::to_value(&chat).map_err(|e| e.to_string())?;
-                    // A leased turn's finished rounds travel so another host can
-                    // take the chat over. Its *live* placeholder travels too, but
-                    // marked `interrupted`: a copy saying "streaming" on a device
-                    // with no stream is a bubble that spins forever, while an
-                    // interrupted last reply is exactly what the other hosts look
-                    // for — the chat stopped between two rounds, with everything
-                    // written so far in it.
-                    if let Some(messages) = value.get_mut("messages").and_then(|m| m.as_array_mut()) {
-                        for message in messages.iter_mut() {
-                            if message.get("status").and_then(|s| s.as_str()) == Some("streaming") {
-                                message["status"] = json!("interrupted");
-                            }
-                        }
-                    }
-                    if restored.iter().any(|entry| entry == id) {
-                        value["restored"] = json!(true);
-                    }
-                    let size = serde_json::to_vec(&value).map(|bytes| bytes.len()).unwrap_or(0);
-                    if size > MAX_BATCH_BYTES {
-                        // The account accepts up to 8 MB per conversation. A
-                        // half-uploaded history would be worse than an honest
-                        // local-only chat, so leave it here and say so once.
-                        eprintln!(
-                            "hook: conversation {} is too large to sync ({size} bytes); it stays local",
-                            chat.meta.id
-                        );
-                        self.store.clear_dirty(id);
-                        continue;
-                    }
-                    prepared.push((id.clone(), value, version));
+            if let Some(mut payload) = self.store.push_payload(id)? {
+                if !payload.tombstone && !payload.restored {
+                    self.prepare_media(token, &mut payload).await;
                 }
-                Err(_) => prepared.push((
-                    id.clone(),
-                    json!({ "id": id, "deleted": true, "updatedAt": now_ms() }),
-                    0,
-                )),
+                prepared.push(payload);
             }
         }
-
+        if prepared.is_empty() {
+            return Ok(());
+        }
         let mut index = 0;
         while index < prepared.len() {
             let mut end = index;
             let mut bytes = 0usize;
             while end < prepared.len() && end - index < MAX_BATCH {
-                let size = serde_json::to_string(&prepared[end].1)
-                    .map(|text| text.len())
-                    .unwrap_or(0);
+                let size = Self::push_entry(&prepared[end]).to_string().len();
                 if end > index && bytes + size > MAX_BATCH_BYTES {
                     break;
                 }
@@ -899,190 +1020,97 @@ impl SyncEngine {
             }
             let batch = &prepared[index..end];
             index = end;
-
-            let sends: Vec<Value> = batch.iter().map(|(_, value, _)| value.clone()).collect();
-            let versions: Vec<(String, i64)> = batch
-                .iter()
-                .map(|(id, _, version)| (id.clone(), *version))
-                .collect();
+            let entries: Vec<Value> = batch.iter().map(Self::push_entry).collect();
             let response = self
-                .post(token, "/api/sync/chats", json!({ "chats": sends }))
+                .post(token, "/api/sync/v2/chats", json!({ "chats": entries }))
                 .await?;
-            let mut applied: Vec<String> = Vec::new();
+            let mut touched: Vec<String> = Vec::new();
             if let Some(results) = response["results"].as_array() {
                 for result in results {
                     let Some(id) = result["id"].as_str() else {
                         continue;
                     };
-                    if result["deleted"].as_bool() == Some(true) {
-                        self.store.remove_synced(id);
-                        applied.push(id.to_string());
-                    } else if let Some(chat_value) = result.get("chat") {
-                        match serde_json::from_value::<Chat>(chat_value.clone()) {
-                            Ok(mut chat) => {
-                                if self.local_wins(id, &chat) {
-                                    // The turn wrote while this request was in
-                                    // flight, so the merged copy predates the
-                                    // reply. Keep the file; the next cycle
-                                    // merges both sides again.
-                                    continue;
-                                }
-                                match self.store.save_remote(&mut chat) {
-                                    Ok(true) => applied.push(id.to_string()),
-                                    Ok(false) => {}
-                                    Err(error) => {
-                                        eprintln!("hook: could not apply a synced chat: {error}")
-                                    }
-                                }
-                            }
-                            Err(error) => {
-                                eprintln!("hook: the account returned a broken chat: {error}")
-                            }
-                        }
+                    let Some(sent) = batch.iter().find(|p| p.id == id) else {
+                        continue;
+                    };
+                    if self.apply_push_result(token, sent, result).await? {
+                        touched.push(id.to_string());
                     }
                 }
             }
-            for (id, version) in &versions {
-                // A merged chat replaced the local copy, so its old version is
-                // no longer the file's version; an accepted result is enough to
-                // stop uploading it.
-                if applied.iter().any(|entry| entry == id) {
-                    self.store.clear_dirty(id);
-                } else {
-                    self.store.clear_dirty_if(id, *version);
-                }
+            if !touched.is_empty() {
+                (self.emit)(
+                    "hook://sync",
+                    json!({ "chats": true, "ids": touched, "at": now_ms() }),
+                );
             }
-            self.store.clear_restored(&restored);
         }
-
-        // Whatever is still dirty (a save that happened mid-upload, or a chat
-        // that was streaming) stays queued for the next cycle.
-        let mut pending = self.store.dirty_ids();
-        pending.extend(retry);
-        pending.sort();
-        pending.dedup();
-        lock(&self.state).pending_chats = pending;
-        self.save_state()
+        Ok(())
     }
 
-    /// True when this machine's copy has moved past the copy the account wants
-    /// to apply, so the incoming one must not replace it.
-    ///
-    /// A chat is never uploaded while a turn is writing it, so the account's
-    /// copy is a snapshot from before the reply existed. Comparing stamps is the
-    /// only thing that tells them apart: a picture upload keeps one request in
-    /// flight for seconds, long enough for the reply to be written and accepted
-    /// as "not streaming" — which is how a finished answer was deleted and the
-    /// chat came back looking stopped. The next push merges both sides.
-    fn local_wins(&self, id: &str, remote: &Chat) -> bool {
-        let remote_at = remote.meta.updated_at;
-        let Ok(local) = self.store.load(id) else {
-            return false;
-        };
-        // Ownership epoch first: the machine that holds the newer turn lease
-        // owns the chat, so its copy is applied even when this machine wrote a
-        // stale round later (a suspended phone's clock may be ahead).
-        let local_epoch = local.meta.lease_epoch.unwrap_or(0);
-        let remote_epoch = remote.meta.lease_epoch.unwrap_or(0);
-        if local_epoch != remote_epoch {
-            return local_epoch > remote_epoch;
-        }
-        // A turn that has not finished is never uploaded at all; its stamp may
-        // even be equal when two saves share a millisecond.
-        local.meta.updated_at > remote_at
-            || local
-                .messages
-                .iter()
-                .any(|message| message.status == "streaming")
-    }
-
-    /// Upload every picture on this chat once. A failed picture never blocks
-    /// the conversation itself; the next push retries it.
-    async fn upload_media(&self, token: &str, chat: &mut Chat) {
-        let mut learned = false;
-        let mut uploads: Vec<(String, String, Vec<u8>)> = Vec::new();
-        for message in &mut chat.messages {
-            for attachment in &mut message.attachments {
-                let digest = match attachment.sha256.clone() {
-                    Some(digest) if !digest.is_empty() => digest,
-                    _ => match self.store.image_file(&chat.meta.id, &attachment.id) {
-                        Ok(path) => match fs::read(&path) {
-                            Ok(bytes) => {
-                                let digest = sha256_hex(&bytes);
-                                attachment.sha256 = Some(digest.clone());
-                                learned = true;
-                                digest
-                            }
-                            Err(_) => continue,
-                        },
-                        Err(_) => continue,
-                    },
-                };
-                if lock(&self.media_seen).contains(&digest) {
-                    continue;
-                }
-                if let Ok(path) = self.store.image_file(&chat.meta.id, &attachment.id) {
-                    if let Ok(bytes) = fs::read(&path) {
-                        uploads.push((digest, attachment.mime.clone(), bytes));
-                    }
-                }
+    /// Apply the account's answer for one pushed chat. True when something
+    /// changed that a window drawing the list should hear about.
+    async fn apply_push_result(
+        &self,
+        token: &str,
+        sent: &crate::chatdb::PushPayload,
+        result: &Value,
+    ) -> Result<bool, String> {
+        let id = sent.id.as_str();
+        if result["deleted"].as_bool() == Some(true) {
+            if sent.tombstone {
+                // The account has the tombstone; the chat stays in this
+                // machine's trash for its week.
+                self.store.clear_sent(sent)?;
+            } else {
+                // Deleted on another device while this one still had it.
+                self.store.remove_synced(id);
             }
+            return Ok(true);
         }
-        if learned {
-            // A picture stored before digests were recorded at save time. Put
-            // the digest on the chat as it is *now*: this request's copy is a
-            // snapshot, and writing it back would undo whatever the turn wrote
-            // while the upload was in flight.
-            let digests: HashMap<String, String> = chat
-                .messages
-                .iter()
-                .flat_map(|message| message.attachments.iter())
-                .filter_map(|attachment| {
-                    attachment
-                        .sha256
-                        .clone()
-                        .map(|digest| (attachment.id.clone(), digest))
-                })
-                .collect();
-            if self.store.load(&chat.meta.id).is_ok() {
-                let chat_id = chat.meta.id.clone();
-                let _ = self.store.update(&chat_id, |current| {
-                    for message in &mut current.messages {
-                        for attachment in &mut message.attachments {
-                            let missing = attachment
-                                .sha256
-                                .as_deref()
-                                .map(str::is_empty)
-                                .unwrap_or(true);
-                            if !missing {
-                                continue;
-                            }
-                            if let Some(digest) = digests.get(&attachment.id) {
-                                attachment.sha256 = Some(digest.clone());
-                                current.meta.updated_at = now_ms();
-                            }
-                        }
-                    }
-                });
-            }
+        // What the account accepted is no longer dirty — unless it changed here
+        // while the request was in flight (a reply being written, a rename).
+        self.store.clear_sent(sent)?;
+        if result["deltaMore"].as_bool() == Some(true) {
+            // The answer carried more than one response holds: pull the delta
+            // from the base this push was built on.
+            self.pull_delta_from(token, id, sent.base_rev, sent.base_order_rev)
+                .await?;
+            return Ok(true);
         }
-        for (digest, mime, bytes) in uploads {
-            let response = self
-                .client
-                .put(self.url(&format!("/api/sync/media/{digest}")))
-                .bearer_auth(token)
-                .header(reqwest::header::CONTENT_TYPE, mime)
-                .body(bytes)
-                .send()
-                .await;
-            match response {
-                Ok(response) if response.status().is_success() => self.remember_media(&digest),
-                Ok(response) => {
-                    eprintln!("hook: picture upload failed ({})", response.status())
-                }
-                Err(error) => eprintln!("hook: picture upload failed: {error}"),
-            }
+        let rev = result["rev"].as_i64().unwrap_or(sent.base_rev);
+        let order_rev = result["orderRev"].as_i64().unwrap_or(sent.base_order_rev);
+        let meta: Option<ChatMeta> = result
+            .get("meta")
+            .filter(|m| !m.is_null())
+            .and_then(|m| serde_json::from_value(m.clone()).ok());
+        let order: Option<Vec<String>> = result
+            .get("order")
+            .filter(|o| !o.is_null())
+            .and_then(|o| serde_json::from_value(o.clone()).ok());
+        let rows: Vec<Message> = result
+            .get("upserts")
+            .and_then(|r| serde_json::from_value(r.clone()).ok())
+            .unwrap_or_default();
+        let removed: Vec<String> = result
+            .get("removed")
+            .and_then(|r| serde_json::from_value(r.clone()).ok())
+            .unwrap_or_default();
+        let _ = self.download_media_rows(token, id, &rows).await;
+        let outcome = self.store.apply_delta(
+            id,
+            rev,
+            order_rev,
+            order.as_deref(),
+            &rows,
+            &removed,
+            meta.as_ref(),
+        )?;
+        if let Some(meta) = &meta {
+            let _ = self.store.set_meta_from_server(id, meta)?;
         }
+        let _ = outcome;
+        Ok(true)
     }
 
     fn remember_media(&self, digest: &str) {
@@ -1515,23 +1543,28 @@ impl SyncEngine {
     }
 
     // ── pull ────────────────────────────────────────────────────────────
+
+    /// Pull the account's meta feed since the cursor; then refresh every chat
+    /// that is open here — its delta, or its first window when the local
+    /// store only had its name.
     async fn pull(&self, token: &str) -> Result<(), String> {
         let mut cursor = lock(&self.state).cursor;
         let mut chats_changed = false;
         let mut projects_changed = false;
         let mut memory_changed = false;
+        let mut touched: Vec<String> = Vec::new();
+        let open: HashSet<String> = lock(&self.open_chats).clone();
+        let mut refresh: Vec<String> = Vec::new();
         let mut pages = 0;
         loop {
             let response = self
                 .get(
                     token,
-                    &format!("/api/sync/changes?since={cursor}&limit=100"),
+                    &format!("/api/sync/v2/changes?since={cursor}&limit=100"),
                 )
                 .await?;
             let changes = response["changes"].as_array().cloned().unwrap_or_default();
             let mut last = cursor;
-            let mut deferred = false;
-
             for change in changes {
                 let kind = change["kind"].as_str().unwrap_or_default();
                 let seq = change["seq"].as_i64().unwrap_or(last);
@@ -1541,39 +1574,23 @@ impl SyncEngine {
                         if change["deleted"].as_bool() == Some(true) {
                             self.store.remove_synced(&id);
                             chats_changed = true;
-                        } else {
-                            let mut chat: Chat = match serde_json::from_value(change["chat"].clone())
-                            {
-                                Ok(chat) => chat,
-                                Err(error) => {
-                                    eprintln!("hook: skipping an unreadable synced chat: {error}");
-                                    last = seq;
-                                    continue;
+                            touched.push(id.clone());
+                        } else if let Ok(meta) =
+                            serde_json::from_value::<ChatMeta>(change["meta"].clone())
+                        {
+                            match self.store.apply_feed_meta(&id, &meta) {
+                                Ok((_, changed)) => {
+                                    if changed {
+                                        chats_changed = true;
+                                        touched.push(id.clone());
+                                    }
                                 }
-                            };
-                            // Never replace a conversation that is being
-                            // written right now, and never a copy this machine
-                            // has moved past: the incoming copy cannot show a
-                            // turn that has not been uploaded. The next push
-                            // merges both sides and the union comes back.
-                            if self.local_wins(&id, &chat) {
-                                last = seq;
-                                continue;
-                            }
-                            if !self.download_media(token, &chat).await {
-                                // A transient picture failure: keep the cursor
-                                // where it is and retry the whole chat later.
-                                deferred = true;
-                                break;
-                            }
-                            match self.store.save_remote(&mut chat) {
-                                Ok(true) => chats_changed = true,
-                                // This machine is ahead of the account: keep
-                                // the local copy and push it next cycle.
-                                Ok(false) => {}
                                 Err(error) => {
-                                    eprintln!("hook: could not apply a synced chat: {error}")
+                                    eprintln!("hook: could not apply a chat's meta: {error}")
                                 }
+                            }
+                            if open.contains(&id) && !refresh.contains(&id) {
+                                refresh.push(id.clone());
                             }
                         }
                     }
@@ -1639,21 +1656,27 @@ impl SyncEngine {
                 }
                 last = seq;
             }
-
             cursor = last;
             lock(&self.state).cursor = cursor;
             self.save_state()?;
             pages += 1;
-            if deferred || response["hasMore"].as_bool() != Some(true) || pages > 50 {
+            if response["hasMore"].as_bool() != Some(true) || pages > 50 {
                 break;
             }
         }
-
+        // A chat whose window is open here follows the account at once: its
+        // delta, or the tail window when its rows were never fetched.
+        for id in &refresh {
+            if let Err(error) = self.refresh_chat(token, id).await {
+                eprintln!("hook: could not refresh the open chat: {error}");
+            }
+        }
         if chats_changed || projects_changed || memory_changed {
             (self.emit)(
                 "hook://sync",
                 json!({
                     "chats": chats_changed,
+                    "ids": touched,
                     "projects": projects_changed,
                     "memory": memory_changed,
                     "at": now_ms(),
@@ -1663,12 +1686,292 @@ impl SyncEngine {
         Ok(())
     }
 
-    /// Download the pictures this chat references. Returns false only for a
-    /// failure worth retrying (network or a server error); a 404 means the
-    /// other device never managed to upload it, which retrying cannot fix.
-    async fn download_media(&self, token: &str, chat: &Chat) -> bool {
+    /// Chats a window asked for (open_chat woke the engine). Drained at the
+    /// top of a cycle so opening one is answered before the rest of the cycle.
+    async fn refresh_wanted(&self, token: &str) {
+        let pending: Vec<String> = {
+            let mut set = lock(&self.refresh);
+            set.drain().collect()
+        };
+        let open: HashSet<String> = lock(&self.open_chats).clone();
+        for id in pending {
+            // The window that asked may already be on another chat.
+            if !open.is_empty() && !open.contains(&id) {
+                continue;
+            }
+            if let Err(error) = self.refresh_chat(token, &id).await {
+                eprintln!("hook: could not refresh a chat: {error}");
+            }
+        }
+    }
+
+    /// Bring one chat's local copy up to the account: the tail window when the
+    /// local store only has the chat's name, otherwise the delta since its rev.
+    /// Emits hook://chat-rows when anything changed.
+    pub async fn refresh_chat(&self, token: &str, id: &str) -> Result<(), String> {
+        let Some(head) = self.store.head(id)? else {
+            return Ok(());
+        };
+        if head.meta.is_local_only() || head.trashed {
+            return Ok(());
+        }
+        if !head.ordered {
+            return self.fetch_window_head(token, id).await;
+        }
+        self.pull_delta_from(token, id, head.rev, head.order_rev).await
+    }
+
+    /// Fetch a chat's tail window and adopt its order.
+    async fn fetch_window_head(&self, token: &str, id: &str) -> Result<(), String> {
+        let (status, value) = self
+            .get_status(token, &format!("/api/sync/v2/chats/{id}/window?limit={TAIL}"))
+            .await?;
+        if status == 404 {
+            // The account has no such chat (yet): a chat created here and not
+            // pushed yet is fine; one that was deleted elsewhere is dropped.
+            let local = self.store.head(id)?.map(|h| h.rev).unwrap_or(0);
+            if local > 0 {
+                self.store.remove_synced(id);
+                (self.emit)(
+                    "hook://sync",
+                    json!({ "chats": true, "ids": [id], "at": now_ms() }),
+                );
+            }
+            return Ok(());
+        }
+        if !(200..300).contains(&status) {
+            return Err(sync_error(&value, status));
+        }
+        self.apply_window_value(token, id, &value).await?;
+        Ok(())
+    }
+
+    async fn apply_window_value(
+        &self,
+        token: &str,
+        id: &str,
+        value: &Value,
+    ) -> Result<crate::chatdb::ApplyOutcome, String> {
+        let rev = value["rev"].as_i64().unwrap_or(0);
+        let order_rev = value["orderRev"].as_i64().unwrap_or(0);
+        let order: Vec<String> = value
+            .get("order")
+            .and_then(|o| serde_json::from_value(o.clone()).ok())
+            .unwrap_or_default();
+        let rows: Vec<Message> = value
+            .get("rows")
+            .and_then(|r| serde_json::from_value(r.clone()).ok())
+            .unwrap_or_default();
+        let meta: Option<ChatMeta> = value
+            .get("meta")
+            .filter(|m| !m.is_null())
+            .and_then(|m| serde_json::from_value(m.clone()).ok());
+        let _ = self.download_media_rows(token, id, &rows).await;
+        let outcome = self
+            .store
+            .apply_window(id, meta.as_ref(), rev, order_rev, &order, &rows)?;
+        Ok(outcome)
+    }
+
+    /// Pull a chat's rows changed since 'since' and apply them.
+    async fn pull_delta_from(
+        &self,
+        token: &str,
+        id: &str,
+        since: i64,
+        orev: i64,
+    ) -> Result<(), String> {
+        let mut rev = since;
+        let mut order_rev = orev;
+        let mut guard = 0;
+        loop {
+            let (status, value) = self
+                .get_status(
+                    token,
+                    &format!("/api/sync/v2/chats/{id}/messages?since={rev}&orev={order_rev}&limit=500"),
+                )
+                .await?;
+            if status == 404 {
+                let local = self.store.head(id)?.map(|h| h.rev).unwrap_or(0);
+                if local > 0 {
+                    self.store.remove_synced(id);
+                    (self.emit)(
+                        "hook://sync",
+                        json!({ "chats": true, "ids": [id], "at": now_ms() }),
+                    );
+                }
+                return Ok(());
+            }
+            if !(200..300).contains(&status) {
+                return Err(sync_error(&value, status));
+            }
+            let next_rev = value["rev"].as_i64().unwrap_or(rev);
+            let next_orev = value["orderRev"].as_i64().unwrap_or(order_rev);
+            let local_rev = self.store.head(id)?.map(|h| h.rev).unwrap_or(0);
+            if next_rev < local_rev {
+                // An answer older than what this store already applied (a push
+                // landed meanwhile). Nothing to do.
+                return Ok(());
+            }
+            let order: Option<Vec<String>> = value
+                .get("order")
+                .filter(|o| !o.is_null())
+                .and_then(|o| serde_json::from_value(o.clone()).ok());
+            let rows: Vec<Message> = value
+                .get("upserts")
+                .and_then(|r| serde_json::from_value(r.clone()).ok())
+                .unwrap_or_default();
+            let removed: Vec<String> = value
+                .get("removed")
+                .and_then(|r| serde_json::from_value(r.clone()).ok())
+                .unwrap_or_default();
+            let meta: Option<ChatMeta> = value
+                .get("meta")
+                .filter(|m| !m.is_null())
+                .and_then(|m| serde_json::from_value(m.clone()).ok());
+            let _ = self.download_media_rows(token, id, &rows).await;
+            let _outcome = self.store.apply_delta(
+                id,
+                next_rev,
+                next_orev,
+                order.as_deref(),
+                &rows,
+                &removed,
+                meta.as_ref(),
+            )?;
+            let more = value["hasMore"].as_bool() == Some(true) && next_rev > rev;
+            if more {
+                rev = next_rev;
+                order_rev = next_orev;
+                guard += 1;
+                if guard > 200 {
+                    break;
+                }
+                continue;
+            }
+            break;
+        }
+        Ok(())
+    }
+
+    /// Refresh one chat from the account now: the window when the local store
+    /// only has its name, otherwise the delta since its rev. Used before a turn
+    /// a controller asked this machine to run (turn.start), where the chat is
+    /// not open in any window here.
+    pub async fn refresh_chat_now(&self, id: &str) -> Result<(), String> {
+        if !self.auth.required() {
+            return Ok(());
+        }
+        let Some(token) = self.auth.token() else {
+            return Ok(());
+        };
+        self.refresh_chat(&token, id).await
+    }
+
+    /// The history page before one message, from the account (the caller has
+    /// already checked the local store does not hold it).
+    pub async fn page_before(
+        &self,
+        id: &str,
+        before_id: &str,
+        limit: usize,
+    ) -> Result<ChatPage, String> {
+        if let Some(page) = self.store.page_before(id, before_id, limit)? {
+            if page.complete {
+                return Ok(page);
+            }
+        }
+        let token = self
+            .auth
+            .token()
+            .ok_or_else(|| "Sign in to read older messages.".to_string())?;
+        let (status, value) = self
+            .get_status(
+                &token,
+                &format!("/api/sync/v2/chats/{id}/window?before={before_id}&limit={limit}"),
+            )
+            .await?;
+        if status == 409 {
+            return Err("stale_window".into());
+        }
+        if !(200..300).contains(&status) {
+            return Err(sync_error(&value, status));
+        }
+        let rows: Vec<Message> = value
+            .get("rows")
+            .and_then(|r| serde_json::from_value(r.clone()).ok())
+            .unwrap_or_default();
+        let has_more_before = value["hasMoreBefore"].as_bool().unwrap_or(false);
+        let _ = self.download_media_rows(&token, id, &rows).await;
+        let _ = self.store.apply_page(id, &rows)?;
+        Ok(ChatPage {
+            messages: rows,
+            has_more_before,
+            complete: true,
+        })
+    }
+
+    /// Make sure the whole chat is on this machine before a turn reads it: the
+    /// engine replays the conversation from the store. Fetches the missing
+    /// pages from the account (the tail when the order is not known, then the
+    /// pages before it) until every ordered message has its row here.
+    pub async fn ensure_complete(&self, id: &str) -> Result<(), String> {
+        if self.store.is_complete(id) {
+            return Ok(());
+        }
+        let Some(head) = self.store.head(id)? else {
+            return Err("Chat not found".into());
+        };
+        if head.meta.is_local_only() {
+            return Ok(());
+        }
+        let token = self.auth.token().ok_or_else(|| {
+            "This conversation is still loading and you are not signed in.".to_string()
+        })?;
+        if !head.ordered {
+            self.fetch_window_head(&token, id).await?;
+        }
+        let mut guard = 0;
+        loop {
+            if self.store.is_complete(id) {
+                return Ok(());
+            }
+            let Some(anchor) = self.store.fill_anchor(id)? else {
+                if self.store.is_complete(id) {
+                    return Ok(());
+                }
+                return Err("This conversation could not be loaded completely.".into());
+            };
+            let (status, value) = self
+                .get_status(
+                    &token,
+                    &format!("/api/sync/v2/chats/{id}/window?before={anchor}&limit=200"),
+                )
+                .await?;
+            if !(200..300).contains(&status) {
+                return Err(sync_error(&value, status));
+            }
+            let rows: Vec<Message> = value
+                .get("rows")
+                .and_then(|r| serde_json::from_value(r.clone()).ok())
+                .unwrap_or_default();
+            if rows.is_empty() {
+                return Err("This conversation could not be loaded completely.".into());
+            }
+            let _ = self.download_media_rows(&token, id, &rows).await;
+            let _ = self.store.apply_page(id, &rows)?;
+            guard += 1;
+            if guard > 500 {
+                return Err("This conversation is too long to load right now.".into());
+            }
+        }
+    }
+
+    /// Download the pictures the rows name. Returns false when a picture
+    /// failed for a reason worth retrying later.
+    async fn download_media_rows(&self, token: &str, chat_id: &str, rows: &[Message]) -> bool {
         let mut retry = false;
-        for message in &chat.messages {
+        for message in rows {
             for attachment in &message.attachments {
                 let Some(digest) = attachment
                     .sha256
@@ -1677,10 +1980,7 @@ impl SyncEngine {
                 else {
                     continue;
                 };
-                if self
-                    .store
-                    .image_exists(&chat.meta.id, &attachment.id)
-                {
+                if self.store.image_exists(chat_id, &attachment.id) {
                     continue;
                 }
                 let response = self
@@ -1693,11 +1993,9 @@ impl SyncEngine {
                     Ok(response) if response.status().is_success() => {
                         match response.bytes().await {
                             Ok(bytes) => {
-                                if let Err(error) = self.store.write_remote_image(
-                                    &chat.meta.id,
-                                    attachment,
-                                    &bytes,
-                                ) {
+                                if let Err(error) =
+                                    self.store.write_remote_image(chat_id, attachment, &bytes)
+                                {
                                     eprintln!("hook: could not store a synced picture: {error}");
                                 }
                             }
@@ -1721,6 +2019,24 @@ impl SyncEngine {
         }
         !retry
     }
+
+    /// A window opened on this chat: its delta follows the account while it is
+    /// on screen.
+    pub fn note_open(&self, chat_id: &str) {
+        lock(&self.open_chats).insert(chat_id.to_string());
+    }
+
+    pub fn note_closed(&self, chat_id: &str) {
+        lock(&self.open_chats).remove(chat_id);
+    }
+
+    /// A window asked for this chat's newest state (open_chat). The next cycle
+    /// refreshes it first.
+    pub fn wake_chat(&self, chat_id: &str) {
+        lock(&self.refresh).insert(chat_id.to_string());
+        self.notify.notify_one();
+    }
+
 
     // ── project repositories ────────────────────────────────────────────
     async fn prepare_projects(&self) {
@@ -1800,6 +2116,39 @@ impl SyncEngine {
 /// all, or a gateway status (502, 503, 504) while the server restarts for a
 /// deploy. `parse` reports the bare status code when the response carried no
 /// JSON error of its own, which is what a gateway's own page looks like.
+/// The sentence for an answer that is not a success.
+fn sync_error(value: &Value, status: u16) -> String {
+    let message = value
+        .get("error")
+        .and_then(|error| error.get("message"))
+        .and_then(|message| message.as_str())
+        .unwrap_or_default();
+    if message.is_empty() {
+        format!("Hook sync: {status}")
+    } else {
+        format!("Hook sync: {message}")
+    }
+}
+
+/// The payload of a hook://chat-rows event: the persisted rows that changed
+/// for a chat (a delta the window applies by message id).
+pub(crate) fn chat_rows_json(
+    chat_id: &str,
+    rows: &[Message],
+    removed: &[String],
+    order: Option<&[String]>,
+    meta: Option<&ChatMeta>,
+) -> Value {
+    let mut payload = json!({ "chatId": chat_id, "rows": rows, "removed": removed });
+    if let Some(order) = order {
+        payload["order"] = json!(order);
+    }
+    if let Some(meta) = meta {
+        payload["meta"] = json!(meta);
+    }
+    payload
+}
+
 fn transient_sync_failure(error: &str) -> bool {
     error.starts_with("Could not reach")
         || matches!(error, "Hook sync: 502" | "Hook sync: 503" | "Hook sync: 504")
@@ -1809,7 +2158,7 @@ fn transient_sync_failure(error: &str) -> bool {
 mod tests {
     use super::*;
     use crate::auth::StoredSession;
-    use crate::store::Message;
+    use crate::store::{Chat, Message};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -1960,7 +2309,419 @@ mod tests {
         }
     }
 
+    /// A tiny account service that speaks the row protocol: the same endpoints
+    /// and the same merge rules as server/sync.mjs (v2) — enough for a real
+    /// cycle. A test mutates it directly to play "the other computer".
+    #[derive(Default, Clone)]
+    struct FakeChat {
+        meta: Value,
+        rev: i64,
+        order_rev: i64,
+        order: Vec<String>,
+        rows: HashMap<String, (Value, i64)>,
+        removed: HashMap<String, i64>,
+        seq: i64,
+        deleted: bool,
+    }
+
+    #[derive(Default)]
+    struct FakeAccount {
+        chats: HashMap<String, FakeChat>,
+        seq: i64,
+    }
+
+    impl FakeAccount {
+        fn manifest(chat: &FakeChat) -> String {
+            let mut parts = String::new();
+            for id in &chat.order {
+                if let Some((value, _)) = chat.rows.get(id) {
+                    let body = serde_json::to_string(value).unwrap_or_default();
+                    parts.push_str(id);
+                    parts.push(':');
+                    parts.push_str(&crate::store::sha256_hex(body.as_bytes()));
+                    parts.push('\n');
+                }
+            }
+            crate::store::sha256_hex(parts.as_bytes())
+        }
+
+        /// Another computer adds or changes one row of a chat.
+        fn other_device_row(&mut self, id: &str, row: Value, updated_at: i64) {
+            let chat = self.chats.entry(id.to_string()).or_default();
+            let mid = row["id"].as_str().unwrap_or_default().to_string();
+            let next = chat.rev + 1;
+            if !chat.order.contains(&mid) {
+                chat.order.push(mid.clone());
+                chat.order_rev += 1;
+            }
+            chat.rows.insert(mid, (row, next));
+            chat.rev = next;
+            let count = Self::visible(chat).len();
+            if let Some(meta) = chat.meta.as_object_mut() {
+                meta.insert("updatedAt".into(), json!(updated_at));
+                meta.insert("messageCount".into(), json!(count));
+            }
+            self.seq += 1;
+            chat.seq = self.seq;
+        }
+
+        fn visible(chat: &FakeChat) -> Vec<&Value> {
+            chat.order
+                .iter()
+                .filter_map(|id| chat.rows.get(id).map(|(row, _)| row))
+                .filter(|row| row["hidden"] != true && row["role"] != "tool")
+                .collect()
+        }
+
+        fn feed(&self, since: i64) -> Value {
+            let mut changes: Vec<Value> = Vec::new();
+            for (id, chat) in &self.chats {
+                if chat.seq <= since {
+                    continue;
+                }
+                if chat.deleted {
+                    changes.push(json!({
+                        "kind": "chat", "id": id, "seq": chat.seq, "deleted": true,
+                        "updatedAt": chat.meta["updatedAt"],
+                    }));
+                } else {
+                    changes.push(json!({
+                        "kind": "chat", "id": id, "seq": chat.seq, "deleted": false,
+                        "updatedAt": chat.meta["updatedAt"], "rev": chat.rev,
+                        "orderRev": chat.order_rev, "manifest": Self::manifest(chat),
+                        "meta": chat.meta,
+                    }));
+                }
+            }
+            changes.sort_by_key(|change| change["seq"].as_i64().unwrap_or(0));
+            let cursor = changes
+                .last()
+                .map(|change| change["seq"].as_i64().unwrap_or(since))
+                .unwrap_or(since);
+            json!({ "cursor": cursor, "hasMore": false, "changes": changes })
+        }
+
+        fn delta(&self, id: &str, since: i64, orev: i64) -> Value {
+            let Some(chat) = self.chats.get(id).filter(|chat| !chat.deleted) else {
+                return json!({ "error": { "code": "not_found", "message": "not found" } });
+            };
+            let upserts: Vec<Value> = chat
+                .order
+                .iter()
+                .filter_map(|mid| {
+                    let (value, rev) = chat.rows.get(mid)?;
+                    (*rev > since).then(|| value.clone())
+                })
+                .collect();
+            let mut removed: Vec<String> = chat
+                .removed
+                .iter()
+                .filter(|(_, rev)| **rev > since)
+                .map(|(id, _)| id.clone())
+                .collect();
+            removed.sort();
+            let mut out = json!({
+                "rev": chat.rev, "orderRev": chat.order_rev, "hasMore": false,
+                "upserts": upserts, "removed": removed, "meta": chat.meta,
+            });
+            if orev == 0 || chat.order_rev > orev {
+                out["order"] = json!(chat.order);
+            }
+            out
+        }
+
+        fn window(&self, id: &str, before: Option<&str>, limit: usize) -> Value {
+            let Some(chat) = self.chats.get(id).filter(|chat| !chat.deleted) else {
+                return json!({ "error": { "code": "not_found", "message": "not found" } });
+            };
+            let end = match before {
+                None => chat.order.len(),
+                Some(anchor) => match chat.order.iter().position(|mid| mid == anchor) {
+                    Some(at) => at,
+                    None => return json!({ "error": { "code": "stale_window", "message": "stale" } }),
+                },
+            };
+            let start = end.saturating_sub(limit);
+            let rows: Vec<Value> = chat.order[start..end]
+                .iter()
+                .filter_map(|mid| chat.rows.get(mid).map(|(row, _)| row.clone()))
+                .collect();
+            json!({
+                "rev": chat.rev, "orderRev": chat.order_rev, "meta": chat.meta,
+                "order": chat.order, "rows": rows, "hasMoreBefore": start > 0,
+            })
+        }
+
+        fn push(&mut self, body: &Value) -> Value {
+            let mut results = Vec::new();
+            for entry in body["chats"].as_array().cloned().unwrap_or_default() {
+                let id = entry["id"].as_str().unwrap_or_default().to_string();
+                if entry["deleted"].as_bool() == Some(true) {
+                    let chat = self.chats.entry(id.clone()).or_default();
+                    chat.deleted = true;
+                    self.seq += 1;
+                    chat.seq = self.seq;
+                    results.push(json!({
+                        "id": id, "seq": chat.seq, "deleted": true,
+                        "rev": chat.rev, "orderRev": chat.order_rev,
+                    }));
+                    continue;
+                }
+                let chat = self.chats.entry(id.clone()).or_default();
+                if chat.deleted && entry["restored"] != true {
+                    results.push(json!({ "id": id, "seq": chat.seq, "deleted": true, "rev": chat.rev }));
+                    continue;
+                }
+                let restored = chat.deleted;
+                let base_rev = entry["baseRev"].as_i64().unwrap_or(0);
+                let base_order_rev = entry["baseOrderRev"].as_i64().unwrap_or(0);
+                let mut changed = false;
+                if restored {
+                    chat.deleted = false;
+                    chat.rows.clear();
+                    chat.removed.clear();
+                    chat.order.clear();
+                    changed = true;
+                }
+                let next_rev = chat.rev + 1;
+                let mut touched: HashMap<String, (Value, i64)> = HashMap::new();
+                let mut sent_same: HashSet<String> = HashSet::new();
+                let mut new_ids: Vec<String> = Vec::new();
+                for row in entry["rows"].as_array().cloned().unwrap_or_default() {
+                    let mid = row["id"].as_str().unwrap_or_default().to_string();
+                    let stored = chat.rows.get(&mid).map(|(value, _)| value.clone());
+                    let keep_stored = stored.as_ref().is_some_and(|stored| {
+                        stored["status"] == "complete"
+                            && matches!(
+                                row["status"].as_str(),
+                                Some("streaming" | "aborted" | "interrupted")
+                            )
+                    });
+                    if keep_stored {
+                        continue;
+                    }
+                    if stored.as_ref() == Some(&row) {
+                        sent_same.insert(mid);
+                        continue;
+                    }
+                    if stored.is_none() {
+                        new_ids.push(mid.clone());
+                    }
+                    touched.insert(mid, (row, next_rev));
+                    changed = true;
+                }
+                let mut removed_now: Vec<String> = Vec::new();
+                for rid in entry["removed"].as_array().cloned().unwrap_or_default() {
+                    let rid = rid.as_str().unwrap_or_default().to_string();
+                    if chat.rows.remove(&rid).is_some() {
+                        removed_now.push(rid);
+                        changed = true;
+                    }
+                }
+                if !removed_now.is_empty() {
+                    chat.order.retain(|mid| !removed_now.contains(mid));
+                    for rid in &removed_now {
+                        chat.removed.insert(rid.clone(), next_rev);
+                    }
+                }
+                let order_before = chat.order.clone();
+                let sent_order: Option<Vec<String>> = entry.get("order").and_then(|order| order.as_array()).map(|order| {
+                    order
+                        .iter()
+                        .filter_map(|mid| mid.as_str().map(str::to_string))
+                        .collect()
+                });
+                if let Some(order) = sent_order {
+                    let incoming_at = entry["meta"]["updatedAt"].as_i64().unwrap_or(0);
+                    let stored_at = chat.meta["updatedAt"].as_i64().unwrap_or(0);
+                    let incoming_owns = chat.rev == 0 || restored || incoming_at > stored_at;
+                    chat.order = if incoming_owns {
+                        merge_order(&order, &order_before)
+                    } else {
+                        merge_order(&order_before, &order)
+                    };
+                }
+                for mid in &new_ids {
+                    if !chat.order.contains(mid) {
+                        chat.order.push(mid.clone());
+                    }
+                }
+                for (mid, pair) in touched {
+                    chat.rows.insert(mid, pair);
+                }
+                chat.order.retain(|mid| chat.rows.contains_key(mid));
+                if chat.order != order_before {
+                    changed = true;
+                }
+                if let Some(meta) = entry.get("meta").filter(|meta| !meta.is_null()) {
+                    let stored_at = chat.meta["updatedAt"].as_i64().unwrap_or(0);
+                    let incoming_at = meta["updatedAt"].as_i64().unwrap_or(0);
+                    if chat.meta.is_null() || restored || incoming_at >= stored_at {
+                        chat.meta = meta.clone();
+                        changed = true;
+                    }
+                }
+                if chat.meta.is_null() {
+                    chat.meta = entry["meta"].clone();
+                }
+                let (count, preview) = {
+                    let visible = Self::visible(chat);
+                    let last = visible
+                        .iter()
+                        .rev()
+                        .find(|row| !row["content"].as_str().unwrap_or("").trim().is_empty());
+                    let preview: String = last
+                        .map(|row| row["content"].as_str().unwrap_or("").replace('\n', " "))
+                        .unwrap_or_default()
+                        .chars()
+                        .take(160)
+                        .collect();
+                    (visible.len(), preview)
+                };
+                chat.meta["messageCount"] = json!(count);
+                chat.meta["preview"] = json!(preview);
+                if !changed {
+                    results.push(json!({
+                        "id": id, "seq": chat.seq, "deleted": false, "unchanged": true,
+                        "rev": chat.rev, "orderRev": chat.order_rev, "meta": chat.meta,
+                    }));
+                    continue;
+                }
+                self.seq += 1;
+                chat.seq = self.seq;
+                chat.rev = next_rev;
+                if chat.order != order_before {
+                    chat.order_rev += 1;
+                }
+                let mut result = json!({
+                    "id": id, "seq": chat.seq, "deleted": false, "rev": chat.rev,
+                    "orderRev": chat.order_rev, "meta": chat.meta,
+                });
+                if base_order_rev == 0 || chat.order_rev > base_order_rev {
+                    result["order"] = json!(chat.order);
+                }
+                if base_rev > 0 || entry.get("order").is_some() {
+                    let upserts: Vec<Value> = chat
+                        .order
+                        .iter()
+                        .filter_map(|mid| {
+                            if sent_same.contains(mid) {
+                                return None;
+                            }
+                            let (value, rev) = chat.rows.get(mid)?;
+                            (*rev > base_rev).then(|| value.clone())
+                        })
+                        .collect();
+                    let removed: Vec<String> = chat
+                        .removed
+                        .iter()
+                        .filter(|(rid, rev)| **rev > base_rev && !removed_now.contains(rid))
+                        .map(|(rid, _)| rid.clone())
+                        .collect();
+                    result["upserts"] = json!(upserts);
+                    result["removed"] = json!(removed);
+                }
+                results.push(result);
+            }
+            json!({ "cursor": self.seq, "results": results })
+        }
+    }
+
+    /// The server's mergeOrder rule: the owner's order is the base; ids only
+    /// the other side has are spliced after the last shared id before them.
+    fn merge_order(winner: &[String], loser: &[String]) -> Vec<String> {
+        let winner_ids: HashSet<&str> = winner.iter().map(String::as_str).collect();
+        let mut groups: HashMap<String, Vec<String>> = HashMap::new();
+        let mut anchor = String::new();
+        for id in loser {
+            if winner_ids.contains(id.as_str()) {
+                anchor = id.clone();
+                continue;
+            }
+            groups.entry(anchor.clone()).or_default().push(id.clone());
+        }
+        let mut ordered: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for id in groups.get("").cloned().unwrap_or_default() {
+            if seen.insert(id.clone()) {
+                ordered.push(id);
+            }
+        }
+        for id in winner {
+            if seen.insert(id.clone()) {
+                ordered.push(id.clone());
+            }
+            for extra in groups.get(id).cloned().unwrap_or_default() {
+                if seen.insert(extra.clone()) {
+                    ordered.push(extra);
+                }
+            }
+        }
+        ordered
+    }
+
+    fn fake_handle(account: &Arc<Mutex<FakeAccount>>, method: &str, path: &str, body: &Value) -> Value {
+        let (route, query) = path.split_once('?').unwrap_or((path, ""));
+        let param = |name: &str| -> Option<String> {
+            query.split('&').find_map(|pair| {
+                let (key, value) = pair.split_once('=')?;
+                (key == name).then(|| value.to_string())
+            })
+        };
+        if method == "POST" && route == "/api/sync/v2/chats" {
+            return account.lock().unwrap().push(body);
+        }
+        if method == "GET" && route == "/api/sync/v2/changes" {
+            let since = param("since").and_then(|v| v.parse().ok()).unwrap_or(0);
+            return account.lock().unwrap().feed(since);
+        }
+        if method == "GET" && route.starts_with("/api/sync/v2/chats/") {
+            let rest = &route["/api/sync/v2/chats/".len()..];
+            if let Some(id) = rest.strip_suffix("/messages") {
+                let since = param("since").and_then(|v| v.parse().ok()).unwrap_or(0);
+                let orev = param("orev").and_then(|v| v.parse().ok()).unwrap_or(0);
+                return account.lock().unwrap().delta(id, since, orev);
+            }
+            if let Some(id) = rest.strip_suffix("/window") {
+                let limit = param("limit").and_then(|v| v.parse().ok()).unwrap_or(30);
+                let before = param("before");
+                return account.lock().unwrap().window(id, before.as_deref(), limit);
+            }
+        }
+        // Account routes this fake does not model (provider, projects, ...):
+        // an empty answer, the way an older service would.
+        json!({})
+    }
+
+    /// A mock server backed by the fake account. on_push runs when a push
+    /// arrives, before the merge — the place a test plays a turn writing to the
+    /// store while the request is in flight.
+    async fn fake_http(
+        account: Arc<Mutex<FakeAccount>>,
+        on_push: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    ) -> (String, Arc<Mutex<Vec<(String, String, Value)>>>) {
+        mock_server(move |method, path, body| {
+            if method == "POST" && path.split('?').next() == Some("/api/sync/v2/chats") {
+                if let Some(hook) = &on_push {
+                    for entry in body["chats"].as_array().cloned().unwrap_or_default() {
+                        if let Some(id) = entry["id"].as_str() {
+                            hook(id);
+                        }
+                    }
+                }
+            }
+            fake_handle(&account, method, path, body)
+        })
+        .await
+    }
+
     fn engine(fixture: &Fixture, emit: Emitter) -> SyncEngine {
+        {
+            let emit = emit.clone();
+            fixture
+                .store
+                .on_change(Arc::new(move |event, payload| emit(event, payload)));
+        }
         SyncEngine::new(
             emit,
             &fixture.base,
@@ -2002,41 +2763,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_local_chat_is_pushed_and_the_merged_version_is_applied() {
-        let (url, seen) = mock_server(|method, path, body| {
-            match (method, path.split('?').next()) {
-                ("POST", Some("/api/sync/chats")) => {
-                    let mut merged = body["chats"][0].clone();
-                    merged["messages"]
-                        .as_array_mut()
-                        .expect("a chat with messages")
-                        .push(serde_json::json!({
-                            "id": "m-remote",
-                            "role": "assistant",
-                            "content": "from the other computer",
-                            "createdAt": 2000,
-                            "status": "complete"
-                        }));
-                    // The account's merged copy is newer than what was
-                    // uploaded (a real one always is), so it lands here.
-                    let uploaded = merged["meta"]["updatedAt"].as_i64().unwrap_or(0);
-                    merged["meta"]["updatedAt"] = serde_json::json!(uploaded + 1000);
-                    serde_json::json!({
-                        "results": [{
-                            "id": merged["meta"]["id"].clone(),
-                            "seq": 7,
-                            "deleted": false,
-                            "chat": merged
-                        }],
-                        "cursor": 7
-                    })
-                }
-                ("GET", Some("/api/sync/changes")) => {
-                    serde_json::json!({ "cursor": 7, "hasMore": false, "changes": [] })
-                }
-                _ => serde_json::json!({ "error": { "message": "unexpected request" } }),
-            }
-        })
-        .await;
+        let account = Arc::new(Mutex::new(FakeAccount::default()));
+        let (url, seen) = fake_http(account.clone(), None).await;
 
         let fixture = fixture(&url);
         let mut chat = Chat::new();
@@ -2048,21 +2776,61 @@ mod tests {
         let engine = engine(&fixture, Arc::new(|_, _| {}));
         engine.cycle().await.expect("one cycle");
 
+        // Only what changed goes up: the meta, the order and the one new row —
+        // not a whole document.
+        let posted = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(method, path, _)| method == "POST" && path == "/api/sync/v2/chats")
+            .cloned();
+        let (_, _, body) = posted.expect("the local chat reaches the account");
+        let entry = &body["chats"][0];
+        assert_eq!(entry["id"], json!(id));
+        assert!(entry["meta"].is_object());
+        assert_eq!(entry["rows"].as_array().map(|rows| rows.len()), Some(1));
+        assert!(entry.get("baseRev").is_some());
+        assert_eq!(engine.status().pending, 0);
+        assert_eq!(fixture.store.head(&id).unwrap().unwrap().rev, 1);
+        assert!(fixture.base.join("sync.json").is_file());
+
+        // The other computer answers while this one is idle: one new row and a
+        // newer meta.
+        {
+            let mut account = account.lock().unwrap();
+            let updated = account.chats[&id].meta["updatedAt"].as_i64().unwrap_or(0) + 1000;
+            account.other_device_row(
+                &id,
+                json!({
+                    "id": "m-remote",
+                    "role": "assistant",
+                    "content": "from the other computer",
+                    "createdAt": 2000,
+                    "status": "complete"
+                }),
+                updated,
+            );
+        }
+        // Closed here: the list learns the new meta, the rows are not fetched.
+        engine.cycle().await.expect("second cycle");
+        let head = fixture.store.head(&id).unwrap().unwrap();
+        assert_eq!(head.meta.message_count, 2);
+        assert_eq!(
+            fixture.store.load(&id).unwrap().messages.len(),
+            1,
+            "a chat that is not open takes no rows from the feed"
+        );
+        assert_eq!(engine.status().pending, 0);
+
+        // Opened: the delta brings only the row that was added.
+        engine.note_open(&id);
+        engine.wake_chat(&id);
+        engine.cycle().await.expect("third cycle");
         let merged = fixture.store.load(&id).unwrap();
         assert_eq!(merged.messages.len(), 2);
         assert_eq!(merged.messages[1].content, "from the other computer");
-        assert_eq!(engine.status().pending, 0);
-        assert!(fixture.base.join("sync.json").is_file());
-        assert!(
-            seen.lock()
-                .unwrap()
-                .iter()
-                .any(|(method, path, _)| method == "POST" && path == "/api/sync/chats"),
-            "the local chat must reach the account"
-        );
         fs::remove_dir_all(fixture.base.parent().unwrap()).ok();
     }
-
     #[tokio::test]
     async fn more_than_ten_changed_projects_are_pushed_in_batches() {
         let (url, seen) = mock_server(|method, path, body| {
@@ -2079,10 +2847,10 @@ mod tests {
                             .collect::<Vec<_>>()
                     })
                 }
-                ("POST", Some("/api/sync/chats")) => {
+                ("POST", Some("/api/sync/v2/chats")) => {
                     serde_json::json!({ "results": [], "cursor": 0 })
                 }
-                ("GET", Some("/api/sync/changes")) => {
+                ("GET", Some("/api/sync/v2/changes")) => {
                     serde_json::json!({ "cursor": 0, "hasMore": false, "changes": [] })
                 }
                 _ => serde_json::json!({ "error": { "message": "unexpected request" } }),
@@ -2144,42 +2912,25 @@ mod tests {
 
     #[tokio::test]
     async fn a_chat_from_another_computer_is_pulled_and_announced() {
-        let (url, _seen) = mock_server(|method, path, _body| {
-            match (method, path.split('?').next()) {
-                ("GET", Some("/api/sync/changes")) => serde_json::json!({
-                    "cursor": 5,
-                    "hasMore": false,
-                    "changes": [{
-                        "kind": "chat",
-                        "id": "chat-remote",
-                        "seq": 5,
-                        "deleted": false,
-                        "updatedAt": 5,
-                        "chat": {
-                            "meta": {
-                                "id": "chat-remote",
-                                "title": "From the laptop",
-                                "createdAt": 1000,
-                                "updatedAt": 2000,
-                                "pinned": false,
-                                "pinnedAt": null,
-                                "messageCount": 1,
-                                "preview": "hello"
-                            },
-                            "messages": [{
-                                "id": "m1",
-                                "role": "user",
-                                "content": "hello",
-                                "createdAt": 1000,
-                                "status": "complete"
-                            }]
-                        }
-                    }]
+        let account = Arc::new(Mutex::new(FakeAccount::default()));
+        {
+            let mut account = account.lock().unwrap();
+            account.chats.insert("chat-remote".into(), FakeChat::default());
+            account.other_device_row(
+                "chat-remote",
+                json!({
+                    "id": "m1", "role": "user", "content": "hello",
+                    "createdAt": 1000, "status": "complete"
                 }),
-                _ => serde_json::json!({ "error": { "message": "unexpected request" } }),
-            }
-        })
-        .await;
+                2000,
+            );
+            account.chats.get_mut("chat-remote").unwrap().meta = json!({
+                "id": "chat-remote", "title": "From the laptop", "createdAt": 1000,
+                "updatedAt": 2000, "pinned": false, "pinnedAt": null,
+                "messageCount": 1, "preview": "hello"
+            });
+        }
+        let (url, _seen) = fake_http(account.clone(), None).await;
 
         let fixture = fixture(&url);
         let events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -2190,17 +2941,28 @@ mod tests {
         );
         engine.cycle().await.expect("one cycle");
 
+        // The list knows the chat by its name; its rows are not here yet.
+        let list = fixture.store.list().unwrap();
+        let row = list
+            .iter()
+            .find(|meta| meta.id == "chat-remote")
+            .expect("the chat is listed");
+        assert_eq!(row.title, "From the laptop");
+        assert_eq!(row.message_count, 1);
+        assert!(fixture.store.load("chat-remote").unwrap().messages.is_empty());
+        assert_eq!(engine.status().cursor, 1);
+        assert!(events.lock().unwrap().iter().any(|event| event == "hook://sync"));
+
+        // Opening it fetches the tail window and announces the rows.
+        engine.note_open("chat-remote");
+        engine.wake_chat("chat-remote");
+        engine.cycle().await.expect("second cycle");
         let chat = fixture.store.load("chat-remote").unwrap();
-        assert_eq!(chat.meta.title, "From the laptop");
-        assert_eq!(engine.status().cursor, 5);
-        assert_eq!(
-            events.lock().unwrap().as_slice(),
-            ["hook://sync"],
-            "the window must be told to refresh"
-        );
+        assert_eq!(chat.messages.len(), 1);
+        assert_eq!(chat.messages[0].content, "hello");
+        assert!(events.lock().unwrap().iter().any(|event| event == "hook://chat-rows"));
         fs::remove_dir_all(fixture.base.parent().unwrap()).ok();
     }
-
     #[tokio::test]
     async fn a_duplicate_name_adopts_the_accounts_project_id() {
         // The account already has "banana-store" under another id (the other
@@ -2227,10 +2989,10 @@ mod tests {
                         .collect();
                     serde_json::json!({ "results": results })
                 }
-                ("POST", Some("/api/sync/chats")) => {
+                ("POST", Some("/api/sync/v2/chats")) => {
                     serde_json::json!({ "results": [], "cursor": 0 })
                 }
-                ("GET", Some("/api/sync/changes")) => {
+                ("GET", Some("/api/sync/v2/changes")) => {
                     serde_json::json!({ "cursor": 0, "hasMore": false, "changes": [] })
                 }
                 _ => serde_json::json!({ "error": { "message": "unexpected request" } }),
@@ -2315,10 +3077,10 @@ mod tests {
                             .collect::<Vec<_>>()
                     })
                 }
-                ("POST", Some("/api/sync/chats")) => {
+                ("POST", Some("/api/sync/v2/chats")) => {
                     serde_json::json!({ "results": [], "cursor": 0 })
                 }
-                ("GET", Some("/api/sync/changes")) => {
+                ("GET", Some("/api/sync/v2/changes")) => {
                     serde_json::json!({ "cursor": 0, "hasMore": false, "changes": [] })
                 }
                 _ => serde_json::json!({ "error": { "message": "unexpected request" } }),
@@ -2385,8 +3147,8 @@ mod tests {
                             .collect::<Vec<_>>()
                     })
                 }
-                ("POST", Some("/api/sync/chats")) => serde_json::json!({ "results": [], "cursor": 0 }),
-                ("GET", Some("/api/sync/changes")) => {
+                ("POST", Some("/api/sync/v2/chats")) => serde_json::json!({ "results": [], "cursor": 0 }),
+                ("GET", Some("/api/sync/v2/changes")) => {
                     serde_json::json!({ "cursor": 0, "hasMore": false, "changes": [] })
                 }
                 _ => serde_json::json!({ "error": { "message": "unexpected request" } }),
@@ -2453,10 +3215,10 @@ mod tests {
             match (method, path.split('?').next()) {
                 // Nothing lands: the deletion stays queued for the next cycle.
                 ("POST", Some("/api/sync/projects")) => serde_json::json!({ "results": [] }),
-                ("POST", Some("/api/sync/chats")) => {
+                ("POST", Some("/api/sync/v2/chats")) => {
                     serde_json::json!({ "results": [], "cursor": 0 })
                 }
-                ("GET", Some("/api/sync/changes")) => serde_json::json!({
+                ("GET", Some("/api/sync/v2/changes")) => serde_json::json!({
                     "cursor": 3,
                     "hasMore": false,
                     "changes": [{
@@ -2505,8 +3267,8 @@ mod tests {
                             .collect::<Vec<_>>()
                     })
                 }
-                ("POST", Some("/api/sync/chats")) => serde_json::json!({ "results": [], "cursor": 0 }),
-                ("GET", Some("/api/sync/changes")) => {
+                ("POST", Some("/api/sync/v2/chats")) => serde_json::json!({ "results": [], "cursor": 0 }),
+                ("GET", Some("/api/sync/v2/changes")) => {
                     serde_json::json!({ "cursor": 0, "hasMore": false, "changes": [] })
                 }
                 _ => serde_json::json!({ "error": { "message": "unexpected request" } }),
@@ -2541,35 +3303,23 @@ mod tests {
 
     #[tokio::test]
     async fn a_merged_chat_does_not_land_on_top_of_a_reply_being_written() {
-        // The race that made a chat spin forever: the push reads the chat, the
-        // turn saves its streaming placeholder, the merged copy comes back
-        // without it and used to replace the file mid-turn.
+        // The push reads the chat; the turn writes its streaming placeholder
+        // while the request is in flight. The account's answer (which predates
+        // the placeholder) must not put the reply away, and a chat whose reply
+        // is streaming is not uploaded again until the turn settles.
         let store_cell: Arc<Mutex<Option<Arc<Store>>>> = Arc::new(Mutex::new(None));
         let cell = store_cell.clone();
-        let (url, _seen) = mock_server(move |method, path, body| {
-            match (method, path.split('?').next()) {
-                ("POST", Some("/api/sync/chats")) => {
-                    let chat = body["chats"][0].clone();
-                    // The turn starts while the request is in flight.
-                    if let Some(store) = cell.lock().unwrap().clone() {
-                        let id = chat["meta"]["id"].as_str().unwrap();
-                        let mut local = store.load(id).unwrap();
-                        local.messages.push(Message::new("assistant", "", "streaming"));
-                        store.save(&mut local).unwrap();
-                    }
-                    // The account's answer predates the placeholder.
-                    serde_json::json!({
-                        "results": [{ "id": chat["meta"]["id"].clone(), "chat": chat }],
-                        "cursor": 5
-                    })
-                }
-                ("GET", Some("/api/sync/changes")) => {
-                    serde_json::json!({ "cursor": 5, "hasMore": false, "changes": [] })
-                }
-                _ => serde_json::json!({ "error": { "message": "unexpected request" } }),
+        let hook: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |id| {
+            if let Some(store) = cell.lock().unwrap().clone() {
+                let mut local = store.load(id).unwrap();
+                local
+                    .messages
+                    .push(Message::new("assistant", "", "streaming"));
+                store.save(&mut local).unwrap();
             }
-        })
-        .await;
+        });
+        let account = Arc::new(Mutex::new(FakeAccount::default()));
+        let (url, seen) = fake_http(account.clone(), Some(hook)).await;
 
         let fixture = fixture(&url);
         *store_cell.lock().unwrap() = Some(fixture.store.clone());
@@ -2587,48 +3337,69 @@ mod tests {
             Some("streaming"),
             "the reply being written must survive a sync cycle"
         );
+        assert_eq!(local.messages.len(), 2);
+
+        // While the reply streams, the chat waits: the next cycle uploads
+        // nothing although the chat is still queued.
+        assert_eq!(fixture.store.dirty_ids(), vec![id.clone()]);
+        seen.lock().unwrap().clear();
+        engine.cycle().await.expect("second cycle");
+        let posted = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, path, _)| method == "POST" && path == "/api/sync/v2/chats")
+            .count();
+        assert_eq!(posted, 0, "a streaming reply is never uploaded");
+
+        // The turn settles: the next cycle carries the placeholder's final
+        // state alone.
+        fixture
+            .store
+            .update_message(&id, &local.messages[1].id, |message| {
+                message.content = "the answer".into();
+                message.status = "complete".into();
+            })
+            .unwrap();
+        seen.lock().unwrap().clear();
+        engine.cycle().await.expect("third cycle");
+        let pushed: Vec<Value> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, path, _)| method == "POST" && path == "/api/sync/v2/chats")
+            .map(|(_, _, body)| body.clone())
+            .collect();
+        let rows_sent: usize = pushed
+            .iter()
+            .map(|body| body["chats"][0]["rows"].as_array().map(|rows| rows.len()).unwrap_or(0))
+            .sum();
+        assert!(rows_sent >= 1);
+        assert_eq!(fixture.store.head(&id).unwrap().unwrap().rev, account.lock().unwrap().chats[&id].rev);
         fs::remove_dir_all(fixture.base.parent().unwrap()).ok();
     }
-
     #[tokio::test]
     async fn a_finished_reply_survives_the_copy_that_was_uploaded_before_it() {
-        // The bug a picture made easy to hit: `upload_media` keeps one push in
-        // flight for seconds, so the merged copy of a chat that had only its
-        // user message comes back *after* the turn wrote the reply. That copy is
-        // older than the file, and applying it deleted the answer — the window
-        // showed a stopped turn and the file kept only the question.
+        // The push is built from the chat with only its question; the turn
+        // finishes while the request is in flight. The account's answer (which
+        // predates the reply) must not delete the answer, and the answer stays
+        // queued so the next cycle carries it to the account.
         let store_cell: Arc<Mutex<Option<Arc<Store>>>> = Arc::new(Mutex::new(None));
         let cell = store_cell.clone();
-        let (url, seen) = mock_server(move |method, path, body| {
-            match (method, path.split('?').next()) {
-                ("POST", Some("/api/sync/chats")) => {
-                    let chat = body["chats"][0].clone();
-                    let id = chat["meta"]["id"].as_str().unwrap().to_string();
-                    // The turn finishes while the upload is in flight.
-                    if let Some(store) = cell.lock().unwrap().clone() {
-                        let mut local = store.load(&id).unwrap();
-                        if !local.messages.iter().any(|m| m.role == "assistant") {
-                            let mut reply = Message::new("assistant", "the answer", "complete");
-                            reply.created_at = local.meta.updated_at + 1;
-                            local.messages.push(reply);
-                            local.meta.updated_at += 1;
-                            store.save(&mut local).unwrap();
-                        }
-                    }
-                    // The account's answer predates the reply: it saw the
-                    // question only, exactly like a real merge would.
-                    serde_json::json!({
-                        "results": [{ "id": chat["meta"]["id"].clone(), "chat": chat }],
-                        "cursor": 5
-                    })
+        let hook: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |id| {
+            if let Some(store) = cell.lock().unwrap().clone() {
+                let mut local = store.load(id).unwrap();
+                if !local.messages.iter().any(|message| message.role == "assistant") {
+                    let mut reply = Message::new("assistant", "the answer", "complete");
+                    reply.created_at = local.meta.updated_at + 1;
+                    local.messages.push(reply);
+                    local.meta.updated_at += 1;
+                    store.save(&mut local).unwrap();
                 }
-                ("GET", Some("/api/sync/changes")) => {
-                    serde_json::json!({ "cursor": 5, "hasMore": false, "changes": [] })
-                }
-                _ => serde_json::json!({ "error": { "message": "unexpected request" } }),
             }
-        })
-        .await;
+        });
+        let account = Arc::new(Mutex::new(FakeAccount::default()));
+        let (url, seen) = fake_http(account.clone(), Some(hook)).await;
 
         let fixture = fixture(&url);
         *store_cell.lock().unwrap() = Some(fixture.store.clone());
@@ -2647,28 +3418,30 @@ mod tests {
             "a copy taken before the reply must not delete it"
         );
 
-        // The reply is still queued, so the next cycle carries it to the
-        // account instead of leaving the two copies apart forever.
+        // The reply is still queued, and the next cycle carries it — only that
+        // row, not the whole conversation.
+        seen.lock().unwrap().clear();
         engine.cycle().await.expect("a second cycle");
-        let pushed = seen
+        let pushed: Vec<Value> = seen
             .lock()
             .unwrap()
             .iter()
-            .filter(|(method, path, _)| method == "POST" && path == "/api/sync/chats")
+            .filter(|(method, path, _)| method == "POST" && path == "/api/sync/v2/chats")
             .map(|(_, _, body)| body.clone())
-            .collect::<Vec<_>>();
+            .collect();
         assert!(
-            pushed.iter().any(|body| body["chats"][0]["messages"]
+            pushed.iter().any(|body| body["chats"][0]["rows"]
                 .as_array()
-                .map(|messages| messages
-                    .iter()
-                    .any(|message| message["content"] == "the answer"))
+                .map(|rows| rows.iter().any(|row| row["content"] == "the answer"))
                 .unwrap_or(false)),
             "the reply reaches the account on the next cycle"
         );
+        let account_copy = account.lock().unwrap().chats[&id].clone();
+        assert_eq!(account_copy.rows.len(), 2);
+        assert_eq!(fixture.store.head(&id).unwrap().unwrap().rev, account_copy.rev);
+        assert_eq!(engine.status().pending, 0);
         fs::remove_dir_all(fixture.base.parent().unwrap()).ok();
     }
-
     #[tokio::test]
     async fn a_personal_endpoint_is_shared_once() {
         let (url, seen) = mock_server(|method, path, body| {
@@ -2687,7 +3460,7 @@ mod tests {
                     // Nothing on the account yet: this device is the first.
                     serde_json::json!({ "providers": [], "updatedAt": 0 })
                 }
-                ("GET", Some("/api/sync/changes")) => {
+                ("GET", Some("/api/sync/v2/changes")) => {
                     serde_json::json!({ "cursor": 0, "hasMore": false, "changes": [] })
                 }
                 _ => serde_json::json!({ "error": { "message": "unexpected request" } }),
@@ -2745,7 +3518,7 @@ mod tests {
                 ("GET", Some("/api/provider")) => {
                     serde_json::json!({ "providers": [], "updatedAt": 0 })
                 }
-                ("GET", Some("/api/sync/changes")) => {
+                ("GET", Some("/api/sync/v2/changes")) => {
                     serde_json::json!({ "cursor": 0, "hasMore": false, "changes": [] })
                 }
                 _ => serde_json::json!({ "error": { "message": "unexpected request" } }),
@@ -2855,7 +3628,7 @@ mod tests {
                     ],
                     "updatedAt": 5000
                 }),
-                ("GET", Some("/api/sync/changes")) => {
+                ("GET", Some("/api/sync/v2/changes")) => {
                     serde_json::json!({ "cursor": 0, "hasMore": false, "changes": [] })
                 }
                 _ => serde_json::json!({ "error": { "message": "unexpected request" } }),
@@ -2919,7 +3692,7 @@ mod tests {
                     "providers": [{ "id": "custom", "deleted": true, "updatedAt": 9000 }],
                     "updatedAt": 9000
                 }),
-                ("GET", Some("/api/sync/changes")) => {
+                ("GET", Some("/api/sync/v2/changes")) => {
                     serde_json::json!({ "cursor": 0, "hasMore": false, "changes": [] })
                 }
                 _ => serde_json::json!({ "error": { "message": "unexpected request" } }),
@@ -2980,7 +3753,7 @@ mod tests {
                     },
                     "updatedAt": 5000
                 }),
-                ("GET", Some("/api/sync/changes")) => {
+                ("GET", Some("/api/sync/v2/changes")) => {
                     serde_json::json!({ "cursor": 0, "hasMore": false, "changes": [] })
                 }
                 _ => serde_json::json!({ "error": { "message": "unexpected request" } }),
@@ -3021,6 +3794,239 @@ mod tests {
             fixture.settings.provider_account().as_deref(),
             Some("someone-else")
         );
+        fs::remove_dir_all(fixture.base.parent().unwrap()).ok();
+    }
+
+    #[tokio::test]
+    async fn the_reconcile_adopts_a_chat_the_account_already_holds() {
+        let account = Arc::new(Mutex::new(FakeAccount::default()));
+        let (url, seen) = fake_http(account.clone(), None).await;
+        let fixture = fixture(&url);
+        let mut chat = Chat::new();
+        chat.meta.title = "Already synced".into();
+        chat.messages.push(Message::new("user", "hello there", "complete"));
+        fixture.store.save(&mut chat).unwrap();
+        let id = chat.meta.id.clone();
+        {
+            let mut account = account.lock().unwrap();
+            let mut fake = FakeChat::default();
+            for message in &chat.messages {
+                fake.rows
+                    .insert(message.id.clone(), (serde_json::to_value(message).unwrap(), 1));
+            }
+            fake.order = chat.messages.iter().map(|message| message.id.clone()).collect();
+            fake.meta = serde_json::to_value(&chat.meta).unwrap();
+            fake.rev = 1;
+            fake.order_rev = 1;
+            fake.seq = 4;
+            account.chats.insert(id.clone(), fake);
+            account.seq = 4;
+        }
+        seen.lock().unwrap().clear();
+
+        let engine = engine(&fixture, Arc::new(|_, _| {}));
+        engine.cycle().await.expect("cycle");
+
+        let posts = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, path, _)| method == "POST" && path == "/api/sync/v2/chats")
+            .count();
+        assert_eq!(posts, 0, "a chat the account already holds is not uploaded again");
+        let head = fixture.store.head(&id).unwrap().unwrap();
+        assert_eq!(head.rev, 1, "the local copy is based on the account's revision");
+        assert!(fixture.store.dirty_ids().is_empty());
+        assert_eq!(engine.status().cursor, 4);
+        fs::remove_dir_all(fixture.base.parent().unwrap()).ok();
+    }
+
+    #[tokio::test]
+    async fn a_chat_that_differs_from_the_account_is_merged_whole_once() {
+        let account = Arc::new(Mutex::new(FakeAccount::default()));
+        let (url, seen) = fake_http(account.clone(), None).await;
+        let fixture = fixture(&url);
+        let mut chat = Chat::new();
+        chat.messages.push(Message::new("user", "start here", "complete"));
+        fixture.store.save(&mut chat).unwrap();
+        let id = chat.meta.id.clone();
+        {
+            let mut account = account.lock().unwrap();
+            let mut fake = FakeChat::default();
+            // The same question this device holds, plus a reply from the laptop.
+            let own = chat.messages[0].clone();
+            fake.rows
+                .insert(own.id.clone(), (serde_json::to_value(&own).unwrap(), 1));
+            fake.rows.insert(
+                "m-remote".into(),
+                (
+                    json!({
+                        "id": "m-remote", "role": "assistant", "content": "from the laptop",
+                        "createdAt": 2000, "status": "complete"
+                    }),
+                    1,
+                ),
+            );
+            fake.order = vec![own.id.clone(), "m-remote".into()];
+            fake.meta = serde_json::to_value(&chat.meta).unwrap();
+            fake.meta["messageCount"] = json!(2);
+            fake.meta["preview"] = json!("from the laptop");
+            fake.rev = 2;
+            fake.order_rev = 2;
+            fake.seq = 4;
+            account.chats.insert(id.clone(), fake);
+            account.seq = 4;
+        }
+        seen.lock().unwrap().clear();
+
+        let engine = engine(&fixture, Arc::new(|_, _| {}));
+        engine.cycle().await.expect("cycle");
+
+        let pushed: Vec<Value> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, path, _)| method == "POST" && path == "/api/sync/v2/chats")
+            .map(|(_, _, body)| body.clone())
+            .collect();
+        assert_eq!(pushed.len(), 1, "the differing chat is uploaded once");
+        let entry = &pushed[0]["chats"][0];
+        assert_eq!(entry["baseRev"], json!(0), "merged against the account from scratch");
+        assert_eq!(entry["order"].as_array().map(|order| order.len()), Some(1));
+
+        let merged = fixture.store.load(&id).unwrap();
+        assert_eq!(merged.messages.len(), 2, "the answer carried the row this device lacked");
+        assert_eq!(merged.messages[1].content, "from the laptop");
+        let account_copy = account.lock().unwrap().chats[&id].clone();
+        assert_eq!(fixture.store.head(&id).unwrap().unwrap().rev, account_copy.rev);
+        assert!(fixture.store.dirty_ids().is_empty());
+        fs::remove_dir_all(fixture.base.parent().unwrap()).ok();
+    }
+
+    /// A long chat on the account: 80 rows, one rev.
+    fn long_chat(account: &Arc<Mutex<FakeAccount>>, id: &str, count: usize) {
+        let mut account = account.lock().unwrap();
+        let mut fake = FakeChat::default();
+        fake.meta = json!({
+            "id": id, "title": "Long", "createdAt": 1000, "updatedAt": 2000,
+            "pinned": false, "pinnedAt": null, "messageCount": count, "preview": "",
+        });
+        for index in 0..count {
+            let mid = format!("m{index}");
+            fake.rows.insert(
+                mid.clone(),
+                (
+                    json!({
+                        "id": mid, "role": "user", "content": format!("message {index}"),
+                        "createdAt": 1000 + index as i64, "status": "complete"
+                    }),
+                    1,
+                ),
+            );
+            fake.order.push(mid);
+        }
+        fake.rev = 1;
+        fake.order_rev = 1;
+        account.seq += 1;
+        fake.seq = account.seq;
+        account.chats.insert(id.to_string(), fake);
+    }
+
+    #[tokio::test]
+    async fn a_chat_is_completed_from_the_account_before_a_turn_reads_it() {
+        let account = Arc::new(Mutex::new(FakeAccount::default()));
+        long_chat(&account, "chat-long", 80);
+        let (url, _seen) = fake_http(account.clone(), None).await;
+        let fixture = fixture(&url);
+        let engine = engine(&fixture, Arc::new(|_, _| {}));
+        engine.cycle().await.expect("cycle");
+        assert!(!fixture.store.is_complete("chat-long"));
+        assert!(fixture.store.load("chat-long").unwrap().messages.is_empty());
+
+        engine.ensure_complete("chat-long").await.expect("loads the chat");
+        assert!(fixture.store.is_complete("chat-long"));
+        let chat = fixture.store.load("chat-long").unwrap();
+        assert_eq!(chat.messages.len(), 80);
+        assert_eq!(chat.messages[0].content, "message 0");
+        assert_eq!(chat.messages[79].content, "message 79");
+        fs::remove_dir_all(fixture.base.parent().unwrap()).ok();
+    }
+
+    #[tokio::test]
+    async fn an_older_page_comes_from_the_account_when_it_is_not_local() {
+        let account = Arc::new(Mutex::new(FakeAccount::default()));
+        long_chat(&account, "chat-pages", 70);
+        let (url, _seen) = fake_http(account.clone(), None).await;
+        let fixture = fixture(&url);
+        let engine = engine(&fixture, Arc::new(|_, _| {}));
+        engine.cycle().await.expect("cycle");
+        engine.note_open("chat-pages");
+        engine.wake_chat("chat-pages");
+        engine.cycle().await.expect("open");
+        let view = fixture.store.tail("chat-pages", 30).unwrap();
+        assert_eq!(view.messages.len(), 30);
+        assert_eq!(view.messages[0].content, "message 40");
+        assert!(view.has_more_before);
+
+        // The page before the window is not here yet: it comes from the account.
+        let local = fixture.store.page_before("chat-pages", &view.messages[0].id, 40).unwrap().unwrap();
+        assert!(!local.complete);
+        let page = engine.page_before("chat-pages", &view.messages[0].id, 40).await.unwrap();
+        assert_eq!(page.messages.len(), 40);
+        assert_eq!(page.messages[0].content, "message 0");
+        assert_eq!(page.messages[39].content, "message 39");
+        assert!(!page.has_more_before);
+        assert!(fixture.store.page_before("chat-pages", &view.messages[0].id, 40).unwrap().unwrap().complete);
+
+        // Once local, the rest is answered without the account.
+        engine.note_closed("chat-pages");
+        let rest = engine.page_before("chat-pages", &view.messages[0].id, 40).await.unwrap();
+        assert_eq!(rest.messages.len(), 40);
+        assert!(!rest.has_more_before);
+        fs::remove_dir_all(fixture.base.parent().unwrap()).ok();
+    }
+
+
+
+    #[tokio::test]
+    async fn a_deleted_chat_is_tombstoned_and_its_trash_copy_stays_restorable() {
+        let account = Arc::new(Mutex::new(FakeAccount::default()));
+        let (url, _seen) = fake_http(account.clone(), None).await;
+        let fixture = fixture(&url);
+        let mut chat = Chat::new();
+        chat.messages.push(Message::new("user", "keep me", "complete"));
+        fixture.store.save(&mut chat).unwrap();
+        let id = chat.meta.id.clone();
+        let engine = engine(&fixture, Arc::new(|_, _| {}));
+        engine.cycle().await.expect("push");
+        assert_eq!(engine.status().pending, 0);
+
+        // Deleting here: the row is kept in the trash and a tombstone is queued.
+        fixture.store.delete(&id).unwrap();
+        assert!(fixture.store.load(&id).is_err(), "a trashed chat leaves the list");
+        assert_eq!(fixture.store.dirty_ids(), vec![id.clone()]);
+        engine.cycle().await.expect("tombstone");
+        assert!(account.lock().unwrap().chats[&id].deleted);
+        assert_eq!(fixture.store.dirty_ids(), Vec::<String>::new());
+
+        // The account's own tombstone arriving in the feed must not empty the
+        // trash: the chat is still restorable for its week.
+        engine.cycle().await.expect("feed");
+        assert!(fixture.store.list().unwrap().iter().all(|meta| meta.id != id));
+
+        let marker = Message::new("user", "keep me", "complete");
+        let _ = marker;
+        let meta = fixture.store.restore(&id).unwrap();
+        assert_eq!(meta.id, id);
+        engine.cycle().await.expect("restore push");
+        assert!(!account.lock().unwrap().chats[&id].deleted, "the account revived the chat");
+        let restored = fixture.store.load(&id).unwrap();
+        assert_eq!(restored.messages.len(), 1);
+        assert_eq!(restored.messages[0].content, "keep me");
+        let account_copy = account.lock().unwrap().chats[&id].clone();
+        assert_eq!(fixture.store.head(&id).unwrap().unwrap().rev, account_copy.rev);
+        assert_eq!(account_copy.rows.len(), 1);
+        assert_eq!(engine.status().pending, 0);
         fs::remove_dir_all(fixture.base.parent().unwrap()).ok();
     }
 }

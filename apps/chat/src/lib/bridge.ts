@@ -13,6 +13,9 @@ import type {
   AuthView,
   Chat,
   ChatEvent,
+  ChatPage,
+  ChatRowsEvent,
+  ChatView,
   ContentReport,
   DeviceView,
   DevicesView,
@@ -45,6 +48,7 @@ import { isTauri } from "@hook/ui";
 export { isTauri, win } from "@hook/ui";
 
 type ChatListener = (chatId: string, event: StreamEvent) => void;
+type ChatRowsListener = (event: ChatRowsEvent) => void;
 type AgentsListener = (overview: AgentsOverview) => void;
 type PreviewListener = (preview: PreviewEvent) => void;
 type AuthListener = (view: AuthView) => void;
@@ -81,6 +85,28 @@ export function onChatEvent(listener: ChatListener): () => void {
   let cancelled = false;
   void listen<ChatEvent>("hook://chat", (event) =>
     listener(event.payload.chatId, event.payload.event),
+  ).then((unlisten) => {
+    if (cancelled) unlisten();
+    else off = unlisten;
+  });
+  return () => {
+    cancelled = true;
+    off?.();
+  };
+}
+
+/**
+ * The persisted rows of a chat changed. Every change that is written down
+ * arrives this way — a turn's rows, a steered message, a question card, a
+ * fold, a rename, a delta from another device — carrying only what changed,
+ * so the open chat is updated in place and never reloaded whole.
+ */
+export function onChatRowsEvent(listener: ChatRowsListener): () => void {
+  if (!isTauri()) return mock.onChatRows(listener);
+  let off: (() => void) | null = null;
+  let cancelled = false;
+  void listen<ChatRowsEvent>("hook://chat-rows", (event) =>
+    listener(event.payload),
   ).then((unlisten) => {
     if (cancelled) unlisten();
     else off = unlisten;
@@ -221,7 +247,9 @@ export function onDevicesEvent(listener: DevicesListener): () => void {
 
 /**
  * The background sync applied something from the account. `chats` means the
- * list or a conversation changed; `projects` means a project was created here.
+ * list changed — re-read it with `listChats`; the rows of a chat that changed
+ * arrive as `hook://chat-rows`, never here. `projects` means a project was
+ * created here.
  */
 export function onSyncEvent(listener: SyncListener): () => void {
   if (!isTauri()) {
@@ -332,8 +360,29 @@ export const api = {
   listChats: (): Promise<ChatMeta[]> =>
     isTauri() ? invoke<ChatMeta[]>("list_chats") : mock.listChats(),
 
+  /** The whole conversation at once. Windows open chats with `openChat`. */
   getChat: (chatId: string): Promise<Chat> =>
     isTauri() ? invoke<Chat>("get_chat", { chatId }) : mock.getChat(chatId),
+
+  /**
+   * Open a conversation: its meta and the newest page of rows this machine
+   * holds. A chat that only the account's list has named so far answers with
+   * no rows and `ordered: false`; its rows follow as `hook://chat-rows`.
+   */
+  openChat: (chatId: string): Promise<ChatView> =>
+    isTauri()
+      ? invoke<ChatView>("open_chat", { chatId })
+      : mock.openChat(chatId),
+
+  /** The page of history directly before one message, for the thread's scroll-up. */
+  chatBefore: (
+    chatId: string,
+    beforeId: string,
+    limit = 40,
+  ): Promise<ChatPage> =>
+    isTauri()
+      ? invoke<ChatPage>("chat_before", { chatId, beforeId, limit })
+      : mock.chatBefore(chatId, beforeId, limit),
 
   /** How full this conversation's context window is, for the meter under it. */
   chatContext: (chatId: string): Promise<ChatContextView> =>
@@ -369,10 +418,17 @@ export const api = {
     text: string,
     images: { dataUrl: string; width: number; height: number }[] = [],
     paths: MessagePath[] = [],
+    messageId?: string,
   ): Promise<string> =>
     isTauri()
-      ? invoke<string>("send_message", { chatId, text, images, paths })
-      : streamMock("send_message", { chatId, text, images, paths }),
+      ? invoke<string>("send_message", {
+          chatId,
+          text,
+          images,
+          paths,
+          messageId: messageId ?? null,
+        })
+      : streamMock("send_message", { chatId, text, images, paths, messageId }),
 
   /**
    * Point Hook at a file or a folder for the message being written. The native

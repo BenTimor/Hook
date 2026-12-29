@@ -169,8 +169,10 @@ export type {
   ChatTransport,
   DockChat,
   DockEvent,
+  DockMeta,
   DockMessage,
   DockReport,
+  DockRowsEvent,
   DockStopOutcome,
 } from "./ChatDock";
 export type {

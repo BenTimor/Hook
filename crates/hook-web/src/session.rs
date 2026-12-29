@@ -36,6 +36,7 @@ use crate::host::{Backend, WebHost};
 use crate::relay::BackendRelay;
 use crate::memory::{self, Memory};
 use crate::model::{Transport, WebModel};
+use crate::rows::{self, ChatState, ChatSync};
 use crate::store::{Chat, Endpoint, Message as StoredMessage, Settings, CHATS_KEY, SETTINGS_KEY};
 
 /// The hidden frame a continued turn starts from: the model is told its last
@@ -286,6 +287,10 @@ pub struct WebSession {
     account: Option<Account>,
     /// The turn that is running, so Stop can reach it.
     running: Mutex<Option<(String, Cancellation)>>,
+    /// The conversation open in the tab. It is the only one whose rows the
+    /// sync cycle follows (a delta, or the tail window when this device never
+    /// held its order); every other conversation stays a meta in the list.
+    open: Mutex<Option<String>>,
 }
 
 impl WebSession {
@@ -302,6 +307,7 @@ impl WebSession {
             machine: machine.into(),
             account: None,
             running: Mutex::new(None),
+            open: Mutex::new(None),
         }
     }
 
@@ -382,6 +388,20 @@ impl WebSession {
         text: &str,
         events: &dyn EventSink,
     ) -> Result<TurnSummary, String> {
+        self.send_message(chat_id, text, None, events).await
+    }
+
+    /// The same turn with the id the page chose for the user's message row
+    /// (`crypto.randomUUID()`): the optimistic message the page drew the moment
+    /// the person pressed enter is then the stored row itself, and comes back
+    /// under the same id in the `rows` event.
+    pub async fn send_message(
+        &self,
+        chat_id: Option<&str>,
+        text: &str,
+        message_id: Option<&str>,
+        events: &dyn EventSink,
+    ) -> Result<TurnSummary, String> {
         let text = text.trim();
         if text.is_empty() {
             return Err("A message needs some text.".into());
@@ -402,12 +422,20 @@ impl WebSession {
             Some(id) => id.to_string(),
             None => crate::next_id("chat"),
         };
-        let mut chat = match index.iter().find(|entry| entry.id() == id) {
-            Some(entry) => chats::load(backend, &id)
-                .await?
-                .unwrap_or_else(|| entry.clone()),
-            None => Chat::new(id),
+        // A conversation this tab holds only the meta of (or a page of): the
+        // turn replays the whole transcript, so the rest is fetched first.
+        if index.iter().any(|entry| entry.id() == id) {
+            rows::ensure_complete(backend, &id).await?;
+        }
+        let known = index.iter().find(|entry| entry.id() == id).cloned();
+        let before = match rows::state(backend, &id).await? {
+            Some(state) => state,
+            None => ChatState {
+                chat: known.clone().unwrap_or_else(|| Chat::new(id.clone())),
+                sync: ChatSync::default(),
+            },
         };
+        let mut chat = before.chat.clone();
 
         // The frame goes in before the message that caused the turn, which is
         // the only place it can go without rewriting what a provider cached.
@@ -428,6 +456,17 @@ impl WebSession {
             chat.messages.insert(at, message);
         }
         let mut message = StoredMessage::new("user", text);
+        // The page names the user's row: the message it drew the moment the
+        // person pressed enter IS this row, so the same id arrives in the rows
+        // event and replaces it in place.
+        if let Some(given) = message_id
+            .map(str::trim)
+            .filter(|given| !given.is_empty() && crate::store::safe_id(given))
+        {
+            if !chat.messages.iter().any(|stored| stored.id == given) {
+                message.id = given.to_string();
+            }
+        }
         // The same line every product stores on a user message: who sent it, so
         // a conversation read on another machine still says where it was typed.
         message.extra.insert(
@@ -448,15 +487,22 @@ impl WebSession {
                 message_id: Some(&message_id),
             },
         )?;
-        // The chat as it now stands ג€” memory frame and the new message in ג€”
-        // is saved before the engine is asked anything, so a tab that closes
-        // mid-turn still has what the person sent.
-        chats::save(backend, &chat).await?;
+        // Saved and announced as the rows that changed (the message, and a
+        // memory frame if one went in) before the engine is asked anything, so
+        // a tab that closes mid-turn keeps what was sent.
+        rows::commit(backend, &before, &chat).await?;
         self.note_change(&chat).await?;
         // The chat exists now: the sidebar draws its row as `Untitled` while
         // the first turn runs, the way the desktop's `started` event does,
         // instead of waiting for the turn to return the list.
         self.backend.chat(&crate::store::row(&chat));
+        // The turn begins: its meta only. The rows went as a `rows` event and
+        // the deltas follow as stream events.
+        self.backend.emit(&serde_json::json!({
+            "kind": "started",
+            "chatId": chat_id_string,
+            "meta": crate::store::row(&chat),
+        }));
         self.run_turn(chat, model, events).await
     }
 
@@ -474,12 +520,15 @@ impl WebSession {
         let settings = self.settings().await?;
         let backend = self.backend.as_ref();
         let index = chats::index(backend).await?;
-        let Some(entry) = index.iter().find(|entry| entry.id() == chat_id) else {
+        if !index.iter().any(|entry| entry.id() == chat_id) {
             return Err("That conversation is not in this tab.".into());
+        }
+        // Continuing replays the whole transcript, so what is missing is fetched.
+        rows::ensure_complete(backend, chat_id).await?;
+        let Some(before) = rows::state(backend, chat_id).await? else {
+            return Err("There is no interrupted reply to continue.".into());
         };
-        let mut chat = chats::load(backend, chat_id)
-            .await?
-            .unwrap_or_else(|| entry.clone());
+        let mut chat = before.chat.clone();
         // A reply left `streaming` by a tab that closed mid-turn was cut off
         // between rounds: settle it the same way the desktop's boot does.
         let mut settled = false;
@@ -500,7 +549,8 @@ impl WebSession {
             .is_some_and(|m| m.role == "assistant" && m.status == "interrupted");
         if !can_continue {
             if settled {
-                chats::save(backend, &chat).await?;
+                rows::commit(backend, &before, &chat).await?;
+                self.note_change(&chat).await?;
             }
             return Err("There is no interrupted reply to continue.".into());
         }
@@ -517,8 +567,13 @@ impl WebSession {
                 message_id: Some(&message_id),
             },
         )?;
-        chats::save(backend, &chat).await?;
+        rows::commit(backend, &before, &chat).await?;
         self.note_change(&chat).await?;
+        self.backend.emit(&serde_json::json!({
+            "kind": "started",
+            "chatId": chat_id_string,
+            "meta": crate::store::row(&chat),
+        }));
         self.run_turn(chat, model, events).await
     }
 
@@ -684,8 +739,37 @@ impl WebSession {
         // conversation is read again first, so a rename or a save a checkpoint
         // made while the turn ran is not put back to its older copy.
         chat.touch();
-        chats::save(backend, &chat).await?;
+        let previous = rows::state(backend, &chat_id)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| ChatState {
+                chat: Chat {
+                    meta: chat.meta.clone(),
+                    messages: Vec::new(),
+                },
+                sync: ChatSync::default(),
+            });
+        rows::commit(backend, &previous, &chat).await?;
         self.note_change(&chat).await?;
+        // The turn is over: the rows went as a `rows` event just above, and
+        // this is the one line that says so (nothing left running).
+        let meta = crate::store::row(&chat);
+        if summary.stop == "error" {
+            backend.emit(&serde_json::json!({
+                "kind": "error",
+                "chatId": chat_id,
+                "message": summary.error.clone().unwrap_or_default(),
+                "meta": meta,
+            }));
+        } else {
+            backend.emit(&serde_json::json!({
+                "kind": "done",
+                "chatId": chat_id,
+                "meta": meta,
+                "running": false,
+            }));
+        }
         Ok(summary)
     }
 
@@ -711,6 +795,7 @@ impl WebSession {
     pub async fn sync_state(&self) -> Result<crate::sync::SyncState, String> {
         crate::sync::Syncer {
             backend: self.backend.as_ref(),
+            open: None,
         }
         .state()
         .await
@@ -719,6 +804,7 @@ impl WebSession {
     pub async fn save_sync_state(&self, state: &crate::sync::SyncState) -> Result<(), String> {
         crate::sync::Syncer {
             backend: self.backend.as_ref(),
+            open: None,
         }
         .save_state(state)
         .await
@@ -728,12 +814,7 @@ impl WebSession {
     /// changes, rather than comparing stamps later: a conversation pulled from
     /// the account must not come straight back as if this tab had written it.
     async fn note_change(&self, chat: &Chat) -> Result<(), String> {
-        if !self.signed_in() {
-            return Ok(());
-        }
-        let mut state = self.sync_state().await?;
-        crate::sync::mark_dirty(&mut state, chat);
-        self.save_sync_state(&state).await
+        crate::sync::note_dirty(self.backend.as_ref(), chat.id()).await
     }
 
     /// One sync cycle: push what this tab changed, take what the account has, and
@@ -743,6 +824,7 @@ impl WebSession {
         let before = settings.clone();
         let report = crate::sync::Syncer {
             backend: self.backend.as_ref(),
+            open: self.open_chat_id(),
         }
         .run(&mut settings)
         .await?;
@@ -924,6 +1006,52 @@ impl WebSession {
         }))
     }
 
+    /// Open one conversation the way the page does: its meta and the newest
+    /// page of its rows from this device at once — no request — and it becomes
+    /// the conversation the tab follows. `ordered: false` in the answer means
+    /// only the meta is here yet: the rows follow as a `rows` event once
+    /// [`refresh_open`] has fetched them.
+    pub async fn open_chat(&self, chat_id: &str) -> Result<serde_json::Value, String> {
+        self.set_open(Some(chat_id));
+        rows::view(self.backend.as_ref(), chat_id).await
+    }
+
+    /// The conversation the page is looking at, or `None` on the new-chat
+    /// screen. Only that conversation's rows are followed by a sync cycle.
+    pub fn set_open(&self, chat_id: Option<&str>) {
+        *self.open.lock().expect("session poisoned") =
+            chat_id.map(str::to_string).filter(|id| !id.is_empty());
+    }
+
+    pub fn open_chat_id(&self) -> Option<String> {
+        self.open.lock().expect("session poisoned").clone()
+    }
+
+    /// Bring the open conversation up to the account: its delta, or the tail
+    /// window when this device has never held its rows. What changed reaches
+    /// the page as a `rows` event; a chat the account no longer has is
+    /// announced as `chat_deleted`.
+    pub async fn refresh_open(&self) -> Result<(), String> {
+        let Some(chat_id) = self.open_chat_id() else {
+            return Ok(());
+        };
+        rows::refresh(self.backend.as_ref(), &chat_id).await.map(|_| ())
+    }
+
+    /// A page of older history before `before_id`, in order: from this device
+    /// when it holds every row of it, otherwise from the account (and kept
+    /// here). `stale_window` when the anchor is not in the conversation's
+    /// order any more: the page clears its loading flag and may retry.
+    pub async fn chat_before(
+        &self,
+        chat_id: &str,
+        before_id: &str,
+        limit: Option<u32>,
+    ) -> Result<serde_json::Value, String> {
+        let limit = limit.unwrap_or(rows::BEFORE as u32).clamp(1, 200) as usize;
+        rows::before(self.backend.as_ref(), chat_id, before_id, limit).await
+    }
+
     pub async fn delete_chat(&self, chat_id: &str) -> Result<(), String> {
         let removed = chats::delete(self.backend.as_ref(), chat_id).await?;
         if removed {
@@ -933,18 +1061,26 @@ impl WebSession {
             state.deleted.insert(chat_id.to_string(), crate::now_ms());
             state.dirty.remove(chat_id);
             self.save_sync_state(&state).await?;
+            self.backend.emit(&serde_json::json!({
+                "kind": "chat_deleted",
+                "chatId": chat_id,
+            }));
+        }
+        if self.open_chat_id().as_deref() == Some(chat_id) {
+            self.set_open(None);
         }
         Ok(())
     }
 
     pub async fn set_model(&self, chat_id: &str, model: Option<&str>) -> Result<(), String> {
         let backend = self.backend.as_ref();
-        let Some(mut chat) = chats::load(backend, chat_id).await? else {
+        let Some(before) = rows::state(backend, chat_id).await? else {
             return Ok(());
         };
+        let mut chat = before.chat.clone();
         chat.meta.model = model.map(str::to_string);
         chat.touch();
-        chats::save(backend, &chat).await?;
+        rows::commit(backend, &before, &chat).await?;
         self.note_change(&chat).await
     }
 
@@ -952,13 +1088,14 @@ impl WebSession {
     /// sidebar. Pinned is account data ג€” it rides on `meta`, so it syncs.
     pub async fn set_pinned(&self, chat_id: &str, pinned: bool) -> Result<(), String> {
         let backend = self.backend.as_ref();
-        let Some(mut chat) = chats::load(backend, chat_id).await? else {
+        let Some(before) = rows::state(backend, chat_id).await? else {
             return Ok(());
         };
+        let mut chat = before.chat.clone();
         chat.meta.pinned = pinned;
         chat.meta.pinned_at = pinned.then(crate::now_ms);
         chat.touch();
-        chats::save(backend, &chat).await?;
+        rows::commit(backend, &before, &chat).await?;
         self.note_change(&chat).await
     }
 
@@ -1030,6 +1167,7 @@ impl WebSession {
         if !preferences.is_empty() {
             let _ = crate::sync::Syncer {
                 backend: self.backend.as_ref(),
+                open: None,
             }
             .set_preferences(serde_json::Value::Object(preferences))
             .await;
@@ -1253,9 +1391,16 @@ impl WebSession {
                 let _ = chats::delete_doc(self.backend.as_ref(), entry.id()).await;
             }
         }
-        for key in [CHATS_KEY, SETTINGS_KEY, memory::KEY, crate::store::DRAFTS_KEY] {
+        for key in [
+            CHATS_KEY,
+            SETTINGS_KEY,
+            memory::KEY,
+            crate::store::DRAFTS_KEY,
+            crate::sync::SYNC_KEY,
+        ] {
             let _ = self.backend.save(key, &serde_json::Value::Null).await;
         }
+        *self.open.lock().expect("session poisoned") = None;
         Ok(())
     }
 }
@@ -1441,14 +1586,17 @@ impl PendingRound {
         stored.push(placeholder);
         *self.last.lock().expect("checkpoint last poisoned") = Some(stored.clone());
         // The conversation's own document, not the whole store: the rows go in
-        // where a rename or another save left the meta.
+        // where a rename or another save left the meta. What the checkpoint
+        // wrote is announced as the rows that changed, like any other save.
         let backend = self.backend.as_ref();
-        let Ok(Some(mut chat)) = chats::load(backend, &self.chat_id).await else {
+        let Ok(Some(before)) = rows::state(backend, &self.chat_id).await else {
             return;
         };
+        let mut chat = before.chat.clone();
         chat.messages = stored;
         chat.touch();
-        let _ = chats::save(backend, &chat).await;
+        let _ = rows::commit(backend, &before, &chat).await;
+        let _ = crate::sync::note_dirty(backend, &self.chat_id).await;
     }
 }
 
@@ -1562,6 +1710,8 @@ mod tests {
         rpcs: Mutex<Vec<(String, String, serde_json::Value)>>,
         /// Every sidebar row the session pushed to the page, in order.
         rows: Mutex<Vec<serde_json::Value>>,
+        /// Every event the session pushed to the page (rows, started, done).
+        events: Mutex<Vec<serde_json::Value>>,
         /// Every storage key this session read, in order: what opening one chat
         /// is allowed to cost.
         loads: Mutex<Vec<String>>,
@@ -1596,6 +1746,9 @@ mod tests {
         }
         fn chat(&self, row: &serde_json::Value) {
             self.rows.lock().unwrap().push(row.clone());
+        }
+        fn emit(&self, event: &serde_json::Value) {
+            self.events.lock().unwrap().push(event.clone());
         }
         async fn relay_view(&self) -> Result<serde_json::Value, String> {
             Ok(self.presence.lock().unwrap().clone().unwrap_or_else(|| {
@@ -2056,15 +2209,13 @@ mod tests {
         // A chat left mid-turn with its checkpointed rows and a streaming
         // placeholder: continuing settles it and runs the rest from there.
         let id = chats[0].id().to_string();
-        let mut chat = crate::chats::load(backend.as_ref(), &id)
-            .await
-            .unwrap()
-            .expect("the chat's own document");
+        let before = rows::state(backend.as_ref(), &id).await.unwrap().expect("the chat's own document");
+        let mut chat = before.chat.clone();
         let _ = chat.messages.pop();
         let mut interrupted = StoredMessage::new("assistant", "");
         interrupted.status = "streaming".into();
         chat.messages.push(interrupted);
-        crate::chats::save(backend.as_ref(), &chat).await.unwrap();
+        rows::commit(backend.as_ref(), &before, &chat).await.unwrap();
         let resumed = session
             .continue_turn(&id, &NoopSink)
             .await
@@ -2252,6 +2403,98 @@ mod tests {
         // The index is the same shape a fresh save writes: a second read finds
         // nothing left to split.
         assert_eq!(crate::chats::index(backend.as_ref()).await.unwrap(), index);
+    }
+
+    #[tokio::test]
+    async fn the_page_names_the_user_row_and_the_turn_announces_its_rows() {
+        let backend = Arc::new(MapBackend::default());
+        let (_, session) = session(backend.clone(), vec![answer("Hello.")]);
+        // The id the page made for its optimistic message (a client uuid).
+        let chosen = "9b2f0c1a-3f6e-4d1a-9c2b-1f7e5a6b8c9d";
+        assert!(crate::store::safe_id(chosen));
+        let summary = session
+            .send_message(None, "hi", Some(chosen), &NoopSink)
+            .await
+            .unwrap();
+
+        // The stored row IS the optimistic one, under the same id.
+        let chats = session.chats().await.unwrap();
+        assert_eq!(chats[0].messages[0].id, chosen);
+        assert_eq!(chats[0].messages[0].content, "hi");
+
+        // The page heard about the rows as they were stored: the user's row
+        // first, the reply with the turn's final save, then started and done.
+        let events = backend.events.lock().unwrap().clone();
+        let kinds: Vec<&str> = events.iter().filter_map(|event| event["kind"].as_str()).collect();
+        assert_eq!(kinds.first().copied(), Some("rows"), "{kinds:?}");
+        let first = &events[0];
+        assert_eq!(first["chatId"], summary.chat_id.as_str());
+        assert_eq!(first["rows"][0]["id"], chosen);
+        assert_eq!(first["order"], serde_json::json!([chosen]));
+        assert_eq!(first["meta"]["title"], "Untitled");
+        assert!(kinds.contains(&"started"), "{kinds:?}");
+        let started = events.iter().find(|event| event["kind"] == "started").unwrap();
+        assert_eq!(started["chatId"], summary.chat_id.as_str());
+        assert!(started.get("messages").is_none(), "a started event carries the meta only");
+        let done = events.iter().find(|event| event["kind"] == "done").expect("a done event");
+        assert_eq!(done["running"], false);
+        assert!(done.get("messages").is_none(), "the rows came as rows events");
+        // The final save sends only the row that changed — the answer — with
+        // the order that places it after the user's.
+        let last_rows = events.iter().rev().find(|event| event["kind"] == "rows").unwrap();
+        assert_eq!(last_rows["order"], serde_json::json!([chosen, chats[0].messages[1].id]));
+        let answer = last_rows["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["role"] == "assistant")
+            .expect("the reply is the row that changed");
+        assert_eq!(answer["content"], "Hello.");
+        assert_eq!(last_rows["rows"].as_array().unwrap().len(), 1, "the user's row did not change");
+    }
+
+    #[tokio::test]
+    async fn opening_a_chat_is_local_and_older_pages_are_empty_at_the_start() {
+        let backend = Arc::new(MapBackend::default());
+        let (_, session) = session(backend.clone(), vec![answer("one")]);
+        let summary = session.send(None, "hi", &NoopSink).await.unwrap();
+        backend.events.lock().unwrap().clear();
+
+        // Opening answers from this device, at once, with the whole of a short
+        // conversation: no request is made for it.
+        let view = session.open_chat(&summary.chat_id).await.unwrap();
+        assert_eq!(view["chatId"], summary.chat_id.as_str());
+        assert_eq!(view["ordered"], true);
+        assert_eq!(view["hasMoreBefore"], false);
+        assert_eq!(view["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(view["messages"][0]["role"], "user");
+        assert_eq!(view["messages"][1]["content"], "one");
+        assert_eq!(view["meta"]["id"], summary.chat_id.as_str());
+        assert_eq!(session.open_chat_id().as_deref(), Some(summary.chat_id.as_str()));
+        assert!(backend.sent.lock().unwrap().is_empty(), "opening asks the account for nothing");
+
+        // There is nothing above the first message, so a page before it is empty.
+        let first = view["messages"][0]["id"].as_str().unwrap().to_string();
+        let page = session.chat_before(&summary.chat_id, &first, None).await.unwrap();
+        assert_eq!(page["messages"].as_array().unwrap().len(), 0);
+        assert_eq!(page["hasMoreBefore"], false);
+
+        // An anchor the conversation does not hold is a stale window.
+        let error = session
+            .chat_before(&summary.chat_id, "gone", None)
+            .await
+            .unwrap_err();
+        assert_eq!(error, "stale_window");
+
+        // Deleting the open chat tells the page and leaves the new-chat screen.
+        session.delete_chat(&summary.chat_id).await.unwrap();
+        assert!(session.open_chat_id().is_none());
+        assert!(backend
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event["kind"] == "chat_deleted" && event["chatId"] == summary.chat_id.as_str()));
     }
 
     #[tokio::test]

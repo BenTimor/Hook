@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -629,42 +629,115 @@ pub fn truncate(s: &str, max_chars: usize) -> String {
     out
 }
 
+/// The sidebar's view of one conversation: its meta and where its local
+/// history stands.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatView {
+    pub meta: ChatMeta,
+    /// The rows the local store holds: the last page of history, or all of it.
+    pub messages: Vec<Message>,
+    /// There are older messages than the ones here (not fetched yet, or not
+    /// stored locally).
+    pub has_more_before: bool,
+    /// The chat's server revision the local copy is based on.
+    pub rev: i64,
+    pub order_rev: i64,
+    /// The local order is the chat's whole order (false for a chat that is
+    /// only a row from the account's list, not opened here yet).
+    pub ordered: bool,
+}
+
+/// One page of older history, read backwards from an anchor message.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatPage {
+    pub messages: Vec<Message>,
+    pub has_more_before: bool,
+    /// Every row of this page is stored locally (false when the page still has
+    /// to be fetched from the account).
+    #[serde(skip)]
+    pub complete: bool,
+}
+
+/// A chat's row without its messages.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatHead {
+    pub meta: ChatMeta,
+    pub rev: i64,
+    pub order_rev: i64,
+    pub ordered: bool,
+    pub trashed: bool,
+}
+
 pub struct Store {
     root: PathBuf,
     /// Every picture this computer holds, whatever put it there.
     pictures: crate::pictures::PictureStore,
-    cache: Mutex<Option<Vec<ChatMeta>>>,
-    /// Chats changed since the last upload, plus the ones the user restored.
-    dirty: Mutex<Dirty>,
+    /// Conversations, their message rows and the sync bookkeeping: one SQLite
+    /// file (chats.db) next to the pictures.
+    db: crate::chatdb::ChatDb,
     /// One lock per chat, held across load → change → save.
     ///
     /// A chat has more than one writer: a tool call (`set_title`, the bridge)
     /// on the blocking pool, the run's own records on the async runtime, the
     /// user's composer, and the sync engine's merge. Each one used to load the
     /// chat, change its copy and write it back, so the last save won and the
-    /// other writer's change was gone. [`Store::update`] is the one cycle that
+    /// other writer's change was gone. `Store::update` is the one cycle that
     /// holds this lock, and every writer goes through it.
     writes: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// When the trash was last swept.
+    swept: Mutex<i64>,
+    /// Where row changes are announced (hook://chat-rows). Set once by the
+    /// product at boot; a store in a test has none.
+    changes: std::sync::OnceLock<ChangeEmitter>,
+    /// The newest row-change payloads of each chat, for a watcher the event
+    /// sink cannot reach (Hook Browser's channel stream reads this instead of
+    /// polling the conversation): the same payloads hook://chat-rows carries,
+    /// with a sequence number, in a bounded ring.
+    change_log: Mutex<HashMap<String, ChangeLog>>,
 }
 
-#[derive(Default)]
-struct Dirty {
-    chats: HashSet<String>,
-    restored: HashSet<String>,
+/// The last row changes of one conversation. `seq` is the newest sequence
+/// handed out; `events` keeps the newest payloads with their sequence and
+/// size; `dropped_through` is the highest sequence dropped to stay within
+/// the caps (0 when nothing was dropped).
+struct ChangeLog {
+    seq: u64,
+    events: std::collections::VecDeque<(u64, serde_json::Value, usize)>,
+    bytes: usize,
+    dropped_through: u64,
 }
+
+/// How much of one chat's change history stays in memory: a watcher that falls
+/// further behind than this resyncs from a fresh snapshot instead.
+const CHANGE_LOG_EVENTS: usize = 256;
+const CHANGE_LOG_BYTES: usize = 1024 * 1024;
+
+/// The product's event sink as the store needs it: one event name and a JSON
+/// payload.
+pub type ChangeEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
+
+const TRASH_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 impl Store {
     pub fn new(root: PathBuf) -> Result<Self, String> {
-        fs::create_dir_all(root.join("chats")).map_err(|e| format!("create data dir: {e}"))?;
-        fs::create_dir_all(root.join("trash")).map_err(|e| format!("create trash dir: {e}"))?;
+        fs::create_dir_all(&root).map_err(|e| format!("create data dir: {e}"))?;
         fs::create_dir_all(root.join("images")).map_err(|e| format!("create images dir: {e}"))?;
-        Ok(Self {
+        let db = crate::chatdb::ChatDb::open(&root.join("chats.db"))?;
+        let store = Self {
             pictures: crate::pictures::PictureStore::new(&root),
-            root,
-            cache: Mutex::new(None),
-            dirty: Mutex::new(Dirty::default()),
+            root: root.clone(),
+            db,
             writes: Mutex::new(HashMap::new()),
-        })
+            swept: Mutex::new(0),
+            changes: std::sync::OnceLock::new(),
+            change_log: Mutex::new(HashMap::new()),
+        };
+        store.migrate_legacy_files()?;
+        store.sweep_trash();
+        Ok(store)
     }
 
     /// The pictures this computer holds, shared by every conversation and every
@@ -673,11 +746,196 @@ impl Store {
         &self.pictures
     }
 
+    /// The product's event sink for row changes: hook://chat-rows fires for
+    /// every local write that changed a chat's rows, order or meta, so any
+    /// window drawing the chat follows without polling.
+    pub fn on_change(&self, emitter: ChangeEmitter) {
+        let _ = self.changes.set(emitter);
+    }
+
+    fn emit_change(
+        &self,
+        chat_id: &str,
+        rows: &[Message],
+        removed: &[String],
+        order: Option<&Vec<String>>,
+        meta: Option<&ChatMeta>,
+    ) {
+        if rows.is_empty() && removed.is_empty() && order.is_none() && meta.is_none() {
+            return;
+        }
+        let payload =
+            crate::sync::chat_rows_json(chat_id, rows, removed, order.map(|o| o.as_slice()), meta);
+        self.log_change(chat_id, &payload);
+        if let Some(emitter) = self.changes.get() {
+            emitter("hook://chat-rows", payload);
+        }
+    }
+
+    /// Keep one change payload in the chat's ring, dropping the oldest when the
+    /// ring is over its event or byte cap.
+    fn log_change(&self, chat_id: &str, payload: &serde_json::Value) {
+        let size = serde_json::to_vec(payload).map(|bytes| bytes.len()).unwrap_or(0);
+        let mut logs = self.change_log.lock().unwrap_or_else(|e| e.into_inner());
+        let log = logs.entry(chat_id.to_string()).or_insert_with(|| ChangeLog {
+            seq: 0,
+            events: std::collections::VecDeque::new(),
+            bytes: 0,
+            dropped_through: 0,
+        });
+        log.seq += 1;
+        let seq = log.seq;
+        log.events.push_back((seq, payload.clone(), size));
+        log.bytes += size;
+        while log.events.len() > CHANGE_LOG_EVENTS
+            || (log.bytes > CHANGE_LOG_BYTES && log.events.len() > 1)
+        {
+            if let Some((old_seq, _, old_size)) = log.events.pop_front() {
+                log.bytes = log.bytes.saturating_sub(old_size);
+                log.dropped_through = old_seq;
+            }
+        }
+    }
+
+    /// The sequence of the chat's latest row change: 0 before any was logged.
+    pub(crate) fn change_head(&self, chat_id: &str) -> u64 {
+        self.change_log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(chat_id)
+            .map(|log| log.seq)
+            .unwrap_or(0)
+    }
+
+    /// The row-change payloads after `since`, oldest first, plus the current
+    /// sequence. `truncated` is true when `since` fell behind what the ring
+    /// kept: some changes after it are gone, so the caller must resync from a
+    /// fresh snapshot instead of applying the remainder.
+    pub(crate) fn changes_since(
+        &self,
+        chat_id: &str,
+        since: u64,
+    ) -> (Vec<serde_json::Value>, u64, bool) {
+        let logs = self.change_log.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(log) = logs.get(chat_id) else {
+            return (Vec::new(), since, false);
+        };
+        let truncated = since < log.dropped_through;
+        let events = log
+            .events
+            .iter()
+            .filter(|(seq, _, _)| *seq > since)
+            .map(|(_, payload, _)| payload.clone())
+            .collect();
+        (events, log.seq, truncated)
+    }
+
+    /// Forget a deleted chat's change ring.
+    pub(crate) fn clear_changes(&self, chat_id: &str) {
+        self.change_log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(chat_id);
+    }
+
+    /// True while a reply is marked streaming in this chat (a turn running
+    /// here or on another machine, or one that ended without settling).
+    pub fn has_streaming(&self, chat_id: &str) -> bool {
+        self.db.has_streaming(chat_id)
+    }
+
+    /// True for a chat that never syncs (a coding chat, a cached copy of
+    /// another machine's).
+    pub fn is_local_only(&self, chat_id: &str) -> bool {
+        self.db
+            .row(chat_id)
+            .ok()
+            .flatten()
+            .map(|row| row.meta.is_local_only())
+            .unwrap_or(false)
+    }
+
     /// The slot a chat is written through. Cloned out of the map so the map's
     /// own lock is not held while a chat is being written.
     fn write_slot(&self, id: &str) -> Arc<Mutex<()>> {
         let mut writes = self.writes.lock().unwrap_or_else(|e| e.into_inner());
         writes.entry(id.to_string()).or_default().clone()
+    }
+
+    /// Read every conversation a previous version kept as chats/<id>.json into
+    /// the database, once, then remove the files. Idempotent: a chat already in
+    /// the database is left alone. Trash files join the trash.
+    fn migrate_legacy_files(&self) -> Result<(), String> {
+        let chats = self.root.join("chats");
+        if chats.is_dir() {
+            let mut entries: Vec<PathBuf> = fs::read_dir(&chats)
+                .map_err(|e| format!("read chats: {e}"))?
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("json"))
+                .collect();
+            entries.sort();
+            for path in entries {
+                let Ok(bytes) = fs::read(&path) else { continue };
+                let Ok(chat) = serde_json::from_slice::<Chat>(&bytes) else {
+                    eprintln!("hook: skipping an unreadable chat file {:?}", path);
+                    continue;
+                };
+                if self.db.row(&chat.meta.id)?.is_none() {
+                    // Not synced with the row protocol yet: no rev, nothing
+                    // dirty. The first sync reconciles it with the account.
+                    self.db.save_chat(&chat, false)?;
+                }
+                let _ = fs::remove_file(&path);
+            }
+        }
+        let trash = self.root.join("trash");
+        if trash.is_dir() {
+            let mut entries: Vec<PathBuf> = fs::read_dir(&trash)
+                .map_err(|e| format!("read trash: {e}"))?
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("json"))
+                .collect();
+            entries.sort();
+            for path in entries {
+                let Ok(bytes) = fs::read(&path) else { continue };
+                let Ok(chat) = serde_json::from_slice::<Chat>(&bytes) else {
+                    eprintln!("hook: skipping an unreadable trash file {:?}", path);
+                    continue;
+                };
+                let when = fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or_else(now_ms);
+                if self.db.row(&chat.meta.id)?.is_none() {
+                    self.db.save_chat(&chat, false)?;
+                    let _ = self.db.trash_chat(&chat.meta.id, when);
+                }
+                let _ = fs::remove_file(&path);
+            }
+        }
+        Ok(())
+    }
+
+    /// Trashed conversations whose week is over are forgotten (at most hourly;
+    /// a listing calls this).
+    fn sweep_trash(&self) {
+        let now = now_ms();
+        {
+            let mut last = self.swept.lock().unwrap_or_else(|e| e.into_inner());
+            if now.saturating_sub(*last) < 60 * 60 * 1000 && *last != 0 {
+                return;
+            }
+            *last = now;
+        }
+        if let Ok(ids) = self.db.purge_trash(now - TRASH_MS) {
+            for id in ids {
+                let _ = fs::remove_dir_all(self.image_dir(&id));
+            }
+        }
     }
 
     /// Change one chat and save it, with its write lock held across the whole
@@ -693,196 +951,227 @@ impl Store {
     where
         F: FnOnce(&mut Chat),
     {
+        self.update_traced(id, change).map(|(chat, _)| chat)
+    }
+
+    /// `update` that also reports what changed, so an open window can be told
+    /// exactly the rows that moved (hook://chat-rows).
+    pub fn update_traced<F>(
+        &self,
+        id: &str,
+        change: F,
+    ) -> Result<(Chat, crate::chatdb::SaveOutcome), String>
+    where
+        F: FnOnce(&mut Chat),
+    {
         let slot = self.write_slot(id);
         let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
         let mut chat = self.load(id)?;
         change(&mut chat);
-        self.save_inner(&mut chat, true)?;
-        Ok(chat)
+        let outcome = self.save_inner(&mut chat, true)?;
+        self.emit_change(id, &outcome.rows, &outcome.removed, outcome.order.as_ref(), outcome.meta.as_ref());
+        Ok((chat, outcome))
     }
 
-    /// Write a chat that has no file yet. A chat that already exists is changed
-    /// with [`Store::update`].
+    /// Change a chat's meta only — a rename, a pin, a model choice, the lease
+    /// stamp — without reading or touching a single message row.
+    pub fn update_meta<F>(&self, id: &str, change: F) -> Result<ChatMeta, String>
+    where
+        F: FnOnce(&mut ChatMeta),
+    {
+        let slot = self.write_slot(id);
+        let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let row = self
+            .db
+            .row(id)?
+            .ok_or_else(|| "Chat not found".to_string())?;
+        let mut meta = row.meta;
+        change(&mut meta);
+        if self.db.set_meta(id, &meta, true)? {
+            self.emit_change(id, &[], &[], None, Some(&meta));
+        }
+        Ok(meta)
+    }
+
+    /// Write a chat that has no rows yet (or replace the whole of an existing
+    /// one, diffing what changed). A chat that already exists in the common
+    /// case is changed with `Store::update` or the targeted methods below.
     pub fn create(&self, chat: &mut Chat) -> Result<(), String> {
         let slot = self.write_slot(&chat.meta.id);
         let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
-        self.save_inner(chat, true).map(|_| ())
-    }
-
-    fn guard(&self) -> MutexGuard<'_, Option<Vec<ChatMeta>>> {
-        self.cache.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn mark_dirty(&self, id: &str) {
-        self.dirty
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .chats
-            .insert(id.to_string());
-    }
-
-    /// Ids changed since the last upload. The caller re-reads each chat; one
-    /// that no longer loads is a deletion. Peeking instead of draining keeps a
-    /// failed upload queued.
-    pub fn dirty_ids(&self) -> Vec<String> {
-        let mut ids: Vec<String> = self
-            .dirty
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .chats
-            .iter()
-            .cloned()
-            .collect();
-        ids.sort();
-        ids
-    }
-
-    /// Forget one id after the account accepted it.
-    pub fn clear_dirty(&self, id: &str) {
-        self.dirty
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .chats
-            .remove(id);
-    }
-
-    /// Forget one id once its version reached the account. The version guard
-    /// means a save that happened mid-upload stays queued.
-    pub fn clear_dirty_if(&self, id: &str, version: i64) {
-        let current = self.load(id).map(|chat| chat.meta.updated_at);
-        let unchanged = current.map(|value| value == version).unwrap_or(true);
-        if unchanged {
-            self.dirty
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .chats
-                .remove(id);
-        }
-    }
-
-    /// Chats the user explicitly restored; the server keeps a tombstone and
-    /// needs to be told that this push is a revival, not a stale copy.
-    pub fn restored_ids(&self) -> Vec<String> {
-        let mut ids: Vec<String> = self
-            .dirty
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .restored
-            .iter()
-            .cloned()
-            .collect();
-        ids.sort();
-        ids
-    }
-
-    pub fn clear_restored(&self, ids: &[String]) {
-        let mut dirty = self.dirty.lock().unwrap_or_else(|e| e.into_inner());
-        for id in ids {
-            dirty.restored.remove(id);
-        }
-    }
-
-    pub fn mark_all_dirty(&self) {
-        if let Ok(metas) = self.list() {
-            let mut dirty = self.dirty.lock().unwrap_or_else(|e| e.into_inner());
-            for meta in metas {
-                // A coding-agent chat belongs to this computer; queueing it
-                // would only make the status line report work that never moves.
-                if meta.is_local_only() {
-                    continue;
-                }
-                dirty.chats.insert(meta.id);
-            }
-        }
-    }
-
-    /// Give coding chats written before machines existed an owner. The host is
-    /// this device; a chat that is not a remote cache was created here. Called
-    /// once at startup, after the account's device id is known.
-    pub fn own_coding(&self, device_id: &str, device_name: &str) {
-        let Ok(metas) = self.list() else {
-            return;
-        };
-        for meta in metas.into_iter().filter(|meta| {
-            meta.is_coding() && !meta.remote && meta.device_id.is_none()
-        }) {
-            // A coding chat is local-only, so this does not enter the upload
-            // queue; the stub path in `sync.rs` handles it instead.
-            let _ = self.update(&meta.id, |chat| {
-                chat.meta.device_id = Some(device_id.to_string());
-                chat.meta.device_name = Some(device_name.to_string());
-            });
-        }
-    }
-
-    /// Number of chats waiting to upload (used by the status line).
-    pub fn dirty_count(&self) -> usize {
-        self.dirty
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .chats
-            .len()
-    }
-
-    fn chat_path(&self, id: &str) -> PathBuf {
-        self.root.join("chats").join(format!("{id}.json"))
-    }
-
-    fn scan(&self) -> Result<Vec<ChatMeta>, String> {
-        let dir = self.root.join("chats");
-        let entries = fs::read_dir(&dir).map_err(|e| format!("read chats: {e}"))?;
-        let mut metas = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            match fs::read(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| serde_json::from_slice::<Chat>(&bytes).map_err(|e| e.to_string()))
-            {
-                Ok(chat) => metas.push(chat.meta),
-                Err(e) => eprintln!("hook: skipping unreadable chat {:?}: {e}", path),
-            }
-        }
-        sort_metas(&mut metas);
-        Ok(metas)
+        let outcome = self.save_inner(chat, true)?;
+        let id = chat.meta.id.clone();
+        let order = self.db.order(&id).ok();
+        self.emit_change(&id, &outcome.rows, &outcome.removed, order.as_ref(), outcome.meta.as_ref());
+        Ok(())
     }
 
     pub fn list(&self) -> Result<Vec<ChatMeta>, String> {
-        let mut guard = self.guard();
-        if guard.is_none() {
-            *guard = Some(self.scan()?);
-        }
-        let mut metas = guard.clone().unwrap_or_default();
+        self.sweep_trash();
+        let mut metas = self.db.meta_list()?;
         sort_metas(&mut metas);
         Ok(metas)
     }
 
+    /// One chat's meta and sync standing, without its messages.
+    pub fn head(&self, id: &str) -> Result<Option<ChatHead>, String> {
+        Ok(self.db.row(id)?.map(|row| ChatHead {
+            meta: row.meta,
+            rev: row.rev,
+            order_rev: row.order_rev,
+            ordered: row.ordered,
+            trashed: row.trashed_at.is_some() || row.tombstone,
+        }))
+    }
+
+    /// The whole chat: every row stored locally, in order. A chat that has
+    /// only ever been seen in the account's list (not opened here yet) has no
+    /// rows; `tail` tells a window what to draw instead.
     pub fn load(&self, id: &str) -> Result<Chat, String> {
         if !is_safe_id(id) {
             return Err("Invalid chat id".into());
         }
-        let path = self.chat_path(id);
-        let bytes = fs::read(&path).map_err(|_| "Chat not found".to_string())?;
-        serde_json::from_slice::<Chat>(&bytes).map_err(|e| format!("Corrupt chat file: {e}"))
+        match self.db.load(id)? {
+            Some((row, messages)) if row.trashed_at.is_none() && !row.tombstone => Ok(Chat {
+                meta: row.meta,
+                messages,
+            }),
+            _ => Err("Chat not found".to_string()),
+        }
     }
 
-    /// Write a chat the caller already holds. Prefer [`Store::update`]: this
+    /// The last `limit` messages of a chat, for opening it: the sidebar shows
+    /// the title at once and the thread draws the tail before the rest is
+    /// fetched.
+    pub fn tail(&self, id: &str, limit: usize) -> Result<ChatView, String> {
+        if !is_safe_id(id) {
+            return Err("Invalid chat id".into());
+        }
+        let Some((row, messages, has_more_before)) = self.db.window(id, limit)? else {
+            return Err("Chat not found".to_string());
+        };
+        if row.trashed_at.is_some() || row.tombstone {
+            return Err("Chat not found".to_string());
+        }
+        Ok(ChatView {
+            meta: row.meta,
+            messages,
+            has_more_before,
+            rev: row.rev,
+            order_rev: row.order_rev,
+            ordered: row.ordered,
+        })
+    }
+
+    /// The page of history before `before_id`, read from the local store.
+    /// `complete: false` means some of those rows still live only on the
+    /// account and have to be fetched (chat_before does that).
+    pub fn page_before(
+        &self,
+        id: &str,
+        before_id: &str,
+        limit: usize,
+    ) -> Result<Option<ChatPage>, String> {
+        if !is_safe_id(id) {
+            return Err("Invalid chat id".into());
+        }
+        Ok(self.db.before(id, before_id, limit)?.map(|(messages, complete, has_more_before)| {
+            ChatPage {
+                messages,
+                has_more_before,
+                complete,
+            }
+        }))
+    }
+
+    /// True when every id in the chat's order has a local body: the turn
+    /// engine (and search) may rely on `load` giving the whole transcript.
+    pub fn is_complete(&self, id: &str) -> bool {
+        match self.db.row(id) {
+            Ok(Some(row)) if row.ordered => match self.db.loaded_count(id) {
+                Ok((have, total)) => have >= total,
+                Err(_) => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// The chat's message ids in order.
+    pub fn order(&self, id: &str) -> Result<Vec<String>, String> {
+        self.db.order(id)
+    }
+
+    /// One stored message row.
+    pub fn message(&self, chat_id: &str, message_id: &str) -> Option<Message> {
+        let conn_msg = self.db.message(chat_id, message_id).ok().flatten()?;
+        Some(conn_msg)
+    }
+
+    /// Change one message row in place — the streaming placeholder being kept
+    /// warm — without loading or touching the rest of the chat.
+    pub fn update_message<F>(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        change: F,
+    ) -> Result<Message, String>
+    where
+        F: FnOnce(&mut Message),
+    {
+        let slot = self.write_slot(chat_id);
+        let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let mut message = self
+            .db
+            .message(chat_id, message_id)?
+            .ok_or_else(|| "Message not found".to_string())?;
+        change(&mut message);
+        self.db.set_message(chat_id, &message, true)?;
+        // Announced like any other row write: a watching stream (Hook Browser's
+        // rows channel) grows the reply from these, and a window that draws the
+        // row from its own copy stays in step with what is on disk.
+        self.emit_change(chat_id, &[message.clone()], &[], None, None);
+        Ok(message)
+    }
+
+    /// Append a new message at the end of the chat's order and queue it. Only
+    /// the new row is written; the rest of the conversation is not read.
+    pub fn append_message(&self, chat_id: &str, message: &Message) -> Result<ChatMeta, String> {
+        let slot = self.write_slot(chat_id);
+        let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let row = self
+            .db
+            .row(chat_id)?
+            .ok_or_else(|| "Chat not found".to_string())?;
+        self.db.append_message(chat_id, message, true)?;
+        let updated_at = now_ms();
+        let mut meta = row.meta;
+        meta.updated_at = updated_at;
+        meta.message_count = meta.message_count + if !message.hidden && message.role != "tool" { 1 } else { 0 };
+        if !message.hidden && message.role != "tool" && !message.content.trim().is_empty() {
+            meta.preview = truncate(&message.content.replace('\n', " "), 160);
+        }
+        self.db.set_meta(chat_id, &meta, true)?;
+        self.emit_change(chat_id, &[message.clone()], &[], None, Some(&meta));
+        Ok(meta)
+    }
+
+    /// Write a chat the caller already holds. Prefer `Store::update`: this
     /// only serialises the write itself, not the change that led to it.
     pub fn save(&self, chat: &mut Chat) -> Result<(), String> {
         let slot = self.write_slot(&chat.meta.id);
         let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
-        self.save_inner(chat, true).map(|_| ())
+        let id = chat.meta.id.clone();
+        let outcome = self.save_inner(chat, true)?;
+        self.emit_change(&id, &outcome.rows, &outcome.removed, outcome.order.as_ref(), outcome.meta.as_ref());
+        Ok(())
     }
 
-    /// Write a version that arrived from the account. It is already the
-    /// canonical one, so it must not be queued for upload again.
+    /// Write a version that arrived from the account (a whole chat). It is
+    /// already the canonical one, so it must not be queued for upload again.
     ///
     /// Returns false when this machine has moved past that copy, in which case
-    /// nothing is written: the account's copy is a snapshot from before a reply
-    /// or a picture the turn wrote meanwhile, and putting it back would delete
-    /// it. The caller keeps the chat queued so the next push merges both sides.
+    /// nothing is written. (The row protocol uses `apply_delta` /
+    /// `apply_window`; this stays for the coding-chat stubs and the tests.)
     pub fn save_remote(&self, chat: &mut Chat) -> Result<bool, String> {
         let slot = self.write_slot(&chat.meta.id);
         let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -893,7 +1182,7 @@ impl Store {
     /// the turn writes in between must not be overwritten by the snapshot this
     /// check has just called newer than.
     fn save_remote_inner(&self, chat: &mut Chat) -> Result<bool, String> {
-        if let Ok(local) = self.load(&chat.meta.id) {
+        if let Some(local) = self.db.row(&chat.meta.id)? {
             let local_epoch = local.meta.lease_epoch.unwrap_or(0);
             let remote_epoch = chat.meta.lease_epoch.unwrap_or(0);
             // The machine holding the newer turn lease owns the chat: its copy
@@ -906,7 +1195,10 @@ impl Store {
                 return Ok(false);
             }
         }
-        self.save_inner(chat, false)
+        let outcome = self.save_inner(chat, false)?;
+        let id = chat.meta.id.clone();
+        self.emit_change(&id, &outcome.rows, &outcome.removed, outcome.order.as_ref(), outcome.meta.as_ref());
+        Ok(true)
     }
 
     /// Apply a remote coding-chat stub. The owner's row is the only copy the
@@ -916,53 +1208,44 @@ impl Store {
     pub fn apply_stub(&self, stub: ChatMeta) -> Result<bool, String> {
         let slot = self.write_slot(&stub.id);
         let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
-        match self.load(&stub.id) {
-            Ok(mut local) => {
-                if !local.meta.remote {
+        match self.db.row(&stub.id)? {
+            Some(row) => {
+                if !row.meta.remote {
                     return Ok(false);
                 }
-                local.meta.title = stub.title;
-                local.meta.message_count = stub.message_count;
-                local.meta.stub_state = stub.stub_state;
-                local.meta.device_id = stub.device_id;
-                local.meta.device_name = stub.device_name;
-                // The label is a local meta update: it must not be refused for
-                // being older than the transcript this device already has.
-                local.meta.updated_at = local.meta.updated_at.max(stub.updated_at);
-                self.save_remote_inner(&mut local)?;
+                let mut local = row.meta;
+                local.title = stub.title;
+                local.message_count = stub.message_count;
+                local.stub_state = stub.stub_state;
+                local.device_id = stub.device_id;
+                local.device_name = stub.device_name;
+                local.updated_at = local.updated_at.max(stub.updated_at);
+                self.db.set_meta(&stub.id, &local, false)?;
                 Ok(true)
             }
-            Err(_) => {
+            None => {
                 let mut chat = Chat {
                     meta: stub,
                     messages: Vec::new(),
                 };
-                self.save_remote_inner(&mut chat)?;
+                chat.meta.remote = true;
+                self.db.save_chat(&chat, false)?;
                 Ok(true)
             }
         }
     }
 
-    fn save_inner(&self, chat: &mut Chat, dirty: bool) -> Result<bool, String> {
+    fn save_inner(
+        &self,
+        chat: &mut Chat,
+        dirty: bool,
+    ) -> Result<crate::chatdb::SaveOutcome, String> {
         chat.refresh_meta();
         self.keep_existing_title(chat);
-        let path = self.chat_path(&chat.meta.id);
-        let bytes = serde_json::to_vec_pretty(chat).map_err(|e| e.to_string())?;
-        write_atomic(&path, &bytes)?;
-
-        let mut guard = self.guard();
-        if let Some(metas) = guard.as_mut() {
-            match metas.iter_mut().find(|m| m.id == chat.meta.id) {
-                Some(existing) => *existing = chat.meta.clone(),
-                None => metas.push(chat.meta.clone()),
-            }
-            sort_metas(metas);
+        if !is_safe_id(&chat.meta.id) {
+            return Err("Invalid chat id".into());
         }
-        drop(guard);
-        if dirty && !chat.meta.is_local_only() {
-            self.mark_dirty(&chat.meta.id);
-        }
-        Ok(true)
+        self.db.save_chat(chat, dirty)
     }
 
     /// A save must not un-name a chat.
@@ -974,32 +1257,166 @@ impl Store {
     /// a copy loaded before the agent named the conversation wrote `Untitled`
     /// back over the real title, and the name vanished from the list partway
     /// through its first reply.
-    ///
-    /// Every other field can still be lost that way (there is no lock across
-    /// `load` and `save`); this one is kept because it is what the reader sees
-    /// before any of the content. Only the untitled path pays for the read, and
-    /// an untitled chat is normally a young one.
     fn keep_existing_title(&self, chat: &mut Chat) {
         if chat.meta.title != DEFAULT_TITLE {
             return;
         }
-        #[derive(Deserialize)]
-        struct Title {
-            title: String,
-        }
-        #[derive(Deserialize)]
-        struct TitleOnly {
-            meta: Title,
-        }
-        let Ok(bytes) = fs::read(self.chat_path(&chat.meta.id)) else {
+        let Ok(Some(row)) = self.db.row(&chat.meta.id) else {
             return;
         };
-        let Ok(stored) = serde_json::from_slice::<TitleOnly>(&bytes) else {
-            return;
-        };
-        if !stored.meta.title.trim().is_empty() && stored.meta.title != DEFAULT_TITLE {
-            chat.meta.title = stored.meta.title;
+        if !row.meta.title.trim().is_empty() && row.meta.title != DEFAULT_TITLE {
+            chat.meta.title = row.meta.title;
         }
+    }
+
+    // ── the account's side of the store (sync engine) ────────────────────
+
+    /// Apply a chat's meta from the account's list feed. Returns
+    /// (existed before, meta changed). An unknown chat becomes a stub: its
+    /// title is in the sidebar, its messages are fetched when it is opened.
+    pub fn apply_feed_meta(&self, id: &str, meta: &ChatMeta) -> Result<(bool, bool), String> {
+        let slot = self.write_slot(id);
+        let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let (existed, changed) = self.db.apply_feed_meta(id, meta)?;
+        if changed {
+            self.emit_change(id, &[], &[], None, Some(meta));
+        }
+        Ok((existed, changed))
+    }
+
+    /// Apply the account's copy of a chat's first page: the full order, the
+    /// tail rows and their rev.
+    pub fn apply_window(
+        &self,
+        id: &str,
+        meta: Option<&ChatMeta>,
+        rev: i64,
+        order_rev: i64,
+        order: &[String],
+        rows: &[Message],
+    ) -> Result<crate::chatdb::ApplyOutcome, String> {
+        let slot = self.write_slot(id);
+        let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let outcome = self.db.apply_window(id, meta, rev, order_rev, order, rows)?;
+        self.emit_change(id, &outcome.rows, &outcome.removed, outcome.order.as_ref(), outcome.meta.as_ref());
+        Ok(outcome)
+    }
+
+    /// Apply rows changed on the account since this chat's local rev.
+    pub fn apply_delta(
+        &self,
+        id: &str,
+        rev: i64,
+        order_rev: i64,
+        order: Option<&[String]>,
+        upserts: &[Message],
+        removed: &[String],
+        meta: Option<&ChatMeta>,
+    ) -> Result<crate::chatdb::ApplyOutcome, String> {
+        let slot = self.write_slot(id);
+        let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let outcome = self.db.apply_delta(id, rev, order_rev, order, upserts, removed, meta)?;
+        self.emit_change(id, &outcome.rows, &outcome.removed, outcome.order.as_ref(), outcome.meta.as_ref());
+        Ok(outcome)
+    }
+
+    /// Store the rows of a history page fetched from the account.
+    ///
+    /// The page's ids are already in the chat's order (the tail window brought
+    /// the whole order); only their bodies were missing. The event carries
+    /// that whole order, so a window drawing the chat places the page above
+    /// what it shows instead of appending it to the end of the list.
+    pub fn apply_page(&self, id: &str, rows: &[Message]) -> Result<Vec<Message>, String> {
+        let slot = self.write_slot(id);
+        let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = self.db.apply_page(id, rows)?;
+        if !changed.is_empty() {
+            let order = self.db.order(id)?;
+            self.emit_change(id, &changed, &[], Some(&order), None);
+        }
+        Ok(changed)
+    }
+
+    /// Chats with something to upload.
+    pub fn dirty_ids(&self) -> Vec<String> {
+        self.db.dirty_ids().unwrap_or_default()
+    }
+
+    pub fn pending_count(&self) -> usize {
+        self.db.pending_count().unwrap_or(0)
+    }
+
+    /// The rows, meta and order to upload for one chat, if anything is due.
+    pub fn push_payload(&self, id: &str) -> Result<Option<crate::chatdb::PushPayload>, String> {
+        let slot = self.write_slot(id);
+        let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
+        self.db.push_payload(id)
+    }
+
+    /// Clear the dirty flags of what the account accepted, leaving anything
+    /// that changed here since it was sent.
+    pub fn clear_sent(&self, sent: &crate::chatdb::PushPayload) -> Result<(), String> {
+        let slot = self.write_slot(&sent.id);
+        let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
+        self.db.clear_sent(sent)
+    }
+
+    /// Record the account revision this chat is now based on.
+    pub fn set_rev(&self, id: &str, rev: i64, order_rev: i64) -> Result<(), String> {
+        let slot = self.write_slot(id);
+        let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
+        self.db.set_rev(id, rev, order_rev)
+    }
+
+    /// Adopt the account's meta after a push merged it (only when this machine
+    /// has no unsent meta changes).
+    pub fn set_meta_from_server(&self, id: &str, meta: &ChatMeta) -> Result<bool, String> {
+        let slot = self.write_slot(id);
+        let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
+        self.db.set_meta_from_server(id, meta)
+    }
+
+    /// The manifest hash of the local copy (the v1 migration compares it with
+    /// the account's).
+    pub fn manifest(&self, id: &str) -> Option<String> {
+        self.db.manifest(id).ok().flatten()
+    }
+
+    /// Live chats with rows that have no account revision yet: what the
+    /// one-time reconcile compares with the account.
+    pub fn unsynced_chats(&self) -> Result<Vec<(String, ChatMeta, Option<String>)>, String> {
+        self.db.unsynced_chats()
+    }
+
+    /// Where a history-page fetch anchors to fill a hole in a partly loaded chat.
+    pub fn fill_anchor(&self, id: &str) -> Result<Option<String>, String> {
+        self.db.fill_anchor(id)
+    }
+
+    /// The local copy is the account's copy: mark everything synced at rev.
+    pub fn adopt_synced(
+        &self,
+        id: &str,
+        rev: i64,
+        order_rev: i64,
+        meta: &ChatMeta,
+        meta_dirty: bool,
+    ) -> Result<(), String> {
+        let slot = self.write_slot(id);
+        let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
+        self.db.adopt_synced(id, rev, order_rev, meta, meta_dirty)
+    }
+
+    /// Queue a whole chat for upload (its rows, order and meta): a local chat
+    /// the account has never seen, or one the migration could not match.
+    pub fn mark_chat_dirty(&self, id: &str) -> Result<(), String> {
+        let slot = self.write_slot(id);
+        let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
+        self.db.mark_chat_dirty(id)
+    }
+
+    pub fn mark_all_dirty(&self) {
+        let _ = self.db.mark_all_dirty();
     }
 
     /// Folder holding the pictures of one chat.
@@ -1060,25 +1477,30 @@ impl Store {
         }
         let slot = self.write_slot(id);
         let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = fs::remove_file(self.chat_path(id));
-        let _ = fs::remove_dir_all(self.image_dir(id));
-        let mut guard = self.guard();
-        if let Some(metas) = guard.as_mut() {
-            metas.retain(|m| m.id != id);
+        // A chat this machine deleted and still holds in its trash stays there
+        // for its week: the account's tombstone confirms the deletion, it does
+        // not empty the trash.
+        if let Ok(Some(row)) = self.db.row(id) {
+            if row.trashed_at.is_some() {
+                let _ = self.db.clear_tombstone(id);
+                return;
+            }
         }
-        drop(guard);
-        self.dirty
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .chats
-            .remove(id);
+        let _ = self.db.remove_chat(id);
+        self.clear_changes(id);
+        let _ = fs::remove_dir_all(self.image_dir(id));
     }
 
     /// Move every conversation that belongs to the previous account aside.
     /// Project folders are left alone; they are the user's own files.
     pub fn quarantine(&self, dest: &Path) -> Result<(), String> {
         fs::create_dir_all(dest).map_err(|e| format!("create account folder: {e}"))?;
-        for name in ["chats", "trash", "images", "pictures"] {
+        self.db.quarantine_to(dest)?;
+        self.change_log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        for name in ["images", "pictures", "chats", "trash"] {
             let from = self.root.join(name);
             let to = dest.join(name);
             if !from.is_dir() {
@@ -1088,8 +1510,6 @@ impl Store {
             fs::rename(&from, &to).map_err(|e| format!("move {name}: {e}"))?;
             fs::create_dir_all(&from).map_err(|e| format!("recreate {name}: {e}"))?;
         }
-        *self.guard() = Some(Vec::new());
-        *self.dirty.lock().unwrap_or_else(|e| e.into_inner()) = Dirty::default();
         Ok(())
     }
 
@@ -1099,22 +1519,27 @@ impl Store {
     /// deleted takes its copy with it. The folders are recreated empty so the
     /// next sign-in starts from a clean store.
     pub fn clear_all(&self) -> Result<(), String> {
-        for name in ["chats", "trash", "images", "pictures"] {
+        self.db.clear()?;
+        self.change_log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        for name in ["images", "pictures", "chats", "trash"] {
             let dir = self.root.join(name);
             if dir.exists() {
                 fs::remove_dir_all(&dir).map_err(|e| format!("remove {name}: {e}"))?;
             }
-            fs::create_dir_all(&dir).map_err(|e| format!("recreate {name}: {e}"))?;
+            if name == "images" || name == "pictures" {
+                fs::create_dir_all(&dir).map_err(|e| format!("recreate {name}: {e}"))?;
+            }
         }
-        *self.guard() = Some(Vec::new());
-        *self.dirty.lock().unwrap_or_else(|e| e.into_inner()) = Dirty::default();
         Ok(())
     }
 
     /// Store encoded bytes as a picture that belongs to `chat_id`.
     ///
     /// The bytes are not stored per chat: every picture lives once, in
-    /// [`Store::pictures`], under the id the bytes name. The attachment is the
+    /// `Store::pictures`, under the id the bytes name. The attachment is the
     /// chat's list of which pictures it shows.
     pub fn save_image(
         &self,
@@ -1237,20 +1662,18 @@ impl Store {
         } else {
             truncate(title, 120)
         };
-        self.update(id, |chat| {
-            chat.meta.title = title;
-            chat.meta.updated_at = now_ms();
+        self.update_meta(id, |meta| {
+            meta.title = title;
+            meta.updated_at = now_ms();
         })
-        .map(|chat| chat.meta)
     }
 
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<ChatMeta, String> {
-        self.update(id, |chat| {
-            chat.meta.pinned = pinned;
-            chat.meta.pinned_at = if pinned { Some(now_ms()) } else { None };
-            chat.meta.updated_at = now_ms();
+        self.update_meta(id, |meta| {
+            meta.pinned = pinned;
+            meta.pinned_at = if pinned { Some(now_ms()) } else { None };
+            meta.updated_at = now_ms();
         })
-        .map(|chat| chat.meta)
     }
 
     pub fn delete(&self, id: &str) -> Result<(), String> {
@@ -1263,18 +1686,10 @@ impl Store {
             .load(id)
             .map(|chat| shown_pictures(&chat))
             .unwrap_or_default();
-        let from = self.chat_path(id);
-        let to = self.root.join("trash").join(format!("{id}.json"));
-        fs::rename(&from, &to).map_err(|e| format!("delete chat: {e}"))?;
+        self.db.trash_chat(id, now_ms())?;
         // What the conversation kept for its own scripts goes with it. The path
         // is `scratch::chat_dir`'s, so a sub-agent's deletion and this one agree.
         let _ = fs::remove_dir_all(crate::scratch::chat_dir(&self.root, id));
-        let mut guard = self.guard();
-        if let Some(metas) = guard.as_mut() {
-            metas.retain(|m| m.id != id);
-        }
-        drop(guard);
-        self.mark_dirty(id);
         self.prune_pictures(shown);
         Ok(())
     }
@@ -1311,27 +1726,17 @@ impl Store {
         }
         let slot = self.write_slot(id);
         let _held = slot.lock().unwrap_or_else(|e| e.into_inner());
-        let from = self.root.join("trash").join(format!("{id}.json"));
-        let to = self.chat_path(id);
-        fs::rename(&from, &to).map_err(|e| format!("restore chat: {e}"))?;
-        let mut chat = self.load(id)?;
-        chat.meta.updated_at = now_ms();
-        self.save_remote_inner(&mut chat)?;
-        let mut guard = self.guard();
-        if let Some(metas) = guard.as_mut() {
-            if !metas.iter().any(|m| m.id == chat.meta.id) {
-                metas.push(chat.meta.clone());
-            }
-            sort_metas(metas);
+        let row = self
+            .db
+            .row(id)?
+            .ok_or_else(|| "That chat is not in the trash.".to_string())?;
+        if row.trashed_at.is_none() {
+            return Err("That chat is not in the trash.".into());
         }
-        drop(guard);
-        self.mark_dirty(id);
-        self.dirty
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .restored
-            .insert(id.to_string());
-        Ok(chat.meta)
+        let mut meta = row.meta;
+        meta.updated_at = now_ms();
+        self.db.restore_chat(id, &meta)?;
+        Ok(meta)
     }
 
     pub fn search(&self, query: &str) -> Result<Vec<SearchHit>, String> {
@@ -1353,7 +1758,10 @@ impl Store {
                 .iter()
                 .filter(|m| !m.hidden)
                 .find(|m| m.content.to_lowercase().contains(&needle));
-            if title_match {
+            // A chat whose rows were never fetched here is matched by its name
+            // and by the preview the list carries; its content is not on this
+            // machine to search yet.
+            if title_match || (content_match.is_none() && meta.preview.to_lowercase().contains(&needle)) {
                 hits.push(SearchHit {
                     snippet: if meta.preview.is_empty() {
                         "Title match".to_string()
@@ -1647,7 +2055,11 @@ mod tests {
         store.delete(&chat.meta.id).unwrap();
 
         assert!(!scratch.exists(), "a deleted conversation keeps no scratch");
-        assert!(!store.chat_path(&chat.meta.id).exists());
+        assert!(store.load(&chat.meta.id).is_err(), "a deleted chat leaves the list");
+        assert!(store.list().unwrap().iter().all(|m| m.id != chat.meta.id));
+        // ...and its scratch stays gone after it is restored.
+        let meta = store.restore(&chat.meta.id).unwrap();
+        assert_eq!(meta.id, chat.meta.id);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2047,4 +2459,228 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+
+    #[test]
+    fn a_chat_opens_on_its_newest_page_and_pages_backwards() {
+        let root = std::env::temp_dir().join(format!("hook-tail-{}", uuid::Uuid::new_v4()));
+        let store = Store::new(root.clone()).unwrap();
+        let mut chat = Chat::new();
+        for index in 0..60 {
+            chat.messages
+                .push(Message::new("user", &format!("message {index}"), "complete"));
+        }
+        store.save(&mut chat).unwrap();
+        let id = chat.meta.id.clone();
+
+        let view = store.tail(&id, 30).unwrap();
+        assert_eq!(view.messages.len(), 30);
+        assert_eq!(view.messages[0].content, "message 30");
+        assert_eq!(view.messages[29].content, "message 59");
+        assert!(view.has_more_before);
+        assert!(view.ordered);
+
+        let page = store
+            .page_before(&id, &view.messages[0].id, 30)
+            .unwrap()
+            .unwrap();
+        assert!(page.complete);
+        assert_eq!(page.messages.len(), 30);
+        assert_eq!(page.messages[0].content, "message 0");
+        assert!(!page.has_more_before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_partly_loaded_chat_keeps_its_unloaded_rows_in_place() {
+        let root = std::env::temp_dir().join(format!("hook-partial-{}", uuid::Uuid::new_v4()));
+        let store = Store::new(root.clone()).unwrap();
+        let id = "chat-partial";
+        let meta = ChatMeta {
+            id: id.into(),
+            title: "Partial".into(),
+            created_at: 1,
+            updated_at: 1,
+            pinned: false,
+            pinned_at: None,
+            message_count: 10,
+            preview: String::new(),
+            source: None,
+            source_id: None,
+            source_updated_at: None,
+            kind: None,
+            project_path: None,
+            session_id: None,
+            device_id: None,
+            device_name: None,
+            remote: false,
+            stub_state: None,
+            agent: None,
+            model: None,
+            thinking: None,
+            lease_device: None,
+            lease_epoch: None,
+        };
+        let order: Vec<String> = (0..10).map(|index| format!("m{index}")).collect();
+        let tail_rows: Vec<Message> = (7..10)
+            .map(|index| {
+                let mut message = Message::new("user", &format!("tail {index}"), "complete");
+                message.id = format!("m{index}");
+                message
+            })
+            .collect();
+        let outcome = store
+            .apply_window(id, Some(&meta), 3, 2, &order, &tail_rows)
+            .unwrap();
+        assert!(outcome.changed);
+        assert!(!store.is_complete(id));
+        let view = store.tail(id, 30).unwrap();
+        assert_eq!(view.messages.len(), 3);
+        assert!(view.has_more_before);
+        assert!(store.page_before(id, "m7", 30).unwrap().unwrap().complete == false);
+
+        // A change on the loaded window (a new reply) keeps the rows this
+        // machine never fetched in their place in the order.
+        let mut reply = Message::new("assistant", "new reply", "complete");
+        reply.id = "m-new".into();
+        store
+            .update(id, |chat| {
+                chat.messages.push(reply);
+            })
+            .unwrap();
+        let order_now = store.order(id).unwrap();
+        assert_eq!(order_now.len(), 11);
+        assert_eq!(order_now[0], "m0");
+        assert_eq!(order_now[9], "m9");
+        assert_eq!(order_now[10], "m-new");
+        assert!(!store.is_complete(id));
+
+        // Filling the gap makes it complete and load() whole. The page's
+        // event names the chat's whole order: a window drawing the newest
+        // rows has to put the page above them, not after them.
+        let events: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = events.clone();
+        store.on_change(std::sync::Arc::new(move |event, payload| {
+            if event == "hook://chat-rows" {
+                sink.lock().unwrap().push(payload);
+            }
+        }));
+        let older: Vec<Message> = (0..7)
+            .map(|index| {
+                let mut message = Message::new("user", &format!("message {index}"), "complete");
+                message.id = format!("m{index}");
+                message
+            })
+            .collect();
+        store.apply_page(id, &older).unwrap();
+        assert!(store.is_complete(id));
+        assert_eq!(store.load(id).unwrap().messages.len(), 11);
+        let emitted = events.lock().unwrap();
+        let page_event = emitted.last().expect("the page was announced");
+        assert_eq!(page_event["rows"].as_array().unwrap().len(), 7);
+        let announced_order: Vec<String> = serde_json::from_value(page_event["order"].clone()).unwrap();
+        assert_eq!(announced_order, order_now, "the whole order travels with the page");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_push_payload_carries_only_what_changed() {
+        let root = std::env::temp_dir().join(format!("hook-push-{}", uuid::Uuid::new_v4()));
+        let store = Store::new(root.clone()).unwrap();
+        let mut chat = Chat::new();
+        let mut first = Message::new("user", "hello", "complete");
+        first.id = "m1".into();
+        chat.messages.push(first);
+        store.save(&mut chat).unwrap();
+        let id = chat.meta.id.clone();
+
+        let sent = store.push_payload(&id).unwrap().expect("a new chat has all of it to send");
+        assert_eq!(sent.rows.len(), 1);
+        assert!(sent.order.is_some(), "a new chat sends its order too");
+        assert_eq!(sent.base_rev, 0);
+        store.clear_sent(&sent).unwrap();
+        store.set_rev(&id, 1, 1).unwrap();
+        assert!(store.push_payload(&id).unwrap().is_none());
+
+        // One edited row: only that row, no order.
+        store
+            .update_message(&id, "m1", |message| message.content = "edited".into())
+            .unwrap();
+        let sent = store.push_payload(&id).unwrap().unwrap();
+        assert_eq!(sent.rows.len(), 1);
+        assert_eq!(sent.rows[0].0, "m1");
+        assert!(sent.order.is_none());
+        assert!(sent.removed.is_empty());
+        assert_eq!(sent.base_rev, 1);
+        assert_eq!(sent.base_order_rev, 1);
+        store.clear_sent(&sent).unwrap();
+        store.set_rev(&id, 2, 1).unwrap();
+
+        // A rename: the meta alone, not a single row.
+        store
+            .update_meta(&id, |meta| {
+                meta.title = "Named".into();
+                meta.updated_at += 1;
+            })
+            .unwrap();
+        let sent = store.push_payload(&id).unwrap().unwrap();
+        assert!(sent.rows.is_empty());
+        assert!(sent.order.is_none());
+        assert!(sent.removed.is_empty());
+        assert_eq!(sent.meta.title, "Named");
+        store.clear_sent(&sent).unwrap();
+        store.set_rev(&id, 3, 1).unwrap();
+
+        // A removed row is a tombstone; removing one more queues the tombstone,
+        // not the whole chat.
+        let mut extra = Message::new("assistant", "second", "complete");
+        extra.id = "m2".into();
+        store.append_message(&id, &extra).unwrap();
+        let sent = store.push_payload(&id).unwrap().unwrap();
+        assert_eq!(sent.rows.len(), 1, "only the row just appended");
+        store.clear_sent(&sent).unwrap();
+        store.set_rev(&id, 4, 2).unwrap();
+        store
+            .update(&id, |chat| {
+                chat.messages.retain(|message| message.id != "m2");
+            })
+            .unwrap();
+        let sent = store.push_payload(&id).unwrap().unwrap();
+        assert_eq!(sent.removed, vec!["m2".to_string()]);
+        assert!(sent.rows.is_empty());
+        assert!(sent.order.is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_change_log_keeps_the_payloads_the_row_events_carry() {
+        let root = std::env::temp_dir().join(format!("hook-log-{}", uuid::Uuid::new_v4()));
+        let store = Store::new(root.clone()).unwrap();
+        let mut chat = Chat::new();
+        let mut first = Message::new("user", "hello", "complete");
+        first.id = "m1".into();
+        chat.messages.push(first);
+        store.create(&mut chat).unwrap();
+        let id = chat.meta.id.clone();
+        let head = store.change_head(&id);
+        assert!(head >= 1, "creating the chat logged its rows");
+        let (events, next, truncated) = store.changes_since(&id, head);
+        assert!(events.is_empty());
+        assert_eq!(next, head);
+        assert!(!truncated);
+
+        store
+            .update_message(&id, "m1", |message| message.content = "edited".into())
+            .unwrap();
+        let (events, next, truncated) = store.changes_since(&id, head);
+        assert!(!truncated);
+        assert_eq!(events.len(), 1);
+        assert!(next > head);
+        assert_eq!(events[0]["chatId"], id.as_str());
+        assert_eq!(events[0]["rows"][0]["id"], "m1");
+        assert_eq!(events[0]["rows"][0]["content"], "edited");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
 }

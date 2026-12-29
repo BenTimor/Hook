@@ -375,8 +375,15 @@ Contents:
   composer, the sync merge — so a change is `Store::update`, which holds a
   per-chat lock across load → change → save; a load followed by `save` lets the
   last writer put the others' work back. `Store::create` is for a chat that has
-  no file yet, and nothing holds the lock across an `await` or re-enters the
-  store from inside a change.
+  no rows yet, and nothing holds the lock across an `await` or re-enters the
+  store from inside a change. Conversations live in `chats.db` (SQLite, see
+  `chatdb.rs`): the list reads only the chat metas; a save diffs and writes only
+  the message rows it changed; `tail`/`page_before` read the newest page and
+  pages backwards; `apply_window`/`apply_delta` store what the account sent.
+  Every local change to rows, order or meta is emitted as `hook://chat-rows`
+  (`Store::on_change`, wired in `boot.rs`), so an open window applies the delta
+  in place instead of reloading the chat. Rows are stored as canonical JSON
+  (sorted keys) — the account's manifest hash is taken over them.
   `sync.rs` also owns the policy: an account whose switch is off never reaches
   the network, and the loop re-checks
   `/api/auth/me` so a change made in another product arrives without a restart
@@ -489,9 +496,11 @@ Contents:
   Settings is open) and the rail ends with `@hook/ui`'s
   `InstallCta` to `hookcode.io` in a new tab — `docs/design.md` has why.
   **A signed-in tab syncs like any other device**:
-  `crates/hook-web/src/sync.rs` pushes and pulls conversations, tombstones and
-  memory against `/api/sync`, and the account's advanced mode and personal
-  endpoint are adopted from `/api/auth/me` and `/api/account/providers/secret`.
+  `crates/hook-web/src/sync.rs` speaks the same sync v2 routes as hook-core
+  (meta feed, per-chat window/delta, row pushes, tombstones, memory), keeping
+  each chat's revision and dirty rows in its KV store
+  (`chat/<id>/sync`), and the account's advanced mode and personal endpoint are
+  adopted from `/api/auth/me` and `/api/account/providers/secret`.
   That is why `hook-web::store::Chat` is the *desktop's* document — `{meta,
   messages}`, camelCase, `status` on a message — and why it keeps the fields it
   does not draw (`#[serde(flatten)] extra`): a tab that invented its own shape,

@@ -50,8 +50,17 @@ pub struct HttpCall {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait Backend: MaybeSend {
-    /// One call to the account service, answered with its JSON body.
+    /// One call to the account service, answered with its JSON body. A non-2xx
+    /// answer is an error carrying the service's own sentence.
     async fn http(&self, call: HttpCall) -> Result<Value, String>;
+
+    /// The same call with its status: a few answers are the account saying
+    /// "this conversation is gone" (404) or "its order moved" (409), which the
+    /// row sync tells apart from a failure. The default is a backend with no
+    /// statuses to give (a test): whatever `http` answers is a 200.
+    async fn http_status(&self, call: HttpCall) -> Result<(u16, Value), String> {
+        self.http(call).await.map(|value| (200, value))
+    }
 
     /// One document of this tab's storage. `None` when it has never been
     /// written, which is how a fresh install reads.
@@ -78,6 +87,12 @@ pub trait Backend: MaybeSend {
     /// [`crate::store::row`]'s shape: `{ id, title, preview, updated_at,
     /// pinned }`.
     fn chat(&self, _row: &Value) {}
+
+    /// One event for the page, as JSON: a conversation's rows changed
+    /// (`{ "kind": "rows", chatId, rows, removed, order?, meta? }`), a turn
+    /// started or finished, a conversation was deleted. The page applies it to
+    /// what it draws; nothing here is stored.
+    fn emit(&self, _event: &Value) {}
 
     /// A picture the turn should show. Drained after the script, like a
     /// desktop's, because a tool result is text-only for every provider.

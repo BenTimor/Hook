@@ -52,12 +52,14 @@ import {
 import {
   parse,
   type Catalogue,
-  type ChatHistory,
   type ChatHit,
+  type ChatPage,
   type ChatRow,
+  type ChatView,
   type Endpoint,
   type EngineEvent,
   type Settings,
+  type StoredMessage,
   type SyncReport,
   type TurnSummary,
 } from "./lib/engine";
@@ -89,6 +91,16 @@ function withAnalyticsPreference(stored: Settings): Settings {
 interface State {
   chatId: string | null;
   messages: ChatMessage[];
+  /** There is older history above the first message on screen. */
+  hasMoreBefore: boolean;
+  /** An older page is being fetched; the thread draws a quiet spinner. */
+  loadingBefore: boolean;
+  /**
+   * This device holds the conversation's rows. False the moment a chat is
+   * opened whose rows are not here yet: they arrive as a rows event, and the
+   * thread waits for them instead of drawing the new-chat screen.
+   */
+  ordered: boolean;
   streamText: string;
   streamReasoning: string;
   /**
@@ -113,6 +125,9 @@ interface State {
 const EMPTY: State = {
   chatId: null,
   messages: [],
+  hasMoreBefore: false,
+  loadingBefore: false,
+  ordered: true,
   streamText: "",
   streamReasoning: "",
   streamSteps: [],
@@ -122,6 +137,74 @@ const EMPTY: State = {
   error: null,
   contextUsed: null,
 };
+
+/** The rows event, as the engine sends it. */
+type RowsEvent = Extract<EngineEvent, { kind: "rows" }>;
+/** A turn's own message rows drawn before the engine has stored them. */
+const LIVE_PREFIX = "live-";
+
+/**
+ * Merge a rows event into the messages on screen: by id, in the order the
+ * engine sent, never a reload of the whole conversation.
+ *
+ * - removed ids go first, then the rows replace (or add) by id;
+ * - with an order, the messages ARE that order: every id the page holds, in
+ *   order, then anything the page holds that the order does not name an
+ *   optimistic message the engine has not stored yet — at the end, in the
+ *   relative order it was in. `hasMoreBefore` is whether the order names rows
+ *   above the first one on screen;
+ * - without an order, rows replace in place and new ones are appended in the
+ *   order the event sent them.
+ *
+ * The same row may arrive twice (a turn's row, and the question that persisted
+ * it); merging by id is safe.
+ */
+function applyRows(
+  current: { messages: ChatMessage[]; hasMoreBefore: boolean },
+  event: RowsEvent,
+): { messages: ChatMessage[]; hasMoreBefore: boolean } {
+  const byId = new Map(current.messages.map((message) => [message.id, message]));
+  for (const id of event.removed) byId.delete(id);
+  for (const row of event.rows) byId.set(row.id, toChatMessage(row));
+  if (event.order) {
+    const ordered: ChatMessage[] = [];
+    const placed = new Set<string>();
+    for (const id of event.order) {
+      const message = byId.get(id);
+      if (!message || placed.has(id)) continue;
+      ordered.push(message);
+      placed.add(id);
+    }
+    for (const message of current.messages) {
+      if (placed.has(message.id)) continue;
+      const latest = byId.get(message.id);
+      if (!latest) continue;
+      ordered.push(latest);
+      placed.add(message.id);
+    }
+    for (const [id, message] of byId) {
+      if (placed.has(id)) continue;
+      ordered.push(message);
+      placed.add(id);
+    }
+    return {
+      messages: ordered,
+      hasMoreBefore: ordered.length > 0 && event.order[0] !== ordered[0].id,
+    };
+  }
+  const next = current.messages
+    .map((message) => byId.get(message.id))
+    .filter((message): message is ChatMessage => Boolean(message));
+  const seen = new Set(next.map((message) => message.id));
+  for (const row of event.rows) {
+    if (seen.has(row.id)) continue;
+    const message = byId.get(row.id);
+    if (!message) continue;
+    seen.add(row.id);
+    next.push(message);
+  }
+  return { messages: next, hasMoreBefore: current.hasMoreBefore };
+}
 
 // The shortcut marks in the sidebar are the person's own keyboard: the desktop
 // window writes the same two, and a tab on a Mac should say ⌘.
@@ -199,6 +282,24 @@ export function App({ account, authError }: { account: AccountUser | null; authE
   // selection changes — the sync loop is one of them.
   const chatIdRef = useRef<string | null>(state.chatId);
   chatIdRef.current = state.chatId;
+  // The same for the state the callbacks below read (an older page's anchor,
+  // whether it may be fetched) without re-subscribing on every keystroke.
+  const stateRef = useRef<State>(state);
+  stateRef.current = state;
+  /** A new chat's first turn is on its way: its rows may land before its id. */
+  const sendingNewRef = useRef(false);
+  /** An older page is already being fetched (the thread may ask twice). */
+  const loadingBeforeRef = useRef(false);
+
+  /** One conversation's sidebar row: added, or updated and re-sorted. */
+  const upsertChat = useCallback((row: ChatRow) => {
+    setChats((current) => {
+      const next = current.some((chat) => chat.id === row.id)
+        ? current.map((chat) => (chat.id === row.id ? { ...chat, ...row } : chat))
+        : [row, ...current];
+      return [...next].sort((a, b) => b.updated_at - a.updated_at);
+    });
+  }, []);
 
   /** What this browser holds, for Settings › Data. */
   const refreshFootprint = useCallback(async (current: Engine) => {
@@ -321,14 +422,102 @@ export function App({ account, authError }: { account: AccountUser | null; authE
       // `started` event upserts the chat's meta. Without it the row only
       // appeared when the turn ended and returned the list.
       const row = event.chat;
-      setChats((current) => {
-        const next = current.some((chat) => chat.id === row.id)
-          ? current.map((chat) => (chat.id === row.id ? { ...chat, ...row } : chat))
-          : [row, ...current];
-        return [...next].sort((a, b) => b.updated_at - a.updated_at);
-      });
+      upsertChat(row);
       // The heading and the active row follow the turn into the new chat.
       setState((current) => (current.chatId ? current : { ...current, chatId: row.id }));
+      return;
+    }
+    if (event.kind === "rows") {
+      // The persisted rows that changed: merged into the open conversation in
+      // place, never by reloading it.
+      if (event.meta) upsertChat(event.meta);
+      setState((current) => {
+        const mine = current.chatId === event.chatId;
+        // A new chat's rows can land before `send` has returned its id.
+        const adopt = current.chatId === null && sendingNewRef.current;
+        if (!mine && !adopt) return current;
+        const merged = applyRows(
+          { messages: current.messages, hasMoreBefore: current.hasMoreBefore },
+          event,
+        );
+        return {
+          ...current,
+          chatId: adopt ? event.chatId : current.chatId,
+          messages: merged.messages,
+          hasMoreBefore: merged.hasMoreBefore,
+          ordered: true,
+        };
+      });
+      return;
+    }
+    if (event.kind === "started") {
+      // A turn began: its meta and nothing else. The rows arrive as `rows`.
+      upsertChat(event.meta);
+      setState((current) => {
+        if (current.chatId && current.chatId !== event.chatId) return current;
+        return {
+          ...current,
+          chatId: current.chatId ?? event.chatId,
+          busy: true,
+          streamText: "",
+          streamReasoning: "",
+          streamSteps: [],
+          activity: [],
+          note: null,
+          error: null,
+        };
+      });
+      return;
+    }
+    if (event.kind === "done") {
+      // The turn ended. The settled rows arrived as `rows` before this; what is
+      // left is the live block and the turn's optimistic placeholders.
+      upsertChat(event.meta);
+      if (event.running) return;
+      setState((current) =>
+        current.chatId === event.chatId
+          ? {
+              ...current,
+              busy: false,
+              streamText: "",
+              streamReasoning: "",
+              streamSteps: [],
+              activity: [],
+              note: null,
+              messages: current.messages.filter((message) => !message.id.startsWith(LIVE_PREFIX)),
+            }
+          : current,
+      );
+      return;
+    }
+    if (event.kind === "error") {
+      // The failed rows came through `rows` already; this is the sentence.
+      if (event.meta) upsertChat(event.meta);
+      setState((current) =>
+        current.chatId === event.chatId
+          ? {
+              ...current,
+              busy: false,
+              streamText: "",
+              streamReasoning: "",
+              streamSteps: [],
+              activity: [],
+              note: null,
+              error: event.message,
+            }
+          : current,
+      );
+      return;
+    }
+    if (event.kind === "chat_deleted") {
+      // Gone here or on another device: the row leaves the list, and the open
+      // conversation with it.
+      setChats((current) => current.filter((chat) => chat.id !== event.chatId));
+      setState((current) => (current.chatId === event.chatId ? EMPTY : current));
+      if (chatIdRef.current === event.chatId) {
+        rememberOpen(null);
+        engineRef.current?.setOpenChat(null);
+      }
       return;
     }
     if (event.kind === "title") {
@@ -446,23 +635,78 @@ export function App({ account, authError }: { account: AccountUser | null; authE
   const open = useCallback(async (chatId: string) => {
     const current = engineRef.current;
     if (!current) return;
-    const history = parse<ChatHistory>(await current.history(chatId));
-    const rest = parse<string>(await current.draft(chatId));
-    setDraft(rest);
-    setChatModel(history.model ?? null);
-    rememberOpen(chatId);
-    let used: number | null = null;
-    try {
-      used = parse<{ usedTokens: number }>(await current.contextUsed(chatId)).usedTokens;
-    } catch {
-      // No meter without a measurement.
+    // The local view at once: the chat's meta and the newest page of rows this
+    // device holds (or none yet — the rows follow as a `rows` event). The
+    // click never waits for the network.
+    const view = parse<ChatView>(await current.openChat(chatId));
+    if (!view.meta) {
+      // Not a conversation this tab or the account has any more.
+      current.setOpenChat(null);
+      rememberOpen(null);
+      setState(EMPTY);
+      return;
     }
+    rememberOpen(chatId);
+    setChatModel(view.model ?? null);
+    if (view.meta) upsertChat(view.meta);
     setState({
       ...EMPTY,
       chatId,
-      messages: history.messages.map(toChatMessage),
-      contextUsed: used,
+      messages: view.messages.map(toChatMessage),
+      hasMoreBefore: view.hasMoreBefore,
+      ordered: view.ordered,
     });
+    setDraft("");
+    loadingBeforeRef.current = false;
+    void current
+      .draft(chatId)
+      .then((json) => setDraft(parse<string>(json)))
+      .catch(() => {});
+    try {
+      const used = parse<{ usedTokens: number }>(await current.contextUsed(chatId)).usedTokens;
+      setState((now) => (now.chatId === chatId ? { ...now, contextUsed: used } : now));
+    } catch {
+      // No meter without a measurement.
+    }
+  }, [upsertChat]);
+
+  /**
+   * Older history, one page at a time, as the thread scrolls up: the rows
+   * directly before the first message on screen, from this device when it
+   * holds them and from the account when it does not. The page is prepended;
+   * the thread keeps the reader where they were.
+   */
+  const loadBefore = useCallback(async () => {
+    const current = engineRef.current;
+    const now = stateRef.current;
+    const chatId = now.chatId;
+    if (!current || !chatId) return;
+    if (now.loadingBefore || !now.hasMoreBefore || now.messages.length === 0) return;
+    if (loadingBeforeRef.current) return;
+    loadingBeforeRef.current = true;
+    setState((state) => (state.chatId === chatId ? { ...state, loadingBefore: true } : state));
+    try {
+      const page = parse<ChatPage>(await current.chatBefore(chatId, now.messages[0].id, 40));
+      setState((state) => {
+        if (state.chatId !== chatId) return state;
+        const known = new Set(state.messages.map((message) => message.id));
+        const older = page.messages
+          .map(toChatMessage)
+          .filter((message) => !known.has(message.id));
+        return {
+          ...state,
+          loadingBefore: false,
+          hasMoreBefore: page.hasMoreBefore,
+          messages: [...older, ...state.messages],
+        };
+      });
+    } catch {
+      // Offline, or a window that moved on (stale_window): clear the flag so
+      // the reader can ask again.
+      setState((state) => (state.chatId === chatId ? { ...state, loadingBefore: false } : state));
+    } finally {
+      loadingBeforeRef.current = false;
+    }
   }, []);
 
   const send = useCallback(async (text = draft.trim(), startNew = false) => {
@@ -479,13 +723,15 @@ export function App({ account, authError }: { account: AccountUser | null; authE
       return;
     }
 
+    // The user's message is on screen at once, under the id the engine stores
+    // it under (a uuid this page makes): the `rows` event that follows carries
+    // the same id, so the optimistic row IS the stored row, replaced in place.
     // A placeholder assistant message, `streaming`, is what makes this a live
     // turn: `turns.ts` draws the work fold — the reasoning now, and each code
-    // card as a script starts — into the turn that is still arriving. The
-    // desktop gets the same placeholder from its store, which the engine writes
-    // before the first token. Without it the thread has no turn to attach the
-    // live text or the live steps to, and everything appears only at the end.
-    const live = `live-${Date.now()}`;
+    // card as a script starts — into the turn that is still arriving.
+    const messageId = crypto.randomUUID();
+    const live = `${LIVE_PREFIX}${Date.now()}`;
+    if (startNew) sendingNewRef.current = true;
     setState((now) => ({
       ...(startNew ? EMPTY : now),
       busy: true,
@@ -497,7 +743,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
       messages: [
         ...(startNew ? [] : now.messages),
         // The question is drawn immediately; the reply fills in below it.
-        { id: `${live}-user`, role: "user", content: message },
+        { id: messageId, role: "user", content: message },
         { id: `${live}-reply`, role: "assistant", content: "", status: "streaming" },
       ],
     }));
@@ -517,25 +763,37 @@ export function App({ account, authError }: { account: AccountUser | null; authE
 
     let sent = false;
     try {
-      const summary = parse<TurnSummary>(await current.send(chatId, message));
+      const summary = parse<TurnSummary>(
+        await current.send(chatId, message, messageId),
+      );
       sent = true;
       rememberOpen(summary.chat_id);
       if (!chatId) void current.setDraft("", "");
-      const history = parse<ChatHistory>(await current.history(summary.chat_id));
-      setChatModel(history.model ?? null);
+      // This conversation is the one the tab follows now: a sync cycle pulls
+      // its delta, not another chat's.
+      current.setOpenChat(summary.chat_id);
       let used: number | null = null;
       try {
         used = parse<{ usedTokens: number }>(await current.contextUsed(summary.chat_id)).usedTokens;
       } catch {
         // No meter without a measurement.
       }
-      setState({
-        ...EMPTY,
+      // Nothing is reloaded: the turn's rows arrived as `rows` events while it
+      // ran — the settled ones before `done`. What is left is the page's own
+      // turn state and the sidebar list.
+      setState((now) => ({
+        ...now,
         chatId: summary.chat_id,
-        messages: history.messages.map(toChatMessage),
+        busy: false,
         error: summary.error,
-        contextUsed: used,
-      });
+        streamText: "",
+        streamReasoning: "",
+        streamSteps: [],
+        activity: [],
+        note: null,
+        messages: now.messages.filter((entry) => !entry.id.startsWith(LIVE_PREFIX)),
+        contextUsed: used ?? now.contextUsed,
+      }));
       setChats(parse<ChatRow[]>(await current.chatList()));
       kick();
       void refreshFootprint(current);
@@ -548,15 +806,20 @@ export function App({ account, authError }: { account: AccountUser | null; authE
       setState((now) => ({
         ...now,
         busy: false,
-        // The placeholder is not a message: a turn that never started must not
-        // leave a spinner behind.
-        messages: now.messages.filter((message) => !message.id.startsWith("live-")),
+        // The optimistic rows are not messages: a turn that never started must
+        // not leave them, or a spinner, behind.
+        messages: now.messages.filter(
+          (entry) => !entry.id.startsWith(LIVE_PREFIX) && entry.id !== messageId,
+        ),
         streamText: "",
         streamReasoning: "",
         streamSteps: [],
         activity: [],
+        note: null,
         error: error instanceof Error ? error.message : String(error),
       }));
+    } finally {
+      sendingNewRef.current = false;
     }
   }, [draft, state.busy, state.chatId]);
 
@@ -567,25 +830,32 @@ export function App({ account, authError }: { account: AccountUser | null; authE
   /** Continue an interrupted reply in the open chat, from its last checkpoint. */
   const continueTurn = useCallback(async () => {
     const current = engineRef.current;
-    const chatId = state.chatId;
-    if (!current || !chatId || state.busy) return;
+    const open = stateRef.current;
+    const chatId = open.chatId;
+    if (!current || !chatId || open.busy) return;
     setState((now) => ({ ...now, busy: true, error: null }));
     try {
       const summary = parse<TurnSummary>(await current.continueTurn(chatId));
-      const history = parse<ChatHistory>(await current.history(summary.chat_id));
       let used: number | null = null;
       try {
         used = parse<{ usedTokens: number }>(await current.contextUsed(summary.chat_id)).usedTokens;
       } catch {
         // No meter without a measurement.
       }
-      setState({
-        ...EMPTY,
-        chatId: summary.chat_id,
-        messages: history.messages.map(toChatMessage),
+      // The continued turn's rows arrive as `rows` events, like any other
+      // turn's: the conversation is not reloaded here.
+      setState((now) => ({
+        ...now,
+        busy: false,
         error: summary.error,
-        contextUsed: used,
-      });
+        streamText: "",
+        streamReasoning: "",
+        streamSteps: [],
+        activity: [],
+        note: null,
+        messages: now.messages.filter((entry) => !entry.id.startsWith(LIVE_PREFIX)),
+        contextUsed: used ?? now.contextUsed,
+      }));
       setChats(parse<ChatRow[]>(await current.chatList()));
       kick();
       void refreshFootprint(current);
@@ -680,6 +950,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
         setState(EMPTY);
         setDraft("");
         void engineRef.current?.setDraft("", "");
+        engineRef.current?.setOpenChat(null);
         setChatModel(null);
         rememberOpen(null);
       } else if (key === "k") {
@@ -700,6 +971,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
         setState(EMPTY);
         setChatModel(null);
         rememberOpen(null);
+        engineRef.current?.setOpenChat(null);
       }
       kick();
     },
@@ -723,7 +995,18 @@ export function App({ account, authError }: { account: AccountUser | null; authE
     if (!current) return;
     try {
       const report = await syncNow();
-      setChats(parse<ChatRow[]>(await current.chatList()));
+      const list = parse<ChatRow[]>(await current.chatList());
+      setChats(list);
+      // The rows of the open conversation that changed on another device
+      // arrived as `rows` events during the cycle: nothing is reloaded here.
+      // A conversation deleted elsewhere leaves the list, and the open one
+      // goes back to the new-chat screen with it.
+      const open = chatIdRef.current;
+      if (open && !list.some((chat) => chat.id === open)) {
+        current.setOpenChat(null);
+        rememberOpen(null);
+        setState((now) => (now.chatId === open ? EMPTY : now));
+      }
       // A cycle adopts the account's own answers — advanced mode, the endpoint —
       // so what Settings draws is re-read here. Without it a theme change saved
       // over a stale copy of advanced mode, and told the account so.
@@ -732,17 +1015,6 @@ export function App({ account, authError }: { account: AccountUser | null; authE
       const stored = withAnalyticsPreference(parse<Settings>(await current.settings()));
       setSettings((now) => (JSON.stringify(now) === JSON.stringify(stored) ? now : stored));
       applyTheme(stored.theme);
-      if (report.changed) {
-        // An open conversation may have gained a message from another device.
-        const open = chatIdRef.current;
-        if (open) {
-          const history = parse<ChatHistory>(await current.history(open));
-          setState((now: State) => ({
-            ...now,
-            messages: history.messages.map(toChatMessage),
-          }));
-        }
-      }
     } catch (error) {
       setSync((now: SyncStatus) => ({ ...now, phase: "failed" }));
       throw error;
@@ -945,6 +1217,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
                 setState(EMPTY);
                 setDraft("");
                 void engineRef.current?.setDraft("", "");
+                engineRef.current?.setOpenChat(null);
                 setChatModel(null);
                 rememberOpen(null);
                 setFocusKey((key) => key + 1);
@@ -1057,6 +1330,11 @@ export function App({ account, authError }: { account: AccountUser | null; authE
                 finalOnly
                 showStats={settings?.advanced ?? false}
                 onContinue={continueTurn}
+                // Older history is read backwards, a page at a time, as the
+                // thread scrolls to the top.
+                hasMoreBefore={state.hasMoreBefore}
+                loadingBefore={state.loadingBefore}
+                onLoadBefore={() => void loadBefore()}
               />
               <div className="composer-dock">
                 {notice ? <p className="hook-web-error">{notice}</p> : null}
@@ -1078,6 +1356,14 @@ export function App({ account, authError }: { account: AccountUser | null; authE
                 />
               </div>
             </>
+          ) : !state.ordered ? (
+            // Only the conversation's meta is here so far: its rows arrive as a
+            // rows event in a moment. Better a quiet line than the new-chat
+            // screen flashing where the thread belongs.
+            <div className="thread-loading" aria-busy="true">
+              <span className="thread-loading-dot" aria-hidden="true" />
+              Loading conversation…
+            </div>
           ) : (
             <Hero
               blurb={signedIn ? "Start a conversation with Hook." : "Sign in for your Hook account, or use your own model provider."}
@@ -1228,31 +1514,22 @@ function pickerFallback(
  * drawn at all; both are dropped here rather than being re-fetched filtered,
  * because the thread's own rules decide what a turn shows.
  */
-function toChatMessage(message: {
-  id: string;
-  role: string;
-  content: string;
-  reasoning?: string | null;
-  images?: string[];
-  created_at: number;
-  status?: string;
-  error?: string | null;
-  usage?: {
-    promptTokens?: number;
-    completionTokens?: number;
-    contextTokens?: number;
-    streamMs?: number;
-  } | null;
-}): ChatMessage {
+function toChatMessage(message: StoredMessage): ChatMessage {
   return {
     id: message.id,
     role: message.role as ChatMessage["role"],
-    content: message.content,
+    content: message.content ?? "",
     reasoning: message.reasoning ?? undefined,
     // A saved reply that was cut off keeps the status the store gave it, so the
     // thread draws the same Interrupted · Continue the desktop and phone do.
     status: message.status ?? "complete",
     error: message.error ?? undefined,
+    // The bookkeeping the thread's own rules decide what to do with: hidden
+    // frames and tool traffic are dropped by it in the simple view, and the
+    // tool calls are what advanced mode draws.
+    hidden: message.hidden ?? undefined,
+    toolCalls: message.toolCalls ?? undefined,
+    toolCallId: message.toolCallId ?? undefined,
     // The turn's speed line reads the same usage block the desktop stores.
     usage: message.usage
       ? {

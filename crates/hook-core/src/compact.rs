@@ -599,11 +599,12 @@ pub async fn run(
         stored.meta.updated_at = now_ms();
     })?;
     if announce {
+        // The fold row itself reaches windows through the store's
+        // hook://chat-rows; this only announces the pseudo-turn.
         turn::emit(
             state,
             chat_id,
             StreamEvent::Started {
-                messages: chat.messages.clone(),
                 meta: chat.meta.clone(),
             },
         );
@@ -693,7 +694,6 @@ pub async fn run(
             state,
             chat_id,
             StreamEvent::Started {
-                messages: chat.messages.clone(),
                 meta: chat.meta.clone(),
             },
         );
@@ -765,7 +765,6 @@ pub fn apply(
         state,
         chat_id,
         StreamEvent::Started {
-            messages: chat.messages.clone(),
             meta: chat.meta.clone(),
         },
     );

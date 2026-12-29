@@ -251,7 +251,23 @@ where
     let mut attempt = 1;
     let response = loop {
         let request = chat_request(&client, cfg, token, context, messages, tools);
-        match request.send().await {
+        // Stop must not wait for the provider to answer: a reasoning model (or
+        // a proxy in front of one) can hold the response headers for a long
+        // time before its first token, and the person already pressed Stop.
+        let sent = tokio::select! {
+            _ = cancel.wait() => {
+                return Ok(Outcome::Cancelled(Completion {
+                    text: String::new(),
+                    reasoning: String::new(),
+                    reasoning_field: None,
+                    tool_calls: Vec::new(),
+                    usage: None,
+                    stream_ms: 0,
+                }));
+            }
+            result = request.send() => result,
+        };
+        match sent {
             Ok(response) => break response,
             Err(error)
                 if error.is_connect() && !error.is_timeout() && attempt < CONNECT_ATTEMPTS =>
@@ -2033,6 +2049,45 @@ mod tests {
         assert!(
             started.elapsed() >= Duration::from_millis(1100),
             "failed connects backed off before retrying: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn cancel_interrupts_before_the_response_headers() {
+        // A provider that accepts the request and holds its answer: Stop has
+        // to end the wait at once, not when the first byte finally arrives.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a local listener");
+        let address = listener.local_addr().expect("an address");
+        std::thread::spawn(move || {
+            if let Ok((_stream, _peer)) = listener.accept() {
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
+        let mut cfg = mock_config();
+        cfg.provider.base_url = format!("http://{address}/v1");
+        let token = CancelToken::new();
+        let handle = token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            handle.cancel();
+        });
+        let started = std::time::Instant::now();
+        let outcome = stream_chat(
+            &cfg,
+            "test-token",
+            &RequestContext::chat("chat_test"),
+            &messages(),
+            None,
+            token,
+            |_| {},
+        )
+        .await
+        .expect("a cancelled request is not an error");
+        assert!(matches!(outcome, Outcome::Cancelled(_)));
+        assert!(
+            started.elapsed() < Duration::from_millis(1500),
+            "Stop waited for the provider's headers: {:?}",
             started.elapsed()
         );
     }

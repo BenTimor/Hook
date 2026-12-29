@@ -56,8 +56,39 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
     // lease never gets there and so leaves no frame in the conversation.
     let continuing = state.take_continue_pending(&chat_id);
 
+    // Stop is served at once even while the history is loading: the stream's
+    // cancel token exists before the wait below.
     let cancel = CancelToken::new();
     crate::state::lock(&state.streams).insert(chat_id.clone(), cancel.clone());
+
+    // The engine replays the conversation from this machine's store, so a chat
+    // whose older rows are not here yet (only its newest page was opened, or
+    // this message was sent while the history was still loading) is fetched
+    // first. The person has already seen their message and "Thinking…": the
+    // wait reads as the model taking its time.
+    // Stop is raced against the loading itself: the pages already fetched stay
+    // in the store, but the turn gives up at once instead of reading the rest
+    // of a long conversation for a reply nobody is waiting for any more.
+    let loaded = tokio::select! {
+        _ = cancel.wait() => None,
+        result = state.sync.ensure_complete(&chat_id) => Some(result),
+    };
+    match loaded {
+        None => {
+            crate::turn::emit_done(&state, &chat_id);
+            crate::turn::finish(&state, &chat_id);
+            return TurnResult::stopped();
+        }
+        Some(Err(error)) => return error_turn(&state, &chat_id, error),
+        Some(Ok(())) => {}
+    }
+    if cancel.is_cancelled() {
+        // Stopped while the conversation was loading: nothing was written for
+        // this turn, and the message the person sent stays in the chat.
+        crate::turn::emit_done(&state, &chat_id);
+        crate::turn::finish(&state, &chat_id);
+        return TurnResult::stopped();
+    }
 
     let base_cfg = match config::get() {
         Ok(cfg) => cfg.clone(),
@@ -197,20 +228,14 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
                     // waiting for a reply that is not coming.
                     Err(failure) => {
                         turn::trace(&format!("handoff to the lease owner: {}", failure.message));
-                        if let Ok(chat) = state_for_handoff.store.load(&chat_id) {
-                            turn::emit(
-                                &state_for_handoff,
-                                &chat_id,
-                                StreamEvent::Error {
-                                    message: format!(
-                                        "This could not be handed to {name_for_handoff}: {}. Nothing is running this conversation — send it again.",
-                                        failure.message
-                                    ),
-                                    messages: chat.messages,
-                                    meta: chat.meta,
-                                },
-                            );
-                        }
+                        crate::turn::emit_error(
+                            &state_for_handoff,
+                            &chat_id,
+                            format!(
+                                "This could not be handed to {name_for_handoff}: {}. Nothing is running this conversation — send it again.",
+                                failure.message
+                            ),
+                        );
                         return;
                     }
                 }
@@ -226,15 +251,8 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
             });
             // Let the reader see the message they sent and that another machine
             // is taking it: a settled "done" for this window without a reply.
-            let shown = state.store.load(&chat_id).unwrap_or(chat);
-            turn::emit(
-                &state,
-                &chat_id,
-                StreamEvent::Done {
-                    messages: shown.messages.clone(),
-                    meta: shown.meta.clone(),
-                },
-            );
+            let _ = chat;
+            crate::turn::emit_done(&state, &chat_id);
             crate::turn::release_suspended(&state, &chat_id);
             return TurnResult::done(String::new());
         }
@@ -336,7 +354,6 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
         &state,
         &chat_id,
         StreamEvent::Started {
-            messages: chat.messages.clone(),
             meta: chat.meta.clone(),
         },
     );
@@ -752,37 +769,15 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
                     let message = step_limit.unwrap_or(
                         "The agent reached its step limit before it answered. Ask it to continue.",
                     );
-                    turn::emit(
-                        &state,
-                        &chat_id,
-                        StreamEvent::Error {
-                            message: message.into(),
-                            messages: chat.messages.clone(),
-                            meta: chat.meta.clone(),
-                        },
-                    );
+                    crate::turn::emit_error(&state, &chat_id, message.into());
                     TurnResult::failed(message)
                 }
                 TurnStop::Cancelled => {
-                    turn::emit(
-                        &state,
-                        &chat_id,
-                        StreamEvent::Done {
-                            messages: chat.messages.clone(),
-                            meta: chat.meta.clone(),
-                        },
-                    );
+                    crate::turn::emit_done(&state, &chat_id);
                     TurnResult::stopped()
                 }
                 TurnStop::End => {
-                    turn::emit(
-                        &state,
-                        &chat_id,
-                        StreamEvent::Done {
-                            messages: chat.messages.clone(),
-                            meta: chat.meta.clone(),
-                        },
-                    );
+                    crate::turn::emit_done(&state, &chat_id);
                     TurnResult::done(answer)
                 }
             }
@@ -842,25 +837,10 @@ pub async fn run(state: Arc<AppState>, chat_id: String) -> TurnResult {
             });
 
             if cancelled {
-                turn::emit(
-                    &state,
-                    &chat_id,
-                    StreamEvent::Done {
-                        messages: chat.messages.clone(),
-                        meta: chat.meta.clone(),
-                    },
-                );
+                crate::turn::emit_done(&state, &chat_id);
                 TurnResult::stopped()
             } else {
-                turn::emit(
-                    &state,
-                    &chat_id,
-                    StreamEvent::Error {
-                        message: message.clone(),
-                        messages: chat.messages.clone(),
-                        meta: chat.meta.clone(),
-                    },
-                );
+                crate::turn::emit_error(&state, &chat_id, message.clone());
                 TurnResult::failed(message)
             }
         }
@@ -986,17 +966,7 @@ fn stored_from_engine(messages: &[EngineMessage], ids: &[String]) -> Vec<StoredM
 }
 
 fn error_turn(state: &Arc<AppState>, chat_id: &str, message: String) -> TurnResult {
-    if let Ok(chat) = state.store.load(chat_id) {
-        turn::emit(
-            state,
-            chat_id,
-            StreamEvent::Error {
-                message: message.clone(),
-                messages: chat.messages.clone(),
-                meta: chat.meta.clone(),
-            },
-        );
-    }
+    crate::turn::emit_error(state, chat_id, message.clone());
     turn::finish(state, chat_id);
     let result = TurnResult::failed(message);
     crate::subagents::turn_finished(state, chat_id, result.clone());
@@ -1894,11 +1864,12 @@ impl EngineSink {
         let content = self.content();
         let reasoning = self.reasoning();
         let live = self.live_id();
-        let _ = self.state.store.update(&self.chat_id, |chat| {
-            if let Some(message) = chat.messages.iter_mut().find(|m| m.id == live) {
-                message.content = content;
-                message.reasoning = Some(reasoning).filter(|text| !text.trim().is_empty());
-            }
+        // One row, written by id: the rest of the conversation is neither read
+        // nor rewritten for a streaming placeholder (twice a second on a long
+        // chat used to mean the whole transcript on disk every time).
+        let _ = self.state.store.update_message(&self.chat_id, &live, |message| {
+            message.content = content;
+            message.reasoning = Some(reasoning).filter(|text| !text.trim().is_empty());
         });
     }
 
@@ -2052,16 +2023,9 @@ impl EngineSink {
     /// went on to say above whatever arrived in between — a question card, a
     /// picture — instead of under the work that produced it.
     fn announce(&self) {
-        if let Ok(chat) = self.state.store.load(&self.chat_id) {
-            turn::emit(
-                &self.state,
-                &self.chat_id,
-                StreamEvent::Done {
-                    messages: chat.messages,
-                    meta: chat.meta,
-                },
-            );
-        }
+        // One row read for the meta and one count for the streaming state: the
+        // whole conversation is not loaded to tell a window a round ended.
+        crate::turn::emit_done(&self.state, &self.chat_id);
     }
 
     /// Cut the round that is still running in two, the way a finished round

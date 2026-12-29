@@ -43,6 +43,7 @@ hook-engine = { path = "../hook-engine" }
 hook-api = { path = "../hook-api" }
 hook-code = { path = "../hook-code" }
 sentry = { version = "0.36", default-features = false, features = ["backtrace", "contexts", "panic", "reqwest", "rustls", "tokio"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
 
 # "Export as PDF" (pdf.rs) draws the window through WebView2's own
 # `PrintToPdf`, which is a COM call: it needs the runtime's bindings and its

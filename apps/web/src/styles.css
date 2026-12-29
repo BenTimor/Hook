@@ -53,6 +53,37 @@ body,
   line-height: 1.5;
 }
 
+/* A conversation whose rows are still on their way (only its meta is here):
+   a quiet line where the thread will be, instead of the new-chat screen. */
+.thread-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 100%;
+  color: var(--ink-4, rgba(31, 28, 24, 0.45));
+  font-size: 13px;
+}
+
+.thread-loading-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.6;
+  animation: thread-loading-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes thread-loading-pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 0.75;
+  }
+}
+
 .hook-web-error {
   color: var(--danger, #b3261e);
   margin: 0;

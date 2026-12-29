@@ -12,6 +12,7 @@ import type {
   DockMessage,
   DockModels,
   DockReport,
+  DockRowsEvent,
   DockStopOutcome,
   DraftImage,
   PathKind,
@@ -27,9 +28,14 @@ interface ChatMeta {
   thinking?: string | null;
 }
 
-interface Chat {
-  meta: ChatMeta;
+/** `open_chat`: the conversation's newest page and where its history stands. */
+interface ChatWindow {
+  meta: ChatMeta & { model?: string | null; thinking?: string | null };
   messages: DockMessage[];
+  hasMoreBefore: boolean;
+  rev: number;
+  orderRev: number;
+  ordered: boolean;
 }
 
 /** The chat the dock is showing, so its live relay subscription follows it. */
@@ -128,8 +134,11 @@ export const chatTransport: ChatTransport = {
       }));
   },
 
-  async getChat(id: string): Promise<{ messages: DockMessage[]; model?: string | null }> {
-    if (!isTauri()) return { messages: demoMessages.get(id) ?? [], model: demoList.find((chat) => chat.id === id)?.model };
+  async getChat(id: string): Promise<{ messages: DockMessage[]; model?: string | null; hasMoreBefore?: boolean }> {
+    if (!isTauri()) {
+      const messages = demoMessages.get(id) ?? [];
+      return { messages, model: demoList.find((chat) => chat.id === id)?.model, hasMoreBefore: false };
+    }
     if (liveChat && liveChat !== id) {
       void invoke("unsubscribe_chat", { chatId: liveChat });
     }
@@ -137,8 +146,38 @@ export const chatTransport: ChatTransport = {
     // A run on another machine publishes its reply on the relay; the dock is a
     // controller even though it never shows the agent board.
     void invoke("subscribe_chat", { chatId: id });
-    const chat = await invoke<Chat>("get_chat", { chatId: id });
-    return { messages: chat.messages, model: chat.meta.model };
+    // Opening is the local newest page (30 rows) at once; newer rows follow as
+    // hook://chat-rows events and older history is read backwards on demand.
+    const view = await invoke<ChatWindow>("open_chat", { chatId: id });
+    return { messages: view.messages, model: view.meta.model ?? null, hasMoreBefore: view.hasMoreBefore };
+  },
+
+  async chatBefore(chatId: string, beforeId: string, limit?: number): Promise<{ messages: DockMessage[]; hasMoreBefore: boolean }> {
+    if (!isTauri()) {
+      const messages = demoMessages.get(chatId) ?? [];
+      const at = messages.findIndex((message) => message.id === beforeId);
+      const start = Math.max(0, (at < 0 ? 0 : at) - (limit ?? 40));
+      return { messages: messages.slice(start, at < 0 ? 0 : at), hasMoreBefore: start > 0 };
+    }
+    return invoke<{ messages: DockMessage[]; hasMoreBefore: boolean }>("chat_before", {
+      chatId,
+      beforeId,
+      limit: limit ?? null,
+    });
+  },
+
+  subscribeRows(listener: (event: DockRowsEvent) => void): () => void {
+    if (!isTauri()) return () => {};
+    const pending = listen<DockRowsEvent>("hook://chat-rows", (event) => listener(event.payload));
+    return () => {
+      void pending.then((off) => off()).catch(() => {});
+    };
+  },
+
+  closeChat(): void {
+    if (!isTauri() || !liveChat) return;
+    void invoke("unsubscribe_chat", { chatId: liveChat });
+    liveChat = null;
   },
 
   async searchChats(query: string): Promise<DockChat[]> {
@@ -163,10 +202,17 @@ export const chatTransport: ChatTransport = {
       }));
   },
 
-  async send(chatId: string | null, text: string, images: DraftImage[] = [], paths: ChatPath[] = []): Promise<string> {
+  async send(
+    chatId: string | null,
+    text: string,
+    images: DraftImage[] = [],
+    paths: ChatPath[] = [],
+    messageId?: string,
+  ): Promise<string> {
     if (!isTauri()) return demoReply(chatId, text, images, paths);
     return invoke<string>("send_message", { chatId, text, paths,
-      images: images.map(({ dataUrl, width, height }) => ({ dataUrl, width, height })) });
+      images: images.map(({ dataUrl, width, height }) => ({ dataUrl, width, height })),
+      messageId: messageId ?? null });
   },
 
   async pickPaths(kind: PathKind): Promise<ChatPath[]> {

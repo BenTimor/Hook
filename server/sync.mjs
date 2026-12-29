@@ -6,8 +6,16 @@
  * of git instead — content hashes, a monotonic cursor and tombstones — and does
  * the merge itself, once, on the server:
  *
- *   GET  /api/sync/changes?since=<cursor>   everything this device has not seen
- *   POST /api/sync/chats                    push full chats, receive merged ones
+ * A conversation is stored as its meta plus one row per message (sync v2),
+ * with a per-chat revision and an order. The original whole-document routes
+ * stay as an adapter over the same rows so old clients keep working.
+ *
+ *   GET  /api/sync/changes?since=<cursor>   everything a v1 device has not seen
+ *   POST /api/sync/chats                    v1 whole-chat push, merged reply
+ *   GET  /api/sync/v2/changes               chat metadata changes
+ *   GET  /api/sync/v2/chats/:id/messages    message-row delta since a revision
+ *   GET  /api/sync/v2/chats/:id/window      a tail or history page of the order
+ *   POST /api/sync/v2/chats                 message-row push, merged reply
  *   POST /api/sync/projects                 project identity + description
  *   PUT  /api/sync/media/<sha256>           content-addressed pictures
  *   GET  /api/sync/media/<sha256>
@@ -34,7 +42,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { gzipSync, gunzipSync } from "node:zlib";
+import { gzipSync } from "node:zlib";
 import { Router, json, raw } from "express";
 import { apiUser, deviceId } from "./tokens.mjs";
 import { syncRefusal } from "./plans.mjs";
@@ -43,12 +51,16 @@ import { createPictures } from "./pictures.mjs";
 
 const PAGE = 100;
 const CHANGES_BYTE_BUDGET = 4 * 1024 * 1024;
+const DELTA_BYTE_BUDGET = 4 * 1024 * 1024;
 const MAX_BATCH = 10;
 
 /** Storage limits. Read from env so tests can exercise quotas without 250 MB. */
 function limits(env = {}) {
   return {
+    // The v1 adapter's incoming document cap stays at 8 MB; a v2 chat is a
+    // set of rows and may grow to 64 MB.
     chatBytes: Number(env.SYNC_CHAT_MAX_BYTES) || 8 * 1024 * 1024,
+    chatRowBytes: Number(env.SYNC_CHAT_MAX_BYTES) || 64 * 1024 * 1024,
     mediaBytes: Number(env.SYNC_MEDIA_MAX_BYTES) || 8 * 1024 * 1024,
     chatQuota: Number(env.SYNC_CHAT_QUOTA_BYTES) || 250 * 1024 * 1024,
     mediaQuota: Number(env.SYNC_MEDIA_QUOTA_BYTES) || 250 * 1024 * 1024,
@@ -84,6 +96,45 @@ function mediaPath(env, subject, sha256) {
 
 function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
+}
+
+/** Object keys sorted lexicographically, recursively; arrays keep their order. */
+export function sortKeysDeep(value) {
+  if (Array.isArray(value)) return value.map(sortKeysDeep);
+  if (value && typeof value === "object") {
+    const sorted = {};
+    for (const key of Object.keys(value).sort()) sorted[key] = sortKeysDeep(value[key]);
+    return sorted;
+  }
+  return value;
+}
+
+/** The canonical row body every client and the server hash: compact, sorted keys. */
+export function canonicalJson(value) {
+  return JSON.stringify(sortKeysDeep(value));
+}
+
+export function messageDigest(body) {
+  return sha256(body);
+}
+
+/** sha256 over "id:sha256(body)\n" for every id in order. */
+export function manifestHash(order, digests) {
+  const digestOf =
+    typeof digests === "function"
+      ? digests
+      : digests instanceof Map
+        ? (id) => digests.get(id)
+        : (id) => digests[id];
+  let text = "";
+  for (const id of order) {
+    const digest = digestOf(id);
+    if (typeof digest !== "string") {
+      throw new Error(`Missing digest for message ${id}`);
+    }
+    text += `${id}:${digest}\n`;
+  }
+  return sha256(text);
 }
 
 function authError(res, result) {
@@ -170,6 +221,7 @@ export function purgeAccountData({ env = {}, db, subject, deleteAccount = false 
           )
           .all(...owned)
       : [];
+    db.prepare("DELETE FROM sync_chat_messages WHERE google_subject = ?").run(subject);
     db.prepare("DELETE FROM sync_chats WHERE google_subject = ?").run(subject);
     db.prepare("DELETE FROM sync_projects WHERE google_subject = ?").run(subject);
     db.prepare("DELETE FROM sync_memory WHERE google_subject = ?").run(subject);
@@ -311,27 +363,40 @@ function truncate(value, max) {
   return `${text.slice(0, max)}…`;
 }
 
-/** Same derived metadata the desktop keeps, so every device lists a chat alike. */
-function refreshMeta(chat) {
-  const visible = chat.messages.filter(
-    (message) => !message.hidden && message.role !== "tool",
+function metaSummary(messages) {
+  const visible = messages.filter(
+    (message) => message && !message.hidden && message.role !== "tool",
   );
-  chat.meta.messageCount = visible.length;
   const last = [...visible]
     .reverse()
     .find((message) => String(message.content ?? "").trim());
-  chat.meta.preview = last
-    ? truncate(String(last.content).replace(/\n/g, " "), 160)
-    : "";
+  return {
+    messageCount: visible.length,
+    preview: last
+      ? truncate(String(last.content).replace(/\n/g, " "), 160)
+      : "",
+  };
 }
 
-function hashOf(chat) {
+/** Same derived metadata the desktop keeps, so every device lists a chat alike. */
+function refreshMeta(chat) {
+  const summary = metaSummary(chat.messages);
+  chat.meta.messageCount = summary.messageCount;
+  chat.meta.preview = summary.preview;
+}
+
+function isVisibleMessage(message) {
+  return !message.hidden && message.role !== "tool";
+}
+
+/** What the v1 adapter used to hash into sync_chats.hash, computed from a doc. */
+function v1Signature(meta, messages) {
   // updatedAt is stamped by the server; it must not make an unchanged chat
   // look changed on the next push.
   return sha256(
-    JSON.stringify({
-      meta: { ...chat.meta, updatedAt: 0 },
-      messages: chat.messages,
+    canonicalJson({
+      meta: { ...meta, updatedAt: 0 },
+      messages,
     }),
   );
 }
@@ -366,37 +431,50 @@ function textArguments(messages) {
   return messages;
 }
 
+function normalizeMessageForStorage(raw) {
+  const message = { ...raw };
+  if (Array.isArray(raw.toolCalls)) {
+    message.toolCalls = raw.toolCalls.map((call) =>
+      call && typeof call === "object" ? { ...call } : call,
+    );
+  }
+  return textArguments([message])[0];
+}
+
+/** The canonical stored body of one message row (tool arguments as text). */
+export function canonicalMessage(message) {
+  return canonicalJson(normalizeMessageForStorage(message));
+}
+
+function normalizeMeta(raw, id = raw?.id) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  if (typeof id !== "string" || !SAFE_ID.test(id)) return null;
+  if (raw.id !== undefined && raw.id !== id) return null;
+  return {
+    ...raw,
+    id,
+    // The desktop's `DEFAULT_TITLE`. An empty one is untitled, not a name.
+    title:
+      typeof raw.title === "string" && raw.title.trim() ? raw.title : "Untitled",
+    createdAt: Number.isFinite(raw.createdAt) ? raw.createdAt : nowMs(),
+    updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : nowMs(),
+    pinned: raw.pinned === true,
+    pinnedAt: Number.isFinite(raw.pinnedAt) ? raw.pinnedAt : null,
+    messageCount: 0,
+    preview: "",
+  };
+}
+
 function normalizeChat(raw) {
   if (!raw || typeof raw !== "object") return null;
-  const meta = raw.meta;
-  if (!meta || typeof meta !== "object" || !SAFE_ID.test(meta.id ?? "")) return null;
+  const meta = normalizeMeta(raw.meta, raw.meta?.id);
+  if (!meta) return null;
   if (!Array.isArray(raw.messages) || raw.messages.length > 100_000) return null;
   if (!raw.messages.every(validMessage)) return null;
-  const messages = raw.messages.map((message) => ({
-    ...message,
-    ...(Array.isArray(message.toolCalls)
-      ? {
-          toolCalls: message.toolCalls.map((call) =>
-            call && typeof call === "object" ? { ...call } : call,
-          ),
-        }
-      : {}),
-  }));
+  const messages = raw.messages.map((message) => normalizeMessageForStorage(message));
   return {
-    meta: {
-      ...meta,
-      id: meta.id,
-      // The desktop's `DEFAULT_TITLE`. An empty one is untitled, not a name.
-      title:
-        typeof meta.title === "string" && meta.title.trim() ? meta.title : "Untitled",
-      createdAt: Number.isFinite(meta.createdAt) ? meta.createdAt : nowMs(),
-      updatedAt: Number.isFinite(meta.updatedAt) ? meta.updatedAt : nowMs(),
-      pinned: meta.pinned === true,
-      pinnedAt: Number.isFinite(meta.pinnedAt) ? meta.pinnedAt : null,
-      messageCount: 0,
-      preview: "",
-    },
-    messages: keepToolPairsTogether(textArguments(messages)),
+    meta,
+    messages: keepToolPairsTogether(messages),
   };
 }
 
@@ -416,32 +494,36 @@ function normalizeChat(raw) {
  * back next to the last message the two share before it, so a device that
  * added a message offline still contributes it in the same neighbourhood.
  */
+const orderId = (entry) => (typeof entry === "string" ? entry : entry.id);
+
 function mergeOrder(winner, loser) {
-  const winnerIds = new Set(winner.map((message) => message.id));
+  const winnerIds = new Set(winner.map(orderId));
   // Loser-only messages, grouped under the shared message they followed.
   const groups = new Map();
   let anchor = "";
-  for (const message of loser) {
-    if (winnerIds.has(message.id)) {
-      anchor = message.id;
+  for (const entry of loser) {
+    const id = orderId(entry);
+    if (winnerIds.has(id)) {
+      anchor = id;
       continue;
     }
     const group = groups.get(anchor) ?? [];
-    group.push(message);
+    group.push(entry);
     groups.set(anchor, group);
   }
 
   const ordered = [];
   const seen = new Set();
-  const push = (message) => {
-    if (seen.has(message.id)) return;
-    seen.add(message.id);
-    ordered.push(message);
+  const push = (entry) => {
+    const id = orderId(entry);
+    if (seen.has(id)) return;
+    seen.add(id);
+    ordered.push(entry);
   };
-  for (const message of groups.get("") ?? []) push(message);
-  for (const message of winner) {
-    push(message);
-    for (const extra of groups.get(message.id) ?? []) push(extra);
+  for (const entry of groups.get("") ?? []) push(entry);
+  for (const entry of winner) {
+    push(entry);
+    for (const extra of groups.get(orderId(entry)) ?? []) push(extra);
   }
   return ordered;
 }
@@ -573,25 +655,143 @@ function mergeChat(stored, incoming) {
   return merged;
 }
 
-function storedChat(db, subject, chatId) {
+function loadChatState(db, subject, chatId) {
   const row = db
     .prepare("SELECT * FROM sync_chats WHERE google_subject = ? AND chat_id = ?")
     .get(subject, chatId);
   if (!row) return null;
-  return {
-    row,
-    chat: row.deleted || !row.body
-      ? null
-      : JSON.parse(gunzipSync(row.body).toString("utf8")),
-  };
+  let meta = null;
+  if (row.meta) {
+    try {
+      meta = JSON.parse(row.meta);
+    } catch {
+      meta = null;
+    }
+  }
+  let order = [];
+  if (row.ord) {
+    try {
+      const parsed = JSON.parse(row.ord);
+      if (Array.isArray(parsed)) order = parsed.filter((id) => typeof id === "string");
+    } catch {
+      order = [];
+    }
+  }
+  const messageRows = db
+    .prepare(
+      "SELECT * FROM sync_chat_messages WHERE google_subject = ? AND chat_id = ?",
+    )
+    .all(subject, chatId);
+  const rows = new Map();
+  for (const message of messageRows) {
+    let parsed = null;
+    if (message.deleted === 0 && message.body) {
+      try {
+        parsed = JSON.parse(message.body);
+      } catch {
+        parsed = null;
+      }
+    }
+    rows.set(message.message_id, {
+      id: message.message_id,
+      rowRev: message.row_rev,
+      deleted: message.deleted === 1,
+      visible: message.visible === 1,
+      body: message.body,
+      digest: message.digest,
+      message: parsed,
+    });
+  }
+  return { row, meta, order, rows };
+}
+
+function materializeDocFromState(state) {
+  if (!state || state.row.deleted === 1 || !state.meta) return null;
+  const messages = [];
+  const seen = new Set();
+  for (const id of state.order) {
+    if (seen.has(id)) continue;
+    const row = state.rows.get(id);
+    if (!row || row.deleted || !row.message) continue;
+    seen.add(id);
+    messages.push(row.message);
+  }
+  const leftovers = [];
+  for (const [id, row] of state.rows) {
+    if (row.deleted || !row.message || seen.has(id)) continue;
+    leftovers.push([id, row]);
+  }
+  leftovers.sort(
+    (a, b) =>
+      a[1].rowRev - b[1].rowRev || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0),
+  );
+  for (const [id, row] of leftovers) {
+    seen.add(id);
+    messages.push(row.message);
+  }
+  return { meta: state.meta, messages };
+}
+
+function materializeChatDoc(db, subject, chatRow) {
+  if (chatRow.deleted === 1 || !chatRow.meta) return null;
+  const chatId = chatRow.chat_id ?? chatRow.id;
+  let meta;
+  try {
+    meta = JSON.parse(chatRow.meta);
+  } catch {
+    return null;
+  }
+  let order = [];
+  if (chatRow.ord) {
+    try {
+      const parsed = JSON.parse(chatRow.ord);
+      if (Array.isArray(parsed)) order = parsed;
+    } catch {
+      order = [];
+    }
+  }
+  const rows = db
+    .prepare(
+      `SELECT message_id, body FROM sync_chat_messages
+       WHERE google_subject = ? AND chat_id = ? AND deleted = 0
+       ORDER BY row_rev ASC, message_id ASC`,
+    )
+    .all(subject, chatId);
+  const byId = new Map();
+  for (const row of rows) {
+    try {
+      byId.set(row.message_id, JSON.parse(row.body));
+    } catch {
+      /* an unreadable row is left out of the document */
+    }
+  }
+  const messages = [];
+  const seen = new Set();
+  for (const id of order) {
+    if (typeof id !== "string" || seen.has(id)) continue;
+    const message = byId.get(id);
+    if (!message) continue;
+    seen.add(id);
+    messages.push(message);
+  }
+  for (const [id, message] of byId) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    messages.push(message);
+  }
+  return { meta, messages };
 }
 
 function chatStorageBytes(db, subject) {
   return db
     .prepare(
-      "SELECT COALESCE(SUM(length(body)), 0) AS total FROM sync_chats WHERE google_subject = ?",
+      `SELECT
+         COALESCE((SELECT SUM(COALESCE(length(meta), 0) + COALESCE(length(ord), 0))
+                     FROM sync_chats WHERE google_subject = ?), 0)
+         + COALESCE((SELECT SUM(length(body)) FROM sync_chat_messages
+                      WHERE google_subject = ?), 0) AS total`,
     )
-    .get(subject).total;
+    .get(subject, subject).total;
 }
 
 function chatCount(db, subject) {
@@ -610,34 +810,618 @@ function mediaStorageBytes(db, subject) {
     .get(subject).total;
 }
 
-function writeChat(db, subject, chatId, body, deleted, version) {
-  const seq = bumpSeq(db, subject);
-  if (deleted) {
-    db.prepare(
-      `INSERT INTO sync_chats
-         (google_subject, chat_id, seq, updated_at, deleted, hash, body)
-       VALUES (?, ?, ?, ?, 1, '', NULL)
-       ON CONFLICT(google_subject, chat_id) DO UPDATE SET
-         seq = excluded.seq, updated_at = excluded.updated_at,
-         deleted = 1, hash = '', body = NULL`,
-    ).run(subject, chatId, seq, version);
-    return seq;
-  }
-  const compressed = gzipSync(Buffer.from(body, "utf8"));
-  const hash = sha256(
-    JSON.stringify({
-      meta: { ...JSON.parse(body).meta, updatedAt: 0 },
-      messages: JSON.parse(body).messages,
-    }),
-  );
+function chatBytesOf(db, subject, chatId) {
+  const head = db
+    .prepare(
+      `SELECT COALESCE(length(meta), 0) + COALESCE(length(ord), 0) AS total
+         FROM sync_chats WHERE google_subject = ? AND chat_id = ?`,
+    )
+    .get(subject, chatId);
+  const bodies = db
+    .prepare(
+      `SELECT COALESCE(SUM(length(body)), 0) AS total FROM sync_chat_messages
+        WHERE google_subject = ? AND chat_id = ?`,
+    )
+    .get(subject, chatId);
+  return (head?.total ?? 0) + bodies.total;
+}
+
+function writeChatRow(db, subject, chatId, fields) {
+  const manifest = fields.manifest ?? "";
   db.prepare(
     `INSERT INTO sync_chats
-       (google_subject, chat_id, seq, updated_at, deleted, hash, body)
-     VALUES (?, ?, ?, ?, 0, ?, ?)
+       (google_subject, chat_id, seq, updated_at, deleted, hash, body,
+        meta, rev, order_rev, ord, manifest)
+     VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
      ON CONFLICT(google_subject, chat_id) DO UPDATE SET
-       seq = excluded.seq, updated_at = excluded.updated_at,
-       deleted = 0, hash = excluded.hash, body = excluded.body`,
-  ).run(subject, chatId, seq, version, hash, compressed);
+       seq = excluded.seq,
+       updated_at = excluded.updated_at,
+       deleted = excluded.deleted,
+       hash = excluded.hash,
+       body = NULL,
+       meta = excluded.meta,
+       rev = excluded.rev,
+       order_rev = excluded.order_rev,
+       ord = excluded.ord,
+       manifest = excluded.manifest`,
+  ).run(
+    subject,
+    chatId,
+    fields.seq,
+    fields.updatedAt,
+    fields.deleted ? 1 : 0,
+    manifest,
+    fields.metaJson ?? null,
+    fields.rev,
+    fields.orderRev,
+    fields.ordJson ?? null,
+    manifest,
+  );
+}
+
+function upsertMessageRow(db, subject, chatId, messageId, fields) {
+  db.prepare(
+    `INSERT INTO sync_chat_messages
+       (google_subject, chat_id, message_id, row_rev, deleted, visible, body, digest)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(google_subject, chat_id, message_id) DO UPDATE SET
+       row_rev = excluded.row_rev,
+       deleted = excluded.deleted,
+       visible = excluded.visible,
+       body = excluded.body,
+       digest = excluded.digest`,
+  ).run(
+    subject,
+    chatId,
+    messageId,
+    fields.rowRev,
+    fields.deleted ? 1 : 0,
+    fields.visible ? 1 : 0,
+    fields.body ?? "",
+    fields.digest ?? "",
+  );
+}
+
+class SyncRequestError extends Error {
+  constructor(status, payload) {
+    super(payload?.error?.message ?? "sync request failed");
+    this.status = status;
+    this.payload = payload;
+  }
+}
+
+function badSync(message) {
+  return new SyncRequestError(400, {
+    error: { message, type: "invalid_request_error" },
+  });
+}
+
+function quotaSync(code, message) {
+  return new SyncRequestError(413, {
+    error: { message, type: "invalid_request_error", code },
+  });
+}
+
+/** Epoch first (missing = null loses to any number), then updatedAt. */
+function ownerDecision(storedMeta, incomingMeta) {
+  if (!storedMeta) {
+    return { ownerIsIncoming: true, owner: incomingMeta, newer: incomingMeta };
+  }
+  if (!incomingMeta) {
+    return { ownerIsIncoming: false, owner: storedMeta, newer: storedMeta };
+  }
+  const epochOf = (meta) =>
+    Number.isFinite(meta?.leaseEpoch) ? meta.leaseEpoch : null;
+  const incomingNewer =
+    (incomingMeta.updatedAt ?? 0) > (storedMeta.updatedAt ?? 0);
+  const newer = incomingNewer ? incomingMeta : storedMeta;
+  const storedEpoch = epochOf(storedMeta);
+  const incomingEpoch = epochOf(incomingMeta);
+  const ownerIsIncoming =
+    storedEpoch === incomingEpoch
+      ? incomingNewer
+      : storedEpoch === null
+        ? true
+        : incomingEpoch === null
+          ? false
+          : incomingEpoch > storedEpoch;
+  return {
+    ownerIsIncoming,
+    owner: ownerIsIncoming ? incomingMeta : storedMeta,
+    newer,
+  };
+}
+
+function mergeMeta(storedMeta, incomingMeta) {
+  const decision = ownerDecision(storedMeta, incomingMeta);
+  if (!storedMeta) return { meta: { ...incomingMeta }, decision };
+  if (!incomingMeta) return { meta: { ...storedMeta }, decision };
+  const { owner, newer } = decision;
+  return {
+    meta: {
+      ...owner,
+      // The original creation time belongs to whoever started the chat.
+      createdAt: Math.min(storedMeta.createdAt ?? 0, incomingMeta.createdAt ?? 0),
+      // Title and pin follow the newer chat; both are explicit user actions.
+      title: newer.title,
+      pinned: newer.pinned,
+      pinnedAt: newer.pinnedAt,
+      updatedAt: Math.max(storedMeta.updatedAt ?? 0, incomingMeta.updatedAt ?? 0),
+      messageCount: 0,
+      preview: "",
+    },
+    decision,
+  };
+}
+
+function applyV2Entry(db, subject, raw, caps) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw badSync("A chat entry is not shaped like a Hook chat.");
+  }
+  if (typeof raw.id !== "string" || !SAFE_ID.test(raw.id)) {
+    throw badSync("Invalid chat id.");
+  }
+  const id = raw.id;
+  const stored = loadChatState(db, subject, id);
+
+  if (raw.deleted === true) {
+    const version = Number.isFinite(raw.updatedAt) ? raw.updatedAt : nowMs();
+    if (!stored) {
+      const seq = bumpSeq(db, subject);
+      writeChatRow(db, subject, id, {
+        seq,
+        updatedAt: version,
+        deleted: true,
+        metaJson: null,
+        rev: 1,
+        orderRev: 0,
+        ordJson: null,
+        manifest: "",
+      });
+      return { id, seq, deleted: true, rev: 1 };
+    }
+    if (stored.row.deleted === 1) {
+      return { id, seq: stored.row.seq, deleted: true, rev: stored.row.rev };
+    }
+    const seq = bumpSeq(db, subject);
+    const rev = stored.row.rev + 1;
+    writeChatRow(db, subject, id, {
+      seq,
+      updatedAt: version,
+      deleted: true,
+      metaJson: stored.row.meta ?? null,
+      rev,
+      orderRev: stored.row.order_rev,
+      ordJson: stored.row.ord ?? null,
+      manifest: stored.row.manifest ?? "",
+    });
+    return { id, seq, deleted: true, rev };
+  }
+
+  // A deletion on another device wins over a stale copy of the chat.
+  if (stored && stored.row.deleted === 1 && raw.restored !== true) {
+    return { id, seq: stored.row.seq, deleted: true, rev: stored.row.rev };
+  }
+
+  let incomingMeta = null;
+  if (raw.meta !== undefined && raw.meta !== null) {
+    incomingMeta = normalizeMeta(raw.meta, id);
+    if (!incomingMeta) {
+      throw badSync("A chat is not shaped like a Hook conversation.");
+    }
+  }
+  if (incomingMeta?.kind === "coding") {
+    throw badSync(
+      "A direct coding chat belongs to one machine; only its stub can sync.",
+    );
+  }
+  if (!incomingMeta && (!stored || !stored.meta)) {
+    throw badSync("A chat push needs meta.");
+  }
+  const storedMeta = stored?.meta ?? null;
+  const { meta: mergedMeta, decision } = mergeMeta(storedMeta, incomingMeta);
+  if (mergedMeta.kind === "coding") {
+    throw badSync(
+      "A direct coding chat belongs to one machine; only its stub can sync.",
+    );
+  }
+
+  const working = new Map();
+  const storedRows = stored?.rows ?? new Map();
+  for (const [messageId, row] of storedRows) {
+    working.set(messageId, {
+      deleted: row.deleted,
+      visible: row.visible,
+      body: row.body,
+      digest: row.digest,
+      message: row.message,
+      rowRev: row.rowRev,
+      dirty: false,
+    });
+  }
+
+  const sentBodies = new Map();
+  const incomingRows = [];
+  if (raw.rows !== undefined) {
+    if (!Array.isArray(raw.rows) || raw.rows.length > 100_000) {
+      throw badSync("A chat's rows are not shaped like Hook messages.");
+    }
+    const seenIds = new Set();
+    for (const rawMessage of raw.rows) {
+      if (!validMessage(rawMessage)) {
+        throw badSync("A message is not shaped like a Hook message.");
+      }
+      if (seenIds.has(rawMessage.id)) {
+        throw badSync("A chat push repeats a message id.");
+      }
+      seenIds.add(rawMessage.id);
+      sentBodies.set(rawMessage.id, canonicalJson(rawMessage));
+      const message = normalizeMessageForStorage(rawMessage);
+      const body = canonicalJson(message);
+      incomingRows.push({
+        id: rawMessage.id,
+        message,
+        body,
+        digest: messageDigest(body),
+      });
+    }
+  }
+
+  for (const incoming of incomingRows) {
+    const existing = working.get(incoming.id);
+    if (existing) {
+      // A row tombstone is not reopened by a stale copy.
+      if (existing.deleted) continue;
+      // Never let a half-streamed snapshot replace a finished message.
+      if (
+        existing.message?.status === "complete" &&
+        (incoming.message.status === "streaming" ||
+          incoming.message.status === "aborted" ||
+          incoming.message.status === "interrupted")
+      ) {
+        continue;
+      }
+      if (existing.body !== incoming.body) {
+        existing.body = incoming.body;
+        existing.digest = incoming.digest;
+        existing.visible = isVisibleMessage(incoming.message);
+        existing.message = incoming.message;
+        existing.dirty = true;
+      }
+      continue;
+    }
+    working.set(incoming.id, {
+      deleted: false,
+      visible: isVisibleMessage(incoming.message),
+      body: incoming.body,
+      digest: incoming.digest,
+      message: incoming.message,
+      rowRev: 0,
+      dirty: true,
+    });
+  }
+
+  const removedById = new Set();
+  if (raw.removed !== undefined) {
+    if (!Array.isArray(raw.removed) || raw.removed.length > 100_000) {
+      throw badSync("A chat's removed list is not shaped like message ids.");
+    }
+    for (const messageId of raw.removed) {
+      if (typeof messageId !== "string" || !SAFE_ID.test(messageId)) {
+        throw badSync("Invalid message id.");
+      }
+      removedById.add(messageId);
+    }
+  }
+  for (const messageId of removedById) {
+    const existing = working.get(messageId);
+    if (!existing) {
+      working.set(messageId, {
+        deleted: true,
+        visible: false,
+        body: "",
+        digest: "",
+        message: null,
+        rowRev: 0,
+        dirty: true,
+      });
+    } else if (!existing.deleted) {
+      existing.deleted = true;
+      existing.visible = false;
+      existing.body = "";
+      existing.digest = "";
+      existing.message = null;
+      existing.dirty = true;
+    }
+  }
+
+  const liveIds = new Set();
+  for (const [messageId, row] of working) {
+    if (!row.deleted) liveIds.add(messageId);
+  }
+  const priorOrder = stored?.row.ord ? stored.order : [];
+  const storedOrder = [];
+  {
+    const seen = new Set();
+    for (const messageId of priorOrder) {
+      if (!liveIds.has(messageId) || seen.has(messageId)) continue;
+      seen.add(messageId);
+      storedOrder.push(messageId);
+    }
+  }
+  const orderSent = raw.order !== undefined;
+  let mergedOrder;
+  if (orderSent) {
+    if (!Array.isArray(raw.order) || raw.order.length > 100_000) {
+      throw badSync("A chat's order is not shaped like message ids.");
+    }
+    const incomingOrder = [];
+    const seen = new Set();
+    for (const messageId of raw.order) {
+      if (typeof messageId !== "string" || !SAFE_ID.test(messageId)) {
+        throw badSync("Invalid message id in order.");
+      }
+      if (seen.has(messageId)) continue;
+      seen.add(messageId);
+      incomingOrder.push(messageId);
+    }
+    const base = decision.ownerIsIncoming ? incomingOrder : storedOrder;
+    const other = decision.ownerIsIncoming ? storedOrder : incomingOrder;
+    mergedOrder = mergeOrder(base, other).filter((messageId) =>
+      liveIds.has(messageId),
+    );
+  } else {
+    mergedOrder = [...storedOrder];
+    const placed = new Set(mergedOrder);
+    for (const incoming of incomingRows) {
+      if (!liveIds.has(incoming.id) || placed.has(incoming.id)) continue;
+      placed.add(incoming.id);
+      mergedOrder.push(incoming.id);
+    }
+    const extra = [];
+    for (const messageId of liveIds) {
+      if (!placed.has(messageId)) extra.push(messageId);
+    }
+    extra.sort();
+    for (const messageId of extra) {
+      placed.add(messageId);
+      mergedOrder.push(messageId);
+    }
+  }
+
+  // A live row the supplied order forgot is appended, never dropped.
+  {
+    const seen = new Set(mergedOrder);
+    for (const messageId of storedOrder) {
+      if (!liveIds.has(messageId) || seen.has(messageId)) continue;
+      seen.add(messageId);
+      mergedOrder.push(messageId);
+    }
+    for (const incoming of incomingRows) {
+      if (!liveIds.has(incoming.id) || seen.has(incoming.id)) continue;
+      seen.add(incoming.id);
+      mergedOrder.push(incoming.id);
+    }
+    for (const messageId of liveIds) {
+      if (seen.has(messageId)) continue;
+      seen.add(messageId);
+      mergedOrder.push(messageId);
+    }
+  }
+
+  // An assistant message with tool_calls must be followed by its results.
+  const paired = keepToolPairsTogether(
+    mergedOrder.map((messageId) => working.get(messageId).message),
+  );
+  mergedOrder = paired.map((message) => message.id);
+  const orderedIds = new Set(mergedOrder);
+  for (const messageId of [...liveIds]) {
+    if (orderedIds.has(messageId)) continue;
+    // keepToolPairsTogether dropped a duplicate tool result.
+    const row = working.get(messageId);
+    row.deleted = true;
+    row.visible = false;
+    row.body = "";
+    row.digest = "";
+    row.message = null;
+    row.dirty = true;
+    liveIds.delete(messageId);
+  }
+
+  const summary = metaSummary(
+    mergedOrder.map((messageId) => working.get(messageId).message),
+  );
+  mergedMeta.messageCount = summary.messageCount;
+  mergedMeta.preview = summary.preview;
+
+  const nextMetaJson = canonicalJson(mergedMeta);
+  const nextOrdJson = JSON.stringify(mergedOrder);
+  const orderChanged = JSON.stringify(priorOrder) !== nextOrdJson;
+  const metaChanged = !stored?.row.meta || stored.row.meta !== nextMetaJson;
+
+  const rowChanges = [];
+  for (const [messageId, row] of working) {
+    if (!row.dirty) continue;
+    const before = storedRows.get(messageId);
+    if (
+      before &&
+      before.deleted === row.deleted &&
+      before.visible === row.visible &&
+      before.body === row.body &&
+      before.digest === row.digest
+    ) {
+      row.dirty = false;
+      continue;
+    }
+    rowChanges.push({ id: messageId, row });
+  }
+
+  const restoredFromTombstone = stored?.row.deleted === 1;
+  const changed =
+    !stored ||
+    metaChanged ||
+    orderChanged ||
+    rowChanges.length > 0 ||
+    restoredFromTombstone;
+
+  let rev;
+  let seq;
+  let orderRev;
+  if (!changed) {
+    rev = stored.row.rev;
+    seq = stored.row.seq;
+    orderRev = stored.row.order_rev;
+  } else {
+    rev = (stored?.row.rev ?? 0) + 1;
+    orderRev = (stored?.row.order_rev ?? 0) + (orderChanged ? 1 : 0);
+    if ((!stored || restoredFromTombstone) && chatCount(db, subject) >= caps.chats) {
+      throw quotaSync("chat_quota", "This account has reached its conversation limit.");
+    }
+    const digests = new Map();
+    for (const messageId of mergedOrder) {
+      digests.set(messageId, working.get(messageId).digest);
+    }
+    const manifest = manifestHash(mergedOrder, digests);
+    seq = bumpSeq(db, subject);
+    writeChatRow(db, subject, id, {
+      seq,
+      updatedAt: mergedMeta.updatedAt ?? stored?.row.updated_at ?? nowMs(),
+      deleted: false,
+      metaJson: nextMetaJson,
+      rev,
+      orderRev,
+      ordJson: nextOrdJson,
+      manifest,
+    });
+    for (const change of rowChanges) {
+      const row = change.row;
+      upsertMessageRow(db, subject, id, change.id, {
+        rowRev: rev,
+        deleted: row.deleted,
+        visible: row.visible,
+        body: row.body,
+        digest: row.digest,
+      });
+      row.rowRev = rev;
+    }
+    if (chatBytesOf(db, subject, id) > caps.chatRowBytes) {
+      throw quotaSync("chat_too_large", "This conversation is too large to sync.");
+    }
+    if (chatStorageBytes(db, subject) > caps.chatQuota) {
+      throw quotaSync(
+        "chat_quota",
+        "Conversation storage for this account is full.",
+      );
+    }
+  }
+
+  const result = { id, seq, deleted: false, rev, orderRev, meta: mergedMeta };
+  if (!changed) result.unchanged = true;
+
+  const baseOrderRaw = raw.baseOrderRev;
+  const baseOrderPresent =
+    typeof baseOrderRaw === "number" &&
+    Number.isFinite(baseOrderRaw) &&
+    baseOrderRaw >= 0;
+  if (!baseOrderPresent || orderRev > Math.floor(baseOrderRaw)) {
+    result.order = mergedOrder;
+  }
+
+  const baseRevRaw = raw.baseRev;
+  const baseRevPresent =
+    typeof baseRevRaw === "number" && Number.isFinite(baseRevRaw) && baseRevRaw >= 0;
+  const baseRev = baseRevPresent ? Math.floor(baseRevRaw) : 0;
+  const includeDelta = (baseRevPresent && baseRev > 0) || orderSent;
+  if (includeDelta) {
+    const upserts = [];
+    for (const messageId of mergedOrder) {
+      const row = working.get(messageId);
+      if (row.deleted) continue;
+      if (!(row.rowRev > baseRev)) continue;
+      if (sentBodies.get(messageId) === row.body) continue;
+      upserts.push(row.message);
+    }
+    const removed = [];
+    for (const [messageId, row] of working) {
+      if (!row.deleted) continue;
+      if (!(row.rowRev > baseRev)) continue;
+      if (removedById.has(messageId)) continue;
+      removed.push(messageId);
+    }
+    removed.sort();
+    const deltaJson = JSON.stringify({ upserts, removed });
+    if (Buffer.byteLength(deltaJson, "utf8") > DELTA_BYTE_BUDGET) {
+      result.deltaMore = true;
+    } else {
+      result.upserts = upserts;
+      result.removed = removed;
+    }
+  }
+  return result;
+}
+
+function writeV1Doc(db, subject, id, stored, merged, caps) {
+  const metaJson = canonicalJson(merged.meta);
+  const order = [];
+  const messageById = new Map();
+  for (const message of merged.messages) {
+    if (!messageById.has(message.id)) order.push(message.id);
+    messageById.set(message.id, message);
+  }
+  const storedRows = stored?.rows ?? new Map();
+  const priorOrder = stored?.row.ord ? stored.order : [];
+  const orderChanged = JSON.stringify(priorOrder) !== JSON.stringify(order);
+
+  const changedRows = new Map();
+  const digests = new Map();
+  for (const messageId of order) {
+    const message = messageById.get(messageId);
+    const body = canonicalMessage(message);
+    const digest = messageDigest(body);
+    digests.set(messageId, digest);
+    const existing = storedRows.get(messageId);
+    if (existing && !existing.deleted && existing.body === body) continue;
+    changedRows.set(messageId, {
+      deleted: false,
+      visible: isVisibleMessage(message),
+      body,
+      digest,
+    });
+  }
+  for (const [messageId, existing] of storedRows) {
+    if (existing.deleted) continue;
+    if (messageById.has(messageId)) continue;
+    changedRows.set(messageId, {
+      deleted: true,
+      visible: false,
+      body: "",
+      digest: "",
+    });
+  }
+
+  const manifest = manifestHash(order, digests);
+  const rev = (stored?.row.rev ?? 0) + 1;
+  const orderRev = (stored?.row.order_rev ?? 0) + (orderChanged ? 1 : 0);
+  const seq = bumpSeq(db, subject);
+  writeChatRow(db, subject, id, {
+    seq,
+    updatedAt: merged.meta.updatedAt ?? stored?.row.updated_at ?? nowMs(),
+    deleted: false,
+    metaJson,
+    rev,
+    orderRev,
+    ordJson: JSON.stringify(order),
+    manifest,
+  });
+  for (const [messageId, fields] of changedRows) {
+    upsertMessageRow(db, subject, id, messageId, { rowRev: rev, ...fields });
+  }
+  if (chatStorageBytes(db, subject) > caps.chatQuota) {
+    throw quotaSync(
+      "chat_quota",
+      "Conversation storage for this account is full.",
+    );
+  }
   return seq;
 }
 
@@ -685,7 +1469,30 @@ function writeProject(db, subject, project, deleted) {
   return seq;
 }
 
+function acceptsGzip(req) {
+  const header = String(req?.headers?.["accept-encoding"] ?? "");
+  return header.split(",").some((part) => {
+    const [name, ...params] = part.trim().toLowerCase().split(";");
+    if (name.trim() !== "gzip" && name.trim() !== "*") return false;
+    const q = params.map((value) => value.trim()).find((value) => value.startsWith("q="));
+    return q ? Number(q.slice(2)) > 0 : true;
+  });
+}
+
+/**
+ * Send a sync JSON reply, gzipped when it is large enough to be worth it and
+ * the client said it accepts gzip.
+ */
 function reply(res, payload) {
+  const req = res.req;
+  const body = Buffer.from(JSON.stringify(payload), "utf8");
+  if (body.length > 1024 && req && acceptsGzip(req)) {
+    res.set("Content-Type", "application/json; charset=utf-8");
+    res.set("Content-Encoding", "gzip");
+    res.set("Vary", "Accept-Encoding");
+    res.send(gzipSync(body));
+    return;
+  }
   res.json(payload);
 }
 
@@ -736,6 +1543,131 @@ function writeMemory(db, subject, entry) {
   return seq;
 }
 
+function changeRows(db, subject, since, limit) {
+  return db
+    .prepare(
+      `SELECT kind, id, seq, updated_at, deleted, meta, rev, order_rev,
+              ord, manifest, name, description, created_at, payload
+       FROM (
+         SELECT 'chat' AS kind, chat_id AS id, seq, updated_at, deleted,
+                meta, rev, order_rev, ord, manifest, NULL AS name,
+                NULL AS description, NULL AS created_at, NULL AS payload
+         FROM sync_chats WHERE google_subject = ? AND seq > ?
+         UNION ALL
+         SELECT 'project' AS kind, project_id AS id, seq, updated_at, deleted,
+                NULL AS meta, 0 AS rev, 0 AS order_rev, NULL AS ord,
+                NULL AS manifest, name, description, created_at, NULL AS payload
+         FROM sync_projects WHERE google_subject = ? AND seq > ?
+         UNION ALL
+         SELECT 'memory' AS kind, entry_id AS id, seq, updated_at, deleted,
+                NULL AS meta, 0 AS rev, 0 AS order_rev, NULL AS ord,
+                NULL AS manifest, NULL AS name, NULL AS description, created_at,
+                json_object(
+                  'id', entry_id,
+                  'text', text,
+                  'kind', kind,
+                  'pinned', json(CASE WHEN pinned = 1 THEN 'true' ELSE 'false' END),
+                  'chatId', chat_id,
+                  'createdAt', created_at,
+                  'updatedAt', updated_at,
+                  'deleted', json(CASE WHEN deleted = 1 THEN 'true' ELSE 'false' END)
+                ) AS payload
+         FROM sync_memory WHERE google_subject = ? AND seq > ?
+         UNION ALL
+         SELECT 'remoteChat' AS kind, r.chat_id AS id, r.seq, r.updated_at,
+                r.deleted, NULL AS meta, 0 AS rev, 0 AS order_rev,
+                NULL AS ord, NULL AS manifest, NULL AS name,
+                NULL AS description, r.created_at,
+                json_object(
+                  'id', r.chat_id,
+                  'title', r.title,
+                  'deviceId', r.device_id,
+                  'deviceName', COALESCE(d.name, r.device_id),
+                  'state', r.state,
+                  'messageCount', r.message_count,
+                  'createdAt', r.created_at,
+                  'updatedAt', r.updated_at
+                ) AS payload
+         FROM sync_remote_chats r
+         LEFT JOIN devices d
+           ON d.google_subject = r.google_subject AND d.device_id = r.device_id
+         WHERE r.google_subject = ? AND r.seq > ?
+       )
+       ORDER BY seq ASC
+       LIMIT ?`,
+    )
+    .all(subject, since, subject, since, subject, since, subject, since, limit + 1);
+}
+
+function otherFeedChange(row) {
+  if (row.kind === "remoteChat") {
+    return {
+      kind: "remoteChat",
+      id: row.id,
+      seq: row.seq,
+      deleted: row.deleted === 1,
+      updatedAt: row.updated_at,
+      ...JSON.parse(row.payload),
+    };
+  }
+  if (row.kind === "memory") {
+    return {
+      kind: "memory",
+      id: row.id,
+      seq: row.seq,
+      deleted: row.deleted === 1,
+      updatedAt: row.updated_at,
+      entry: JSON.parse(row.payload),
+    };
+  }
+  return {
+    kind: "project",
+    id: row.id,
+    seq: row.seq,
+    deleted: row.deleted === 1,
+    updatedAt: row.updated_at,
+    name: row.name,
+    description: row.description,
+    createdAt: row.created_at,
+  };
+}
+
+function v1ChatChange(db, subject, row) {
+  const change = {
+    kind: "chat",
+    id: row.id,
+    seq: row.seq,
+    deleted: row.deleted === 1,
+    updatedAt: row.updated_at,
+  };
+  if (row.deleted !== 1) {
+    const chat = materializeChatDoc(db, subject, row);
+    if (chat) change.chat = chat;
+  }
+  return change;
+}
+
+function v2ChatChange(row) {
+  const change = {
+    kind: "chat",
+    id: row.id,
+    seq: row.seq,
+    deleted: row.deleted === 1,
+    updatedAt: row.updated_at,
+    rev: row.rev,
+    orderRev: row.order_rev,
+    manifest: row.manifest ?? "",
+  };
+  if (row.deleted !== 1 && row.meta) {
+    try {
+      change.meta = JSON.parse(row.meta);
+    } catch {
+      /* a chat without readable meta is still reported as changed */
+    }
+  }
+  return change;
+}
+
 export function createSyncRouter({ env, db }) {
   const router = Router();
   const root = syncRoot(env);
@@ -772,6 +1704,7 @@ export function createSyncRouter({ env, db }) {
     "/memory",
     "/media",
     "/remote-chats",
+    "/v2",
   ])
     router.use(path, gate);
 
@@ -779,7 +1712,7 @@ export function createSyncRouter({ env, db }) {
     const result = apiUser(db, req);
     if (!result.row) return authError(res, result);
     const subject = result.row.google_subject;
-    res.json({
+    reply(res, {
       cursor: currentSeq(db, subject),
       chats: chatCount(db, subject),
       projects: db
@@ -813,108 +1746,22 @@ export function createSyncRouter({ env, db }) {
       PAGE,
       Math.max(1, Number.parseInt(req.query.limit, 10) || PAGE),
     );
-
-    const rows = db
-      .prepare(
-        `SELECT kind, id, seq, updated_at, deleted, hash, body,
-                name, description, created_at, payload
-         FROM (
-           SELECT 'chat' AS kind, chat_id AS id, seq, updated_at, deleted,
-                  hash, body, NULL AS name, NULL AS description,
-                  NULL AS created_at, NULL AS payload
-           FROM sync_chats WHERE google_subject = ? AND seq > ?
-           UNION ALL
-           SELECT 'project' AS kind, project_id AS id, seq, updated_at, deleted,
-                  NULL AS hash, NULL AS body, name, description, created_at,
-                  NULL AS payload
-           FROM sync_projects WHERE google_subject = ? AND seq > ?
-           UNION ALL
-           SELECT 'memory' AS kind, entry_id AS id, seq, updated_at, deleted,
-                  NULL AS hash, NULL AS body, NULL AS name,
-                  NULL AS description, created_at,
-                  json_object(
-                    'id', entry_id,
-                    'text', text,
-                    'kind', kind,
-                    'pinned', json(CASE WHEN pinned = 1 THEN 'true' ELSE 'false' END),
-                    'chatId', chat_id,
-                    'createdAt', created_at,
-                    'updatedAt', updated_at,
-                    'deleted', json(CASE WHEN deleted = 1 THEN 'true' ELSE 'false' END)
-                  ) AS payload
-           FROM sync_memory WHERE google_subject = ? AND seq > ?
-           UNION ALL
-           SELECT 'remoteChat' AS kind, r.chat_id AS id, r.seq, r.updated_at,
-                  r.deleted, NULL AS hash, NULL AS body, NULL AS name,
-                  NULL AS description, r.created_at,
-                  json_object(
-                    'id', r.chat_id,
-                    'title', r.title,
-                    'deviceId', r.device_id,
-                    'deviceName', COALESCE(d.name, r.device_id),
-                    'state', r.state,
-                    'messageCount', r.message_count,
-                    'createdAt', r.created_at,
-                    'updatedAt', r.updated_at
-                  ) AS payload
-           FROM sync_remote_chats r
-           LEFT JOIN devices d
-             ON d.google_subject = r.google_subject AND d.device_id = r.device_id
-           WHERE r.google_subject = ? AND r.seq > ?
-         )
-         ORDER BY seq ASC
-         LIMIT ?`,
-      )
-      .all(subject, since, subject, since, subject, since, subject, since, limit + 1);
-
+    const rows = changeRows(db, subject, since, limit);
     const hasMoreRows = rows.length > limit;
     const page = hasMoreRows ? rows.slice(0, limit) : rows;
     const changes = [];
     let bytes = 0;
     let hasMore = hasMoreRows;
     for (const row of page) {
-      const change = row.kind === "chat"
-        ? {
-            kind: "chat",
-            id: row.id,
-            seq: row.seq,
-            deleted: row.deleted === 1,
-            updatedAt: row.updated_at,
-            ...(row.deleted === 1 || !row.body
-              ? {}
-              : { chat: JSON.parse(gunzipSync(row.body).toString("utf8")) }),
-          }
-        : row.kind === "remoteChat"
-          ? {
-              kind: "remoteChat",
-              id: row.id,
-              seq: row.seq,
-              deleted: row.deleted === 1,
-              updatedAt: row.updated_at,
-              ...JSON.parse(row.payload),
-            }
-        : row.kind === "memory"
-          ? {
-              kind: "memory",
-              id: row.id,
-              seq: row.seq,
-              deleted: row.deleted === 1,
-              updatedAt: row.updated_at,
-              entry: JSON.parse(row.payload),
-            }
-          : {
-              kind: "project",
-            id: row.id,
-            seq: row.seq,
-            deleted: row.deleted === 1,
-            updatedAt: row.updated_at,
-            name: row.name,
-            description: row.description,
-            createdAt: row.created_at,
-          };
-      const size = row.body ? row.body.length : 64;
+      const change =
+        row.kind === "chat"
+          ? v1ChatChange(db, subject, row)
+          : otherFeedChange(row);
       // A first sync can contain hundreds of conversations. Stop before the
       // response gets silly, report hasMore, and let the client keep pulling.
+      const size = change.chat
+        ? Buffer.byteLength(JSON.stringify(change.chat), "utf8")
+        : 64;
       if (changes.length && bytes + size > CHANGES_BYTE_BUDGET) {
         hasMore = true;
         break;
@@ -929,6 +1776,192 @@ export function createSyncRouter({ env, db }) {
     });
   });
 
+  router.get("/v2/changes", (req, res) => {
+    const result = apiUser(db, req);
+    if (!result.row) return authError(res, result);
+    const subject = result.row.google_subject;
+    const since = Math.max(0, Number.parseInt(req.query.since, 10) || 0);
+    const limit = Math.min(
+      PAGE,
+      Math.max(1, Number.parseInt(req.query.limit, 10) || PAGE),
+    );
+    const rows = changeRows(db, subject, since, limit);
+    const hasMoreRows = rows.length > limit;
+    const page = hasMoreRows ? rows.slice(0, limit) : rows;
+    const changes = [];
+    let bytes = 0;
+    let hasMore = hasMoreRows;
+    for (const row of page) {
+      const change =
+        row.kind === "chat" ? v2ChatChange(row) : otherFeedChange(row);
+      const size =
+        row.kind === "chat"
+          ? Buffer.byteLength(JSON.stringify(change), "utf8")
+          : 64;
+      if (changes.length && bytes + size > CHANGES_BYTE_BUDGET) {
+        hasMore = true;
+        break;
+      }
+      changes.push(change);
+      bytes += size;
+    }
+    reply(res, {
+      cursor: changes.length ? changes[changes.length - 1].seq : since,
+      hasMore,
+      changes,
+    });
+  });
+
+  router.get("/v2/chats/:id/messages", (req, res) => {
+    const result = apiUser(db, req);
+    if (!result.row) return authError(res, result);
+    const subject = result.row.google_subject;
+    const chatId = req.params.id;
+    if (typeof chatId !== "string" || !SAFE_ID.test(chatId)) {
+      return badRequest(res, "Invalid chat id.");
+    }
+    const chat = db
+      .prepare("SELECT * FROM sync_chats WHERE google_subject = ? AND chat_id = ?")
+      .get(subject, chatId);
+    if (!chat || chat.deleted === 1 || !chat.meta) {
+      return res.status(404).json({
+        error: {
+          code: "not_found",
+          message: "Conversation not found.",
+          type: "invalid_request_error",
+        },
+      });
+    }
+    const since = Math.max(0, Number.parseInt(req.query.since, 10) || 0);
+    const orevParsed = Number.parseInt(req.query.orev, 10);
+    const orev = Number.isFinite(orevParsed) && orevParsed > 0 ? orevParsed : 0;
+    const limitParsed = Number.parseInt(req.query.limit, 10);
+    const limit = Math.min(
+      2000,
+      Math.max(1, Number.isFinite(limitParsed) ? limitParsed : 500),
+    );
+    const deletedFilter = since === 0 ? " AND deleted = 0" : "";
+    const groups = db
+      .prepare(
+        `SELECT row_rev AS rowRev, COUNT(*) AS count
+           FROM sync_chat_messages
+          WHERE google_subject = ? AND chat_id = ? AND row_rev > ?${deletedFilter}
+          GROUP BY row_rev
+          ORDER BY row_rev ASC`,
+      )
+      .all(subject, chatId, since);
+    const chosen = [];
+    let rowsIncluded = 0;
+    let hasMore = false;
+    for (const group of groups) {
+      if (chosen.length > 0 && rowsIncluded >= limit) {
+        hasMore = true;
+        break;
+      }
+      chosen.push(group);
+      rowsIncluded += group.count;
+    }
+    const upserts = [];
+    const removed = [];
+    if (chosen.length > 0) {
+      const first = chosen[0].rowRev;
+      const last = chosen[chosen.length - 1].rowRev;
+      const changed = db
+        .prepare(
+          `SELECT message_id, deleted, body FROM sync_chat_messages
+            WHERE google_subject = ? AND chat_id = ?
+              AND row_rev >= ? AND row_rev <= ? AND row_rev > ?${deletedFilter}
+            ORDER BY row_rev ASC, message_id ASC`,
+        )
+        .all(subject, chatId, first, last, since);
+      for (const row of changed) {
+        if (row.deleted === 1) removed.push(row.message_id);
+        else upserts.push(JSON.parse(row.body));
+      }
+    }
+    const order = chat.ord ? JSON.parse(chat.ord) : [];
+    const meta = JSON.parse(chat.meta);
+    const includeOrder = orev === 0 || chat.order_rev > orev;
+    reply(res, {
+      rev: hasMore ? chosen[chosen.length - 1].rowRev : chat.rev,
+      orderRev: chat.order_rev,
+      hasMore,
+      ...(includeOrder ? { order } : {}),
+      upserts,
+      removed,
+      meta,
+    });
+  });
+
+  router.get("/v2/chats/:id/window", (req, res) => {
+    const result = apiUser(db, req);
+    if (!result.row) return authError(res, result);
+    const subject = result.row.google_subject;
+    const chatId = req.params.id;
+    if (typeof chatId !== "string" || !SAFE_ID.test(chatId)) {
+      return badRequest(res, "Invalid chat id.");
+    }
+    const chat = db
+      .prepare("SELECT * FROM sync_chats WHERE google_subject = ? AND chat_id = ?")
+      .get(subject, chatId);
+    if (!chat || chat.deleted === 1 || !chat.meta) {
+      return res.status(404).json({
+        error: {
+          code: "not_found",
+          message: "Conversation not found.",
+          type: "invalid_request_error",
+        },
+      });
+    }
+    const limitParsed = Number.parseInt(req.query.limit, 10);
+    const limit = Math.min(
+      200,
+      Math.max(1, Number.isFinite(limitParsed) ? limitParsed : 30),
+    );
+    const order = chat.ord ? JSON.parse(chat.ord) : [];
+    const before = req.query.before;
+    let sliceIds;
+    let hasMoreBefore;
+    if (typeof before === "string" && before.length > 0) {
+      const index = order.indexOf(before);
+      if (index === -1) {
+        return res.status(409).json({
+          error: {
+            code: "stale_window",
+            message: "The conversation order changed; reload its window.",
+            type: "invalid_request_error",
+          },
+        });
+      }
+      const startIdx = Math.max(0, index - limit);
+      sliceIds = order.slice(startIdx, index);
+      hasMoreBefore = startIdx > 0;
+    } else {
+      const startIdx = Math.max(0, order.length - limit);
+      sliceIds = order.slice(startIdx);
+      hasMoreBefore = startIdx > 0;
+    }
+    const rows = [];
+    if (sliceIds.length > 0) {
+      const select = db.prepare(
+        `SELECT body FROM sync_chat_messages
+          WHERE google_subject = ? AND chat_id = ? AND message_id = ? AND deleted = 0`,
+      );
+      for (const messageId of sliceIds) {
+        const row = select.get(subject, chatId, messageId);
+        if (row && row.body) rows.push(JSON.parse(row.body));
+      }
+    }
+    reply(res, {
+      rev: chat.rev,
+      orderRev: chat.order_rev,
+      meta: JSON.parse(chat.meta),
+      order,
+      rows,
+      hasMoreBefore,
+    });
+  });
+
   router.post("/chats", json({ limit: "24mb" }), (req, res) => {
     const result = apiUser(db, req);
     if (!result.row) return authError(res, result);
@@ -937,118 +1970,142 @@ export function createSyncRouter({ env, db }) {
     if (!Array.isArray(incoming) || incoming.length < 1 || incoming.length > MAX_BATCH)
       return badRequest(res, `Send between 1 and ${MAX_BATCH} chats.`);
 
+    const results = [];
     db.exec("BEGIN IMMEDIATE");
     try {
-      const results = [];
       for (const raw of incoming) {
         const deleted = raw?.deleted === true;
         const id = deleted ? raw?.id : raw?.meta?.id;
         if (typeof id !== "string" || !SAFE_ID.test(id)) {
-          db.exec("ROLLBACK");
-          return badRequest(res, "Invalid chat id.");
+          throw badSync("Invalid chat id.");
         }
-        const stored = storedChat(db, subject, id);
+        const stored = loadChatState(db, subject, id);
 
         if (deleted) {
           const version = Number.isFinite(raw?.updatedAt) ? raw.updatedAt : nowMs();
           if (!stored) {
-            writeChat(db, subject, id, "", true, version);
-            results.push({ id, seq: currentSeq(db, subject), deleted: true });
-          } else if (stored.row.deleted) {
+            const seq = bumpSeq(db, subject);
+            writeChatRow(db, subject, id, {
+              seq,
+              updatedAt: version,
+              deleted: true,
+              metaJson: null,
+              rev: 1,
+              orderRev: 0,
+              ordJson: null,
+              manifest: "",
+            });
+            results.push({ id, seq, deleted: true });
+          } else if (stored.row.deleted === 1) {
             results.push({ id, seq: stored.row.seq, deleted: true });
           } else {
-            writeChat(db, subject, id, "", true, version);
-            results.push({ id, seq: currentSeq(db, subject), deleted: true });
+            const seq = bumpSeq(db, subject);
+            writeChatRow(db, subject, id, {
+              seq,
+              updatedAt: version,
+              deleted: true,
+              metaJson: stored.row.meta ?? null,
+              rev: stored.row.rev + 1,
+              orderRev: stored.row.order_rev,
+              ordJson: stored.row.ord ?? null,
+              manifest: stored.row.manifest ?? "",
+            });
+            results.push({ id, seq, deleted: true });
           }
           continue;
         }
 
         const chat = normalizeChat(raw);
         if (!chat) {
-          db.exec("ROLLBACK");
-          return badRequest(res, "A chat is not shaped like a Hook conversation.");
+          throw badSync("A chat is not shaped like a Hook conversation.");
         }
         // A direct coding chat has a folder and a session on one machine. Only
         // its stub belongs here; a full copy must never reach the account.
         if (chat.meta.kind === "coding") {
-          db.exec("ROLLBACK");
-          return badRequest(
-            res,
+          throw badSync(
             "A direct coding chat belongs to one machine; only its stub can sync.",
           );
         }
         const body = JSON.stringify(chat);
         if (Buffer.byteLength(body, "utf8") > caps.chatBytes) {
-          db.exec("ROLLBACK");
-          return res.status(413).json({
-            error: {
-              message: "This conversation is too large to sync.",
-              type: "invalid_request_error",
-              code: "chat_too_large",
-            },
-          });
+          throw quotaSync("chat_too_large", "This conversation is too large to sync.");
         }
 
         // A deletion on another device wins over a stale copy of the chat. The
         // desktop sends `restored` when the user explicitly restored it.
-        if (stored?.row.deleted && raw?.restored !== true) {
+        if (stored?.row.deleted === 1 && raw?.restored !== true) {
           results.push({ id, seq: stored.row.seq, deleted: true });
           continue;
         }
 
-        const merged = mergeChat(stored?.chat ?? null, chat);
-        const hash = hashOf(merged);
-        if (stored && !stored.row.deleted && stored.row.hash === hash) {
-          results.push({ id, seq: stored.row.seq, deleted: false, unchanged: true });
-          continue;
+        const storedDoc =
+          stored && stored.row.deleted !== 1 ? materializeDocFromState(stored) : null;
+        const merged = mergeChat(storedDoc, chat);
+        if (storedDoc) {
+          const same =
+            v1Signature(storedDoc.meta, storedDoc.messages) ===
+            v1Signature(merged.meta, merged.messages);
+          if (same) {
+            results.push({ id, seq: stored.row.seq, deleted: false, unchanged: true });
+            continue;
+          }
         }
         if (!stored && chatCount(db, subject) >= caps.chats) {
-          db.exec("ROLLBACK");
-          return res.status(413).json({
-            error: {
-              message: "This account has reached its conversation limit.",
-              type: "invalid_request_error",
-              code: "chat_quota",
-            },
-          });
+          throw quotaSync("chat_quota", "This account has reached its conversation limit.");
         }
-
         refreshMeta(merged);
-        const storedBody = JSON.stringify(merged);
-        const seq = writeChat(
-          db,
-          subject,
-          id,
-          storedBody,
-          false,
-          merged.meta.updatedAt,
-        );
-        if (chatStorageBytes(db, subject) > caps.chatQuota) {
-          db.exec("ROLLBACK");
-          return res.status(413).json({
-            error: {
-              message: "Conversation storage for this account is full.",
-              type: "invalid_request_error",
-              code: "chat_quota",
-            },
-          });
-        }
+        const seq = writeV1Doc(db, subject, id, stored, merged, caps);
         results.push({ id, seq, deleted: false, chat: merged });
       }
       db.exec("COMMIT");
-      reply(res, {
-        cursor: currentSeq(db, subject),
-        device: deviceId(req),
-        results,
-      });
     } catch (error) {
       try {
         db.exec("ROLLBACK");
       } catch {
         /* already rolled back */
       }
+      if (error instanceof SyncRequestError) {
+        return res.status(error.status).json(error.payload);
+      }
       throw error;
     }
+    reply(res, {
+      cursor: currentSeq(db, subject),
+      device: deviceId(req),
+      results,
+    });
+  });
+
+  router.post("/v2/chats", json({ limit: "24mb" }), (req, res) => {
+    const result = apiUser(db, req);
+    if (!result.row) return authError(res, result);
+    const subject = result.row.google_subject;
+    const incoming = req.body?.chats;
+    if (!Array.isArray(incoming) || incoming.length < 1 || incoming.length > MAX_BATCH)
+      return badRequest(res, `Send between 1 and ${MAX_BATCH} chats.`);
+    const results = [];
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const raw of incoming) {
+        results.push(applyV2Entry(db, subject, raw, caps));
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        /* already rolled back */
+      }
+      if (error instanceof SyncRequestError) {
+        return res.status(error.status).json(error.payload);
+      }
+      throw error;
+    }
+    reply(res, {
+      cursor: currentSeq(db, subject),
+      device: deviceId(req),
+      results,
+    });
   });
 
   router.post("/projects", json({ limit: "256kb" }), async (req, res) => {

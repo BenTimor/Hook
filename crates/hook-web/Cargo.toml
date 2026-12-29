@@ -36,6 +36,9 @@ hook-engine = { path = "../hook-engine" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 async-trait = "0.1"
+# The row protocol's manifest hash: sha256 over each message's canonical body,
+# the same digest `hook-core` and the account service compute.
+sha2 = "0.10"
 futures-util = "0.3"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

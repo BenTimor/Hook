@@ -64,6 +64,9 @@ export function App() {
     const offChat = mobile.onChatEvent((chatId, event) =>
       useMobileChat.getState().handleEvent(chatId, event),
     );
+    const offRows = mobile.onChatRows((event) =>
+      useMobileChat.getState().handleRows(event),
+    );
     const offPreview = mobile.onPreview((event) =>
       useMobileChat.getState().handlePreview(event),
     );
@@ -81,6 +84,7 @@ export function App() {
     );
     return () => {
       offChat();
+      offRows();
       offPreview();
       offAuth();
       offSync();
