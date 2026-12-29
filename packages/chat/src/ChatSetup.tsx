@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { ArrowRight, Check, ChevronDown, KeyRound, MessageCircle } from "lucide-react";
-import { motion, useIsPresent, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
 import "./chat-setup.css";
 
 function SetupMeter({ canChat }: { canChat: boolean }) {
@@ -36,7 +36,18 @@ export function ProviderSetupProgress() {
   );
 }
 
-export function ChatSetupChecklist({ canChat, hasProvider, local, onConnect, onContinue }: {
+export function AnimatedChatSetup({ show, onExitComplete, ...checklist }: Parameters<typeof ChatSetupChecklist>[0] & {
+  show: boolean;
+  onExitComplete?: () => void;
+}) {
+  return (
+    <AnimatePresence initial={false} onExitComplete={onExitComplete}>
+      {show && <ChatSetupChecklist key="setup" {...checklist} />}
+    </AnimatePresence>
+  );
+}
+
+function ChatSetupChecklist({ canChat, hasProvider, local, onConnect, onContinue }: {
   canChat: boolean;
   hasProvider: boolean;
   local: boolean;

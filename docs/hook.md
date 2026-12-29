@@ -42,6 +42,13 @@ It does not create a conversation or send a message. The card can be minimized.
 The skip preference survives relaunch on this computer and is scoped to each
 product and account.
 
+Hook Web and Workspace Web use the same welcome screen, provider form and
+checklist. In Hook Web, you can complete setup without an account and store the
+provider in that browser. In Workspace Web, Google sign-in gives you access to
+projects, and cloud sync makes the connected provider available to Hook Web.
+After you skip setup, the checklist appears on Workspace Home. **Continue to
+chat** closes it and opens the new-chat screen in Hook Web with an empty composer.
+
 While neither a provider nor Hook models are available, the composer and
 send/retry actions stay disabled. On chat surfaces without the checklist, the
 provider banner links back to setup and Settings › Models. An account with

@@ -10,6 +10,8 @@ export function ProviderOnboarding({
   auth, stage, busy, error, onboardingError, maximized, windowControls,
   productName = "Hook", providerForm, signIn, cancel, onContinueLocally,
   onRetry, onConnectInstead, onBack, onSkip, openExternal,
+  accountNote = "Sign in to sync across devices, or keep conversations on this computer. Anonymous usage analytics can be turned off in Settings.",
+  localLabel = "Continue without an account", signingInLabel = "Opening your browser…", accountExtra,
 }: {
   auth: { signedIn: boolean; local?: boolean; userCode?: string | null; verificationUrl?: string | null } | null;
   stage: OnboardingState | "account" | "pending";
@@ -19,6 +21,10 @@ export function ProviderOnboarding({
   maximized: boolean;
   windowControls: boolean;
   productName?: string;
+  accountNote?: string;
+  localLabel?: string;
+  signingInLabel?: string;
+  accountExtra?: ReactNode;
   providerForm: ReactNode;
   signIn: () => void;
   cancel: () => void;
@@ -66,13 +72,14 @@ export function ProviderOnboarding({
                   <div className="onboarding-account">
                     <button type="button" className="btn btn-primary onboarding-primary" disabled={busy} onClick={() => void signIn()}>
                       {busy ? <LoaderCircle className="spin" size={17} /> : <LogIn size={17} />}
-                      {busy ? "Opening your browser…" : "Sign in with Google"}
+                      {busy ? signingInLabel : "Sign in with Google"}
                     </button>
                     <button type="button" className="btn onboarding-secondary" disabled={busy} onClick={() => void onContinueLocally()}>
-                      Continue without an account <ArrowRight size={15} />
+                      {localLabel} <ArrowRight size={15} />
                     </button>
-                    <p className="onboarding-note">Sign in to sync across devices, or keep conversations on this computer. Anonymous usage analytics can be turned off in Settings.</p>
+                    <p className="onboarding-note">{accountNote}</p>
                     {error ? <p className="onboarding-error" role="alert">{error}</p> : null}
+                    {accountExtra}
                   </div>
                 ) : stage === "pending" ? (
                   <div className="onboarding-status" ref={statusRef}>

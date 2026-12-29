@@ -227,5 +227,7 @@ export type {
   ShellSuggestion,
 } from "./shell";
 export { ProviderOnboarding } from "./ProviderOnboarding";
+export { WebProviderOnboarding } from "./WebProviderOnboarding";
+export { AnimatedChatSetup, ProviderSetupProgress } from "./ChatSetup";
 export { ProviderRequired } from "./ProviderRequired";
 export { ProviderNeeded as ProviderBanner } from "./ProviderNeeded";

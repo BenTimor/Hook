@@ -12,9 +12,10 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { claimLandingPrompt, endWebSession, type AccountUser } from "@hook/account";
+import { claimLandingPrompt, endWebSession, startWebSignIn, type AccountUser } from "@hook/account";
 
 import {
+  AnimatedChatSetup,
   ChatList,
   Composer,
   Hero,
@@ -23,11 +24,13 @@ import {
   ModelPicker,
   ProviderNeeded,
   Thread,
+  WebProviderOnboarding,
   groupChats,
   modelGroupsFrom,
   modelPrice,
   type ShellSuggestion,
 } from "@hook/chat";
+import { hookModelsAvailable, onboardingSkipKey, providerSetupSkipped, rememberProviderSkip } from "@hook/chat/onboarding";
 import type {
   ChatMessage,
   ContextUsage,
@@ -77,7 +80,7 @@ import {
 import { erase } from "./lib/storage";
 import { applyTheme } from "@hook/ui";
 
-import { SettingsPage, type SettingsHandlers } from "./components/SettingsPage";
+import { SettingsPage, WebModelProviders, type SettingsHandlers } from "./components/SettingsPage";
 import { SignInButton } from "./components/SignInButton";
 import { SyncLoop, syncNote, type SyncStatus } from "./lib/sync";
 
@@ -240,9 +243,11 @@ export function App({ account, authError }: { account: AccountUser | null; authE
   const [chats, setChats] = useState<ChatRow[]>([]);
   const [state, setState] = useState<State>(EMPTY);
   const [draft, setDraft] = useState("");
-  const [startId] = useState(landingStart);
+  const [freshChat] = useState(() => new URLSearchParams(location.search).get("new") === "1");
+  const [startId] = useState(() => freshChat ? null : landingStart());
   const [openingChat, setOpeningChat] = useState(Boolean(startId && account));
   const claimed = useRef(false);
+  const landingAsDraft = useRef(false);
   const [settings, setSettings] = useState<Settings | null>(null);
   const settingsRef = useRef<Settings | null>(settings);
   settingsRef.current = settings;
@@ -269,6 +274,25 @@ export function App({ account, authError }: { account: AccountUser | null; authE
   const [sync, setSync] = useState<SyncStatus>({ phase: token() ? "idle" : "off", at: 0 });
   const searchRef = useRef<HTMLInputElement>(null);
   const signedIn = Boolean(token());
+  const skipKey = onboardingSkipKey("chat", { signedIn, email: account?.email });
+  const [showSetup, setShowSetup] = useState(() => providerSetupSkipped(skipKey));
+  const [screen, setScreen] = useState<"loading" | "account" | "provider" | "app">("loading");
+  const [initialSyncChecked, setInitialSyncChecked] = useState(false);
+  const endpoint = settings?.endpoint;
+  const hasProvider = Boolean(endpoint?.base_url.trim() && endpoint.models.some((model) => model.trim()));
+  const canChat = hasProvider || hookModelsAvailable(catalogue);
+  const shouldWaitForSync = signedIn && account?.cloudSync !== false;
+
+  useEffect(() => {
+    if (screen !== "loading" || !settings) return;
+    if (canChat) {
+      landingAsDraft.current = showSetup;
+      setScreen("app");
+    } else if (catalogueChecked && (!shouldWaitForSync || initialSyncChecked)) {
+      landingAsDraft.current = true;
+      setScreen(showSetup ? "app" : signedIn ? "provider" : "account");
+    }
+  }, [screen, settings, canChat, catalogueChecked, shouldWaitForSync, initialSyncChecked, showSetup, signedIn]);
 
   // Settings carries the device-local analytics choice; app_opened waits for
   // it so an opt-out sends nothing, not even the launch.
@@ -361,6 +385,13 @@ export function App({ account, authError }: { account: AccountUser | null; authE
   );
 
   const openSettingsAtModels = useCallback(() => openSettings("models"), [openSettings]);
+  const saveEndpoint = useCallback(async (endpoint: Endpoint | null) => {
+    const current = engineRef.current;
+    if (!current) return;
+    await current.setEndpoint(endpoint ? JSON.stringify(endpoint) : "null");
+    setSettings(withAnalyticsPreference(parse<Settings>(await current.settings())));
+    track(endpoint ? "byok_saved" : "byok_removed");
+  }, []);
 
   const closeSettings = useCallback(() => {
     setPanel("none");
@@ -409,6 +440,8 @@ export function App({ account, authError }: { account: AccountUser | null; authE
           const stored = withAnalyticsPreference(parse<Settings>(json));
           setSettings(stored);
           applyTheme(stored.theme);
+        }).catch((error: unknown) => {
+          if (!cancelled) setFatal(error instanceof Error ? error.message : String(error));
         });
         // The first cycle is what brings the account's conversations in. It runs
         // after the first paint, so a tab with nothing local still draws at once.
@@ -424,11 +457,13 @@ export function App({ account, authError }: { account: AccountUser | null; authE
         // A reload lands where the person was: the conversation they had open,
         // or the new-chat screen they were on. Nothing is opened by default —
         // refreshing from home must not drop you into the newest chat.
-        const remembered = startId ? null : readOpen();
+        const remembered = startId || freshChat || providerSetupSkipped(skipKey) ? null : readOpen();
         if (remembered && session.chats.some((chat) => chat.id === remembered)) {
           void open(remembered);
-        } else if (!startId) {
+        } else if (!startId && !freshChat) {
           void engine.draft("").then((json) => { if (!cancelled) setDraft(parse<string>(json)); });
+        } else if (freshChat) {
+          rememberOpen(null);
         }
       })
       .catch((error: unknown) => {
@@ -1058,12 +1093,18 @@ export function App({ account, authError }: { account: AccountUser | null; authE
   const kick = useCallback(() => {
     loopRef.current?.kick();
   }, []);
+  const settingsLoaded = settings !== null;
 
   useEffect(() => {
-    if (!startId || !engine || claimed.current) return;
+    if (!startId || signedIn) return;
+    // Google returns to this app without the landing page's URL fragment.
+    try { sessionStorage.setItem(landingStartKey, startId); } catch { /* The URL still carries the id. */ }
+  }, [signedIn, startId]);
+
+  useEffect(() => {
+    if (screen !== "app" || !startId || !engine || claimed.current || (shouldWaitForSync && !initialSyncChecked)) return;
     claimed.current = true;
     if (!signedIn) {
-      try { sessionStorage.setItem(landingStartKey, startId); } catch { /* The URL still carries the id. */ }
       setState((now) => ({ ...now, error: "Sign in with Google to open your message." }));
       return;
     }
@@ -1079,12 +1120,8 @@ export function App({ account, authError }: { account: AccountUser | null; authE
         } finally {
           clearLandingStart();
         }
-        let stored = withAnalyticsPreference(parse<Settings>(await current.settings()));
-        // Look for a synced provider before choosing a model for a fresh browser.
-        if (!stored.endpoint && !stored.model) {
-          await cycle().catch(() => {});
-          stored = parse<Settings>(await current.settings());
-        }
+        if (landingAsDraft.current) return;
+        const stored = withAnalyticsPreference(parse<Settings>(await current.settings()));
         if (!stored.endpoint && !stored.model) {
           const available = await current.catalogue();
           const catalogue = available ? parse<Catalogue | null>(available) : null;
@@ -1105,11 +1142,14 @@ export function App({ account, authError }: { account: AccountUser | null; authE
       }
     }
     void openLandingChat(engine, startId);
-  }, [cycle, engine, send, signedIn, startId]);
+  }, [engine, initialSyncChecked, screen, send, shouldWaitForSync, signedIn, startId]);
 
   useEffect(() => {
-    if (!signedIn || !engine || openingChat) return;
-    const loop = new SyncLoop(cycle, () => {});
+    if (!signedIn || !engine || !settingsLoaded) return;
+    const loop = new SyncLoop(async () => {
+      try { await cycle(); }
+      finally { setInitialSyncChecked(true); }
+    }, () => {});
     loopRef.current = loop;
     const wake = () => {
       if (document.visibilityState === "visible") loop.kick();
@@ -1123,7 +1163,16 @@ export function App({ account, authError }: { account: AccountUser | null; authE
       loop.stop();
       loopRef.current = null;
     };
-  }, [signedIn, engine, cycle, openingChat]);
+  }, [signedIn, engine, settingsLoaded, cycle]);
+
+  useEffect(() => {
+    if (!freshChat || screen !== "app") return;
+    clearLandingStart();
+    const url = new URL(location.href);
+    url.searchParams.delete("new");
+    history.replaceState(history.state, "", url);
+    setFocusKey((key) => key + 1);
+  }, [freshChat, screen]);
 
   if (fatal) {
     return (
@@ -1138,6 +1187,56 @@ export function App({ account, authError }: { account: AccountUser | null; authE
     );
   }
 
+  const openProvider = () => setScreen("provider");
+  const signOut = async () => {
+    try {
+      await endWebSession();
+      location.reload();
+    } catch (failure) {
+      setAuthNote(failure instanceof Error ? failure.message : "Could not sign out. Try again.");
+    }
+  };
+
+  if (screen !== "app") {
+    const back = () => signedIn ? void signOut() : setScreen("account");
+    return (
+      <WebProviderOnboarding
+        auth={{ signedIn }}
+        stage={screen}
+        signIn={startWebSignIn}
+        error={authNote}
+        accountNote="Sign in to sync across devices, or keep conversations in this browser. You can turn off anonymous usage analytics in Settings."
+        onContinueLocally={openProvider}
+        onBack={back}
+        onRetry={() => void cycle().catch(() => {})}
+        onConnectInstead={openProvider}
+        onSkip={() => {
+          rememberProviderSkip(skipKey, true);
+          setShowSetup(true);
+          engine?.setOpenChat(null);
+          rememberOpen(null);
+          setChatModel(null);
+          if (state.chatId) setDraft("");
+          setState(EMPTY);
+          setScreen("app");
+        }}
+        providerForm={
+          <>
+            {authNote && <p className="onboarding-error" role="alert">{authNote}</p>}
+            <WebModelProviders
+              settings={settings}
+              account={{ signedIn }}
+              onEndpoint={saveEndpoint}
+              variant="onboarding"
+              onBack={back}
+              onContinue={() => setScreen("app")}
+            />
+          </>
+        }
+      />
+    );
+  }
+
   const title = chats.find((chat) => chat.id === state.chatId)?.title ?? "New chat";
   // The one line above the composer: this conversation's failure, or the
   // account's.
@@ -1146,11 +1245,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
   // One list for both composers: this device's endpoint first, then Hook's
   // catalogue — the order `modelGroupsFrom` gives the desktop's picker too.
   const modelGroups = groupsFrom(catalogue, settings?.endpoint ?? null);
-  // Nothing can answer yet: no endpoint of their own and no model on offer
-  // from Hook's catalogue. Once the catalogue has answered, the composer says
-  // so and offers the way to Settings › Models.
-  const canChat = Boolean(settings?.endpoint) || modelGroups.length > 0;
-  const gate = engine !== null && catalogueChecked && !canChat;
+  const gate = !canChat;
   // What will actually answer: the conversation's own ref, or — for a chat that
   // has none — this device's default, which is what the engine falls back to.
   const chosenModel = chatModel ?? settings?.model ?? null;
@@ -1387,7 +1482,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
                   hint={null}
                   context={settings?.advanced ? context : null}
                   modelControl={modelControl}
-                  banner={gate ? <ProviderNeeded onSetUp={openSettingsAtModels} /> : undefined}
+                  banner={gate ? <ProviderNeeded onSetUp={openProvider} onOpenSettings={openSettingsAtModels} /> : undefined}
                 />
               </div>
             </>
@@ -1405,6 +1500,18 @@ export function App({ account, authError }: { account: AccountUser | null; authE
               composer={
                 <>
                   {notice && <p className="hook-web-error" role="status">{notice}</p>}
+                  <AnimatedChatSetup
+                    show={showSetup}
+                    canChat={canChat}
+                    hasProvider={hasProvider}
+                    local={!signedIn}
+                    onConnect={openProvider}
+                    onContinue={() => {
+                      rememberProviderSkip(skipKey, false);
+                      setShowSetup(false);
+                      setFocusKey((key) => key + 1);
+                    }}
+                  />
                   <Composer
                     layout="stacked"
                     focusKey={focusKey}
@@ -1420,11 +1527,11 @@ export function App({ account, authError }: { account: AccountUser | null; authE
                     placeholder={openingChat ? "Opening your new chat…" : "Ask anything."}
                     hint={null}
                     modelControl={modelControl}
-                    banner={gate ? <ProviderNeeded onSetUp={openSettingsAtModels} /> : undefined}
+                    banner={gate && !showSetup ? <ProviderNeeded onSetUp={openProvider} onOpenSettings={openSettingsAtModels} /> : undefined}
                   />
                 </>
               }
-              suggestions={SUGGESTIONS}
+              suggestions={showSetup ? undefined : SUGGESTIONS}
               onSuggestion={(label) => {
                 changeDraft(label);
                 setFocusKey((key) => key + 1);
@@ -1471,15 +1578,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
             applyTheme(next.theme);
             setSettings(next);
           }}
-          onEndpoint={async (endpoint) => {
-            await engineRef.current?.setEndpoint(endpoint ? JSON.stringify(endpoint) : "null");
-            setSettings(
-              withAnalyticsPreference(
-                parse<Settings>(await engineRef.current!.settings()),
-              ),
-            );
-            track(endpoint ? "byok_saved" : "byok_removed");
-          }}
+          onEndpoint={saveEndpoint}
           authError={authError}
           onSignOut={async () => {
             await endWebSession();

@@ -8,12 +8,9 @@
  */
 
 import { Code2, FileText, Lightbulb, Sparkles } from "lucide-react";
-import { AnimatePresence } from "motion/react";
-
-import { Hero as ShellHero } from "@hook/chat";
+import { AnimatedChatSetup, Hero as ShellHero } from "@hook/chat";
 import { useChatStore } from "../store/useChatStore";
 import { chatAvailable, connectedProvider } from "../lib/onboarding";
-import { ChatSetupChecklist } from "./ChatSetup";
 import { Composer } from "./Composer";
 
 const SUGGESTIONS = [
@@ -39,18 +36,14 @@ export function Hero() {
       name={name}
       composer={
         <>
-          <AnimatePresence initial={false}>
-            {showSetup && (
-              <ChatSetupChecklist
-                key="setup"
-                canChat={canChat}
-                hasProvider={hasProvider}
-                local={local}
-                onConnect={connectProvider}
-                onContinue={continueToChat}
-              />
-            )}
-          </AnimatePresence>
+          <AnimatedChatSetup
+            show={showSetup}
+            canChat={canChat}
+            hasProvider={hasProvider}
+            local={local}
+            onConnect={connectProvider}
+            onContinue={continueToChat}
+          />
           <Composer hideProviderBanner={showSetup} />
         </>
       }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Check, Code2, FileDown, FileText, Minus, MoreHorizontal, Plus, Trash2, X } from "lucide-react";
 import {
@@ -112,6 +112,7 @@ export function Workspace({
   onInitialOpenDone,
   windowControls = true,
   chat = true,
+  homeSetup,
   onAddProvider,
   onSettingsChanged,
   onSignIn,
@@ -137,6 +138,7 @@ export function Workspace({
    * that would draw a conversation it cannot answer.
    */
   chat?: boolean;
+  homeSetup?: ReactNode;
   onAddProvider?: () => void;
   onSettingsChanged?: () => void;
   onSignIn?: () => void;
@@ -430,7 +432,8 @@ export function Workspace({
           ) : !project ? (
             <WorkspaceHome
               onNewProject={() => setNewProject(true)}
-              onAskHook={() => setDockOpen(true)}
+              onAskHook={chat ? () => setDockOpen(true) : onChat}
+              setup={homeSetup}
               onOpenProject={showProject}
               onOpenInvites={showInvites}
             />

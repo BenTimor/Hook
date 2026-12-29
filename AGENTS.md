@@ -49,8 +49,8 @@ account session. The Workspace showcase has timed tabs above its preview, and
 the Browser teaser illustrates a question about selected text across two tabs.
 The web apps' desktop links lead back to `/#chat` and `/#workspace`.
 
-The desktop Chat and standalone Workspace windows share the **Welcome to Hook**
-onboarding component in `packages/chat/`. The phone keeps its own sign-in screen
+Desktop Chat, standalone Workspace, and both browser products share the
+**Welcome to Hook** onboarding component in `packages/chat/`. The phone keeps its own sign-in screen
 and provider stages (`apps/mobile/src/components/Onboarding.tsx`) over the same
 readiness and skip policy in `@hook/chat/onboarding`. Google sign-in, continuing
 without an account and provider setup stay on that one first-run surface. A
@@ -73,10 +73,12 @@ same pieces as sections on one page instead of steps. The import scan
 (`provider_imports` in `crates/hook-core/src/provider_import.rs`) reads OpenCode,
 Cline, Codex, Pi, Kimi, Qwen, Continue, Claude Code gateways, Gemini CLI,
 OpenClaw, Aider and the user's environment — read-only, API keys only;
-OpenClaw/Claude Code OAuth tokens are skipped. Hook Chat shows a progress strip
-above provider setup. **Skip for now** opens a centered checklist in its new
-chat screen; **Continue to chat** dismisses it and focuses the composer without
-sending. The composer and dock stay disabled while neither a personal provider
+OpenClaw/Claude Code OAuth tokens are skipped. Desktop Chat and both browser
+products show a progress strip above provider setup. **Skip for now** opens a
+centered checklist in the new chat screen or on Workspace Web Home. **Continue
+to chat** dismisses it without sending. Hook Web focuses the composer, and
+Workspace Web opens a fresh Hook Web chat using the account's synced provider.
+The composer and dock stay disabled while neither a personal provider
 nor Hook models exist. Other chat surfaces use the shared `ProviderNeeded`
 banner whose buttons reopen the interactive provider
 stage and Settings › Models (`SettingsLayout initialPage="models"`). Skip is

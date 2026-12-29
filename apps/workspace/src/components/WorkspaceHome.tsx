@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -18,11 +19,13 @@ export function WorkspaceHome({
   onAskHook,
   onOpenProject,
   onOpenInvites,
+  setup,
 }: {
   onNewProject: () => void;
-  onAskHook: () => void;
+  onAskHook?: () => void;
   onOpenProject: (id: string) => void;
   onOpenInvites: () => void;
+  setup?: ReactNode;
 }) {
   const ready = useWorkspaceStore((state) => state.ready);
   const projects = useWorkspaceStore((state) => state.projects);
@@ -38,6 +41,7 @@ export function WorkspaceHome({
           A little structure for your ideas. A shared place to make them happen.
         </p>
       </header>
+      {setup}
 
       {!ready ? (
         <p className="ws-home-loading" role="status">

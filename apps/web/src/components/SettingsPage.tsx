@@ -71,7 +71,7 @@ export function SettingsPage(handlers: SettingsHandlers) {
     general: <GeneralPage {...handlers} />,
     conversations: <ConversationsPage {...handlers} />,
     account: <AccountPage {...handlers} />,
-    models: <ModelsPage {...handlers} />,
+    models: <WebModelProviders {...handlers} />,
     memory: (
       <MemorySettingsSection
         api={handlers.memory}
@@ -222,7 +222,13 @@ function endpointName(baseUrl: string): string {
   }
 }
 
-function ModelsPage({ settings, account, onEndpoint }: SettingsHandlers) {
+export function WebModelProviders({
+  settings, account, onEndpoint, variant = "settings", onBack, onContinue,
+}: Pick<SettingsHandlers, "settings" | "account" | "onEndpoint"> & {
+  variant?: "settings" | "onboarding";
+  onBack?: () => void;
+  onContinue?: () => void;
+}) {
   const endpoint = settings?.endpoint ?? null;
   const endpointId = "endpoint";
 
@@ -335,6 +341,11 @@ function ModelsPage({ settings, account, onEndpoint }: SettingsHandlers) {
       discoverModels={modelApi.discoverModels}
       onSetupEvent={track}
       description={providerDescription(shared, "this browser's storage")}
+      variant={variant}
+      showStepNumbers={false}
+      onBack={onBack}
+      backLabel={account.signedIn ? "Sign out" : "Back"}
+      onContinue={onContinue}
       openUrl={(url) => {
         window.open(url, "_blank", "noopener,noreferrer");
       }}

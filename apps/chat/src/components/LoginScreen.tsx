@@ -1,8 +1,7 @@
-import { ModelProviders, ProviderOnboarding } from "@hook/chat";
+import { ModelProviders, ProviderOnboarding, ProviderSetupProgress } from "@hook/chat";
 import { api, openExternal } from "../lib/bridge";
 import { isMac } from "../lib/utils";
 import { useChatStore } from "../store/useChatStore";
-import { ProviderSetupProgress } from "./ChatSetup";
 
 export function LoginScreen({ maximized }: { maximized: boolean }) {
   const state = useChatStore();

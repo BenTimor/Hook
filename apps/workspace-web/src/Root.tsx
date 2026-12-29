@@ -1,26 +1,25 @@
-/**
- * The page's shell: the account, then Workspace.
- *
- * The desktop's `App` does this inside a window — it reads the account, paints
- * the stored palette and draws the sign-in card. A page needs the same three
- * things and no window chrome, so the order is copied here rather than a second
- * `App` being grown in the product's tree.
- */
-
-import { useEffect, useState } from "react";
-import { InstallCta, SignInCard, WorkspaceMark, applyTheme } from "@hook/ui";
-import { reloadOnAccountChange, takeSignupError } from "@hook/account";
+import { useEffect, useRef, useState } from "react";
+import { AnimatedChatSetup, ModelProviders, WebProviderOnboarding } from "@hook/chat";
+import {
+  chatAvailable,
+  connectedProvider,
+  onboardingSkipKey,
+  providerSetupSkipped,
+  rememberProviderSkip,
+  type ProviderCatalogue,
+} from "@hook/chat/onboarding";
+import { reloadOnAccountChange, request, startWebSignIn, takeSignupError } from "@hook/account";
+import { applyTheme, InstallCta } from "@hook/ui";
 
 import { Workspace } from "../../workspace/src/App";
-import { api, openExternal, type AuthView } from "../../workspace/src/lib/bridge";
+import { api, openExternal, type AuthView, type SettingsView } from "../../workspace/src/lib/bridge";
 import { stopPolling } from "../../workspace/src/store/useWorkspaceStore";
 
-/** Where the chat product is, for the rail's Chat row. */
 const CHAT_HREF = "https://chat.hookcode.io/";
+const NEW_CHAT_HREF = `${CHAT_HREF}?new=1`;
 
 export function WorkspaceRoot() {
   const [auth, setAuth] = useState<AuthView | null>(null);
-  const [busy, setBusy] = useState(false);
   const [callbackError, setCallbackError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -28,85 +27,190 @@ export function WorkspaceRoot() {
     const error = takeSignupError();
     if (error) setCallbackError(error);
     void api.authStatus().then((view) => {
-      if (!alive) return;
-      setAuth(view);
-      // The palette this account chose, applied before Settings is opened.
-      void api.getSettings().then((settings) => applyTheme(settings.theme));
+      if (alive) setAuth(view);
     });
     const stop = reloadOnAccountChange();
-    function restore(event: PageTransitionEvent) { if (event.persisted) setBusy(false); }
-    window.addEventListener("pageshow", restore);
     return () => {
       alive = false;
       stop();
-      window.removeEventListener("pageshow", restore);
     };
   }, []);
 
   const signedIn = Boolean(auth?.signedIn);
   useEffect(() => {
-    // Signed out, nothing is on screen to keep current, and a poll without a
-    // token is a 401 every five seconds that nobody asked for.
     if (!signedIn) stopPolling();
   }, [signedIn]);
 
-  async function signIn() {
-    setCallbackError(null);
-    setBusy(true);
-    const result = await api.authLogin();
-    setAuth(result);
-    if (result.message) setBusy(false);
-  }
-
-  if (!auth) {
-    return <div className="shell" data-maximized="true" aria-busy="true" />;
-  }
-
-  if (!auth.signedIn) {
+  if (!auth?.signedIn) {
     return (
-      <div className="shell ws-signin-shell" data-maximized="true">
-        <header className="ws-drag">
-          <span className="ws-drag-title">Hook Workspace</span>
-        </header>
-        <main className="ws-signin ws-signin-web">
-          <SignInCard
-            title="Hook Workspace"
-            mark={<WorkspaceMark />}
-            copy="Projects, boards, tasks and documents — shared with the same account as Hook, and synced between your computers. New here? Signing in creates your account."
-            signInLabel="Sign in with Google"
-            state="idle"
-            busy={busy}
-            error={callbackError ?? auth.message ?? undefined}
-            onSignIn={() => void signIn()}
-            // A guest deciding whether to sign in should also see that this
-            // product has a window of its own, on the computer the tab is on.
-            secondaryAction={
-              <InstallCta
-                product="workspace"
-                label="Get Hook Workspace for desktop"
-                shape="pill"
+      <WebProviderOnboarding
+        auth={auth}
+        stage={auth ? "account" : "loading"}
+        productName="Hook Workspace"
+        error={callbackError ?? auth?.message}
+        accountNote="Sign in to access your Workspace projects. You can use Hook Chat without an account."
+        localLabel="Open Hook Chat without an account"
+        signIn={startWebSignIn}
+        onContinueLocally={() => location.assign(NEW_CHAT_HREF)}
+        onBack={() => {}}
+        onRetry={() => {}}
+        onConnectInstead={() => {}}
+        onSkip={() => {}}
+        providerForm={null}
+        accountExtra={<InstallCta product="workspace" label="Get Hook Workspace for desktop" shape="pill" />}
+      />
+    );
+  }
+
+  return <WorkspaceSession key={auth.email ?? "account"} auth={auth} setAuth={setAuth} />;
+}
+
+function WorkspaceSession({ auth, setAuth }: { auth: AuthView; setAuth: (view: AuthView) => void }) {
+  const skipKey = onboardingSkipKey("workspace", auth);
+  const [showSetup, setShowSetup] = useState(() => providerSetupSkipped(skipKey));
+  const [screen, setScreen] = useState<"loading" | "error" | "provider" | "app">("loading");
+  const [settings, setSettings] = useState<SettingsView | null>(null);
+  const [catalogue, setCatalogue] = useState<ProviderCatalogue | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [enablingSync, setEnablingSync] = useState(false);
+  const navigateToChat = useRef(false);
+  const canChat = chatAvailable(settings, catalogue);
+  const hasProvider = Boolean(connectedProvider(settings));
+  const cloudSync = settings?.cloudSync ?? auth.cloudSync;
+  const providers = (settings?.providers ?? []).map((provider) => ({
+    ...provider,
+    id: provider.id ?? provider.baseUrl,
+    name: provider.name ?? "Your provider",
+    models: provider.models ?? [provider.model],
+  }));
+
+  useEffect(() => {
+    let alive = true;
+    void Promise.allSettled([
+      api.onboardingSettings(),
+      request("GET", "/api/providers"),
+    ]).then(([saved, models]) => {
+      if (!alive) return;
+      const next = saved.status === "fulfilled" ? saved.value : null;
+      const available = models.status === "fulfilled" ? models.value.body as ProviderCatalogue : null;
+      setSettings(next);
+      setCatalogue(available);
+      if (next) applyTheme(next.theme);
+      setScreen((current) => {
+        if (current === "app" || current === "provider") return current;
+        if (chatAvailable(next, available) || providerSetupSkipped(skipKey)) return "app";
+        return saved.status === "rejected" ? "error" : "provider";
+      });
+    });
+    return () => { alive = false; };
+  }, [refresh, skipKey]);
+
+  async function signOut() {
+    try {
+      setAuth(await api.authLogout());
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not sign out. Try again.");
+    }
+  }
+
+  async function enableSync() {
+    setEnablingSync(true);
+    setError(null);
+    try {
+      setSettings(await api.setCloudSync(true));
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not turn on cloud sync. Try again.");
+    } finally {
+      setEnablingSync(false);
+    }
+  }
+
+  function openProvider() {
+    setError(null);
+    setScreen("provider");
+  }
+
+  if (screen !== "app") {
+    return (
+      <WebProviderOnboarding
+        auth={auth}
+        stage={screen}
+        productName="Hook Workspace"
+        signIn={startWebSignIn}
+        onContinueLocally={() => location.assign(NEW_CHAT_HREF)}
+        onBack={() => void signOut()}
+        onRetry={() => {
+          setScreen("loading");
+          setRefresh((count) => count + 1);
+        }}
+        onConnectInstead={openProvider}
+        onSkip={() => {
+          rememberProviderSkip(skipKey, true);
+          setShowSetup(true);
+          setScreen("app");
+        }}
+        providerForm={
+          <>
+            {error && <p className="onboarding-error" role="alert">{error}</p>}
+            {cloudSync === false ? (
+              <div className="onboarding-status">
+                <p className="onboarding-note">Turn on cloud sync to save your provider to your account and use it in Hook Chat. This also enables conversation sync.</p>
+                <button type="button" className="btn btn-primary onboarding-primary" onClick={() => void enableSync()} disabled={enablingSync}>
+                  {enablingSync ? "Turning on cloud sync…" : "Turn on cloud sync"}
+                </button>
+                <button type="button" className="onboarding-back" onClick={() => void signOut()}>Sign out</button>
+              </div>
+            ) : (
+              <ModelProviders
+                providers={providers}
+                description={null}
+                variant="onboarding"
+                showStepNumbers={false}
+                discoverModels={api.customModels}
+                saveProvider={async (input) => setSettings(await api.saveProvider(input))}
+                deleteProvider={async (id) => setSettings(await api.deleteProvider(id))}
+                onSetupEvent={api.trackProviderSetup}
+                openRouter={api.openRouter}
+                onContinue={canChat ? () => setScreen("app") : undefined}
+                onBack={() => void signOut()}
+                backLabel="Sign out"
               />
-            }
-          />
-        </main>
-      </div>
+            )}
+          </>
+        }
+      />
     );
   }
 
   return (
     <Workspace
-      // A different account is a different tree; nothing from the last one may
-      // be on screen while the new bootstrap runs.
-      key={auth.email ?? "account"}
       auth={auth}
       setAuth={setAuth}
-      // A page is never "maximized": the shell drops its rounded corners and
-      // hairline, which is what a window that fills the screen does.
       maximized
       windowControls={false}
-      // The dock needs an engine beside it; this product has the chat tab.
       chat={false}
       onChat={() => void openExternal(CHAT_HREF)}
+      onSettingsChanged={() => setRefresh((count) => count + 1)}
+      homeSetup={
+        <div className="ws-web-setup">
+          <AnimatedChatSetup
+            show={showSetup}
+            canChat={canChat}
+            hasProvider={hasProvider}
+            local={false}
+            onConnect={openProvider}
+            onContinue={() => {
+              navigateToChat.current = true;
+              rememberProviderSkip(skipKey, false);
+              setShowSetup(false);
+            }}
+            onExitComplete={() => {
+              if (navigateToChat.current) location.assign(NEW_CHAT_HREF);
+            }}
+          />
+        </div>
+      }
     />
   );
 }

@@ -108,13 +108,14 @@ async function authLogout(): Promise<AuthView> {
 }
 
 /** The account's endpoints, key and all — empty when it has none. */
-async function providerEntries(): Promise<ProviderEntry[]> {
+async function providerEntries(strict = false): Promise<ProviderEntry[]> {
   try {
     const answer = (await request("GET", "/api/provider/secret", null, {
-      allowError: true,
+      allowError: !strict,
     })) as { body: { providers?: ProviderEntry[] } | null };
     return (answer.body?.providers ?? []).filter((entry) => entry.baseUrl);
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     // A deployment without HOOK_PROVIDER_SECRET stores nothing; that is not an
     // error a person has to see in Settings.
     return [];
@@ -149,9 +150,10 @@ function trackAnalytics(kind: "app_opened" | "byok_saved" | ProviderSetupEvent[0
   return true;
 }
 
-async function settings(): Promise<SettingsView> {
+async function readSettings(strict: boolean): Promise<SettingsView> {
   const user = await account();
-  const entries = user ? await providerEntries() : [];
+  if (strict && !user) throw new Error("Could not load your account. Please try again.");
+  const entries = user && user.cloudSync !== false ? await providerEntries(strict) : [];
   const providers: CustomProvider[] = entries.map((entry) => ({
     id: entry.id,
     name: entry.name ?? "Your endpoint",
@@ -182,6 +184,10 @@ async function settings(): Promise<SettingsView> {
     thinking: null,
     extensions: [],
   };
+}
+
+function settings(): Promise<SettingsView> {
+  return readSettings(false);
 }
 
 /**
@@ -718,6 +724,7 @@ export function installWebWorkspace(): void {
 
     creditsBalance: credits,
     getSettings: settings,
+    onboardingSettings: () => readSettings(true),
     async setTheme(theme) {
       applyTheme(theme);
       return settings();
