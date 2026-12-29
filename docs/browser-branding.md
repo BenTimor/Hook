@@ -553,6 +553,17 @@ narrow and procedural:
 4. **Repository access is approved per repository**, not as a package — client/device
    code and server SDKs are separate lists. We want the client side.
 
+**What Widevine Support answered (29 Dec 2026).** The General Questions inquiry got a
+same-day reply: "Please visit our 3PL page on the Widevine website and reach out to
+Castlabs for your Chromium based browser" — `www.widevine.com/solutions/widevine-3pl`.
+So a Chromium-based browser does not go straight to the MLA route: it is sent to a
+Widevine Third Party Labs (3PL) partner. That page lists the partners (Castlabs,
+Irdeto, Altimedia, Seirobotics, Skyworth, Smartlabs), and Castlabs' certification
+page (`castlabs.com/security/widevine-certification`) describes the service for
+Chromium, Electron and Firefox apps: a CDM compliance audit of the app, then VMP
+signing on Google's behalf — contact `3pl@castlabs.com`. The inquiry to Castlabs was
+sent on 29 Dec 2026.
+
 What that unlocks, and what we cannot get any other way:
 
 - **The CDM itself, legitimately.** Google ships it, the browser fetches it as a
