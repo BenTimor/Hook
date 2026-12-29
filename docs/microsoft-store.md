@@ -57,9 +57,9 @@ the one place to change if a product is renamed again.
 
    ```json
    {
-     "store": { "productId": "9NX9J93HP25M", "latest": "0.6.12", "minimumVersion": "0.6.1" },
+     "store": { "productId": "9NX9J93HP25M", "latest": "0.6.13", "minimumVersion": "0.6.1" },
      "products": {
-       "workspace": { "store": { "productId": "9P8M5Z8NPQNJ", "latest": "0.1.13", "minimumVersion": "0.1.0" } }
+       "workspace": { "store": { "productId": "9P8M5Z8NPQNJ", "latest": "0.1.14", "minimumVersion": "0.1.0" } }
      }
    }
    ```
