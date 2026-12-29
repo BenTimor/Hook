@@ -58,6 +58,7 @@ interface MobileState {
   /** First run: account chosen, then a provider connected or skipped. */
   onboarding: OnboardingState;
   onboardingError: string | null;
+  showSetupChecklist: boolean;
   chats: ChatMeta[];
   /** The open conversation, or null on the home screen. */
   activeId: string | null;
@@ -172,6 +173,8 @@ interface MobileState {
   openProviderOnboarding: () => void;
   /** Make the just-connected provider the default and enter the app. */
   finishOnboarding: () => Promise<void>;
+  /** Dismiss the checklist and focus the empty-chat composer. */
+  continueToChat: () => void;
   signIn: () => Promise<void>;
   signInWithGoogle: () => Promise<void>;
   cancelSignIn: () => Promise<void>;
@@ -235,6 +238,7 @@ export const useMobileChat = create<MobileState>((set, get) => ({
   auth: null,
   onboarding: "loading",
   onboardingError: null,
+  showSetupChecklist: false,
   chats: [],
   activeId: null,
   messages: [],
@@ -569,7 +573,8 @@ export const useMobileChat = create<MobileState>((set, get) => ({
   async send() {
     // A personal provider or Hook's own models (credits) can answer.
     if (!chatAvailable(get().settings, get().catalogue)) return;
-    const { draft, draftImages, activeId, commands } = get();
+    const { auth, draft, draftImages, activeId, commands, showSetupChecklist } = get();
+    const generation = onboardingGeneration;
     const typed = draft.trim();
     // Answers picked on the last turn's questions ride with this message, or
     // are the message when nothing was typed.
@@ -613,6 +618,10 @@ export const useMobileChat = create<MobileState>((set, get) => ({
     try {
       const chatId = await mobile.sendMessage(activeId, text, images, row?.id);
       if (!activeId) {
+        if (row && auth && showSetupChecklist && generation === onboardingGeneration) {
+          rememberProviderSkip(onboardingSkipKey("mobile", auth), false);
+          set({ onboarding: "complete", showSetupChecklist: false });
+        }
         // A new conversation answered on another machine streams over the
         // relay: subscribe to the id the send just made.
         void mobile.subscribeChat(chatId);
@@ -887,12 +896,9 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         if (!current()) return;
         hookModels = hookModelsAvailable(catalogue);
       }
-      const onboarding = onboardingEntry(
-        settings,
-        providerSetupSkipped(onboardingSkipKey("mobile", auth)),
-        hookModels,
-      );
-      set({ settings, onboarding });
+      const skipped = providerSetupSkipped(onboardingSkipKey("mobile", auth));
+      const onboarding = onboardingEntry(settings, skipped, hookModels);
+      set({ settings, onboarding, showSetupChecklist: skipped });
       if (onboarding === "complete" || onboarding === "provider") reportOnboardingStep(onboarding);
     } catch (error) {
       if (current()) set({ onboarding: "error", onboardingError: message(error) });
@@ -903,7 +909,8 @@ export const useMobileChat = create<MobileState>((set, get) => ({
     const auth = get().auth;
     if (!auth || (!auth.signedIn && !auth.local)) return;
     rememberProviderSkip(onboardingSkipKey("mobile", auth), true);
-    set({ onboarding: "skipped", onboardingError: null });
+    get().back();
+    set({ onboarding: "skipped", onboardingError: null, showSetupChecklist: true, draftImages: [] });
   },
 
   openProviderOnboarding() {
@@ -916,11 +923,17 @@ export const useMobileChat = create<MobileState>((set, get) => ({
     const provider = connectedProvider(get().settings);
     if (!provider) throw new Error("Connect a provider to continue.");
     const settings = await mobile.setModel(`${provider.id}/${provider.model}`);
-    if (generation !== onboardingGeneration) return;
-    const auth = get().auth;
-    if (auth) rememberProviderSkip(onboardingSkipKey("mobile", auth), false);
+    if (generation !== onboardingGeneration || get().onboarding !== "provider") return;
     set({ settings, onboarding: "complete", onboardingError: null });
     reportOnboardingStep("complete");
+  },
+
+  continueToChat() {
+    const { auth, activeId, catalogue, settings, showSetupChecklist } = get();
+    if ((!auth?.signedIn && !auth?.local) || activeId || !showSetupChecklist || !chatAvailable(settings, catalogue)) return;
+    rememberProviderSkip(onboardingSkipKey("mobile", auth), false);
+    set({ onboarding: "complete", showSetupChecklist: false });
+    get().focusComposer();
   },
 
   async signIn() {
@@ -1009,6 +1022,7 @@ export const useMobileChat = create<MobileState>((set, get) => ({
       set({
         onboarding: "loading",
         onboardingError: null,
+        showSetupChecklist: false,
         catalogue: null,
         catalogueLoaded: false,
         credits: null,
@@ -1040,7 +1054,7 @@ export const useMobileChat = create<MobileState>((set, get) => ({
       return;
     }
     // A new account or local mode: decide whether first-run setup is needed.
-    set({ onboarding: "loading", onboardingError: null, catalogueLoaded: false });
+    set({ onboarding: "loading", onboardingError: null, showSetupChecklist: false, catalogueLoaded: false });
     void get().prepareOnboarding();
     void get().loadModels();
     if (view.signedIn) {

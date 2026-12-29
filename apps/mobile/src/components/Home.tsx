@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Cloud, Code2, Lightbulb } from "lucide-react";
 
-import { greeting } from "@hook/chat";
+import { AnimatedChatSetup, greeting } from "@hook/chat";
+import { chatAvailable, connectedProvider } from "@hook/chat/onboarding";
 import { HookMark } from "@hook/ui";
 
 import { useMobileChat } from "../store/useMobileChat";
@@ -23,10 +24,8 @@ const SUGGESTIONS = [
 /**
  * The welcome screen: a conversation with no id yet.
  *
- * It is deliberately not a dashboard. The greeting and the quiet rows are the
- * whole content; the composer is the action. A suggestion only stages its
- * prompt, so the person can edit it before sending. Tasks are the exception:
- * they open Workspace, where the real task data lives.
+ * The setup checklist takes the place of suggestions until it is dismissed.
+ * A suggestion stages its prompt so the person can edit it before sending.
  */
 export function Home({
   onWorkspace,
@@ -40,6 +39,11 @@ export function Home({
   const auth = useMobileChat((s) => s.auth);
   const setDraft = useMobileChat((s) => s.setDraft);
   const focusComposer = useMobileChat((s) => s.focusComposer);
+  const showSetup = useMobileChat((s) => s.showSetupChecklist);
+  const canChat = useMobileChat((s) => chatAvailable(s.settings, s.catalogue));
+  const hasProvider = useMobileChat((s) => Boolean(connectedProvider(s.settings)));
+  const openProvider = useMobileChat((s) => s.openProviderOnboarding);
+  const continueToChat = useMobileChat((s) => s.continueToChat);
   const sync = useMobileChat((s) => s.sync);
   const [composerFocused, setComposerFocused] = useState(false);
 
@@ -66,29 +70,39 @@ export function Home({
           <div className="home-empty">
             <h1>{greeting(auth?.name)}</h1>
             <p>What can I help you with today?</p>
+            <AnimatedChatSetup
+              show={showSetup}
+              canChat={canChat}
+              hasProvider={hasProvider}
+              local={Boolean(auth?.local)}
+              onConnect={openProvider}
+              onContinue={continueToChat}
+            />
           </div>
         </div>
 
-        <div className="home-suggestions">
-          {SUGGESTIONS.map(({ Icon, label, prompt }) => (
-            <button
-              key={label}
-              className="home-suggestion"
-              onClick={() => stage(prompt)}
-            >
-              <Icon
-                className="home-suggestion-icon"
-                strokeWidth={1.7}
-                aria-hidden="true"
-              />
-              <span>{label}</span>
+        {!showSetup && (
+          <div className="home-suggestions">
+            {SUGGESTIONS.map(({ Icon, label, prompt }) => (
+              <button
+                key={label}
+                className="home-suggestion"
+                onClick={() => stage(prompt)}
+              >
+                <Icon
+                  className="home-suggestion-icon"
+                  strokeWidth={1.7}
+                  aria-hidden="true"
+                />
+                <span>{label}</span>
+              </button>
+            ))}
+            <button className="home-suggestion" onClick={onWorkspace}>
+              <HookMark className="home-suggestion-icon home-suggestion-mark" />
+              <span>Show my tasks</span>
             </button>
-          ))}
-          <button className="home-suggestion" onClick={onWorkspace}>
-            <HookMark className="home-suggestion-icon home-suggestion-mark" />
-            <span>Show my tasks</span>
-          </button>
-        </div>
+          </div>
+        )}
 
         <div className="home-sync">
           <span className="home-sync-line">
@@ -106,6 +120,7 @@ export function Home({
           className="mobile-composer"
           onFocusChange={setComposerFocused}
           onOpenSettings={onOpenSettings}
+          hideProviderBanner={showSetup}
         />
       </div>
 

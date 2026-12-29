@@ -1,5 +1,5 @@
 import { LoaderCircle } from "lucide-react";
-import { ModelProviders } from "@hook/chat";
+import { ModelProviders, ProviderSetupProgress } from "@hook/chat";
 import { HookMark } from "@hook/ui";
 
 import "@hook/chat/onboarding.css";
@@ -16,8 +16,8 @@ import { SignIn } from "./SignIn";
  * mirror the desktop welcome flow through the same helpers in
  * `@hook/chat/onboarding`: a complete provider opens the app, an empty account
  * waits for provider sync when enabled, provider setup stays on one surface,
- * and Skip opens the shell with the composer disabled until a provider is
- * connected.
+ * and Skip opens the new-chat checklist. The composer stays disabled until
+ * a provider or a Hook model is available.
  */
 export function Onboarding() {
   const auth = useMobileChat((s) => s.auth);
@@ -128,11 +128,13 @@ export function Onboarding() {
             Hook supports Bring Your Own Key (BYOK).
           </p>
           <div className="phone-onboarding-provider">
+            <ProviderSetupProgress />
             <ModelProviders
               providers={providers ?? []}
               description={null}
               variant="onboarding"
               layout="phone"
+              showStepNumbers={false}
               discoverModels={mobile.customModels}
               onSetupEvent={mobile.trackEvent}
               openUrl={(url) => { void mobile.openUrl(url); }}

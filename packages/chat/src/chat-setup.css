@@ -17,7 +17,12 @@
 .chat-setup-meter { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin-block: 11px 8px; }
 .chat-setup-meter span { height: 5px; border-radius: 4px; background: var(--line-strong); }
 .chat-setup-meter [data-status="done"] { background: var(--accent); }
-.chat-setup-progress .chat-setup-meter [data-status="current"] { background: color-mix(in srgb, var(--accent) 46%, var(--line-strong)); }
+/* Two declarations on purpose: the phone's floor (Android 10 WebView, Chrome
+   110, and iOS 15's WKWebView) has no color-mix, so it keeps the rgba tint. */
+.chat-setup-progress .chat-setup-meter [data-status="current"] {
+  background: rgba(var(--accent-rgb), 0.46);
+  background: color-mix(in srgb, var(--accent) 46%, var(--line-strong));
+}
 
 .chat-setup-progress-steps {
   display: grid;
@@ -63,7 +68,7 @@
   background: var(--panel-hover);
   color: var(--ink-3);
 }
-.chat-setup-list [data-status="done"] .chat-setup-step-mark { background: color-mix(in srgb, var(--accent) 13%, transparent); color: var(--accent); }
+.chat-setup-list [data-status="done"] .chat-setup-step-mark { background: rgba(var(--accent-rgb), 0.13); background: color-mix(in srgb, var(--accent) 13%, transparent); color: var(--accent); }
 .chat-setup-list [data-status="current"] .chat-setup-step-mark { background: var(--accent); color: var(--on-accent); }
 .chat-setup-action { width: 100%; min-height: 38px; justify-content: center; }
 .chat-setup-note { margin-top: 9px; text-align: center; color: var(--ink-3); font-size: 11.5px; }

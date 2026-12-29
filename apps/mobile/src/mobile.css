@@ -2154,6 +2154,15 @@ body {
   color: var(--ink-3);
 }
 
+.home-empty .chat-setup-card {
+  margin-bottom: 0;
+  text-align: start;
+}
+
+.home-empty .chat-setup-action {
+  min-height: 44px;
+}
+
 .home-suggestions {
   display: flex;
   width: 100%;

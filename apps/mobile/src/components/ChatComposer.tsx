@@ -10,7 +10,7 @@ import {
   ThinkingPicker,
   type DraftImage,
 } from "@hook/chat";
-import { connectedProvider, hookModelsAvailable } from "@hook/chat/onboarding";
+import { chatAvailable } from "@hook/chat/onboarding";
 
 import { isTauri, mobile } from "../lib/api";
 import { AttachmentMenu, type PhotoSource } from "./AttachmentMenu";
@@ -29,12 +29,14 @@ export function ChatComposer({
   className,
   onFocusChange,
   onOpenSettings,
+  hideProviderBanner = false,
 }: {
   className?: string;
   /** The composer opened into its writing state (the keyboard is up). */
   onFocusChange?: (focused: boolean) => void;
   /** Open Settings → Models from the "provider needed" banner. */
   onOpenSettings?: () => void;
+  hideProviderBanner?: boolean;
 }) {
   const activeId = useMobileChat((s) => s.activeId);
   const streams = useMobileChat((s) => s.streams);
@@ -71,9 +73,7 @@ export function ChatComposer({
   const settings = useMobileChat((s) => s.settings);
   // Shared readiness policy: a complete provider or Hook's own models (paid
   // from credits) is enough to talk.
-  const hasProvider = Boolean(connectedProvider(settings));
-  const hasHookModels = hookModelsAvailable(catalogue);
-  const canChat = hasProvider || hasHookModels;
+  const canChat = chatAvailable(settings, catalogue);
   const addProvider = useMobileChat((s) => s.openProviderOnboarding);
   // Every coding chat on a phone lives on another machine, and the relay
   // carries the message, not the picture: the backend refuses one there, so
@@ -174,7 +174,7 @@ export function ChatComposer({
           ) : null
         }
         banner={
-          !canChat && catalogueLoaded ? (
+          !canChat && catalogueLoaded && !hideProviderBanner ? (
             <ProviderNeeded onSetUp={addProvider} onOpenSettings={onOpenSettings} />
           ) : undefined
         }

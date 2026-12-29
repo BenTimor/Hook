@@ -124,15 +124,19 @@ It is the same code, not a second implementation:
   Continue) so several can be added before Continue opens the shell. An account
   with Hook credits (Hook models in the catalogue) has setup complete
   without a provider. A failed lookup offers Retry, direct provider setup, Skip
-  or sign-out. **Skip for now** opens the shell; while neither a provider nor
-  Hook credits exist the composer is disabled under the shared `ProviderNeeded`
-  banner — **Set up a provider** returns to the same provider stage without
-  repeating account choice, and **Open Settings** opens Settings › Models.
-  Removing the last provider disables the composer again unless credits remain.
+  or sign-out. A shared progress strip highlights **Connect provider** above the
+  form. **Skip for now** opens the new chat with the shared setup checklist in
+  place of the suggestions; the composer stays disabled and the shared
+  `ProviderNeeded` banner gives way to the checklist's **Connect a provider**
+  button, which returns to the same form. After setup, **Continue to chat**
+  animates the card away and focuses the composer without creating a conversation
+  or sending a message; sending the first message from a new chat dismisses it
+  too. Both clear the skip. Other chat surfaces keep the `ProviderNeeded` banner,
+  which returns when the last provider is removed and no credits remain.
   Skip is a localStorage preference keyed
-  `hook.mobile.provider-skipped.<account|local>`, cleared when a provider
-  connects. The loading, provider and error stages sit on the plain canvas with
-  the normal status-bar style; only the sign-in hero uses light status icons.
+  `hook.mobile.provider-skipped.<account|local>`. The loading, provider and error
+  stages sit on the plain canvas with the normal status-bar style; only the
+  sign-in hero uses light status icons.
   Onboarding steps report the same `onboarding_step` analytics values as the
   desktop.
 - **The model picker takes no keyboard on a touch screen.** `ModelPicker` is
