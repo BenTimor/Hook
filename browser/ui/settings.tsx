@@ -11,7 +11,7 @@
  * there is no Devices page here, because the browser's host has no project
  * folder and drives no other machine from its own settings.
  */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 
 import {
@@ -28,10 +28,11 @@ import {
   UpdatesSection,
   providerDescription,
   settingsPages,
+  startOpenRouterHeadless,
   type MemoryApi,
-  type MemoryEntryInfo,
   type MemoryViewInfo,
   type ModelProviderInput,
+  type ProviderImportCandidate,
 } from "@hook/chat";
 import { SettingsLayout, applyTheme } from "@hook/ui";
 
@@ -284,8 +285,21 @@ function SettingsPage({ handler }: { handler: HookPageHandler }) {
           hasKey: provider.hasKey,
         }))}
         description={providerDescription(shared)}
-        onSetupEvent={async (kind, detail) => {
+        onSetupEvent={async (...event) => {
+          const [kind, detail] = event;
           await action(handler, "providers-analytics", { kind, detail });
+        }}
+        openUrl={(url) => {
+          window.open(url, "_blank", "noopener,noreferrer");
+        }}
+        openRouter={() => startOpenRouterHeadless()}
+        scanImports={async () => {
+          const reply = await action<{ imports?: ProviderImportCandidate[] }>(
+            handler,
+            "providers-imports",
+            {},
+          );
+          return reply.imports ?? [];
         }}
         saveProvider={async (input: ModelProviderInput) => {
           const reply = await action<{ settings: Preferences }>(handler, "providers-save", input);

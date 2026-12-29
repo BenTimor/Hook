@@ -28,6 +28,7 @@ import {
   providerDescription,
   providerHttpFailure,
   settingsPages,
+  startOpenRouterHeadless,
   type CreditBalanceInfo,
   type DevicesViewInfo,
   type MemoryApi,
@@ -43,6 +44,8 @@ import { version as webVersion } from "../../package.json";
 /** What the page needs from the app, and nothing more. */
 export interface SettingsHandlers {
   settings: Settings | null;
+  /** A page to land on (the "Set up a provider" banner asks for "models"). */
+  initialPage?: string | null;
   /** Signed in, with the account's name and email when known. */
   account: { signedIn: boolean; name?: string | null; email?: string | null };
   credits: CreditBalanceInfo | null;
@@ -105,6 +108,7 @@ export function SettingsPage(handlers: SettingsHandlers) {
     <SettingsLayout
       pages={pages}
       storageKey="hook.web.settings.page"
+      initialPage={handlers.initialPage}
     />
   );
 }
@@ -331,6 +335,10 @@ function ModelsPage({ settings, account, onEndpoint }: SettingsHandlers) {
       discoverModels={modelApi.discoverModels}
       onSetupEvent={track}
       description={providerDescription(shared, "this browser's storage")}
+      openUrl={(url) => {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }}
+      openRouter={() => startOpenRouterHeadless()}
     />
   );
 }

@@ -37,7 +37,7 @@ export function ProviderOnboarding({
   }, [stage]);
 
   return (
-    <div className="login-screen onboarding-screen" data-maximized={maximized}>
+    <div className="login-screen onboarding-screen" data-maximized={maximized} data-stage={stage}>
       <header className="login-head" data-tauri-drag-region>
         <span className="onboarding-drag-space" data-tauri-drag-region />
         {windowControls && <WindowControls />}

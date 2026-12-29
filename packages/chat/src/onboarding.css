@@ -7,6 +7,9 @@
 .onboarding-drag-space { flex: 1; align-self: stretch; }
 .onboarding-main { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable both-edges; padding: 0 28px 44px; }
 .onboarding-content { width: 100%; max-width: 410px; margin: clamp(24px, 7vh, 76px) auto 0; text-align: center; }
+/* The provider step is two columns (connect / choose) and needs the room; the
+   account and approval stages keep the narrow welcome column. */
+.onboarding-screen[data-stage="provider"] .onboarding-content { max-width: 780px; }
 .onboarding-mark { width: 76px; height: 76px; margin: 0 auto 25px; }
 .onboarding-mark svg { display: block; width: 100%; height: 100%; }
 .onboarding-mark path { fill: none; stroke-dasharray: 290; animation: onboarding-mark 950ms var(--ease) both; }

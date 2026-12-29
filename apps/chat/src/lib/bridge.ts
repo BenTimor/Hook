@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { startOpenRouterHeadless, type OpenRouterFlow, type ProviderImportCandidate } from "@hook/chat";
 
 import { mock } from "./mock";
 import type {
@@ -743,6 +744,31 @@ export const api = {
           providerId: providerId ?? null,
         })
       : mock.customModels(baseUrl, apiKey),
+
+  /** Providers other tools on this computer already have (read-only). */
+  providerImports: (): Promise<ProviderImportCandidate[]> =>
+    isTauri() ? invoke<ProviderImportCandidate[]>("provider_imports") : mock.providerImports(),
+
+  /**
+   * "Connect with OpenRouter": the window runs a loopback sign-in the backend
+   * receives; a plain browser tab (the mock preview) runs the headless one.
+   */
+  openRouter: async (): Promise<OpenRouterFlow> => {
+    if (!isTauri()) return startOpenRouterHeadless();
+    const started = await invoke<{ flowId: string; url: string }>("provider_openrouter_start", { headless: false });
+    return {
+      url: started.url,
+      wait: async () => {
+        for (;;) {
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          const poll = await invoke<{ status: string; apiKey?: string; message?: string }>("provider_openrouter_poll", { flowId: started.flowId });
+          if (poll.status === "done" && poll.apiKey) return poll.apiKey;
+          if (poll.status === "error") throw new Error(poll.message ?? "OpenRouter sign-in failed.");
+        }
+      },
+      cancel: () => { void invoke("provider_openrouter_cancel", { flowId: started.flowId }); },
+    };
+  },
 
   openPath: (path: string): Promise<void> =>
     isTauri() ? invoke<void>("open_path", { path }) : Promise.resolve(),

@@ -56,6 +56,23 @@ uses forest green. Name, endpoint and key are the shared `ModelProviders` workfl
 in its onboarding variant, including inline errors and manual model entry.
 The mark draws once on entry. Reduced motion removes the draw, translation and
 spinner animation. Short windows scroll the setup content without hiding actions.
+Onboarding's provider stage is two steps of one screen: step 1 is "Import from
+this computer" alone (one row per found provider with its source and an Import
+button, plus a full-width forest-green Import all button and a quiet "Continue
+without importing"; skipped when the scan finds nothing), and step 2 is two
+columns — the OpenRouter quick-connect card beside the two-column grid of
+provider presets (with a small Step 1 of 2 / Step 2 of 2 label). The provider
+stage widens the welcome column to 780px for those columns. Settings › Models
+shows the same pieces as sections on one page — "Import from this computer"
+(only when there is something to import or the scan is running), then "Connect
+a provider" with the same two columns — never a step counter. Each preset is a
+neutral raised chip with a two-letter mark. A chosen preset opens the same
+grouped form with a back link, a “Get an API key” link and its note. The
+account choice comes first; this provider step is always after it. The disabled-chat empty state is the `ProviderNeeded` banner above
+the composer: a soft accent mark, one bold sentence, one line of explanation
+and the two actions in the composer's width; on a phone the actions drop to a
+full-width row. The disabled composer dims its field and actions rather than
+hiding them.
 
 The mobile palette also owns the system-facing canvas: HTML, body and root,
 color-scheme/theme-color metadata, and iOS window/WebView/scroll-view backing

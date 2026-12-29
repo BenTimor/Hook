@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { ModelProviders, ProviderOnboarding } from "@hook/chat";
-import { applyTheme } from "@hook/ui";
-import { connectedProvider, onboardingEntry, onboardingSettings, onboardingSkipKey, providerSetupSkipped, rememberProviderSkip, type OnboardingState } from "@hook/chat/onboarding";
+import { applyTheme, isTauri } from "@hook/ui";
+import { connectedProvider, hookModelsAvailable, onboardingEntry, onboardingSettings, onboardingSkipKey, providerSetupSkipped, rememberProviderSkip, type OnboardingState, type ProviderCatalogue } from "@hook/chat/onboarding";
 import { api, openExternal, type AuthView } from "../lib/bridge";
 
 /** Standalone only: embedding hosts already own the account/provider gate. */
@@ -28,9 +29,14 @@ export function useWorkspaceOnboarding(auth: AuthView | null) {
       applyTheme(settings.theme);
       const provider = connectedProvider(settings);
       if (provider && !settings.model) await api.setModel(`${provider.id}/${provider.model}`);
+      // Hook's own models can carry setup without a personal provider.
+      const catalogue: ProviderCatalogue | null =
+        provider || !isTauri()
+          ? null
+          : await invoke<ProviderCatalogue>("model_catalogue").catch(() => null);
       if (attempt !== generation.current) return;
       setHasProvider(Boolean(provider));
-      setStage(onboardingEntry(settings, providerSetupSkipped(onboardingSkipKey("workspace", current))));
+      setStage(onboardingEntry(settings, providerSetupSkipped(onboardingSkipKey("workspace", current)), hookModelsAvailable(catalogue)));
     } catch (caught) {
       if (attempt === generation.current) { setError(String(caught)); setStage("error"); }
     }
@@ -84,6 +90,9 @@ export function WorkspaceOnboarding({ auth, setAuth, maximized, setup }: {
     providerForm={<ModelProviders providers={[]} description={null} variant="onboarding"
       discoverModels={api.customModels} saveProvider={setup.finish} deleteProvider={async () => {}}
       onSetupEvent={api.trackProviderSetup}
+      openUrl={(url) => { void openExternal(url); }}
+      openRouter={() => api.openRouter()}
+      scanImports={() => api.providerImports()}
       backLabel={auth?.signedIn ? "Sign out" : "Back"} onBack={back}
     />}
   />;

@@ -230,6 +230,9 @@ async function boot(): Promise<void> {
             "What is left in Step 1?",
           ]}
           blurb="The chat from Hook, in the browser."
+          onOpenSettings={() => {
+            window.open("chrome://hook-settings/", "_blank");
+          }}
         />
       </StrictMode>,
     );

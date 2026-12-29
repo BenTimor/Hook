@@ -63,7 +63,28 @@ export {
 } from "./ThinkingPicker";
 export type { ThinkingPickerProps } from "./ThinkingPicker";
 export { ModelProviders, providerHttpFailure } from "./ModelProviders";
-export type { ModelProvider, ModelProviderInput, ProviderSetupEvent } from "./ModelProviders";
+export type {
+  ModelProvider,
+  ModelProviderInput,
+  OpenRouterFlow,
+  ProviderImportCandidate,
+  ProviderSetupEvent,
+} from "./ModelProviders";
+export { PROVIDER_PRESETS, OPENROUTER_BASE_URL, presetForBase, presetForId } from "./providerCatalog";
+export type { ProviderPreset } from "./providerCatalog";
+export { startOpenRouterHeadless } from "./openrouter";
+export { ProviderNeeded } from "./ProviderNeeded";
+export {
+  chatAvailable,
+  hookModelsAvailable,
+  onboardingEntry,
+  onboardingSettings,
+  onboardingSkipKey,
+  providerSetupSkipped,
+  rememberProviderSkip,
+  connectedProvider,
+} from "./onboarding";
+export type { OnboardingState, ProviderCatalogue } from "./onboarding";
 export type { ModelChoice, ModelGroup, ModelPickerProps } from "./ModelPicker";
 export type { DockModels } from "./ChatDock";
 export { ReportDialog } from "./ReportDialog";
@@ -207,3 +228,4 @@ export type {
 } from "./shell";
 export { ProviderOnboarding } from "./ProviderOnboarding";
 export { ProviderRequired } from "./ProviderRequired";
+export { ProviderNeeded as ProviderBanner } from "./ProviderNeeded";

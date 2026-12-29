@@ -40,6 +40,7 @@ export function App() {
   const open = useMobileChat((s) => s.open);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsPage, setSettingsPage] = useState<"models" | null>(null);
   const [view, setView] = useState<View>("chats");
   const [workspaceDocument, setWorkspaceDocument] = useState<WorkspaceDocument | null>(null);
   const drawer = useDrawer();
@@ -145,10 +146,13 @@ export function App() {
     drawer.closeDrawer();
   };
 
-  const openSettings = () => {
+  const openSettingsAt = (page: "models" | null = null) => {
     drawer.closeDrawer();
+    setSettingsPage(page);
     setSettingsOpen(true);
   };
+
+  const openSettings = () => openSettingsAt(null);
 
   if (workspaceDocument) {
     return (
@@ -170,9 +174,13 @@ export function App() {
       {view === "workspace" ? (
         <WorkspaceTasks />
       ) : activeId ? (
-        <Conversation />
+        <Conversation onOpenSettings={() => openSettingsAt("models")} />
       ) : (
-        <Home onWorkspace={goWorkspace} onSettings={openSettings} />
+        <Home
+          onWorkspace={goWorkspace}
+          onSettings={openSettings}
+          onOpenSettings={() => openSettingsAt("models")}
+        />
       )}
 
       {error ? (
@@ -207,7 +215,13 @@ export function App() {
 
       <PreviewSheet onOpenWorkspace={setWorkspaceDocument} />
       {settingsOpen ? (
-        <SettingsSheet onClose={() => setSettingsOpen(false)} />
+        <SettingsSheet
+          initialPage={settingsPage}
+          onClose={() => {
+            setSettingsOpen(false);
+            setSettingsPage(null);
+          }}
+        />
       ) : null}
     </div>
   );

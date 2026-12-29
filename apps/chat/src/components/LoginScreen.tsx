@@ -19,6 +19,9 @@ export function LoginScreen({ maximized }: { maximized: boolean }) {
     providerForm={<ModelProviders
       providers={[]} description={null} variant="onboarding" discoverModels={api.customModels}
       onSetupEvent={api.trackEvent}
+      openUrl={(url) => { void openExternal(url); }}
+      openRouter={() => api.openRouter()}
+      scanImports={() => api.providerImports()}
       saveProvider={async (input) => { await state.saveProvider(input); await state.finishOnboarding(); }}
       deleteProvider={async () => {}} backLabel={auth?.signedIn ? "Sign out" : "Back"} onBack={back}
     />}

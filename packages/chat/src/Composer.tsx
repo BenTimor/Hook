@@ -95,6 +95,8 @@ export interface ComposerProps {
   /** The line under the box. Products use it to explain what Enter will do.
       `null` hides it entirely. */
   hint?: ReactNode | null;
+  /** A block above the box — the "add a provider" banner when nothing can answer. */
+  banner?: ReactNode;
   /** Change it to move the caret here (a new chat, a new conversation). */
   focusKey?: string | number | null;
   /**
@@ -167,6 +169,7 @@ export function Composer({
   attachMenuOpen,
   placeholder = "Ask anything…",
   hint,
+  banner,
   focusKey,
   enterSends = true,
   autoFocus = false,
@@ -369,6 +372,7 @@ export function Composer({
         void stage(event.dataTransfer.files);
       }}
     >
+      {banner ? <div className="composer-banner">{banner}</div> : null}
       <div className="composer" data-dragging={dragging || undefined}>
         {mounted && shown.length > 0 ? (
           <div

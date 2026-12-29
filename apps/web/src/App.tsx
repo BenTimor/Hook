@@ -21,6 +21,7 @@ import {
   composeOutgoing,
   restorePendingAnswers,
   ModelPicker,
+  ProviderNeeded,
   Thread,
   groupChats,
   modelGroupsFrom,
@@ -246,6 +247,10 @@ export function App({ account, authError }: { account: AccountUser | null; authE
   const settingsRef = useRef<Settings | null>(settings);
   settingsRef.current = settings;
   const [panel, setPanel] = useState<"none" | "settings">("none");
+  /** The Settings page to land on, when something outside Settings asked. */
+  const [settingsPage, setSettingsPage] = useState<string | null>(null);
+  /** The catalogue has answered (or there was no account to ask), so the gate can decide. */
+  const [catalogueChecked, setCatalogueChecked] = useState(false);
   const [fatal, setFatal] = useState<string | null>(null);
   // Why signing in did not happen: a refused callback, or a Google sheet that
   // would not open. It is said where the page says everything else — the
@@ -317,6 +322,8 @@ export function App({ account, authError }: { account: AccountUser | null; authE
       setCatalogue(json && json !== "null" ? parse<Catalogue>(json) : null);
     } catch {
       setCatalogue(null);
+    } finally {
+      setCatalogueChecked(true);
     }
   }, []);
 
@@ -337,6 +344,27 @@ export function App({ account, authError }: { account: AccountUser | null; authE
     } finally {
       setCreditsLoading(false);
     }
+  }, []);
+
+  /** Open Settings, on a page when something outside Settings asked for one. */
+  const openSettings = useCallback(
+    (page: string | null = null) => {
+      setSettingsPage(page);
+      setPanel("settings");
+      const current = engineRef.current;
+      if (current) {
+        void refreshFootprint(current);
+        void refreshCredits(current);
+      }
+    },
+    [refreshFootprint, refreshCredits],
+  );
+
+  const openSettingsAtModels = useCallback(() => openSettings("models"), [openSettings]);
+
+  const closeSettings = useCallback(() => {
+    setPanel("none");
+    setSettingsPage(null);
   }, []);
 
   /** Settings › Memory talks to the same document the agent remembers into. */
@@ -388,6 +416,10 @@ export function App({ account, authError }: { account: AccountUser | null; authE
         if (token()) {
           void refreshCatalogue(engine);
           void refreshCredits(engine);
+        } else {
+          // No account means no Hook catalogue to wait for: a guest's only
+          // provider is an endpoint of their own.
+          setCatalogueChecked(true);
         }
         // A reload lands where the person was: the conversation they had open,
         // or the new-chat screen they were on. Nothing is opened by default —
@@ -946,7 +978,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
       const key = event.key.toLowerCase();
       if (key === "n") {
         event.preventDefault();
-        setPanel("none");
+        closeSettings();
         setState(EMPTY);
         setDraft("");
         void engineRef.current?.setDraft("", "");
@@ -961,7 +993,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [state.busy, panel]);
+  }, [state.busy, panel, closeSettings]);
 
   const remove = useCallback(
     async (chatId: string) => {
@@ -1114,6 +1146,11 @@ export function App({ account, authError }: { account: AccountUser | null; authE
   // One list for both composers: this device's endpoint first, then Hook's
   // catalogue — the order `modelGroupsFrom` gives the desktop's picker too.
   const modelGroups = groupsFrom(catalogue, settings?.endpoint ?? null);
+  // Nothing can answer yet: no endpoint of their own and no model on offer
+  // from Hook's catalogue. Once the catalogue has answered, the composer says
+  // so and offers the way to Settings › Models.
+  const canChat = Boolean(settings?.endpoint) || modelGroups.length > 0;
+  const gate = engine !== null && catalogueChecked && !canChat;
   // What will actually answer: the conversation's own ref, or — for a chat that
   // has none — this device's default, which is what the engine falls back to.
   const chosenModel = chatModel ?? settings?.model ?? null;
@@ -1213,7 +1250,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
             <button
               className="nav-btn"
               onClick={() => {
-                setPanel("none");
+                closeSettings();
                 setState(EMPTY);
                 setDraft("");
                 void engineRef.current?.setDraft("", "");
@@ -1280,12 +1317,8 @@ export function App({ account, authError }: { account: AccountUser | null; authE
             title="Settings"
             aria-haspopup="dialog"
             onClick={() => {
-              const next = panel === "settings" ? "none" : "settings";
-              setPanel(next);
-              if (next === "settings" && engineRef.current) {
-                void refreshFootprint(engineRef.current);
-                void refreshCredits(engineRef.current);
-              }
+              if (panel === "settings") closeSettings();
+              else openSettings();
             }}
           >
             <Settings2 strokeWidth={1.9} />
@@ -1348,11 +1381,13 @@ export function App({ account, authError }: { account: AccountUser | null; authE
                   onStop={stop}
                   busy={state.busy}
                   steer={false}
-                  ready={engine !== null}
+                  disabled={!canChat}
+                  ready={engine !== null && canChat}
                   placeholder="Ask anything."
                   hint={null}
                   context={settings?.advanced ? context : null}
                   modelControl={modelControl}
+                  banner={gate ? <ProviderNeeded onSetUp={openSettingsAtModels} /> : undefined}
                 />
               </div>
             </>
@@ -1380,10 +1415,12 @@ export function App({ account, authError }: { account: AccountUser | null; authE
                     onStop={stop}
                     busy={state.busy}
                     steer={false}
-                    ready={engine !== null && !openingChat}
+                    disabled={!canChat}
+                    ready={engine !== null && !openingChat && canChat}
                     placeholder={openingChat ? "Opening your new chat…" : "Ask anything."}
                     hint={null}
                     modelControl={modelControl}
+                    banner={gate ? <ProviderNeeded onSetUp={openSettingsAtModels} /> : undefined}
                   />
                 </>
               }
@@ -1400,12 +1437,13 @@ export function App({ account, authError }: { account: AccountUser | null; authE
         open={panel === "settings"}
         title="Settings"
         description={signedIn ? account?.email ?? "Signed in" : "This browser only"}
-        onClose={() => setPanel("none")}
+        onClose={closeSettings}
         width={920}
         className="settings-dialog"
         bodyClassName="settings-dialog-body"
       >
         <SettingsPage
+          initialPage={settingsPage}
           settings={settings}
           account={{
             signedIn,
@@ -1422,7 +1460,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
           memory={memoryApi}
           onMemoryChanged={() => kick()}
           onOpenChat={(chatId) => {
-            setPanel("none");
+            closeSettings();
             void open(chatId);
           }}
           onSave={async (next) => {

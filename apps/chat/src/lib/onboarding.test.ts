@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { connectedProvider, onboardingSettings, onboardingEntry, onboardingSkipKey } from "./onboarding.ts";
+import { chatAvailable, connectedProvider, hookModelsAvailable, onboardingSettings, onboardingEntry, onboardingSkipKey } from "./onboarding.ts";
 import type { CustomProvider, SettingsView } from "./types.ts";
 
 const provider: CustomProvider = {
@@ -58,6 +58,22 @@ test("skipping opens the shell without making the chat provider-ready", () => {
   assert.equal(onboardingEntry(settings(), true), "skipped");
   assert.equal(connectedProvider(settings()), undefined);
   assert.equal(onboardingEntry(settings([provider]), true), "complete");
+});
+
+test("Hook's own models (credits) are enough to chat without a personal provider", () => {
+  const withModels = { providers: [{ models: [{ ref: "deepseek/deepseek-flash" }] }] };
+  assert.equal(hookModelsAvailable(withModels), true);
+  assert.equal(hookModelsAvailable({ providers: [] }), false);
+  assert.equal(hookModelsAvailable({ providers: [{ models: [] }] }), false);
+  assert.equal(hookModelsAvailable(null), false);
+  assert.equal(chatAvailable(settings(), withModels), true);
+  assert.equal(chatAvailable(settings([provider]), null), true);
+  assert.equal(chatAvailable(settings(), { providers: [] }), false);
+  assert.equal(chatAvailable(null, null), false);
+  // An account that can spend credits opens Hook without provider setup.
+  assert.equal(onboardingEntry(settings(), false, true), "complete");
+  assert.equal(onboardingEntry(settings(), false, false), "provider");
+  assert.equal(onboardingEntry(settings([provider]), false, false), "complete");
 });
 
 test("skip preferences are isolated between products, accounts and local mode", () => {

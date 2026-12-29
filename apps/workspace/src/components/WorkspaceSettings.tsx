@@ -58,10 +58,13 @@ export function WorkspaceSettings({
   open,
   onClose,
   onSignOut,
+  initialPage = null,
 }: {
   open: boolean;
   onClose: () => void;
   onSignOut: () => Promise<void>;
+  /** A page an outside link asked for ("models" from the chat dock's setup button). */
+  initialPage?: string | null;
 }) {
   const [settings, setSettings] = useState<SettingsView | null>(null);
   const [auth, setAuth] = useState<AuthView | null>(null);
@@ -340,6 +343,9 @@ export function WorkspaceSettings({
         discoverModels={api.customModels}
         onSetupEvent={api.trackProviderSetup}
         description={providerDescription(settings?.cloudSync !== false)}
+        openUrl={(url) => { void openExternal(url); }}
+        openRouter={() => api.openRouter()}
+        scanImports={() => api.providerImports()}
       />
     ),
     memory: <MemorySettingsSection api={memoryApi} />,
@@ -488,6 +494,7 @@ export function WorkspaceSettings({
       <SettingsLayout
         pages={pages}
         storageKey="hook.workspace.settings.page"
+        initialPage={initialPage}
       />
     </Dialog>
   );

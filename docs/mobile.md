@@ -116,13 +116,18 @@ It is the same code, not a second implementation:
   opens the shell; a signed-in account with no local provider and cloud sync on
   awaits `onboarding_settings` (`SyncEngine::refresh_providers`) before
   deciding; an empty account, local mode or sync-off account gets the shared
-  `ModelProviders variant="onboarding"` form in place (without auto-focusing a
-  field, so the keyboard stays down until tapped). A failed lookup offers Retry,
-  direct provider setup, Skip or sign-out. **Skip for now** opens the shell with
-  the composer disabled and the shared **Connect a provider to start chatting.
-  Add a provider** hint; **Add a provider** returns to the same provider stage
-  without repeating account choice, and removing the last provider disables the
-  composer again. Skip is a localStorage preference keyed
+  `ModelProviders variant="onboarding"` launchpad in place (without auto-focusing
+  a field, so the keyboard stays down until tapped): Connect with OpenRouter (the
+  headless flow — OpenRouter shows a code, pasted back here), the same provider
+  presets as desktop, and the manual form; a phone has no local import scan. An
+  account with Hook credits (Hook models in the catalogue) has setup complete
+  without a provider. A failed lookup offers Retry, direct provider setup, Skip
+  or sign-out. **Skip for now** opens the shell; while neither a provider nor
+  Hook credits exist the composer is disabled under the shared `ProviderNeeded`
+  banner — **Set up a provider** returns to the same provider stage without
+  repeating account choice, and **Open Settings** opens Settings › Models.
+  Removing the last provider disables the composer again unless credits remain.
+  Skip is a localStorage preference keyed
   `hook.mobile.provider-skipped.<account|local>`, cleared when a provider
   connects. The loading, provider and error stages sit on the plain canvas with
   the normal status-bar style; only the sign-in hero uses light status icons.

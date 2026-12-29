@@ -8,11 +8,14 @@ import type {
   ImportSummaryInfo,
   InstalledExtensionInfo,
   MemoryViewInfo,
+  OpenRouterFlow,
+  ProviderImportCandidate,
   ProviderSetupEvent,
   SettingsProjectInfo,
   SettingsTrashedProjectInfo,
   UpdateInfoLike,
 } from "@hook/chat";
+import { startOpenRouterHeadless } from "@hook/chat";
 // The demo answers with the app's own version, not a typed copy: the footer of
 // a browser preview is what a Store screenshot shows.
 import { version as appVersion } from "../../package.json";
@@ -1297,6 +1300,46 @@ const desktopApi = {
       return demoSettingsView();
     }
     return invoke<SettingsView>("delete_provider", { id });
+  },
+
+  /** Providers other tools on this computer already have saved, for one-click import. */
+  providerImports: (): Promise<ProviderImportCandidate[]> =>
+    isTauri() ? invoke<ProviderImportCandidate[]>("provider_imports") : Promise.resolve([]),
+
+  /**
+   * "Connect with OpenRouter". A window runs the loopback flow: the browser comes
+   * back to a local address and `wait` resolves with the key. A page has no
+   * loopback, so it uses the headless flow OpenRouter shows a code for.
+   */
+  async openRouter(): Promise<OpenRouterFlow> {
+    if (!isTauri()) return startOpenRouterHeadless();
+    const started = await invoke<{ flowId: string; url: string; headless: boolean }>(
+      "provider_openrouter_start",
+      { headless: false },
+    );
+    return {
+      url: started.url,
+      wait: async () => {
+        for (;;) {
+          const poll = await invoke<{
+            status: "pending" | "done" | "error";
+            apiKey?: string;
+            message?: string;
+          }>("provider_openrouter_poll", { flowId: started.flowId });
+          if (poll.status === "done") {
+            if (poll.apiKey) return poll.apiKey;
+            throw new Error(poll.message ?? "OpenRouter sign-in failed.");
+          }
+          if (poll.status === "error") {
+            throw new Error(poll.message ?? "OpenRouter sign-in failed.");
+          }
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+        }
+      },
+      cancel: () => {
+        void invoke("provider_openrouter_cancel", { flowId: started.flowId });
+      },
+    };
   },
 
   async setCustomProvider(

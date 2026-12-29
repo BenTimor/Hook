@@ -929,6 +929,14 @@ export const mock = {
     return clone(info);
   },
 
+  /** Demo findings so the import card can be previewed without a real machine. */
+  async providerImports() {
+    return [
+      { source: "opencode", sourceLabel: "OpenCode", name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", apiKey: "sk-or-demo", detail: "Saved in OpenCode" },
+      { source: "pi", sourceLabel: "Pi", name: "DeepSeek", baseUrl: "https://api.deepseek.com", apiKey: "sk-demo", detail: "Saved in Pi" },
+    ];
+  },
+
   async checkUpdate(): Promise<UpdateInfo> {
     // Design-time preview: `?update=1` shows the optional banner,
     // `?update=required` the blocking dialog, `?update=store` the Store

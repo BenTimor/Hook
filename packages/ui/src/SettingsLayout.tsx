@@ -23,13 +23,17 @@ export function SettingsLayout({
   pages,
   storageKey = "hook.settings.page",
   ariaLabel = "Settings",
+  initialPage = null,
 }: {
   pages: SettingsPage[];
   storageKey?: string;
   ariaLabel?: string;
+  /** A page to land on when a link outside Settings asked for one ("Models"). */
+  initialPage?: string | null;
 }) {
   const first = pages[0]?.id ?? "";
   const [active, setActive] = useState(() => {
+    if (initialPage && pages.some((page) => page.id === initialPage)) return initialPage;
     if (typeof window === "undefined") return first;
     try {
       const saved = window.localStorage.getItem(storageKey);

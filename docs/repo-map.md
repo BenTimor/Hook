@@ -425,6 +425,11 @@ Contents:
   (`ProviderTarget` resolves each turn to Hook's proxy or the user's own
   endpoint), the ChatGPT/Claude export readers, the release index and update
   policy, AI reports.
+- `crates/hook-core/src/{provider_import,provider_oauth}.rs` — the read-only
+  local provider scan behind `provider_imports` ("Import from this computer")
+  and the OpenRouter OAuth PKCE flow (`provider_openrouter_*`), with
+  `packages/chat/src/providerCatalog.ts` (presets), `openrouter.ts` (headless
+  browser/phone exchange) and `ProviderNeeded.tsx` (the disabled-chat banner).
 - `crates/hook-core/src/commands.rs` — the whole IPC surface.
 
 ## Apps

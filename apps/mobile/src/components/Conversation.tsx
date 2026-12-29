@@ -18,7 +18,11 @@ import { ChatComposer } from "./ChatComposer";
  * composer, which is what keeps the conversation reading edge to edge even when
  * the keyboard is open.
  */
-export function Conversation() {
+export function Conversation({
+  onOpenSettings,
+}: {
+  onOpenSettings?: () => void;
+}) {
   const activeId = useMobileChat((s) => s.activeId);
   const messages = useMobileChat((s) => s.messages);
   const hasMoreBefore = useMobileChat((s) => s.hasMoreBefore);
@@ -107,7 +111,7 @@ export function Conversation() {
         }}
       />
 
-      <ChatComposer className="mobile-composer" />
+      <ChatComposer className="mobile-composer" onOpenSettings={onOpenSettings} />
 
       {reporting && activeId ? (
         <ReportDialog

@@ -585,7 +585,22 @@ Contents:
   them. `custom_provider` is a mirror of `providers[0]` for the readers that
   predate the list; do not write it directly — `mirror_primary` keeps the two in
   step. `packages/chat/src/ModelProviders.tsx` is the prop-driven provider form
-  shared by desktop and phone; each product supplies its store and bridge.
+  shared by every product; each product supplies its store and bridge, plus the
+  optional `openUrl`, `openRouter` and `scanImports` capabilities. Onboarding
+  shows the launchpad as two steps — Import from this computer first when the
+  scan finds something, then Connect with OpenRouter beside the preset grid in
+  two columns — while Settings shows the same pieces as sections. The launchpad
+  offers "Connect with OpenRouter" (OAuth PKCE: `provider_openrouter_start` /
+  `_poll` / `_complete` / `_cancel` in `hook-core/src/provider_oauth.rs`; loopback
+  in a desktop window, headless paste-code on phone and web through
+  `packages/chat/src/openrouter.ts`), a preset grid from `providerCatalog.ts`
+  (OpenAI-compatible base URLs, key links, local servers) and, where the host
+  can scan, "Import from this computer" (`provider_imports`, also the browser
+  host's `providers-imports` action → `hook-core/src/provider_import.rs`: env,
+  OpenCode, Cline, Codex, Pi, Kimi, Qwen, Continue, Claude Code gateways, Gemini
+  CLI, OpenClaw, Aider and running Ollama/LM Studio; API keys only, no OAuth
+  tokens, no `!command` execution). Presets and imports fill the same draft and
+  run the same discovery/save path.
   Both discover models when Add provider is submitted and
   save the returned list for the chat picker; only failed/empty discovery asks
   for comma-separated model names (trimmed and deduplicated, first is the
@@ -619,14 +634,23 @@ Contents:
   `useChatStore.prepareOnboarding` loads the local window and, if needed,
   awaits `onboarding_settings` through the desktop bridge. That command calls
   `SyncEngine::refresh_providers` under the account's existing sync policy and
-  serializes against background provider sync. A complete provider enables
-  chat; Skip admits the shell with a disabled composer and a return link; a failed account read has its own retry state. Saved keys never
-  travel back to the renderer. The phone's `Onboarding.tsx` and
-  `useMobileChat.prepareOnboarding` use the same `@hook/chat/onboarding` helpers
-  and `onboarding_settings` command after its sign-in screen; the provider form
-  is the shared `ModelProviders variant="onboarding"` and the skipped shell's
-  `ProviderRequired` hint uses the `mobile` skip key. `pnpm test:onboarding`
-  covers account waiting, failure, existing providers, skip isolation and the
+  serializes against background provider sync. A complete provider — or Hook's
+  own models in the catalogue (credits), read with `model_catalogue` when no
+  provider is saved — enables chat; Skip admits the shell; a failed account read
+  has its own retry state. Saved keys never travel back to the renderer. The
+  phone's `Onboarding.tsx` and `useMobileChat.prepareOnboarding` use the same
+  `@hook/chat/onboarding` helpers (`hookModelsAvailable`, `chatAvailable`,
+  `onboardingEntry(settings, skipped, hookModels)`) and `onboarding_settings`
+  command after its sign-in screen; the provider form is the shared
+  `ModelProviders variant="onboarding"`. When neither a provider nor Hook models
+  exist, the composer/dock is disabled (and `send`/`regenerate` guards use
+  `chatAvailable`) under the shared `ProviderNeeded` banner above the box:
+  "Set up a provider" reopens the provider stage (`openProviderOnboarding` /
+  `setup.connect`), "Open Settings" opens Settings › Models through
+  `SettingsLayout initialPage="models"` (`useChatStore.openSettings("models")`,
+  the workspace dock, the phone's `SettingsSheet initialPage`, the web tab's
+  `settingsPage`). `pnpm test:onboarding` covers account waiting, failure,
+  existing providers, credits-only accounts, skip isolation and the
   local/sync-off paths.
 
 - **Using Hook without an account:** `settings.rs` (`local_only`) → `auth.rs`

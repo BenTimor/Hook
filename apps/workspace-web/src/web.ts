@@ -31,7 +31,7 @@ import {
   type AccountUser,
 } from "@hook/account";
 import { applyTheme, cachedTheme } from "@hook/ui";
-import { providerHttpFailure } from "@hook/chat";
+import { providerHttpFailure, startOpenRouterHeadless } from "@hook/chat";
 import type {
   DevicesViewInfo,
   MemoryEntryInfo,
@@ -777,6 +777,8 @@ export function installWebWorkspace(): void {
       return deleteProvider(current?.id ?? "custom");
     },
     customModels,
+    openRouter: () => startOpenRouterHeadless(),
+    providerImports: async () => [],
 
     async syncStatus() {
       const user = await account();

@@ -133,6 +133,8 @@ export function Onboarding() {
               layout="phone"
               discoverModels={mobile.customModels}
               onSetupEvent={mobile.trackEvent}
+              openUrl={(url) => { void mobile.openUrl(url); }}
+              openRouter={() => mobile.openRouter()}
               saveProvider={async (input) => {
                 await saveProvider(input);
                 await finishOnboarding();

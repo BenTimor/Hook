@@ -6,11 +6,11 @@ import {
   ModelPicker,
   modelGroupsFrom,
   modelPrice,
-  ProviderRequired,
+  ProviderNeeded,
   ThinkingPicker,
   type DraftImage,
 } from "@hook/chat";
-import { connectedProvider } from "@hook/chat/onboarding";
+import { connectedProvider, hookModelsAvailable } from "@hook/chat/onboarding";
 
 import { isTauri, mobile } from "../lib/api";
 import { AttachmentMenu, type PhotoSource } from "./AttachmentMenu";
@@ -28,10 +28,13 @@ import { useMobileChat } from "../store/useMobileChat";
 export function ChatComposer({
   className,
   onFocusChange,
+  onOpenSettings,
 }: {
   className?: string;
   /** The composer opened into its writing state (the keyboard is up). */
   onFocusChange?: (focused: boolean) => void;
+  /** Open Settings → Models from the "provider needed" banner. */
+  onOpenSettings?: () => void;
 }) {
   const activeId = useMobileChat((s) => s.activeId);
   const streams = useMobileChat((s) => s.streams);
@@ -57,6 +60,7 @@ export function ChatComposer({
   // the providers added in Settings or synced from the account. The choice
   // applies to this conversation and the next one, just as on desktop.
   const catalogue = useMobileChat((s) => s.catalogue);
+  const catalogueLoaded = useMobileChat((s) => s.catalogueLoaded);
   const credits = useMobileChat((s) => s.credits);
   const providers = useMobileChat((s) => s.settings?.providers);
   const computerModel = useMobileChat((s) => s.settings?.model ?? null);
@@ -65,13 +69,17 @@ export function ChatComposer({
   // The thinking control, beside the model: what this conversation asks for,
   // else what new conversations start with. Only advanced mode shows and sends it.
   const settings = useMobileChat((s) => s.settings);
-  // Shared readiness policy: a complete provider is what enables talking.
+  // Shared readiness policy: a complete provider or Hook's own models (paid
+  // from credits) is enough to talk.
   const hasProvider = Boolean(connectedProvider(settings));
+  const hasHookModels = hookModelsAvailable(catalogue);
+  const canChat = hasProvider || hasHookModels;
   const addProvider = useMobileChat((s) => s.openProviderOnboarding);
   // Every coding chat on a phone lives on another machine, and the relay
   // carries the message, not the picture: the backend refuses one there, so
-  // the button is not offered. No provider disables attachments with the rest.
-  const pictures = hasProvider && !coding && !activeChat?.remote;
+  // the button is not offered. Nothing to answer with disables attachments
+  // with the rest.
+  const pictures = canChat && !coding && !activeChat?.remote;
   const thinkingLevels = useMobileChat((s) => s.thinkingLevels);
   const chooseThinking = useMobileChat((s) => s.chooseThinking);
   const loadThinkingLevels = useMobileChat((s) => s.loadThinkingLevels);
@@ -146,8 +154,8 @@ export function ChatComposer({
         // A message typed while the agent works steers the running turn: the
         // backend cuts the step in flight short and answers it next.
         steer={busy}
-        ready={hasProvider}
-        disabled={!hasProvider}
+        ready={canChat}
+        disabled={!canChat}
         images={draftImages}
         onAddImages={pictures ? addDraftImages : undefined}
         onRemoveImage={removeDraftImage}
@@ -161,11 +169,14 @@ export function ChatComposer({
               : "Ask Hook anything..."
         }
         hint={
-          !hasProvider ? (
-            <ProviderRequired onAddProvider={addProvider} />
-          ) : catalogue && groups.length === 0 ? (
+          !canChat ? null : catalogue && groups.length === 0 ? (
             <>Add your own provider in Settings → Models to use Hook.</>
           ) : null
+        }
+        banner={
+          !canChat && catalogueLoaded ? (
+            <ProviderNeeded onSetUp={addProvider} onOpenSettings={onOpenSettings} />
+          ) : undefined
         }
         // A phone has no Shift key, so Enter is a new line and only the send
         // button sends.
@@ -173,7 +184,7 @@ export function ChatComposer({
         focusKey={focusKey}
         commands={commands}
         modelControl={
-          hasProvider && groups.length > 0 ? (
+          canChat && groups.length > 0 ? (
             <>
               <ModelPicker
                 value={chosen}

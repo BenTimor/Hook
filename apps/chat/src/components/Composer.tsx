@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import {
   Composer as SharedComposer,
   ModelPicker,
-  ProviderRequired,
+  ProviderNeeded,
   modelGroupsFrom,
   modelPrice,
   ThinkingPicker,
@@ -14,7 +14,7 @@ import {
 import { useChatStore } from "../store/useChatStore";
 import { api } from "../lib/bridge";
 import { useSteering } from "../lib/agents";
-import { connectedProvider } from "../lib/onboarding";
+import { connectedProvider, hookModelsAvailable } from "../lib/onboarding";
 import { isCodingChat } from "../lib/utils";
 
 /**
@@ -75,6 +75,11 @@ export function Composer() {
   // only advanced mode sends it.
   const settings = useChatStore((s) => s.settings);
   const hasProvider = Boolean(connectedProvider(settings));
+  // Hook's own models (prepaid credits) can answer without a personal
+  // provider, so either one unlocks the composer.
+  const canChat = hasProvider || hookModelsAvailable(catalogue);
+  const catalogueLoaded = useChatStore((s) => s.catalogueLoaded);
+  const openSettings = useChatStore((s) => s.openSettings);
   const addProvider = useChatStore((s) => s.openProviderOnboarding);
   const thinkingLevels = useChatStore((s) => s.thinkingLevels);
   const chooseThinking = useChatStore((s) => s.chooseThinking);
@@ -109,26 +114,33 @@ export function Composer() {
       // Send.
       steer={streaming}
       stopping={stopping}
-      ready={ready && hasProvider}
-      disabled={!hasProvider}
+      ready={ready && canChat}
+      disabled={!canChat}
       images={pictures ? draftImages : []}
-      onAddImages={hasProvider && pictures ? addDraftImages : undefined}
+      onAddImages={canChat && pictures ? addDraftImages : undefined}
       onRemoveImage={pictures ? removeDraftImage : undefined}
       paths={draftPaths}
       onRemovePath={removeDraftPath}
-      onPickPath={hasProvider ? pickPaths : undefined}
+      onPickPath={canChat ? pickPaths : undefined}
       placeholder={
-        streaming
-          ? "Steer the agent…"
-          : coding
-            ? "Tell the agent what to do…"
-            : steering
-              ? "Steer the agent…"
-              : "Ask anything…"
+        !canChat
+          ? "Connect a provider to start chatting…"
+          : streaming
+            ? "Steer the agent…"
+            : coding
+              ? "Tell the agent what to do…"
+              : steering
+                ? "Steer the agent…"
+                : "Ask anything…"
       }
       context={advanced ? chatContext : null}
+      banner={
+        !canChat && catalogueLoaded ? (
+          <ProviderNeeded onSetUp={addProvider} onOpenSettings={() => void openSettings("models")} />
+        ) : undefined
+      }
       hint={
-        !hasProvider ? <ProviderRequired onAddProvider={addProvider} /> : catalogue && groups.length === 0 ? (
+        !canChat ? null : catalogue && groups.length === 0 ? (
           <>
             Add your own provider in Settings → Models to use Hook. Hook's own
             models are paid for from credits, and this balance is empty.
@@ -145,7 +157,7 @@ export function Composer() {
       layout="stacked"
       className="chat-composer"
       modelControl={
-        hasProvider && groups.length > 0 ? (
+        canChat && groups.length > 0 ? (
           <>
             <ModelPicker
               value={chosen}

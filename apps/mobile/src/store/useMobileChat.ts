@@ -3,7 +3,9 @@ import { applyTheme, type Theme } from "@hook/ui";
 import { composeOutgoing, restorePendingAnswers } from "@hook/chat";
 import type { ChatQuestionAnswers, DraftImage, ModelProviderInput } from "@hook/chat";
 import {
+  chatAvailable,
   connectedProvider,
+  hookModelsAvailable,
   onboardingEntry,
   onboardingSettings,
   onboardingSkipKey,
@@ -88,6 +90,8 @@ interface MobileState {
   settings: SettingsView | null;
   /** Hook's models with their prices, and the balance that pays for them. */
   catalogue: ModelCatalogue | null;
+  /** The catalogue read has finished; only then may "no provider" be shown. */
+  catalogueLoaded: boolean;
   credits: CreditBalance | null;
   /** Commands the composer offers. The backend only hands them to advanced mode. */
   commands: SlashCommand[];
@@ -246,6 +250,7 @@ export const useMobileChat = create<MobileState>((set, get) => ({
   sending: false,
   settings: null,
   catalogue: null,
+  catalogueLoaded: false,
   credits: null,
   commands: [],
   thinkingLevels: [],
@@ -304,6 +309,9 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         await get().refreshChats();
       } else if (auth.local) {
         // No account and no sync: the chats are the files on this phone.
+        // The catalogue read still runs (and answers null): it is what tells
+        // the composer whether Hook's own models are on offer.
+        void get().loadModels();
         await get().refreshChats();
       }
       set({ ready: true });
@@ -559,7 +567,8 @@ export const useMobileChat = create<MobileState>((set, get) => ({
   },
 
   async send() {
-    if (!connectedProvider(get().settings)) return;
+    // A personal provider or Hook's own models (credits) can answer.
+    if (!chatAvailable(get().settings, get().catalogue)) return;
     const { draft, draftImages, activeId, commands } = get();
     const typed = draft.trim();
     // Answers picked on the last turn's questions ride with this message, or
@@ -677,7 +686,7 @@ export const useMobileChat = create<MobileState>((set, get) => ({
       mobile.modelCatalogue().catch(() => null),
       mobile.creditsBalance().catch(() => null),
     ]);
-    set({ catalogue, credits });
+    set({ catalogue, credits, catalogueLoaded: true });
   },
 
   async chooseModel(ref) {
@@ -870,7 +879,19 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         settings = await mobile.setModel(`${provider.id}/${provider.model}`);
         if (!current()) return;
       }
-      const onboarding = onboardingEntry(settings, providerSetupSkipped(onboardingSkipKey("mobile", auth)));
+      // With no provider of their own, Hook's models (paid from credits) are
+      // enough for setup to be complete.
+      let hookModels = false;
+      if (!provider) {
+        const catalogue = await mobile.modelCatalogue().catch(() => null);
+        if (!current()) return;
+        hookModels = hookModelsAvailable(catalogue);
+      }
+      const onboarding = onboardingEntry(
+        settings,
+        providerSetupSkipped(onboardingSkipKey("mobile", auth)),
+        hookModels,
+      );
       set({ settings, onboarding });
       if (onboarding === "complete" || onboarding === "provider") reportOnboardingStep(onboarding);
     } catch (error) {
@@ -985,7 +1006,13 @@ export const useMobileChat = create<MobileState>((set, get) => ({
     set({ auth: view });
     if (!view.signedIn && !view.local) {
       onboardingGeneration += 1;
-      set({ onboarding: "loading", onboardingError: null });
+      set({
+        onboarding: "loading",
+        onboardingError: null,
+        catalogue: null,
+        catalogueLoaded: false,
+        credits: null,
+      });
       if (wasSignedIn) {
         set({
           chats: [],
@@ -1013,8 +1040,9 @@ export const useMobileChat = create<MobileState>((set, get) => ({
       return;
     }
     // A new account or local mode: decide whether first-run setup is needed.
-    set({ onboarding: "loading", onboardingError: null });
+    set({ onboarding: "loading", onboardingError: null, catalogueLoaded: false });
     void get().prepareOnboarding();
+    void get().loadModels();
     if (view.signedIn) {
       void mobile
         .getSettings()

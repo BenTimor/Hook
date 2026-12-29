@@ -66,6 +66,8 @@ mod projects;
 mod preview;
 mod question;
 mod provider;
+mod provider_import;
+mod provider_oauth;
 mod relay;
 mod remote;
 mod reports;
@@ -338,6 +340,11 @@ pub fn builder(
             commands::save_provider,
             commands::delete_provider,
             commands::provider_models,
+            commands::provider_imports,
+            commands::provider_openrouter_start,
+            commands::provider_openrouter_poll,
+            commands::provider_openrouter_complete,
+            commands::provider_openrouter_cancel,
             commands::set_chat_model,
             commands::set_chat_thinking,
             commands::set_model,

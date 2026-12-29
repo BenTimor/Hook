@@ -94,7 +94,7 @@ export default function App() {
       setAuth={setAuth}
       maximized={maximized}
       windowControls={!isMac}
-      onAddProvider={!setup.hasProvider ? setup.connect : undefined}
+      onAddProvider={setup.connect}
       onSettingsChanged={() => void setup.prepare()}
       onSignIn={() => setAuth({ signedIn: false, state: "signed_out" })}
     />
@@ -189,6 +189,7 @@ export function Workspace({
 
   const [invitesOpen, setInvitesOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsPage, setSettingsPage] = useState<string | null>(null);
   const [dockOpen, setDockOpen] = useState(false);
   const hookButtonRef = useRef<HTMLButtonElement>(null);
   const [newProject, setNewProject] = useState(false);
@@ -470,6 +471,7 @@ export function Workspace({
           <WorkspaceChatDock
             transport={chatTransport}
             onAddProvider={onAddProvider}
+            onOpenSettings={() => { setSettingsPage("models"); setSettingsOpen(true); }}
             open={dockOpen}
             userName={auth.name}
             suggestions={suggestions}
@@ -481,7 +483,8 @@ export function Workspace({
 
       <WorkspaceSettings
         open={settingsOpen}
-        onClose={() => { setSettingsOpen(false); onSettingsChanged?.(); }}
+        initialPage={settingsPage}
+        onClose={() => { setSettingsOpen(false); setSettingsPage(null); onSettingsChanged?.(); }}
         onSignOut={async () => setAuth(await api.authLogout())}
       />
 

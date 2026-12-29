@@ -40,7 +40,7 @@ import { composeOutgoing, restorePendingAnswers } from "@hook/chat";
 import type { StreamStep } from "@hook/chat";
 
 import { sortMetas, upsertMeta, isCodingChat } from "../lib/utils";
-import { connectedProvider, onboardingSettings, onboardingEntry, onboardingSkipKey, providerSetupSkipped, rememberProviderSkip, type OnboardingState } from "../lib/onboarding";
+import { chatAvailable, connectedProvider, hookModelsAvailable, onboardingSettings, onboardingEntry, onboardingSkipKey, providerSetupSkipped, rememberProviderSkip, type OnboardingState } from "../lib/onboarding";
 
 /** The last onboarding step this process reported: one event per step reached. */
 let reportedOnboardingStep: string | null = null;
@@ -134,6 +134,8 @@ interface ChatStore {
   settings: SettingsView | null;
   /** The models Hook's service sells, with prices. Empty without an account. */
   catalogue: ModelCatalogue | null;
+  /** The catalogue has been read at least once — the picker may be empty for real. */
+  catalogueLoaded: boolean;
   /** What the account can spend on those models, in USD. */
   credits: CreditBalance | null;
   /** Commands the composer offers. The backend only hands them to advanced mode. */
@@ -161,6 +163,8 @@ interface ChatStore {
    */
   stopping: Record<string, boolean>;
   settingsOpen: boolean;
+  /** The Settings page an outside link asked for ("models"), cleared when closed. */
+  settingsPage: string | null;
   /** The coding agent whose transcript the inspector is showing, if any. */
   inspectAgentId: string | null;
 
@@ -226,7 +230,7 @@ interface ChatStore {
   togglePreview: () => void;
   setPreviewOpen: (open: boolean) => void;
   requestSearch: () => void;
-  openSettings: () => Promise<void>;
+  openSettings: (page?: string) => Promise<void>;
   closeSettings: () => void;
   refreshSettings: () => Promise<void>;
   setAdvancedMode: (enabled: boolean) => Promise<void>;
@@ -502,12 +506,14 @@ export const useChatStore = create<ChatStore>((set, get) => {
       previewOpen: false,
       settings: null,
       catalogue: null,
+      catalogueLoaded: false,
       credits: null,
       commands: [],
       thinkingLevels: [],
       sync: null,
       turns: {},
       settingsOpen: false,
+      settingsPage: null,
       inspectAgentId: null,
     });
   };
@@ -531,7 +537,9 @@ export const useChatStore = create<ChatStore>((set, get) => {
     if (!wasActive || previous?.signedIn !== view.signedIn || previous?.email !== view.email) {
       clearWorkspace();
       // Signed in: the catalogue and the balance are readable now, and a
-      // signed-out window showed none of Hook's models.
+      // signed-out window showed none of Hook's models. The previous
+      // account's catalogue is not this one's.
+      set({ catalogue: null, catalogueLoaded: false });
       void get().loadModels();
       void get().prepareOnboarding();
       return;
@@ -1011,6 +1019,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
     previewOpen: false,
     settings: null,
     catalogue: null,
+    catalogueLoaded: false,
     credits: null,
     commands: [],
     thinkingLevels: [],
@@ -1019,6 +1028,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
     turns: {},
     remoteErrors: {},
     settingsOpen: false,
+    settingsPage: null,
     inspectAgentId: null,
 
     prepareOnboarding: async () => {
@@ -1039,7 +1049,15 @@ export const useChatStore = create<ChatStore>((set, get) => {
           settings = await api.setModel(`${provider.id}/${provider.model}`);
           if (!current()) return;
         }
-        const onboarding = onboardingEntry(settings, providerSetupSkipped(onboardingSkipKey("chat", auth)));
+        // Hook's own models (prepaid credits) can answer without a personal
+        // provider, so setup is complete for an account that has them.
+        let hookModels = false;
+        if (!provider) {
+          const catalogue = await api.modelCatalogue().catch(() => null);
+          if (!current()) return;
+          hookModels = hookModelsAvailable(catalogue);
+        }
+        const onboarding = onboardingEntry(settings, providerSetupSkipped(onboardingSkipKey("chat", auth)), hookModels);
         set({ settings, onboarding });
         if (onboarding === "complete" || onboarding === "provider") reportOnboardingStep(onboarding);
       } catch (error) {
@@ -1416,7 +1434,8 @@ export const useChatStore = create<ChatStore>((set, get) => {
     },
 
     send: async (text) => {
-      if (!connectedProvider(get().settings)) return;
+      const state = get();
+      if (!chatAvailable(state.settings, state.catalogue)) return;
       if (!get().auth?.signedIn && !get().auth?.local) {
         toast.error("Add a model provider in Settings to send messages.");
         return;
@@ -1590,7 +1609,8 @@ export const useChatStore = create<ChatStore>((set, get) => {
     },
 
     regenerate: async () => {
-      if (!connectedProvider(get().settings)) return;
+      const state = get();
+      if (!chatAvailable(state.settings, state.catalogue)) return;
       const { activeId } = get();
       if (!activeId) return;
       try {
@@ -1742,14 +1762,14 @@ export const useChatStore = create<ChatStore>((set, get) => {
 
     requestSearch: () => set((state) => ({ searchToken: state.searchToken + 1 })),
 
-    openSettings: async () => {
-      set({ settingsOpen: true });
+    openSettings: async (page) => {
+      set({ settingsOpen: true, settingsPage: page ?? null });
       // The plan and the free window are account state; ask before drawing them.
       void get().refreshAuth();
       await get().refreshSettings();
     },
 
-    closeSettings: () => set({ settingsOpen: false }),
+    closeSettings: () => set({ settingsOpen: false, settingsPage: null }),
 
     refreshSettings: async () => {
       try {
@@ -1768,7 +1788,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
       ]);
       // A signed-out window has no catalogue on purpose: Hook serves no model
       // without an account, and the picker then shows only the user's own.
-      set({ catalogue, credits });
+      set({ catalogue, credits, catalogueLoaded: true });
     },
 
     chooseModel: async (ref) => {

@@ -31,9 +31,11 @@ const SUGGESTIONS = [
 export function Home({
   onWorkspace,
   onSettings,
+  onOpenSettings,
 }: {
   onWorkspace: () => void;
   onSettings: () => void;
+  onOpenSettings?: () => void;
 }) {
   const auth = useMobileChat((s) => s.auth);
   const setDraft = useMobileChat((s) => s.setDraft);
@@ -103,6 +105,7 @@ export function Home({
         <ChatComposer
           className="mobile-composer"
           onFocusChange={setComposerFocused}
+          onOpenSettings={onOpenSettings}
         />
       </div>
 

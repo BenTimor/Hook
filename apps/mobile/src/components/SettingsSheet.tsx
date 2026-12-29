@@ -45,6 +45,8 @@ function ProviderForm() {
       deleteProvider={deleteProvider}
       discoverModels={mobile.customModels}
       onSetupEvent={mobile.trackEvent}
+      openUrl={(url) => { void mobile.openUrl(url); }}
+      openRouter={() => mobile.openRouter()}
       layout="phone"
       FallbackDialog={PhoneModelFallbackDialog}
       description="Connect an OpenAI-compatible provider with tool calling. Keys are stored in this app and sent only to their provider. Available models appear in the chat's model picker."
@@ -70,7 +72,13 @@ type SettingsPageId =
   | "devices"
   | "about";
 
-export function SettingsSheet({ onClose }: { onClose: () => void }) {
+export function SettingsSheet({
+  onClose,
+  initialPage = null,
+}: {
+  onClose: () => void;
+  initialPage?: "models" | null;
+}) {
   const auth = useMobileChat((s) => s.auth);
   const settings = useMobileChat((s) => s.settings);
   const sync = useMobileChat((s) => s.sync);
@@ -85,7 +93,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
   const compactPercent = compactAt ?? settings?.compactAtPercent ?? 70;
   const [themeBusy, setThemeBusy] = useState(false);
   const [themeError, setThemeError] = useState<string | null>(null);
-  const [page, setPage] = useState<SettingsPageId | null>(null);
+  const [page, setPage] = useState<SettingsPageId | null>(initialPage ?? null);
   const changeTheme = async (theme: Theme) => {
     setThemeBusy(true);
     setThemeError(null);

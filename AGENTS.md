@@ -54,9 +54,24 @@ onboarding component in `packages/chat/`. The phone keeps its own sign-in screen
 and provider stages (`apps/mobile/src/components/Onboarding.tsx`) over the same
 readiness and skip policy in `@hook/chat/onboarding`. Google sign-in, continuing
 without an account and provider setup stay on that one first-run surface. A
-complete provider opens the app; an empty local list first awaits account
-provider sync when enabled. **Skip for now** opens the shell with chat disabled
-and an **Add a provider** link back to the same welcome form. Skip is
+complete provider — or Hook's own models paid from credits — opens the app; an
+empty local list first awaits account provider sync when enabled. Provider setup
+is the shared `ModelProviders` launchpad, in onboarding and in Settings › Models
+on every product. Onboarding's provider stage is two steps: step 1 is **Import
+from this computer** alone when the scan finds something (big primary Import all
+plus Continue without importing; skipped when empty), step 2 is two columns —
+**Connect with OpenRouter** (OAuth PKCE — loopback in a desktop window, a pasted
+code in a phone or browser tab; `crates/hook-core/src/provider_oauth.rs`) beside
+a grid of presets from `packages/chat/src/providerCatalog.ts` (OpenAI-compatible
+base URLs, key pages, local Ollama/LM Studio). Settings › Models shows the same
+pieces as sections on one page instead of steps. The import scan
+(`provider_imports` in `crates/hook-core/src/provider_import.rs`) reads OpenCode,
+Cline, Codex, Pi, Kimi, Qwen, Continue, Claude Code gateways, Gemini CLI,
+OpenClaw, Aider and the user's environment — read-only, API keys only;
+OpenClaw/Claude Code OAuth tokens are skipped. **Skip for now** opens the shell; the composer and dock stay
+disabled only while neither a personal provider nor Hook models exist, under the
+shared `ProviderNeeded` banner whose buttons reopen the interactive provider
+stage and Settings › Models (`SettingsLayout initialPage="models"`). Skip is
 device-local and scoped to the product and account. Workspace projects still
 require sign-in; local mode offers only chat. `docs/hook.md` and
 `docs/mobile.md` describe the flow.

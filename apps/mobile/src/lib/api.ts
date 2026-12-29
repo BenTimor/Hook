@@ -3,7 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { isTauri } from "@hook/ui";
 
 import { demo } from "./demo";
-import type { ChatQuestionAnswers, ModelProviderInput } from "@hook/chat";
+import { startOpenRouterHeadless } from "@hook/chat";
+import type { ChatQuestionAnswers, ModelProviderInput, OpenRouterFlow } from "@hook/chat";
 import type {
   AppInfo,
   AuthView,
@@ -420,6 +421,24 @@ export const mobile = {
 
   deleteProvider: (id: string): Promise<SettingsView> =>
     isTauri() ? invoke<SettingsView>("delete_provider", { id }) : demo.deleteProvider(id),
+
+  /**
+   * "Connect with OpenRouter": the phone runs the headless PKCE flow in the
+   * WebView; the desktop-style loopback only exists in a plain browser tab.
+   */
+  openRouter: (): Promise<OpenRouterFlow> => {
+    if (!isTauri()) return startOpenRouterHeadless();
+    return invoke<{ flowId: string; url: string }>("provider_openrouter_start", {
+      headless: true,
+    }).then(({ flowId, url }) => ({
+      url,
+      submit: (code: string) =>
+        invoke<string>("provider_openrouter_complete", { flowId, code }),
+      cancel: () => {
+        void invoke("provider_openrouter_cancel", { flowId });
+      },
+    }));
+  },
 
   customModels: (baseUrl: string, apiKey: string, providerId?: string | null): Promise<string[]> =>
     isTauri()

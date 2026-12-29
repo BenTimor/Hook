@@ -11,18 +11,36 @@ provider loading and provider setup. A complete provider opens Hook immediately;
 an account with no local provider first awaits its encrypted provider sync.
 Local mode and accounts with sync off make no provider-sync request. A failed
 lookup offers Retry or manual connection instead of assuming the account is empty.
-The inline setup uses the shared `ModelProviders` form, discovers models and
-makes the connected provider the default before opening chat. Manual model entry
-also stays on this screen. **Skip for now** enters the product with the composer
-and send/retry actions disabled until a provider is connected. Its visible hint,
-“Connect a provider to start chatting. Add a provider”, links directly back to
-provider setup on the same welcome screen, without repeating account choice.
+The provider stage is two steps on one screen. **Step 1 — Import from this
+computer** appears only when another tool here already has a provider (OpenCode,
+Cline, Codex, Pi, Kimi, Qwen, Continue, Claude Code gateways, Gemini CLI,
+OpenClaw, Aider, environment variables, or a running Ollama / LM Studio): one
+row per provider with an Import button, a large primary **Import all** button,
+and **Continue without importing**. With nothing to import the stage opens on
+step 2 directly. **Step 2 — Connect** is two columns: **Connect with OpenRouter**
+(OAuth in the browser, then Hook saves the key and its models) beside a
+two-column grid of provider presets (OpenRouter, Anthropic, OpenAI, Google
+Gemini, DeepSeek, Moonshot Kimi, Z.ai, Qwen, xAI, Groq, Mistral, Cerebras,
+Together, Fireworks, NVIDIA NIM, MiniMax, OpenCode, Vercel AI Gateway, Hugging
+Face, Ollama, LM Studio). A preset prefills the name, endpoint and a “Get an
+API key” link; the form still discovers models and makes the connected provider
+the default before opening chat. **Custom endpoint** opens the manual form, and
+manual model entry stays on this screen. Settings › Models renders the same
+pieces as sections on one page — Import from this computer (when there is
+something to import), then Connect a provider with the same two columns.
+**Skip for now** enters the product. While neither a provider is connected nor
+Hook credits are available (the catalogue is empty), the composer and send/retry
+actions stay disabled under a banner that explains why, with **Set up a
+provider** (back to this provider stage, without repeating account choice) and
+**Open Settings** (Settings › Models). An account with Hook models can chat on
+credits without adding a provider, and setup is already complete for it.
 The skip preference survives relaunch on this computer and is scoped to each
 product and account. A connected provider always takes precedence over skip.
-Removing the last provider disables chat again. Settings can also add a provider.
+Removing the last provider disables chat again unless credits remain.
 The shared component and readiness policy live in `packages/chat/`. The phone
 uses the same readiness policy and provider form behind its own sign-in screen
-(see [Hook on a phone](mobile.md)); the web onboarding is unchanged.
+(see [Hook on a phone](mobile.md)); the web settings page uses the same
+component without the local import scan.
 
 ## The settings dialog
 

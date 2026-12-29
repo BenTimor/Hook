@@ -542,6 +542,10 @@ impl ChannelBackend for LiveBackend {
                     .await?;
                     Ok(Some(json!({ "models": models })))
                 }
+                "providers-imports" => {
+                    let imports = crate::provider_import::scan().await;
+                    Ok(Some(json!({ "imports": imports })))
+                }
                 "providers-analytics" => {
                     let kind = body.get("kind").and_then(Value::as_str).unwrap_or_default();
                     if matches!(kind, "byok_setup_opened" | "byok_connect_started" | "byok_connect_failed") {

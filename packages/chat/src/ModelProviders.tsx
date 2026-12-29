@@ -1,7 +1,13 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowRight, Cpu, Eye, EyeOff, KeyRound, Pencil } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, ArrowRight, Cpu, ExternalLink, Eye, EyeOff, KeyRound, LoaderCircle, Pencil } from "lucide-react";
 import { ModelFallbackDialog } from "@hook/ui";
 
+import {
+  OPENROUTER_BASE_URL,
+  PROVIDER_PRESETS,
+  presetForBase,
+  type ProviderPreset,
+} from "./providerCatalog";
 import "./providers.css";
 
 export interface ModelProvider {
@@ -29,6 +35,36 @@ export type ProviderSetupEvent =
   | [kind: "byok_setup_opened" | "byok_connect_started"]
   | [kind: "byok_connect_failed", detail: ProviderFailureReason];
 
+/**
+ * One "Connect with OpenRouter" sign-in.
+ *
+ * A desktop window runs a loopback flow: the browser comes back to a local
+ * address and `wait` resolves with the API key. A phone or a browser tab runs
+ * the headless flow: OpenRouter shows a code, and `submit` exchanges it.
+ */
+export interface OpenRouterFlow {
+  /** The OpenRouter authorization page to open. */
+  url: string;
+  /** Loopback: resolves with the API key once the browser callback arrives. */
+  wait?: () => Promise<string>;
+  /** Headless: exchange the code OpenRouter showed for the API key. */
+  submit?: (code: string) => Promise<string>;
+  /** Abandon a loopback flow. */
+  cancel?: () => void;
+}
+
+/** A provider another tool on this computer already has saved. Never rendered with its key. */
+export interface ProviderImportCandidate {
+  source: string;
+  sourceLabel: string;
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  models?: string[];
+  model?: string;
+  detail?: string;
+}
+
 export function providerHttpFailure(status: number): ProviderFailureReason {
   return status === 401 || status === 403 ? "auth" : "http";
 }
@@ -38,6 +74,32 @@ function errorText(error: unknown): string {
   if (error instanceof Error) return error.message;
   return "Something went wrong.";
 }
+
+function baseKey(baseUrl: string): string {
+  return baseUrl.trim().replace(/\/+$/, "").toLowerCase();
+}
+
+function initials(name: string): string {
+  const letters = name.replace(/[^a-z0-9]/gi, "").toUpperCase();
+  return letters.slice(0, 2) || "AI";
+}
+
+interface Draft {
+  editing: string | null;
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  models: string[];
+  manualModel: boolean;
+}
+
+type OauthState =
+  | { phase: "starting" }
+  | { phase: "waiting"; flow: OpenRouterFlow }
+  | { phase: "code"; flow: OpenRouterFlow; busy: boolean }
+  | { phase: "connecting" }
+  | null;
 
 /** The same provider workflow on desktop and phone; credentials stay in IPC. */
 export function ModelProviders({
@@ -52,6 +114,9 @@ export function ModelProviders({
   variant = "settings",
   onBack,
   backLabel = "Back",
+  openUrl,
+  openRouter,
+  scanImports,
 }: {
   providers: ModelProvider[];
   description: ReactNode;
@@ -65,9 +130,16 @@ export function ModelProviders({
   variant?: "settings" | "onboarding";
   onBack?: () => void;
   backLabel?: string;
+  /** Open a link outside the app (a provider's key page). Defaults to a new tab. */
+  openUrl?: (url: string) => void;
+  /** Start the OpenRouter sign-in; absent where the platform cannot offer it. */
+  openRouter?: () => Promise<OpenRouterFlow>;
+  /** Providers found on this computer to import with a click; absent on web/phone. */
+  scanImports?: () => Promise<ProviderImportCandidate[]>;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
-  const [formOpen, setFormOpen] = useState(variant === "onboarding");
+  const [formOpen, setFormOpen] = useState(false);
+  const [presetId, setPresetId] = useState<string | null>(null);
   const [showKey, setShowKey] = useState(false);
   const [manualModel, setManualModel] = useState(false);
   const [fallbackOpen, setFallbackOpen] = useState(false);
@@ -79,13 +151,25 @@ export function ModelProviders({
   const [busy, setBusy] = useState<"load" | "save" | "remove" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [oauth, setOauth] = useState<OauthState>(null);
+  const [oauthCode, setOauthCode] = useState("");
+  const [oauthError, setOauthError] = useState<string | null>(null);
+  const [imports, setImports] = useState<ProviderImportCandidate[] | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [importBusy, setImportBusy] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [step, setStep] = useState<"import" | "setup">(scanImports ? "import" : "setup");
   const request = useRef(0);
+  const oauthTicket = useRef(0);
   const reportedForm = useRef(false);
+  const scanRef = useRef(scanImports);
+  scanRef.current = scanImports;
 
   const current = providers.find((provider) => provider.id === editing) ?? null;
+  const preset: ProviderPreset | undefined = presetId ? PROVIDER_PRESETS.find((entry) => entry.id === presetId) : undefined;
 
   // A cancelled lookup must not save a provider later, or repaint another form.
-  useEffect(() => () => { request.current += 1; }, []);
+  useEffect(() => () => { request.current += 1; oauthTicket.current += 1; }, []);
 
   const reportSetup = useCallback(async (...event: ProviderSetupEvent) => {
     try { await onSetupEvent?.(...event); } catch { /* The provider form works without analytics. */ }
@@ -100,11 +184,48 @@ export function ModelProviders({
     }
   }, [editing, formOpen, reportSetup]);
 
+  // Look for providers other tools already have, once per mount. Read through a
+  // ref so an inline callback prop is not a new reason to scan on every render.
+  useEffect(() => {
+    const scan = scanRef.current;
+    if (!scan) return;
+    let alive = true;
+    setScanning(true);
+    scan()
+      .then((found) => { if (alive) setImports(Array.isArray(found) ? found : []); })
+      .catch(() => { if (alive) setImports([]); })
+      .finally(() => { if (alive) setScanning(false); });
+    return () => { alive = false; };
+  }, []);
+
+  const importRows = useMemo(() => {
+    if (!imports) return [];
+    const known = new Set(providers.map((provider) => baseKey(provider.baseUrl)));
+    return imports
+      .filter((candidate) => candidate.apiKey && candidate.baseUrl && !known.has(baseKey(candidate.baseUrl)))
+      .map((candidate, index) => ({
+        candidate,
+        key: `${candidate.source}:${candidate.baseUrl}:${index}`,
+      }));
+  }, [imports, providers]);
+
+  // Once the scan has answered, an empty import step is skipped: step 2 is
+  // all there is to do. Importing every row also lands here.
+  useEffect(() => {
+    if (step === "import" && !scanning && imports !== null && importRows.length === 0) setStep("setup");
+  }, [step, scanning, imports, importRows.length]);
+
+  const open = useCallback((url: string) => {
+    if (openUrl) openUrl(url);
+    else window.open(url, "_blank", "noopener,noreferrer");
+  }, [openUrl]);
+
   const reset = () => {
     request.current += 1;
     setBusy(null);
     setEditing(null);
     setFormOpen(false);
+    setPresetId(null);
     setManualModel(false);
     setFallbackOpen(false);
     setName("");
@@ -113,17 +234,30 @@ export function ModelProviders({
     setModel("");
     setModels([]);
     setError(null);
+    setShowKey(false);
   };
 
-  const startNew = () => {
+  const choosePreset = (next: ProviderPreset) => {
     reset();
-    setFormOpen(true);
     setNotice(null);
+    setPresetId(next.id);
+    setFormOpen(true);
+    setName(next.name);
+    setBaseUrl(next.baseUrl);
+    setApiKey(next.localKey ?? "");
+  };
+
+  const chooseCustom = () => {
+    reset();
+    setNotice(null);
+    setPresetId(null);
+    setFormOpen(true);
   };
 
   const startEdit = (provider: (typeof providers)[number]) => {
     reset();
     setEditing(provider.id);
+    setPresetId(presetForBase(provider.baseUrl)?.id ?? null);
     setName(provider.name);
     setBaseUrl(provider.baseUrl);
     setModel(provider.model);
@@ -134,69 +268,107 @@ export function ModelProviders({
     setNotice(null);
   };
 
-  const persist = async (nextModel: string, nextModels: string[], ticket: number) => {
-    if (request.current !== ticket) return;
+  const backToStart = () => {
+    reset();
+  };
+
+  const showDraft = (draft: Draft) => {
+    setEditing(draft.editing);
+    setName(draft.name);
+    setBaseUrl(draft.baseUrl);
+    setApiKey(draft.apiKey);
+    setModel(draft.model);
+    setModels(draft.models);
+    setManualModel(draft.manualModel);
+  };
+
+  const draftFromForm = (): Draft => ({ editing, name, baseUrl, apiKey, model, models, manualModel });
+
+  const persist = async (draft: Draft, nextModel: string, nextModels: string[], ticket: number): Promise<boolean> => {
+    if (request.current !== ticket) return false;
     setBusy("save");
     try {
       await saveProvider({
-        id: editing,
-        name,
-        baseUrl,
-        apiKey,
+        id: draft.editing,
+        name: draft.name,
+        baseUrl: draft.baseUrl,
+        apiKey: draft.apiKey,
         model: nextModel,
         models: nextModels,
       });
-      if (request.current !== ticket) return;
+      if (request.current !== ticket) return false;
       reset();
-      setNotice(editing
+      setNotice(draft.editing
         ? "Provider updated. Your changes are ready to use."
         : `Provider added. ${nextModels.length || 1} model${nextModels.length === 1 || !nextModels.length ? "" : "s"} available in the chat's model picker.`);
+      return true;
     } catch (caught) {
-      if (!editing) void reportSetup("byok_connect_failed", "save_failed");
+      if (!draft.editing) void reportSetup("byok_connect_failed", "save_failed");
       if (request.current === ticket) setError(errorText(caught));
+      return false;
     } finally {
       if (request.current === ticket) setBusy(null);
     }
   };
 
-  const save = async () => {
-    if (busy !== null) return;
-    if (!editing) void reportSetup("byok_connect_started");
+  /**
+   * Connect one draft: check its models with the endpoint, pick the default
+   * (the typed one if it is offered), and save it. `fallback` lets a settings
+   * add fall back to the manual-model dialog; onboarding and one-click
+   * imports report the error in place instead.
+   */
+  const connect = async (draft: Draft, options: { fallback?: boolean } = {}): Promise<boolean> => {
     const ticket = ++request.current;
+    const fallback = options.fallback !== false;
+    if (!draft.editing) void reportSetup("byok_connect_started");
     setError(null);
     setNotice(null);
+    setFormOpen(true);
+    showDraft(draft);
+    if (draft.editing) setPresetId(presetForBase(draft.baseUrl)?.id ?? null);
     // A name/default-model edit needs no network round trip. Connection edits
     // are checked against the draft values, never the old saved endpoint.
-    if ((current && baseUrl.trim() === current.baseUrl && !apiKey.trim()) ||
-        (!current && manualModel && model.trim())) {
-      await persist(model, models, ticket);
-      return;
+    const saved = draft.editing ? providers.find((provider) => provider.id === draft.editing) ?? null : null;
+    if ((saved && draft.baseUrl.trim() === saved.baseUrl && !draft.apiKey.trim()) ||
+        (!saved && draft.manualModel && draft.model.trim())) {
+      return persist(draft, draft.model, draft.models, ticket);
     }
     setBusy("load");
     let list: string[];
     try {
-      list = await discoverModels(baseUrl.trim(), apiKey.trim(), editing);
+      list = await discoverModels(draft.baseUrl.trim(), draft.apiKey.trim(), draft.editing);
     } catch (caught) {
-      if (request.current !== ticket) return;
-      if (variant === "onboarding") {
+      if (request.current !== ticket) return false;
+      if (variant === "onboarding" || !fallback) {
         setError(errorText(caught));
         setBusy(null);
-        return;
+        return false;
       }
-      list = [];
+      setBusy(null);
+      setManualModel(true);
+      setModels([]);
+      setFallbackOpen(true);
+      return false;
     }
-    if (request.current !== ticket) return;
+    if (request.current !== ticket) return false;
     if (!list.length) {
       setBusy(null);
       setManualModel(true);
       setModels([]);
-      if (variant !== "onboarding") setFallbackOpen(true);
-      return;
+      if (variant !== "onboarding" && fallback) setFallbackOpen(true);
+      return false;
     }
-    const nextModel = list.includes(model) ? model : list[0];
+    const nextModel = draft.model && list.includes(draft.model)
+      ? draft.model
+      : list.find((entry) => entry === "openrouter/auto") ?? list[0];
     setModel(nextModel);
     setModels(list);
-    await persist(nextModel, list, ticket);
+    return persist(draft, nextModel, list, ticket);
+  };
+
+  const save = async () => {
+    if (busy !== null) return;
+    await connect(draftFromForm());
   };
 
   const remove = async (id: string) => {
@@ -214,8 +386,152 @@ export function ModelProviders({
     }
   };
 
-  const modelOptions =
-    model && !models.includes(model) ? [model, ...models] : models;
+  // ── Connect with OpenRouter ──────────────────────────────────────────
+
+  const cancelOauth = () => {
+    oauthTicket.current += 1;
+    if (oauth && (oauth.phase === "waiting" || oauth.phase === "code")) oauth.flow.cancel?.();
+    setOauth(null);
+    setOauthCode("");
+    setOauthError(null);
+  };
+
+  const finishOauth = async (key: string, ticket: number) => {
+    if (oauthTicket.current !== ticket) return;
+    setOauth({ phase: "connecting" });
+    setPresetId("openrouter");
+    await connect(
+      { editing: null, name: "OpenRouter", baseUrl: OPENROUTER_BASE_URL, apiKey: key, model: "", models: [], manualModel: false },
+      { fallback: false },
+    );
+    if (oauthTicket.current === ticket) setOauth(null);
+  };
+
+  const startOAuth = async () => {
+    if (!openRouter || oauth !== null) return;
+    const ticket = ++oauthTicket.current;
+    setError(null);
+    setNotice(null);
+    setOauthCode("");
+    setOauthError(null);
+    void reportSetup("byok_setup_opened");
+    void reportSetup("byok_connect_started");
+    setOauth({ phase: "starting" });
+    let flow: OpenRouterFlow;
+    try {
+      flow = await openRouter();
+    } catch (caught) {
+      if (oauthTicket.current === ticket) {
+        setOauth(null);
+        setOauthError(errorText(caught));
+      }
+      return;
+    }
+    if (oauthTicket.current !== ticket) {
+      flow.cancel?.();
+      return;
+    }
+    open(flow.url);
+    if (flow.wait) {
+      setOauth({ phase: "waiting", flow });
+      let key: string;
+      try {
+        key = await flow.wait();
+      } catch (caught) {
+        if (oauthTicket.current === ticket) {
+          setOauth(null);
+          setOauthError(errorText(caught));
+        }
+        return;
+      }
+      await finishOauth(key, ticket);
+    } else if (flow.submit) {
+      setOauth({ phase: "code", flow, busy: false });
+    } else {
+      setOauth(null);
+      setOauthError("This sign-in is not available on this device. Add OpenRouter with an API key instead.");
+    }
+  };
+
+  const submitOauthCode = async () => {
+    if (!oauth || oauth.phase !== "code" || !oauth.flow.submit || oauth.busy) return;
+    const ticket = oauthTicket.current;
+    const flow = oauth.flow;
+    const submit = oauth.flow.submit;
+    const code = oauthCode.trim();
+    if (!code) {
+      setOauthError("Paste the code OpenRouter showed you.");
+      return;
+    }
+    setOauthError(null);
+    setOauth({ phase: "code", flow, busy: true });
+    let key: string;
+    try {
+      key = await submit(code);
+    } catch (caught) {
+      if (oauthTicket.current === ticket) {
+        setOauth({ phase: "code", flow, busy: false });
+        setOauthError(errorText(caught));
+      }
+      return;
+    }
+    if (oauthTicket.current !== ticket) return;
+    setOauthCode("");
+    await finishOauth(key, ticket);
+  };
+
+  // ── Import from another tool ─────────────────────────────────────────
+
+  const importCandidate = async (
+    candidate: ProviderImportCandidate,
+    rowKey: string,
+    options: { batch?: boolean } = {},
+  ): Promise<boolean> => {
+    if (busy !== null) return false;
+    if (!options.batch && importBusy !== null) return false;
+    setImportError(null);
+    if (!options.batch) setImportBusy(rowKey);
+    const matched = presetForBase(candidate.baseUrl);
+    setPresetId(matched?.id ?? null);
+    const draft: Draft = {
+      editing: null,
+      name: candidate.name,
+      baseUrl: candidate.baseUrl,
+      apiKey: candidate.apiKey,
+      model: candidate.model ?? candidate.models?.[0] ?? "",
+      models: candidate.models ?? [],
+      manualModel: false,
+    };
+    try {
+      const ok = await connect(draft, { fallback: false });
+      if (!ok) setImportError(`Could not import ${candidate.name}. Check its details below, or try it again later.`);
+      return ok;
+    } finally {
+      if (!options.batch) setImportBusy(null);
+    }
+  };
+
+  const importAll = async () => {
+    if (busy !== null || importBusy !== null) return;
+    let saved = 0;
+    setImportError(null);
+    setImportBusy("all");
+    try {
+      for (const row of importRows) {
+        const ok = await importCandidate(row.candidate, row.key, { batch: true });
+        if (!ok) {
+          setImportError(`Imported ${saved} of ${importRows.length}. Fix ${row.candidate.name} below, or import the rest later.`);
+          return;
+        }
+        saved += 1;
+      }
+      if (saved > 0) setNotice("Imported " + saved + " provider" + (saved === 1 ? "" : "s") + ".");
+    } finally {
+      setImportBusy(null);
+    }
+  };
+
+  const modelOptions = model && !models.includes(model) ? [model, ...models] : models;
 
   const keyInput = (
     <input
@@ -226,7 +542,8 @@ export function ModelProviders({
       autoComplete="off"
       autoCapitalize="none"
       autoCorrect="off"
-      placeholder={current?.hasKey ? "Saved — leave blank to keep it" : "sk-…"}
+      placeholder={current?.hasKey ? "Saved — leave blank to keep it" : preset?.keyHint ?? "sk-…"}
+      autoFocus={variant === "onboarding" && Boolean(preset) && layout !== "phone" && !current?.hasKey}
       value={apiKey}
       required={!current?.hasKey}
       onChange={(event) => {
@@ -235,6 +552,195 @@ export function ModelProviders({
       }}
     />
   );
+
+  const hasImportStep = Boolean(scanImports);
+  const stepLabel = variant === "onboarding" && hasImportStep
+    ? (step === "import"
+        ? "Step 1 of 2"
+        : imports !== null && importRows.length > 0 ? "Step 2 of 2" : null)
+    : null;
+
+  const importRowsView = scanning || imports === null ? (
+    <p className="provider-help provider-oauth-status" role="status">
+      <LoaderCircle className="spin" size={14} /> Looking for providers other tools on this computer already have…
+    </p>
+  ) : (
+    <>
+      <p className="provider-help">
+        We found these in other tools on this computer. Importing adds them to Hook with their keys, as if you typed them yourself.
+      </p>
+      <ul className="provider-import-list">
+        {importRows.map(({ candidate, key }) => (
+          <li key={key} className="provider-import-row">
+            <span className="provider-mark" aria-hidden="true">
+              {presetForBase(candidate.baseUrl)?.mark ?? initials(candidate.name)}
+            </span>
+            <span className="provider-import-copy">
+              <strong>{candidate.name}</strong>
+              <span>{candidate.sourceLabel}{candidate.detail ? " · " + candidate.detail : ""}</span>
+            </span>
+            <button
+              type="button"
+              className="btn provider-import-btn"
+              disabled={busy !== null || importBusy !== null}
+              onClick={() => void importCandidate(candidate, key)}
+            >
+              {importBusy === key ? "Importing…" : "Import"}
+            </button>
+          </li>
+        ))}
+      </ul>
+      {importError ? <p className="provider-help bad" role="alert">{importError}</p> : null}
+      <div className="provider-import-actions">
+        <button
+          type="button"
+          className="btn btn-primary provider-import-all"
+          disabled={busy !== null || importBusy !== null || importRows.length === 0}
+          onClick={() => void importAll()}
+        >
+          {importBusy === "all" ? "Importing…" : "Import all (" + importRows.length + ")"}
+        </button>
+        {variant === "onboarding" ? (
+          <button
+            type="button"
+            className="btn btn-ghost provider-import-skip"
+            disabled={busy !== null || importBusy !== null}
+            onClick={() => { setImportError(null); setStep("setup"); }}
+          >
+            Continue without importing
+          </button>
+        ) : null}
+      </div>
+    </>
+  );
+
+  const importStep = (
+    <div className="provider-import provider-import-step">
+      {stepLabel ? <span className="provider-step-label">{stepLabel}</span> : null}
+      <div className="provider-import-head">
+        <strong>Import from this computer</strong>
+      </div>
+      {importRowsView}
+    </div>
+  );
+
+  const setupGrid = (
+    <div className="provider-setup-steps" data-single={!openRouter ? "true" : undefined}>
+      {openRouter ? (
+        <div className="provider-quick" data-active={oauth ? "true" : undefined}>
+          <div className="provider-quick-copy">
+            <span className="provider-mark" aria-hidden="true">OR</span>
+            <div>
+              <strong>Connect with OpenRouter</strong>
+              <span>Sign in to OpenRouter and we&apos;ll add it for you — one account for hundreds of models.</span>
+            </div>
+          </div>
+          {oauth === null ? (
+            <button
+              type="button"
+              className="btn btn-primary provider-quick-btn"
+              onClick={() => void startOAuth()}
+              disabled={busy !== null}
+            >
+              Connect with OpenRouter
+            </button>
+          ) : null}
+          {oauth?.phase === "starting" ? (
+            <p className="provider-oauth-status" role="status"><LoaderCircle className="spin" size={14} /> Opening OpenRouter…</p>
+          ) : null}
+          {oauth?.phase === "waiting" ? (
+            <div className="provider-oauth" role="status">
+              <p className="provider-oauth-status"><LoaderCircle className="spin" size={14} /> Finish signing in with OpenRouter in your browser.</p>
+              <p className="provider-help">Approve Hook in the window that opened. This finishes by itself when you&apos;re done.</p>
+              <button type="button" className="inline-link" onClick={cancelOauth}>Cancel</button>
+            </div>
+          ) : null}
+          {oauth?.phase === "code" ? (
+            <div className="provider-oauth">
+              <p className="provider-oauth-status">Authorize Hook in the OpenRouter window, then paste the code it shows.</p>
+              <div className="provider-oauth-code">
+                <input
+                  className="text-input"
+                  value={oauthCode}
+                  spellCheck={false}
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  placeholder="Paste the code"
+                  aria-label="OpenRouter code"
+                  disabled={oauth.busy}
+                  onChange={(event) => setOauthCode(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      void submitOauthCode();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => void submitOauthCode()}
+                  disabled={oauth.busy || !oauthCode.trim() || busy !== null}
+                >
+                  {oauth.busy ? "Connecting…" : "Connect"}
+                </button>
+              </div>
+              <button type="button" className="inline-link" onClick={cancelOauth} disabled={oauth.busy}>Cancel</button>
+            </div>
+          ) : null}
+          {oauth?.phase === "connecting" ? (
+            <p className="provider-oauth-status" role="status"><LoaderCircle className="spin" size={14} /> Connecting your OpenRouter account…</p>
+          ) : null}
+          {oauthError ? <p className="provider-help bad" role="alert">{oauthError}</p> : null}
+        </div>
+      ) : null}
+
+      <div className="provider-pick">
+        <div className="provider-pick-head">
+          <span>Choose a provider</span>
+          <button type="button" className="inline-link" onClick={chooseCustom} disabled={busy !== null}>
+            Custom endpoint
+          </button>
+        </div>
+        <div className="provider-grid" role="group" aria-label="Provider presets">
+          {PROVIDER_PRESETS.map((entry) => (
+            <button
+              key={entry.id}
+              type="button"
+              className="provider-pick-btn"
+              onClick={() => choosePreset(entry)}
+              disabled={busy !== null}
+            >
+              <span className="provider-mark" aria-hidden="true">{entry.mark}</span>
+              <span className="provider-pick-name">{entry.name}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+
+  // Onboarding is two steps: import first, then connect. Settings is sections
+  // on one page — a step counter there would only hide half the choices.
+  const setupStep = variant === "onboarding" ? (
+    <div className="provider-setup-wrap">
+      {stepLabel ? <span className="provider-step-label">{stepLabel}</span> : null}
+      {setupGrid}
+    </div>
+  ) : (
+    <div className="provider-section">
+      <div className="provider-section-title">Connect a provider</div>
+      {setupGrid}
+    </div>
+  );
+
+  const importSection = variant === "settings" && hasImportStep && (scanning || imports === null || importRows.length > 0) ? (
+    <div className="provider-section">
+      <div className="provider-section-title">Import from this computer</div>
+      <div className="provider-import">{importRowsView}</div>
+    </div>
+  ) : null;
 
   return (
     <section className="provider-settings" data-layout={layout} data-variant={variant}>
@@ -250,7 +756,7 @@ export function ModelProviders({
           </div>
           <p className="provider-help">{description}</p>
         </>
-      ) : <p className="provider-setup-copy">Choose your provider and connect with your API key.</p>}
+      ) : <p className="provider-setup-copy">{hasImportStep && step === "import" ? "Bring your existing setup with you, or start fresh." : "Connect with OpenRouter in one click, or choose a provider below."}</p>}
 
       {providers.length > 0 ? (
         <ul className="provider-list">
@@ -299,7 +805,18 @@ export function ModelProviders({
           }
           void save();
         }} aria-busy={busy === "load" || busy === "save"} data-discovering={busy === "load"}>
-          {variant === "settings" ? <div className="provider-form-heading">{editing ? "Edit provider" : "Connect a provider"}</div> : null}
+          {editing ? (
+            variant === "settings" ? <div className="provider-form-heading">Edit provider</div> : null
+          ) : (
+            <div className="provider-form-head">
+              <div className="provider-form-heading">
+                {preset ? `Connect ${preset.name}` : "Connect a custom provider"}
+              </div>
+              <button type="button" className="inline-link provider-form-back" onClick={backToStart} disabled={busy !== null}>
+                <ArrowLeft size={13} strokeWidth={2} /> All providers
+              </button>
+            </div>
+          )}
           <fieldset disabled={busy !== null} className="provider-fields">
             <label className="provider-field">
               <span>{variant === "onboarding" ? "Provider name" : "Name"}</span>
@@ -310,7 +827,7 @@ export function ModelProviders({
                 autoCapitalize="none"
                 autoCorrect="off"
                 placeholder={variant === "onboarding" ? "My provider" : "Groq"}
-                autoFocus={variant === "onboarding" && layout !== "phone"}
+                autoFocus={variant === "onboarding" && !preset && layout !== "phone"}
                 value={name}
                 required
                 onChange={(event) => setName(event.target.value)}
@@ -381,8 +898,8 @@ export function ModelProviders({
                   className="text-input"
                   spellCheck={false}
                   autoComplete="off"
-                autoCapitalize="none"
-                autoCorrect="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
                   placeholder="gpt-4o-mini"
                   value={model}
                   required
@@ -404,6 +921,21 @@ export function ModelProviders({
               </p>
             ) : null}
           </fieldset>
+          {preset?.keyUrl || preset?.note ? (
+            <div className="provider-preset-help">
+              {preset.keyUrl ? (
+                <button
+                  type="button"
+                  className="inline-link provider-key-link"
+                  onClick={() => open(preset.keyUrl!)}
+                  disabled={busy !== null}
+                >
+                  Get an API key <ExternalLink size={12} strokeWidth={2} />
+                </button>
+              ) : null}
+              {preset.note ? <p className="provider-help">{preset.note}</p> : null}
+            </div>
+          ) : null}
           {variant === "onboarding" ? <p className="provider-help">We&apos;ll find your available models automatically.</p> : null}
           {variant === "onboarding" && (error || manualModel) ? (
             <p className="provider-help">
@@ -433,7 +965,7 @@ export function ModelProviders({
               {busy === "load" ? "Finding models…" : busy === "save" ? "Saving…" : editing ? "Save changes" : variant === "onboarding" ? "Connect & continue" : "Add provider"}
               {variant === "onboarding" && busy === null ? <ArrowRight size={15} /> : null}
             </button>
-            {variant === "settings" ? <button type="button" className="btn btn-ghost" onClick={reset} disabled={busy === "save"}>Cancel</button> : null}
+            {variant === "settings" ? <button type="button" className="btn btn-ghost" onClick={backToStart} disabled={busy === "save"}>Cancel</button> : null}
           </div>
           {variant === "onboarding" ? <>
             <p className="provider-setup-note">You can change providers anytime in Settings.</p>
@@ -441,12 +973,16 @@ export function ModelProviders({
           </> : null}
         </form>
       ) : (
-        <div className="provider-actions">
-          <button className="btn" onClick={startNew} disabled={busy !== null}>
-            <KeyRound strokeWidth={1.9} />
-            Add provider
-          </button>
-        </div>
+        variant === "settings" ? (
+          <div className="provider-sections">
+            {importSection}
+            {setupStep}
+          </div>
+        ) : step === "import" && hasImportStep ? (
+          importStep
+        ) : (
+          setupStep
+        )
       )}
 
       <FallbackDialog
@@ -461,7 +997,8 @@ export function ModelProviders({
           setModels(nextModels);
           setManualModel(true);
           setFallbackOpen(false);
-          void persist(nextModel, nextModels, ++request.current);
+          const draft: Draft = { editing, name, baseUrl, apiKey, model: nextModel, models: nextModels, manualModel: true };
+          void persist(draft, nextModel, nextModels, ++request.current);
         }}
       />
 

@@ -40,6 +40,9 @@ function ModelSection() {
       deleteProvider={deleteProvider}
       discoverModels={api.customModels}
       onSetupEvent={api.trackEvent}
+      openUrl={(url) => { void openExternal(url); }}
+      openRouter={() => api.openRouter()}
+      scanImports={() => api.providerImports()}
       description={providerDescription(shared)}
     />
   );
@@ -78,6 +81,7 @@ function ChatSyncSettings() {
 
 export function SettingsSheet() {
   const open = useChatStore((s) => s.settingsOpen);
+  const settingsPage = useChatStore((s) => s.settingsPage);
   const close = useChatStore((s) => s.closeSettings);
   const settings = useChatStore((s) => s.settings);
   const chooseProjectsDir = useChatStore((s) => s.chooseProjectsDir);
@@ -210,6 +214,7 @@ export function SettingsSheet() {
       <SettingsLayout
         pages={pages}
         storageKey="hook.chat.settings.page"
+        initialPage={settingsPage}
       />
     </Dialog>
   );

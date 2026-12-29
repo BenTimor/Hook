@@ -1969,6 +1969,38 @@ pub async fn custom_models(
     )
     .await
 }
+/// Other tools on this computer whose provider keys can be imported with a click.
+#[tauri::command]
+pub async fn provider_imports() -> Vec<crate::provider_import::ProviderImport> {
+    crate::provider_import::scan().await
+}
+
+/// Begin "Connect with OpenRouter". The window opens `url`; a loopback flow is
+/// polled and a headless one is finished with `provider_openrouter_complete`.
+#[tauri::command]
+pub async fn provider_openrouter_start(
+    headless: Option<bool>,
+) -> Result<crate::provider_oauth::OpenRouterStart, String> {
+    crate::provider_oauth::start(headless.unwrap_or(false)).await
+}
+
+/// Where a loopback OpenRouter sign-in stands: pending, done with a key, or failed.
+#[tauri::command]
+pub fn provider_openrouter_poll(flow_id: String) -> crate::provider_oauth::OpenRouterPoll {
+    crate::provider_oauth::poll(&flow_id)
+}
+
+/// Exchange the code OpenRouter showed (headless flow) for an API key.
+#[tauri::command]
+pub async fn provider_openrouter_complete(flow_id: String, code: String) -> Result<String, String> {
+    crate::provider_oauth::complete(&flow_id, &code).await
+}
+
+#[tauri::command]
+pub fn provider_openrouter_cancel(flow_id: String) {
+    crate::provider_oauth::cancel(&flow_id);
+}
+
 /// The model this conversation answers with.
 ///
 /// `None` means "this computer's choice" (`set_model`), which is what a chat

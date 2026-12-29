@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { CloudOff, List, Search, SquarePen, X } from "lucide-react";
 import { HookMark } from "@hook/ui";
 
-import { ProviderRequired } from "./ProviderRequired";
+import { ProviderNeeded } from "./ProviderNeeded";
 import { Composer } from "./Composer";
 import { greeting } from "./greeting";
 import { ReportDialog } from "./ReportDialog";
@@ -308,6 +308,7 @@ export function ChatDock({
   blurb = "Ask anything. Hook can read what you are looking at.",
   notice,
   onAddProvider,
+  onOpenSettings,
   className,
 }: {
   transport: ChatTransport;
@@ -333,8 +334,10 @@ export function ChatDock({
    * something the dock can decide for it.
    */
   notice?: ReactNode;
-  /** Present when the host has no provider; reopens the welcome form. */
+  /** Reopens the host's interactive provider setup, when it has one. */
   onAddProvider?: () => void;
+  /** Opens the host's Settings on its Models page. */
+  onOpenSettings?: () => void;
 }) {
   const [chats, setChats] = useState<DockChat[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -411,6 +414,10 @@ export function ChatDock({
   const [choosingModel, setChoosingModel] = useState(false);
   const [choosingThinking, setChoosingThinking] = useState(false);
   const [thinkingLevels, setThinkingLevels] = useState<string[]>([]);
+  // Nothing can answer when the picker has no group at all: no personal
+  // provider and no Hook models for this account. The dock then reads as a
+  // locked composer with the way forward above it.
+  const locked = models !== null && models.groups.length === 0;
   const modelWrite = useRef(false);
   const thinkingWrite = useRef(false);
   const modelRevision = useRef(0);
@@ -1005,7 +1012,7 @@ export function ChatDock({
     const paths = draftPaths;
     // A message typed while the agent works steers the running turn: the
     // backend cuts the step in flight short and answers it next.
-    if (onAddProvider) return;
+    if (locked) return;
     if (sending.current || modelWrite.current || chatLoading) return;
     // Answers picked on the last turn's questions ride with this message, or
     // are the message when nothing was typed.
@@ -1094,7 +1101,7 @@ export function ChatDock({
     message.role === "assistant" || message.role === "user",
   );
   const canRetry = Boolean(
-    !onAddProvider && transport.regenerate && activeId && !busy && !chatLoading &&
+    !locked && transport.regenerate && activeId && !busy && !chatLoading &&
     lastExchangeMessage?.role === "assistant" && messages.some((message) => message.role === "user"),
   );
   const retry = async () => {
@@ -1362,21 +1369,22 @@ export function ChatDock({
             onChange={setDraft}
             conversationId={activeId ?? "new"}
             images={draftImages}
-            onAddImages={!onAddProvider && transport.readImage ? (images) => setDraftImages((current) => [...current, ...images].slice(0, 6)) : undefined}
+            onAddImages={!locked && transport.readImage ? (images) => setDraftImages((current) => [...current, ...images].slice(0, 6)) : undefined}
             onRemoveImage={(id) => setDraftImages((current) => current.filter((image) => image.id !== id))}
             paths={draftPaths}
             onRemovePath={(path) => setDraftPaths((current) => current.filter((item) => item.path !== path))}
-            onPickPath={!onAddProvider && open && transport.pickPaths ? pickPaths : undefined}
+            onPickPath={!locked && open && transport.pickPaths ? pickPaths : undefined}
             onSend={() => void send()}
             onStop={() => void stop()}
             busy={busy}
             stopping={stopping}
             steer={busy}
-            ready={!onAddProvider && !choosingModel && !choosingThinking && !chatLoading}
-            disabled={Boolean(onAddProvider)}
-            hint={onAddProvider ? <ProviderRequired onAddProvider={onAddProvider} /> : undefined}
+            ready={!locked && !choosingModel && !choosingThinking && !chatLoading}
+            disabled={locked}
+            banner={locked ? <ProviderNeeded onSetUp={onAddProvider} onOpenSettings={onOpenSettings} /> : undefined}
+            hint={locked ? null : undefined}
             layout={models && transport.chooseModel ? "stacked" : "inline"}
-            modelControl={!onAddProvider && models && transport.chooseModel ? <>
+            modelControl={!locked && models && transport.chooseModel ? <>
               <ModelPicker
                 value={chosenModel}
                 fallbackLabel={
