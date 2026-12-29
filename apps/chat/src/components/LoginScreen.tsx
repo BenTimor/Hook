@@ -2,6 +2,7 @@ import { ModelProviders, ProviderOnboarding } from "@hook/chat";
 import { api, openExternal } from "../lib/bridge";
 import { isMac } from "../lib/utils";
 import { useChatStore } from "../store/useChatStore";
+import { ProviderSetupProgress } from "./ChatSetup";
 
 export function LoginScreen({ maximized }: { maximized: boolean }) {
   const state = useChatStore();
@@ -16,16 +17,22 @@ export function LoginScreen({ maximized }: { maximized: boolean }) {
     onContinueLocally={() => void state.useLocally(true)} openExternal={openExternal}
     onRetry={() => void state.prepareOnboarding()}
     onConnectInstead={state.openProviderOnboarding} onBack={back} onSkip={state.skipOnboarding}
-    providerForm={<ModelProviders
-      providers={state.settings?.providers ?? []} description={null} variant="onboarding" discoverModels={api.customModels}
-      onSetupEvent={api.trackEvent}
-      openUrl={(url) => { void openExternal(url); }}
-      openRouter={() => api.openRouter()}
-      scanImports={() => api.providerImports()}
-      saveProvider={state.saveProvider}
-      deleteProvider={state.deleteProvider}
-      onContinue={() => state.finishOnboarding()}
-      backLabel={auth?.signedIn ? "Sign out" : "Back"} onBack={back}
-    />}
+    providerForm={
+      <>
+        <ProviderSetupProgress />
+        <ModelProviders
+          providers={state.settings?.providers ?? []} description={null} variant="onboarding" discoverModels={api.customModels}
+          onSetupEvent={api.trackEvent}
+          openUrl={(url) => { void openExternal(url); }}
+          openRouter={() => api.openRouter()}
+          scanImports={() => api.providerImports()}
+          showStepNumbers={false}
+          saveProvider={state.saveProvider}
+          deleteProvider={state.deleteProvider}
+          onContinue={() => state.finishOnboarding()}
+          backLabel={auth?.signedIn ? "Sign out" : "Back"} onBack={back}
+        />
+      </>
+    }
   />;
 }

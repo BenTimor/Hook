@@ -21,7 +21,7 @@ import { isCodingChat } from "../lib/utils";
  * The chat app's input: store wiring only. Everything you can see or do to the
  * box lives in `@hook/chat`, so it is the same composer in a product's dock.
  */
-export function Composer() {
+export function Composer({ hideProviderBanner = false }: { hideProviderBanner?: boolean } = {}) {
   const draft = useChatStore((s) => s.draft);
   const setDraft = useChatStore((s) => s.setDraft);
   const activeId = useChatStore((s) => s.activeId);
@@ -135,7 +135,7 @@ export function Composer() {
       }
       context={advanced ? chatContext : null}
       banner={
-        !canChat && catalogueLoaded ? (
+        !canChat && catalogueLoaded && !hideProviderBanner ? (
           <ProviderNeeded onSetUp={addProvider} onOpenSettings={() => void openSettings("models")} />
         ) : undefined
       }

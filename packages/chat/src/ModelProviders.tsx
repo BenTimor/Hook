@@ -118,6 +118,7 @@ export function ModelProviders({
   openRouter,
   scanImports,
   onContinue,
+  showStepNumbers = true,
 }: {
   providers: ModelProvider[];
   description: ReactNode;
@@ -139,6 +140,8 @@ export function ModelProviders({
   scanImports?: () => Promise<ProviderImportCandidate[]>;
   /** Onboarding: `Continue` once a provider is saved; that ends setup. */
   onContinue?: () => Promise<void> | void;
+  /** Hide the provider-only count when the parent shows overall setup progress. */
+  showStepNumbers?: boolean;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -585,7 +588,7 @@ export function ModelProviders({
 
   const hasProviders = providers.length > 0;
   const hasImportStep = Boolean(scanImports);
-  const stepLabel = variant === "onboarding" && hasImportStep
+  const stepLabel = showStepNumbers && variant === "onboarding" && hasImportStep
     ? (step === "import"
         ? "Step 1 of 2"
         : imports !== null && importRows.length > 0 ? "Step 2 of 2" : null)

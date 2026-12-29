@@ -69,10 +69,12 @@ interface ChatStore {
   authError: string | null;
   onboarding: OnboardingState;
   onboardingError: string | null;
+  showSetupChecklist: boolean;
   prepareOnboarding: () => Promise<void>;
   finishOnboarding: () => Promise<void>;
   skipOnboarding: () => void;
   openProviderOnboarding: () => void;
+  continueToChat: () => void;
   chats: ChatMeta[];
   activeId: string | null;
   /**
@@ -486,6 +488,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
       ready: false,
       onboarding: "loading",
       onboardingError: null,
+      showSetupChecklist: false,
       chats: [],
       activeId: null,
       messages: [],
@@ -516,6 +519,13 @@ export const useChatStore = create<ChatStore>((set, get) => {
       settingsPage: null,
       inspectAgentId: null,
     });
+  };
+
+  const dismissSetupChecklist = () => {
+    const { auth, showSetupChecklist } = get();
+    if (!auth || !showSetupChecklist) return;
+    rememberProviderSkip(onboardingSkipKey("chat", auth), false);
+    set({ onboarding: "complete", showSetupChecklist: false });
   };
 
   const handleAuth = (view: AuthView) => {
@@ -996,6 +1006,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
     authError: null,
     onboarding: "loading",
     onboardingError: null,
+    showSetupChecklist: false,
     chats: [],
     activeId: null,
     messages: [],
@@ -1057,8 +1068,9 @@ export const useChatStore = create<ChatStore>((set, get) => {
           if (!current()) return;
           hookModels = hookModelsAvailable(catalogue);
         }
-        const onboarding = onboardingEntry(settings, providerSetupSkipped(onboardingSkipKey("chat", auth)), hookModels);
-        set({ settings, onboarding });
+        const skipped = providerSetupSkipped(onboardingSkipKey("chat", auth));
+        const onboarding = onboardingEntry(settings, skipped, hookModels);
+        set({ settings, onboarding, showSetupChecklist: skipped });
         if (onboarding === "complete" || onboarding === "provider") reportOnboardingStep(onboarding);
       } catch (error) {
         if (current()) set({ onboarding: "error", onboardingError: textOf(error) });
@@ -1069,7 +1081,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
       const auth = get().auth;
       if (!auth?.signedIn && !auth?.local) return;
       rememberProviderSkip(onboardingSkipKey("chat", auth), true);
-      set({ onboarding: "skipped", onboardingError: null });
+      set({ onboarding: "skipped", onboardingError: null, showSetupChecklist: true });
     },
 
     openProviderOnboarding: () => {
@@ -1084,11 +1096,16 @@ export const useChatStore = create<ChatStore>((set, get) => {
       // Make the connected provider the next chat's default, even if an older
       // Hook model was selected before setup.
       const settings = await api.setModel(`${provider.id}/${provider.model}`);
-      if (generation !== authGeneration) return;
-      const auth = get().auth;
-      if (auth) rememberProviderSkip(onboardingSkipKey("chat", auth), false);
+      if (generation !== authGeneration || get().onboarding !== "provider") return;
       set({ settings, onboarding: "complete", onboardingError: null });
       reportOnboardingStep("complete");
+    },
+
+    continueToChat: () => {
+      const { auth, settings, catalogue, activeId, showSetupChecklist } = get();
+      if ((!auth?.signedIn && !auth?.local) || activeId || !showSetupChecklist || !chatAvailable(settings, catalogue)) return;
+      dismissSetupChecklist();
+      get().focusComposer();
     },
 
     bootstrap: async () => {
@@ -1435,6 +1452,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
 
     send: async (text) => {
       const state = get();
+      const generation = authGeneration;
       if (!chatAvailable(state.settings, state.catalogue)) return;
       if (!get().auth?.signedIn && !get().auth?.local) {
         toast.error("Add a model provider in Settings to send messages.");
@@ -1508,6 +1526,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
           row.id,
         );
         if (activeId) return;
+        if (state.showSetupChecklist && generation === authGeneration) dismissSetupChecklist();
         void api.subscribeChat(id);
         // The new chat's rows may have been adopted already while the send was
         // on its way (hook://chat-rows arrives before this answer): the id is

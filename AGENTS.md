@@ -73,9 +73,12 @@ same pieces as sections on one page instead of steps. The import scan
 (`provider_imports` in `crates/hook-core/src/provider_import.rs`) reads OpenCode,
 Cline, Codex, Pi, Kimi, Qwen, Continue, Claude Code gateways, Gemini CLI,
 OpenClaw, Aider and the user's environment — read-only, API keys only;
-OpenClaw/Claude Code OAuth tokens are skipped. **Skip for now** opens the shell; the composer and dock stay
-disabled only while neither a personal provider nor Hook models exist, under the
-shared `ProviderNeeded` banner whose buttons reopen the interactive provider
+OpenClaw/Claude Code OAuth tokens are skipped. Hook Chat shows a progress strip
+above provider setup. **Skip for now** opens a centered checklist in its new
+chat screen; **Continue to chat** dismisses it and focuses the composer without
+sending. The composer and dock stay disabled while neither a personal provider
+nor Hook models exist. Other chat surfaces use the shared `ProviderNeeded`
+banner whose buttons reopen the interactive provider
 stage and Settings › Models (`SettingsLayout initialPage="models"`). Skip is
 device-local and scoped to the product and account. Workspace projects still
 require sign-in; local mode offers only chat. `docs/hook.md` and

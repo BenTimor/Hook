@@ -33,14 +33,19 @@ until **Continue** makes the connected provider the default and opens chat. The
 saved providers are listed above with Edit and Remove. Settings › Models renders
 the same pieces as sections on one page — Import from this computer (when there
 is something to import), then Connect a provider with the same two columns.
-**Skip for now** enters the product. While neither a provider is connected nor
-Hook credits are available (the catalogue is empty), the composer and send/retry
-actions stay disabled under a banner that explains why, with **Set up a
-provider** (back to this provider stage, without repeating account choice) and
-**Open Settings** (Settings › Models). An account with Hook models can chat on
-credits without adding a provider, and setup is already complete for it.
+Hook Chat shows a progress strip above the provider form with **Connect
+provider** highlighted as step 2 of 3. **Skip for now** opens the new chat
+screen with a centered **Get started with Hook** checklist. Its **Connect a
+provider** button returns directly to the provider stage. Once a model is
+available, **Continue to chat** dismisses the card and focuses the composer.
+It does not create a conversation or send a message. The card can be minimized.
 The skip preference survives relaunch on this computer and is scoped to each
-product and account. A connected provider always takes precedence over skip.
+product and account.
+
+While neither a provider nor Hook models are available, the composer and
+send/retry actions stay disabled. On chat surfaces without the checklist, the
+provider banner links back to setup and Settings › Models. An account with
+Hook models can chat on credits without adding a provider.
 Removing the last provider disables chat again unless credits remain.
 The shared component and readiness policy live in `packages/chat/`. The phone
 uses the same readiness policy and provider form behind its own sign-in screen
