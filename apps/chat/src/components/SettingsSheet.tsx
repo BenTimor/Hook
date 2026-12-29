@@ -39,6 +39,7 @@ function ModelSection() {
       saveProvider={saveProvider}
       deleteProvider={deleteProvider}
       discoverModels={api.customModels}
+      onSetupEvent={api.trackEvent}
       description={providerDescription(shared)}
     />
   );

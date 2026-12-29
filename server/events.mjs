@@ -47,7 +47,9 @@ const KINDS = new Set([
   // A personal OpenAI-compatible endpoint was saved or removed in this product.
   "byok_saved",
   "byok_removed",
-  // The endpoint could not be listed: unreachable, auth, http or bad_response.
+  // The provider form was shown, submitted, or hit a closed failure reason.
+  "byok_setup_opened",
+  "byok_connect_started",
   "byok_connect_failed",
   // A user message was answered by that endpoint rather than by Hook.
   "byok_turn",
@@ -70,7 +72,7 @@ const KINDS = new Set([
 const DETAILS = new Map([
   ["sign_in_failed", new Set(["cancelled", "expired", "refused", "network", "google", "failed"])],
   ["onboarding_step", new Set(["welcome", "provider", "complete"])],
-  ["byok_connect_failed", new Set(["unreachable", "auth", "http", "bad_response"])],
+  ["byok_connect_failed", new Set(["unreachable", "auth", "http", "bad_response", "invalid_configuration", "save_failed"])],
   ["turn_refused", new Set(["no_provider", "provider_missing"])],
   ["turn_replied", new Set(["hook", "own"])],
 ]);

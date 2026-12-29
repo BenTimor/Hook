@@ -338,6 +338,7 @@ export function WorkspaceSettings({
           setSettings(await api.deleteProvider(id));
         }}
         discoverModels={api.customModels}
+        onSetupEvent={api.trackProviderSetup}
         description={providerDescription(settings?.cloudSync !== false)}
       />
     ),

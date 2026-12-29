@@ -1802,8 +1802,8 @@ pub fn set_analytics_enabled(
     Ok(settings_view(&state))
 }
 
-/// One fixed analytics event chosen by the window: the onboarding steps it
-/// reached, or a phone's Google sheet closed before the exchange. The kind and
+/// One fixed analytics event chosen by the window: onboarding, provider setup,
+/// or a phone's Google sheet closed before the exchange. The kind and
 /// optional detail are checked against the closed lists; an unknown one is
 /// dropped without an error.
 #[tauri::command]

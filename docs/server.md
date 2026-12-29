@@ -230,6 +230,21 @@ API route.
 - `GET /api/admin/overview` — aggregates of accounts, devices, synced data,
   Hook-served usage, client and anonymous events, and the newest accounts. The
   funnel excludes the two owner accounts.
+- `GET /api/admin/provider-activation` returns first personal provider saves for
+  daily, weekly and monthly UTC periods. The weekly goal is 30% and weeks start
+  on Monday. Each period counts a signed-in account once across products that
+  report openings, including sign-in and foreground returns. An eligible account
+  has no observed provider history before its first opening in the period. A
+  save in that same period completes the conversion. Earlier saves, removals,
+  completed provider setup, replies from a personal provider, and older synced
+  provider records can establish prior history. Owners are excluded from the
+  account series. Anonymous events have their own series by install id, with no
+  join to account events. History depends on the analytics events and provider
+  records that reached the server. The current-week funnel uses the same
+  eligible accounts for provider setup views, attempts, errors and first saves.
+  A recorded later step also establishes earlier steps. Errors are counted up to
+  the first save and grouped by closed reasons. Reason counts can overlap when
+  one account encounters multiple errors.
 - `GET /api/admin/users` — one row per account with its counts (devices,
   chats, requests, events, personal endpoints, credits) and `lastActive` (the
   latest of its signup, client event, model request and device `last_seen`).
@@ -244,7 +259,7 @@ API route.
   requests per account per day, non-usage credit movements and AI reports,
   merged newest first.
 
-The page (tiles, a `Lately` feed, the `Users` table with a per-person
+The page (tiles, provider activation, a `Lately` feed, the `Users` table with a per-person
 journey panel, then the aggregate cards) is `public/admin.html` with
 `admin.js` and `admin.css` (copied into the site build by Vite) and is not
 linked from the site; `robots.txt` disallows `/admin`.

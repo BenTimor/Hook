@@ -284,6 +284,9 @@ function SettingsPage({ handler }: { handler: HookPageHandler }) {
           hasKey: provider.hasKey,
         }))}
         description={providerDescription(shared)}
+        onSetupEvent={async (kind, detail) => {
+          await action(handler, "providers-analytics", { kind, detail });
+        }}
         saveProvider={async (input: ModelProviderInput) => {
           const reply = await action<{ settings: Preferences }>(handler, "providers-save", input);
           setPrefs(reply.settings);

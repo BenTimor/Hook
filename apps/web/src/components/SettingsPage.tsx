@@ -26,6 +26,7 @@ import {
   ModelProviders,
   UpdatesSection,
   providerDescription,
+  providerHttpFailure,
   settingsPages,
   type CreditBalanceInfo,
   type DevicesViewInfo,
@@ -267,7 +268,10 @@ function ModelsPage({ settings, account, onEndpoint }: SettingsHandlers) {
         const saved = providerId === endpointId ? endpoint : null;
         const root = (baseUrl.trim() || saved?.base_url || "")
           .replace(/\/+$/, "");
-        if (!root) throw new Error("Enter the endpoint's address first.");
+        if (!root) {
+          track("byok_connect_failed", "invalid_configuration");
+          throw new Error("Enter the endpoint's address first.");
+        }
         const key = apiKey.trim() || saved?.key || "";
         const relayed = /^https:\/\//i.test(root);
         let response: Response;
@@ -283,11 +287,15 @@ function ModelsPage({ settings, account, onEndpoint }: SettingsHandlers) {
             },
           );
         } catch {
+          track("byok_connect_failed", "unreachable");
           throw new Error(
             "That endpoint did not answer a call from this page. Check its URL and CORS policy, or add it in Hook on your computer instead.",
           );
         }
-        if (!response.ok) throw new Error(`The endpoint answered ${response.status}.`);
+        if (!response.ok) {
+          track("byok_connect_failed", providerHttpFailure(response.status));
+          throw new Error(`The endpoint answered ${response.status}.`);
+        }
         const body = (await response.json().catch(() => null)) as
           | { data?: ({ id?: string } | string)[]; models?: ({ id?: string } | string)[] }
           | ({ id?: string } | string)[]
@@ -303,7 +311,10 @@ function ModelsPage({ settings, account, onEndpoint }: SettingsHandlers) {
           .map((entry) => (typeof entry === "string" ? entry : entry?.id))
           .filter((id): id is string => Boolean(id && id.trim()))
           .map((id) => (id as string).trim());
-        if (!ids.length) throw new Error("That endpoint listed no models.");
+        if (!ids.length) {
+          track("byok_connect_failed", "bad_response");
+          throw new Error("That endpoint listed no models.");
+        }
         track("byok_models_loaded");
         return [...new Set(ids)];
       },
@@ -318,6 +329,7 @@ function ModelsPage({ settings, account, onEndpoint }: SettingsHandlers) {
       saveProvider={modelApi.saveProvider}
       deleteProvider={modelApi.deleteProvider}
       discoverModels={modelApi.discoverModels}
+      onSetupEvent={track}
       description={providerDescription(shared, "this browser's storage")}
     />
   );

@@ -285,7 +285,9 @@ pub(crate) async fn custom_models(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        Some(value) => crate::settings::validate_base_url(value)?,
+        Some(value) => crate::settings::validate_base_url(value).inspect_err(|_| {
+            crate::analytics::track_detail(state, "byok_connect_failed", Some("invalid_configuration"));
+        })?,
         None => saved
             .as_ref()
             .map(|provider| provider.base_url.clone())
@@ -305,7 +307,11 @@ pub(crate) async fn custom_models(
             return Err(error);
         }
     };
-    crate::analytics::track(state, "byok_models_loaded");
+    if models.is_empty() {
+        crate::analytics::track_detail(state, "byok_connect_failed", Some("bad_response"));
+    } else {
+        crate::analytics::track(state, "byok_models_loaded");
+    }
     Ok(models)
 }
 

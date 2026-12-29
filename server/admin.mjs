@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { gunzipSync } from "node:zlib";
 import { approvedRequest } from "./tokens.mjs";
+import { readProviderActivation } from "./admin-provider-activation.mjs";
 
 /**
  * The two people who may read the private analytics view. The subject is the
@@ -272,6 +273,13 @@ export function createAdminRouter({ db, auth }) {
       anonymousEvents,
       recentAccounts,
     });
+  });
+
+  router.get("/provider-activation", (req, res) => {
+    if (!db) return res.status(503).json({ error: "unavailable" });
+    if (!requireAdmin(req, res, db, auth)) return;
+    res.set("Cache-Control", "no-store");
+    res.json(readProviderActivation(db, ADMIN_SUBJECTS));
   });
 
   // --- Per-user journeys: who is here, and what each person actually did ----

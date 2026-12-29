@@ -62,8 +62,8 @@ export {
   ThinkingPicker,
 } from "./ThinkingPicker";
 export type { ThinkingPickerProps } from "./ThinkingPicker";
-export { ModelProviders } from "./ModelProviders";
-export type { ModelProvider, ModelProviderInput } from "./ModelProviders";
+export { ModelProviders, providerHttpFailure } from "./ModelProviders";
+export type { ModelProvider, ModelProviderInput, ProviderSetupEvent } from "./ModelProviders";
 export type { ModelChoice, ModelGroup, ModelPickerProps } from "./ModelPicker";
 export type { DockModels } from "./ChatDock";
 export { ReportDialog } from "./ReportDialog";

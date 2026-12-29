@@ -23,6 +23,8 @@ export type AnalyticsKind =
   | "onboarding_step"
   | "byok_saved"
   | "byok_removed"
+  | "byok_setup_opened"
+  | "byok_connect_started"
   | "byok_connect_failed"
   | "byok_turn"
   | "byok_models_loaded"
@@ -126,7 +128,7 @@ export function forgetAnalyticsId(): void {
   }
 }
 
-export function track(kind: AnalyticsKind): void {
+export function track(kind: AnalyticsKind, detail?: string): void {
   if (!enabled) return;
   // A dev page without a configured account service points at production by
   // default; three invented events per reload would only pollute the counts.
@@ -135,6 +137,7 @@ export function track(kind: AnalyticsKind): void {
   const signedIn = Boolean(token());
   const path = signedIn ? "/api/events" : "/api/events/anonymous";
   const body: Record<string, unknown> = { kind, product: "web", appVersion };
+  if (detail) body.detail = detail;
   if (!signedIn) {
     body.mode = "guest";
     body.anonymousId = anonymousId();

@@ -9,6 +9,7 @@ import test from "node:test";
 import express from "express";
 import { createPlatform } from "./platform.mjs";
 import { ADMIN_SUBJECTS } from "./admin.mjs";
+import { readProviderActivation } from "./admin-provider-activation.mjs";
 import { hashToken } from "./tokens.mjs";
 
 const secret = "hook-admin-test-secret-with-at-least-32-chars";
@@ -123,6 +124,102 @@ test("the analytics overview is for the two owner accounts only", async (t) => {
         headers: { authorization: `Bearer ${token}` },
       });
       assert.equal(response.status, 200);
+    });
+
+    await t.test("only owners can read provider activation", async () => {
+      const url = `${origin}/api/admin/provider-activation`;
+      assert.equal((await fetch(url)).status, 401);
+      assert.equal((await fetch(url, { headers: { cookie: receiptFor("other-1") } })).status, 403);
+      const response = await fetch(url, { headers: { cookie: receiptFor(OWNER) } });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      const body = await response.json();
+      assert.equal(body.weeklyTarget, 0.3);
+      assert.deepEqual(Object.keys(body.views), ["daily", "weekly", "monthly"]);
+      assert.deepEqual(body.weeklyFunnel, { reached: 0, attempted: 0, failed: 0, failureReasons: [] });
+    });
+
+    await t.test("provider activation uses each calendar period's first opening and all earlier history", () => {
+      const open = db.prepare(`INSERT INTO client_events
+        (google_subject, kind, product, created_at, detail) VALUES (?, ?, ?, ?, ?)`);
+      const anonymous = db.prepare(`INSERT INTO anonymous_events
+        (anonymous_id, mode, kind, product, created_at) VALUES (?, ?, ?, 'chat', ?)`);
+      const iso = (date) => `${date}:00.000Z`;
+      const record = (subject, kind, date, product = "chat", detail = null) =>
+        open.run(subject, kind, product, iso(date), detail);
+      db.prepare("UPDATE anonymous_events SET created_at = ? WHERE anonymous_id = 'anon_guest_test_0001'")
+        .run(iso("2026-03-10T00:00"));
+
+      for (const subject of ["existing", "late", "signed-in", "before-open", "boundary", "synced", "draft", "legacy"]) {
+        insert.run(subject, `${subject}@example.test`, subject, "free");
+      }
+      record("other-1", "app_opened", "2026-03-02T08:00");
+      record("other-1", "app_opened", "2026-03-02T08:30", "mobile");
+      record("other-1", "byok_setup_opened", "2026-03-02T09:00");
+      record("other-1", "byok_connect_started", "2026-03-02T09:01");
+      record("other-1", "byok_connect_failed", "2026-03-02T09:02", "chat", "auth");
+      record("other-1", "byok_connect_failed", "2026-03-02T09:03", "mobile", "auth");
+      record("other-1", "byok_saved", "2026-03-03T10:00", "workspace");
+      record("other-1", "byok_connect_failed", "2026-03-03T10:01", "workspace", "save_failed");
+      record("other-1", "byok_saved", "2026-03-03T11:00");
+      record("other-1", "app_opened", "2026-03-04T08:00");
+
+      record("existing", "byok_saved", "2025-01-01T09:00");
+      record("existing", "byok_removed", "2026-02-22T10:00");
+      record("existing", "app_opened", "2026-03-02T08:00");
+      record("existing", "byok_connect_failed", "2026-03-02T08:01", "chat", "unreachable");
+      record("existing", "byok_saved", "2026-03-03T09:00");
+
+      record("late", "app_opened", "2026-03-02T08:00");
+      record("late", "byok_connect_failed", "2026-03-02T09:02", "web", "auth");
+      record("late", "byok_connect_failed", "2026-03-02T09:03", "web", "http");
+      record("late", "byok_saved", "2026-03-05T12:00");
+      record("signed-in", "sign_in_finished", "2026-03-04T07:00", "mobile");
+      record("signed-in", "byok_saved", "2026-03-04T10:00", "mobile");
+      record("before-open", "byok_saved", "2026-03-02T00:00");
+      record("before-open", "app_opened", "2026-03-02T08:00");
+      record("boundary", "app_opened", "2026-03-01T23:59");
+      record("boundary", "byok_saved", "2026-03-02T00:00");
+      record("boundary", "app_opened", "2026-03-02T08:00");
+      record("synced", "app_opened", "2026-03-02T08:00");
+      db.prepare(`INSERT INTO account_providers
+        (google_subject, provider_id, base_url, model, key_cipher, updated_at)
+        VALUES ('synced', 'old', 'https://provider.example.test', 'model', 'fixture', ?)`)
+        .run(Date.parse(iso("2026-02-23T10:00")));
+      record("draft", "byok_models_loaded", "2026-03-01T12:00");
+      record("draft", "app_resumed", "2026-03-04T11:00", "mobile");
+      record("draft", "onboarding_step", "2026-03-04T11:05", "mobile", "provider");
+      record("legacy", "onboarding_step", "2026-02-21T12:00", "chat", "complete");
+      record("legacy", "app_opened", "2026-03-03T08:00");
+      record(OWNER, "app_opened", "2026-03-02T08:00");
+      record(OWNER, "byok_saved", "2026-03-04T08:00");
+
+      anonymous.run("local-test-install", "guest", "app_opened", iso("2026-03-02T08:00"));
+      anonymous.run("local-test-install", "local", "app_opened", iso("2026-03-02T09:00"));
+      anonymous.run("local-test-install", "local", "byok_saved", iso("2026-03-02T10:00"));
+      anonymous.run("local-existing-install", "local", "byok_saved", iso("2025-04-01T12:00"));
+      anonymous.run("local-existing-install", "local", "app_opened", iso("2026-03-02T09:00"));
+      anonymous.run("guest-without-provider", "guest", "app_opened", iso("2026-03-03T08:00"));
+
+      const { views, weeklyFunnel } = readProviderActivation(db, ADMIN_SUBJECTS, iso("2026-03-04T12:00"));
+      const [week, previousWeek] = views.weekly;
+      assert.equal(week.start, iso("2026-03-02T00:00"));
+      assert.equal(week.end, iso("2026-03-09T00:00"));
+      assert.equal(week.inProgress, true);
+      assert.deepEqual(week.accounts, { eligible: 4, connected: 2, rate: 0.5 });
+      assert.deepEqual(week.anonymous, { eligible: 2, connected: 1, rate: 0.5 });
+      assert.equal(previousWeek.inProgress, false);
+      assert.deepEqual(previousWeek.accounts, { eligible: 1, connected: 0, rate: 0 });
+      assert.deepEqual(views.daily[0].accounts, { eligible: 2, connected: 1, rate: 0.5 });
+      assert.deepEqual(views.daily[1].accounts, { eligible: 0, connected: 0, rate: null });
+      assert.deepEqual(views.monthly[0].accounts, { eligible: 5, connected: 3, rate: 0.6 });
+      assert.deepEqual(weeklyFunnel, {
+        reached: 4, attempted: 3, failed: 2,
+        failureReasons: [
+          { reason: "auth", accounts: 2, unconnected: 1 },
+          { reason: "http", accounts: 1, unconnected: 1 },
+        ],
+      });
     });
   } finally {
     await new Promise((done) => server.close(done));

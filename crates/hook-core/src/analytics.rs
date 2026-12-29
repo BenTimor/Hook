@@ -26,7 +26,7 @@ use crate::state::AppState;
 
 /// The kinds `server/events.mjs` accepts. Kept here as well so a typo in a call
 /// site is caught by `hook-core`'s own tests rather than silently stored.
-pub const KINDS: [&str; 19] = [
+pub const KINDS: [&str; 21] = [
     "app_opened",
     "app_resumed",
     "sign_in_started",
@@ -37,6 +37,8 @@ pub const KINDS: [&str; 19] = [
     "onboarding_step",
     "byok_saved",
     "byok_removed",
+    "byok_setup_opened",
+    "byok_connect_started",
     "byok_connect_failed",
     "byok_turn",
     "byok_models_loaded",
@@ -53,7 +55,7 @@ pub const KINDS: [&str; 19] = [
 const DETAILS: [(&str, &[&str]); 5] = [
     ("sign_in_failed", &["cancelled", "expired", "refused", "network", "google", "failed"]),
     ("onboarding_step", &["welcome", "provider", "complete"]),
-    ("byok_connect_failed", &["unreachable", "auth", "http", "bad_response"]),
+    ("byok_connect_failed", &["unreachable", "auth", "http", "bad_response", "invalid_configuration", "save_failed"]),
     ("turn_refused", &["no_provider", "provider_missing"]),
     ("turn_replied", &["hook", "own"]),
 ];

@@ -90,6 +90,125 @@ function tile(label, value, sub) {
   ]);
 }
 
+const calendarDay = new Intl.DateTimeFormat("en-US", {
+  year: "numeric", month: "short", day: "numeric", timeZone: "UTC",
+});
+const calendarMonth = new Intl.DateTimeFormat("en-US", {
+  year: "numeric", month: "long", timeZone: "UTC",
+});
+const activationPercent = new Intl.NumberFormat("en-US", {
+  style: "percent", maximumFractionDigits: 1,
+});
+let providerActivation = null;
+
+function providerPeriodLabel(period, view) {
+  const start = new Date(period.start);
+  if (view === "monthly") return calendarMonth.format(start);
+  if (view === "weekly") {
+    const lastDay = new Date(Date.parse(period.end) - 1);
+    return calendarDay.formatRange(start, lastDay);
+  }
+  return calendarDay.format(start);
+}
+
+function activationRate(rate) {
+  return rate === null ? "—" : activationPercent.format(rate);
+}
+
+function weeklyActivationStatus(period, target) {
+  const { rate } = period.accounts;
+  if (rate === null) return "No eligible accounts";
+  if (period.inProgress) return rate >= target ? "At goal so far" : "Below goal so far";
+  return rate >= target ? "Met" : "Missed";
+}
+
+const PROVIDER_FAILURE_LABELS = {
+  auth: "API key or access refused",
+  unreachable: "Provider unreachable",
+  http: "Provider returned an HTTP error",
+  bad_response: "No usable model list",
+  invalid_configuration: "Invalid connection details",
+  save_failed: "Could not save the provider",
+  unknown: "Reason unavailable",
+};
+
+function renderWeeklyProviderFunnel(accounts, funnel) {
+  if (!funnel) return;
+  const stages = [
+    ["Eligible accounts", accounts.eligible],
+    ["Reached provider setup", funnel.reached],
+    ["Attempted to connect", funnel.attempted],
+    ["Hit a connection error", funnel.failed],
+    ["Connected a first provider", accounts.connected],
+  ];
+  $("#provider-funnel-stages").replaceChildren(table(
+    [{ label: "Stage" }, { label: "Accounts", num: true }, { label: "% of eligible", num: true }],
+    stages.map(([label, count]) => [label, fmt(count), activationRate(accounts.eligible ? count / accounts.eligible : null)]),
+  ));
+  const errors = $("#provider-funnel-errors");
+  if (funnel.failureReasons.length) {
+    errors.replaceChildren(table(
+      [{ label: "Error reason" }, { label: "Accounts", num: true }, { label: "Still unconnected", num: true }],
+      funnel.failureReasons.map(({ reason, accounts, unconnected }) => [
+        PROVIDER_FAILURE_LABELS[reason] ?? PROVIDER_FAILURE_LABELS.unknown, fmt(accounts), fmt(unconnected),
+      ]),
+    ));
+  } else {
+    errors.replaceChildren(el("p", { class: "hint", text: "No connection errors reported this week." }));
+  }
+  $("#provider-activation-funnel").hidden = false;
+}
+
+function renderProviderActivation() {
+  if (!providerActivation) return;
+  const { views, weeklyTarget } = providerActivation;
+  const currentWeek = views.weekly[0];
+  const { accounts } = currentWeek;
+  $("#provider-activation-kpi").replaceChildren(
+    tile(
+      `${providerPeriodLabel(currentWeek, "weekly")} · Week in progress`,
+      activationRate(accounts.rate),
+      `${fmt(accounts.connected)} of ${fmt(accounts.eligible)} eligible accounts connected · ${weeklyActivationStatus(currentWeek, weeklyTarget)}`,
+    ),
+    tile("Weekly goal", activationRate(weeklyTarget), "First personal provider connections"),
+  );
+  renderWeeklyProviderFunnel(accounts, providerActivation.weeklyFunnel);
+
+  const view = $("#provider-activation-view").value;
+  const columns = [
+    { label: "Period" },
+    { label: "Eligible accounts", num: true },
+    { label: "Connected", num: true },
+    { label: "Rate", num: true },
+  ];
+  if (view === "weekly") columns.push({ label: "Weekly goal" });
+  columns.push({ label: "Anonymous installs", num: true });
+  $("#provider-activation-history").replaceChildren(table(columns, views[view].map((period) => {
+    const { accounts, anonymous } = period;
+    const label = providerPeriodLabel(period, view);
+    const row = [
+      period.inProgress ? `${label} · In progress` : label,
+      fmt(accounts.eligible),
+      fmt(accounts.connected),
+      activationRate(accounts.rate),
+    ];
+    if (view === "weekly") row.push(weeklyActivationStatus(period, weeklyTarget));
+    row.push(`${fmt(anonymous.connected)} / ${fmt(anonymous.eligible)} · ${activationRate(anonymous.rate)}`);
+    return row;
+  })));
+}
+
+async function loadProviderActivation() {
+  try {
+    const response = await fetch("/api/admin/provider-activation", { credentials: "same-origin" });
+    if (!response.ok) throw new Error("provider activation");
+    providerActivation = await response.json();
+    renderProviderActivation();
+  } catch {
+    $("#provider-activation-history").textContent = "Could not load provider connections.";
+  }
+}
+
 function render(data) {
   const { accounts, devices, usage, funnel } = data;
 
@@ -242,6 +361,8 @@ const EVENT_LABELS = {
   onboarding_step: "Onboarding step",
   byok_saved: "Saved a personal endpoint",
   byok_removed: "Removed a personal endpoint",
+  byok_setup_opened: "Opened provider setup",
+  byok_connect_started: "Attempted to connect a provider",
   byok_connect_failed: "Personal endpoint failed to connect",
   byok_turn: "Personal endpoint answered a turn",
   byok_models_loaded: "Loaded personal endpoint models",
@@ -575,6 +696,7 @@ async function load() {
     showSignIn(false);
     $("#app").hidden = false;
     render(data);
+    void loadProviderActivation();
     void loadPeople();
   } catch {
     note.textContent = "Could not reach the account service.";
@@ -605,6 +727,7 @@ async function loadLately() {
 }
 
 $("#lately-hours").addEventListener("change", () => void loadLately());
+$("#provider-activation-view").addEventListener("change", renderProviderActivation);
 
 async function boot() {
   try {

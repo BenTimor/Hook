@@ -83,6 +83,7 @@ export function WorkspaceOnboarding({ auth, setAuth, maximized, setup }: {
     onRetry={() => void setup.prepare()} onConnectInstead={setup.connect} onBack={back} onSkip={setup.skip}
     providerForm={<ModelProviders providers={[]} description={null} variant="onboarding"
       discoverModels={api.customModels} saveProvider={setup.finish} deleteProvider={async () => {}}
+      onSetupEvent={api.trackProviderSetup}
       backLabel={auth?.signedIn ? "Sign out" : "Back"} onBack={back}
     />}
   />;

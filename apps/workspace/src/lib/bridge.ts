@@ -8,6 +8,7 @@ import type {
   ImportSummaryInfo,
   InstalledExtensionInfo,
   MemoryViewInfo,
+  ProviderSetupEvent,
   SettingsProjectInfo,
   SettingsTrashedProjectInfo,
   UpdateInfoLike,
@@ -1227,6 +1228,9 @@ const desktopApi = {
       ? invoke<SettingsView>("set_analytics_enabled", { enabled })
       : Promise.resolve(demoSettingsView());
   },
+
+  trackProviderSetup: (...[kind, detail]: ProviderSetupEvent): Promise<void> =>
+    isTauri() ? invoke<void>("track_event", { kind, detail: detail ?? null }) : Promise.resolve(),
 
   setAdvancedMode: (enabled: boolean): Promise<SettingsView> => {
     if (!isTauri()) demoAdvancedMode = enabled;

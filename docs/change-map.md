@@ -665,7 +665,11 @@ Contents:
   `invalid_detail` outside the list); it lands in the `detail` column of both
   event tables. A window-driven event (the onboarding steps in `useChatStore`
   and `useMobileChat`) reaches the same registry through the `track_event`
-  command. `app_opened`
+  command. The shared provider form emits setup views and submissions that the
+  native apps forward through the same command. The browser tabs use their
+  analytics clients, and Hook Browser uses the `providers-analytics` settings
+  action. Provider lookup and save failures send a closed reason code.
+  `app_opened`
   and `app_resumed` have helpers of their own: `analytics::app_opened(state)`
   reports one launch — at boot as the account, the local install, or, on the
   sign-in screen, an anonymous `guest` — and `app_resumed` (called from the
@@ -911,8 +915,8 @@ Contents:
   (`chrome://hook-settings`, `browser/ui/settings.tsx`, `hook_settings_ui.*`,
   `resources/settings.html`, patches `0026`/`0027`), the product's preferences
   (`GET`/`POST /settings`: theme, advanced mode, compaction) and the settings
-  actions (`POST /settings/action`: memory, cloud sync, model endpoints, sign
-  out). Those call the functions in `crates/hook-core/src/preferences.rs`, which
+  actions (`POST /settings/action`: memory, cloud sync, model endpoints, provider
+  analytics, sign out). The preference writes use `crates/hook-core/src/preferences.rs`, which
   are the same bodies the Tauri commands in `commands.rs` delegate to — they live
   outside `commands.rs` because `hook-host` links hook-core with
   `default-features = false` and `commands` does not exist there. A message's

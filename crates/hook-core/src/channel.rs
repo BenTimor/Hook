@@ -81,7 +81,7 @@ pub trait ChannelBackend: Send + Sync {
         Box::pin(async { Err("This host cannot change settings from Hook Browser.".into()) })
     }
     /// One of the Settings page's other actions — `memory`, `sync`, `sync-set`,
-    /// `sync-now`, `providers-save`, `providers-delete`, `providers-models`,
+    /// `sync-now`, `providers-save`, `providers-delete`, `providers-models`, `providers-analytics`,
     /// `sign-out` — with its own JSON body. `Ok(None)` is a host that does not
     /// know the action.
     fn settings_action(
@@ -439,6 +439,14 @@ impl ChannelBackend for LiveBackend {
                     )
                     .await?;
                     Ok(Some(json!({ "models": models })))
+                }
+                "providers-analytics" => {
+                    let kind = body.get("kind").and_then(Value::as_str).unwrap_or_default();
+                    if matches!(kind, "byok_setup_opened" | "byok_connect_started" | "byok_connect_failed") {
+                        let detail = body.get("detail").and_then(Value::as_str);
+                        crate::analytics::track_detail(state, kind, detail);
+                    }
+                    Ok(Some(json!({})))
                 }
                 "sign-out" => {
                     let view = crate::preferences::sign_out(state).await;

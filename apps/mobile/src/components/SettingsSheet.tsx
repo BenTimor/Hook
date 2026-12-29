@@ -44,6 +44,7 @@ function ProviderForm() {
       saveProvider={saveProvider}
       deleteProvider={deleteProvider}
       discoverModels={mobile.customModels}
+      onSetupEvent={mobile.trackEvent}
       layout="phone"
       FallbackDialog={PhoneModelFallbackDialog}
       description="Connect an OpenAI-compatible provider with tool calling. Keys are stored in this app and sent only to their provider. Available models appear in the chat's model picker."

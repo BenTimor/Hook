@@ -29,6 +29,31 @@
       <div id="app" hidden>
         <section id="tiles" class="tiles"></section>
 
+        <section class="card" aria-labelledby="provider-activation-heading">
+          <div class="card-head">
+            <h2 id="provider-activation-heading">First provider connection</h2>
+            <label class="hint">
+              View
+              <select id="provider-activation-view">
+                <option value="daily">Daily</option>
+                <option value="weekly" selected>Weekly</option>
+                <option value="monthly">Monthly</option>
+              </select>
+            </label>
+          </div>
+          <div id="provider-activation-kpi" class="tiles" aria-live="polite"></div>
+          <section id="provider-activation-funnel" aria-labelledby="provider-funnel-heading" hidden>
+            <h3 id="provider-funnel-heading">This week’s connection funnel</h3>
+            <div class="two">
+              <div id="provider-funnel-stages" class="table-scroll"></div>
+              <div id="provider-funnel-errors" class="table-scroll"></div>
+            </div>
+            <p class="hint provider-activation-hint">Later steps also count toward earlier steps. An account can hit more than one error and still connect.</p>
+          </section>
+          <p class="hint provider-activation-hint">Eligible accounts opened Hook with no prior observed provider history. The first personal provider saved in the period counts as a connection. The weekly goal applies to signed-in accounts, excluding owners. Anonymous installs are reported separately. Periods use UTC, with weeks starting on Monday.</p>
+          <div id="provider-activation-history" class="table-scroll">Loading provider connections…</div>
+        </section>
+
         <section class="card" id="lately-card">
           <div class="card-head">
             <h2>Lately</h2>

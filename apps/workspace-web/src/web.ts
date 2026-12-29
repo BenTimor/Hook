@@ -31,10 +31,12 @@ import {
   type AccountUser,
 } from "@hook/account";
 import { applyTheme, cachedTheme } from "@hook/ui";
+import { providerHttpFailure } from "@hook/chat";
 import type {
   DevicesViewInfo,
   MemoryEntryInfo,
   MemoryViewInfo,
+  ProviderSetupEvent,
 } from "@hook/chat";
 import { version as productVersion } from "../../workspace/package.json";
 
@@ -84,6 +86,7 @@ async function authStatus(): Promise<AuthView> {
   try {
     const session = await getWebSession();
     setToken(session?.token ?? null);
+    if (session && !reportedOpening) reportedOpening = trackAnalytics("app_opened");
     return session ? signedIn(session.user) : signedOut();
   } catch {
     return signedOut("We couldn’t check your Hook account. Try again.");
@@ -123,13 +126,27 @@ async function providerEntry(): Promise<ProviderEntry | null> {
 }
 
 const ANALYTICS_ENABLED_KEY = "hook.workspace.web.analytics.enabled";
+let analyticsPreference: boolean | null = null;
+let reportedOpening = false;
 
 function analyticsEnabled(): boolean {
+  if (analyticsPreference !== null) return analyticsPreference;
   try {
     return localStorage.getItem(ANALYTICS_ENABLED_KEY) !== "off";
   } catch {
     return true;
   }
+}
+
+function trackAnalytics(kind: "app_opened" | "byok_saved" | ProviderSetupEvent[0], detail?: string): boolean {
+  if (!analyticsEnabled() || !token()) return false;
+  if (import.meta.env.DEV && !import.meta.env.VITE_HOOK_API?.trim()) return false;
+  void request("POST", "/api/events", JSON.stringify({
+    kind, detail, product: "workspace", appVersion: productVersion,
+  })).catch(() => {
+    // Analytics never interrupts opening Workspace or saving a provider.
+  });
+  return true;
 }
 
 async function settings(): Promise<SettingsView> {
@@ -185,7 +202,7 @@ async function putProvider(
   const entries = await providerEntries();
   if (!input && !entries.length) return settings();
   const id = input?.id || `provider_${Date.now().toString(36)}`;
-  await request(
+  const { body } = await request(
     "PUT",
     "/api/provider/",
     JSON.stringify({
@@ -202,6 +219,8 @@ async function putProvider(
         : null,
     }),
   );
+  const saved = body as { provider?: { hasKey?: boolean }; unchanged?: boolean } | null;
+  if (input && saved?.provider?.hasKey && !saved.unchanged) trackAnalytics("byok_saved");
   return settings();
 }
 
@@ -557,7 +576,10 @@ async function customModels(
     ? (await providerEntries()).find((entry) => entry.id === providerId) ?? null
     : null;
   const root = (baseUrl.trim() || saved?.baseUrl || "").replace(/\/+$/, "");
-  if (!root) throw new Error("Enter the endpoint's address first.");
+  if (!root) {
+    trackAnalytics("byok_connect_failed", "invalid_configuration");
+    throw new Error("Enter the endpoint's address first.");
+  }
   const key = apiKey.trim() || saved?.apiKey || "";
   const relayed = /^https:\/\//i.test(root);
   let response: Response;
@@ -570,11 +592,15 @@ async function customModels(
       credentials: "omit",
     });
   } catch {
+    trackAnalytics("byok_connect_failed", "unreachable");
     throw new Error(
       "That endpoint did not answer a call from this page. Add the provider in Hook on your computer instead — it travels to this account.",
     );
   }
-  if (!response.ok) throw new Error(`The endpoint answered ${response.status}.`);
+  if (!response.ok) {
+    trackAnalytics("byok_connect_failed", providerHttpFailure(response.status));
+    throw new Error(`The endpoint answered ${response.status}.`);
+  }
   const body = (await response.json().catch(() => null)) as
     | { data?: ({ id?: string } | string)[]; models?: ({ id?: string } | string)[] }
     | ({ id?: string } | string)[]
@@ -590,7 +616,10 @@ async function customModels(
     .map((entry) => (typeof entry === "string" ? entry : entry?.id))
     .filter((id): id is string => Boolean(id && id.trim()))
     .map((id) => (id as string).trim());
-  if (!ids.length) throw new Error("That endpoint listed no models.");
+  if (!ids.length) {
+    trackAnalytics("byok_connect_failed", "bad_response");
+    throw new Error("That endpoint listed no models.");
+  }
   return [...new Set(ids)];
 }
 
@@ -694,12 +723,16 @@ export function installWebWorkspace(): void {
       return settings();
     },
     async setAnalyticsEnabled(enabled) {
+      analyticsPreference = enabled;
       try {
         localStorage.setItem(ANALYTICS_ENABLED_KEY, enabled ? "on" : "off");
       } catch {
         // A browser refusing storage keeps the answer for this page only.
       }
       return settings();
+    },
+    async trackProviderSetup(...[kind, detail]) {
+      trackAnalytics(kind, detail);
     },
     async setAdvancedMode(enabled) {
       await request(

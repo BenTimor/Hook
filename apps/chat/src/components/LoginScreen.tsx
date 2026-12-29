@@ -18,6 +18,7 @@ export function LoginScreen({ maximized }: { maximized: boolean }) {
     onConnectInstead={state.openProviderOnboarding} onBack={back} onSkip={state.skipOnboarding}
     providerForm={<ModelProviders
       providers={[]} description={null} variant="onboarding" discoverModels={api.customModels}
+      onSetupEvent={api.trackEvent}
       saveProvider={async (input) => { await state.saveProvider(input); await state.finishOnboarding(); }}
       deleteProvider={async () => {}} backLabel={auth?.signedIn ? "Sign out" : "Back"} onBack={back}
     />}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, Cpu, Eye, EyeOff, KeyRound, Pencil } from "lucide-react";
 import { ModelFallbackDialog } from "@hook/ui";
 
@@ -22,6 +22,17 @@ export interface ModelProviderInput {
   models?: string[];
 }
 
+export type ProviderFailureReason =
+  | "unreachable" | "auth" | "http" | "bad_response" | "invalid_configuration" | "save_failed";
+
+export type ProviderSetupEvent =
+  | [kind: "byok_setup_opened" | "byok_connect_started"]
+  | [kind: "byok_connect_failed", detail: ProviderFailureReason];
+
+export function providerHttpFailure(status: number): ProviderFailureReason {
+  return status === 401 || status === 403 ? "auth" : "http";
+}
+
 function errorText(error: unknown): string {
   if (typeof error === "string") return error;
   if (error instanceof Error) return error.message;
@@ -35,6 +46,7 @@ export function ModelProviders({
   saveProvider,
   deleteProvider,
   discoverModels,
+  onSetupEvent,
   layout = "desktop",
   FallbackDialog = ModelFallbackDialog,
   variant = "settings",
@@ -46,6 +58,7 @@ export function ModelProviders({
   saveProvider: (input: ModelProviderInput) => Promise<void>;
   deleteProvider: (id: string) => Promise<void>;
   discoverModels: (baseUrl: string, apiKey: string, providerId?: string | null) => Promise<string[]>;
+  onSetupEvent?: (...event: ProviderSetupEvent) => void | Promise<void>;
   layout?: "desktop" | "phone";
   /** A phone supplies its native Back handler around the shared dialog. */
   FallbackDialog?: typeof ModelFallbackDialog;
@@ -67,11 +80,25 @@ export function ModelProviders({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const request = useRef(0);
+  const reportedForm = useRef(false);
 
   const current = providers.find((provider) => provider.id === editing) ?? null;
 
   // A cancelled lookup must not save a provider later, or repaint another form.
   useEffect(() => () => { request.current += 1; }, []);
+
+  const reportSetup = useCallback(async (...event: ProviderSetupEvent) => {
+    try { await onSetupEvent?.(...event); } catch { /* The provider form works without analytics. */ }
+  }, [onSetupEvent]);
+
+  useEffect(() => {
+    if (!formOpen || editing) {
+      reportedForm.current = false;
+    } else if (!reportedForm.current) {
+      reportedForm.current = true;
+      void reportSetup("byok_setup_opened");
+    }
+  }, [editing, formOpen, reportSetup]);
 
   const reset = () => {
     request.current += 1;
@@ -125,6 +152,7 @@ export function ModelProviders({
         ? "Provider updated. Your changes are ready to use."
         : `Provider added. ${nextModels.length || 1} model${nextModels.length === 1 || !nextModels.length ? "" : "s"} available in the chat's model picker.`);
     } catch (caught) {
+      if (!editing) void reportSetup("byok_connect_failed", "save_failed");
       if (request.current === ticket) setError(errorText(caught));
     } finally {
       if (request.current === ticket) setBusy(null);
@@ -133,6 +161,7 @@ export function ModelProviders({
 
   const save = async () => {
     if (busy !== null) return;
+    if (!editing) void reportSetup("byok_connect_started");
     const ticket = ++request.current;
     setError(null);
     setNotice(null);
@@ -261,7 +290,9 @@ export function ModelProviders({
       ) : null}
 
       {formOpen ? (
-        <form className="provider-form" onSubmit={(event) => {
+        <form className="provider-form" onInvalidCapture={() => {
+          if (!editing) void reportSetup("byok_connect_failed", "invalid_configuration");
+        }} onSubmit={(event) => {
           event.preventDefault();
           if (layout === "phone" && document.activeElement instanceof HTMLElement) {
             document.activeElement.blur();

@@ -132,6 +132,7 @@ export function Onboarding() {
               variant="onboarding"
               layout="phone"
               discoverModels={mobile.customModels}
+              onSetupEvent={mobile.trackEvent}
               saveProvider={async (input) => {
                 await saveProvider(input);
                 await finishOnboarding();
