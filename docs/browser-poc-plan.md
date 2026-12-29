@@ -417,7 +417,16 @@ someone installs, split by what only a decision can unblock.
   which construction and with which review.
 - **The tabstrip.** Restyle it in Views (expensive, C++) or keep it close to
   upstream.
-- **Which surfaces ship as WebUI** beyond New Tab, the dock and sign-in.
+- **Which surfaces ship as WebUI** — decided, and already what the code does:
+  Chromium's split. Views stay the frame (tab strip, toolbar, omnibox); WebUI is
+  every surface. Ours are the New Tab page (`chrome://hook-newtab`),
+  `chrome://hook` (the seam), the dock (`chrome://hook-panel`), the sign-in card
+  and Hook's own settings page (`chrome://hook-settings`, reached from the Hook
+  entry in `chrome://settings`). Every other page — settings, history,
+  bookmarks, downloads, passwords, extensions, print preview, the PDF viewer —
+  stays Chromium's own WebUI with the branded strings from `0011-branding`.
+  Nothing stock is rebuilt for v1: each custom page is a standing rebase cost
+  on the four-week Chromium train; revisit only a page that proves wrong in use.
 - **The release channel.** Decided: ride Chromium's train. A few hours every four
   weeks — `browser:sync`, the patch stack, a rebuild — is affordable and is the only
   answer that does not ship a known-vulnerable browser. What that means in practice:
@@ -514,4 +523,10 @@ is instead of here:
   browser starts its own `hook-host` (`Product::Browser`, `%APPDATA%\app.hook.browser`,
   no Tauri), and `browser:smoke --host` proves the launch, the descriptor and the
   reaping. What is left there is packaging (`docs/browser-host.md`, step 5).
-- Which surfaces ship as WebUI beyond New Tab, the dock and sign-in.
+- ~~Which surfaces ship as WebUI beyond New Tab, the dock and sign-in.~~
+  Decided: Chromium's split, as built — Views for the frame; WebUI for every
+  surface, with Hook's own pages limited to New Tab, `chrome://hook`, the dock
+  side panel, the sign-in card and Hook's settings page; every other Chromium
+  page (settings, history, bookmarks, downloads, passwords, extensions, print
+  preview, PDF viewer) stays upstream WebUI with the branded strings from
+  `0011-branding`.
