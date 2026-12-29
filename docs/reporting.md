@@ -20,7 +20,7 @@ Review and resolve them on the server:
 ```
 
 The Store requires this mechanism (policy 11.16); see
-[Microsoft Store (MSIX)](microsoft-store.md). Both HookChat and HookWorkspace
+[Microsoft Store (MSIX)](microsoft-store.md). Both Hook Chat and Hook Workspace
 carry the listing disclosure and the Partner Center declaration.
 
 A preview can also show something a *person* wrote — a task's comments, a

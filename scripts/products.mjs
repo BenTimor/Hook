@@ -27,10 +27,11 @@ export const PRODUCTS = {
      * The name this product is listed under in the Microsoft Store, and the
      * DisplayName of its MSIX package. It is not the app's own name: the
      * window, the executable and the tray still say Hook, and the data folder
-     * (`app.hook.chat`) is unchanged by a Store rename, so a HookChat install
-     * finds the conversations a HookCode install wrote.
+     * (`app.hook.chat`) is unchanged by a Store rename, so a Hook Chat install
+     * finds the conversations a HookCode install wrote. The Store name was
+     * HookChat from 0.6.7 to 0.6.12; "Hook Chat" was reserved 29 Dec 2026.
      */
-    storeName: "HookChat",
+    storeName: "Hook Chat",
     /** Executable name inside target/release. */
     binary: "Hook",
     /** Tauri bundle identifier — also the %APPDATA% folder name. */
@@ -47,10 +48,12 @@ export const PRODUCTS = {
     /**
      * The reserved Partner Center name, and the package's DisplayName and file
      * name. Partner Center validates it against the reservation character for
-     * character, and "Hook Workspace" (with a space) was refused: the listing is
-     * `HookWorkspace`. The executable and the window still say Hook Workspace.
+     * character. The first reservation was `HookWorkspace` (no space) because
+     * "Hook Workspace" was refused then; "Hook Workspace" was reserved on
+     * 29 Dec 2026 and is the listing now. The executable and the window always
+     * said Hook Workspace.
      */
-    storeName: "HookWorkspace",
+    storeName: "Hook Workspace",
     binary: "Hook Workspace",
     identifier: "app.hook.workspace",
     msix: "msix/workspace",

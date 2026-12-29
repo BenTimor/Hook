@@ -149,7 +149,7 @@ pnpm typecheck                    # every package + the landing page (the only s
 pnpm app:build                    # chat build: NSIS on Windows, .app/.dmg on macOS
                                   # (fetches the engine; MinGit only on Windows)
 pnpm workspace:app:build          # Workspace NSIS installer (Windows)
-pnpm app:msix                     # HookChat MSIX for the Microsoft Store (unsigned)
+pnpm app:msix                     # Hook Chat MSIX for the Microsoft Store (unsigned)
 pnpm workspace:app:msix           # Hook Workspace MSIX; both are built on demand
 pnpm version:bump patch           # patch|minor|major, add --product workspace
 pnpm release                      # build + publish installers (-- --dry-run, -- --store)
@@ -234,7 +234,7 @@ A release build is the installed product and is never redirected on its own.
 **The shared folder — `account.json`, `memory/` and the browser channel
 descriptor — is `%USERPROFILE%\.hook` on Windows, not `%APPDATA%\app.hook`.** MSIX
 redirects a package's AppData writes into a private per-package folder, so a
-shared file kept there would give HookChat and Hook Workspace one copy each: two
+shared file kept there would give Hook Chat and Hook Workspace one copy each: two
 sign-ins and two device ids for one computer. Outside `AppData` every package
 writes it as an ordinary file, which is what lets one sign-in serve every product
 without the `unvirtualizedResources` capability Microsoft refused. Product data
@@ -497,18 +497,20 @@ Three shapes cover most of them:
   `uap17:UpdateWhileInUse=defer` (Windows 11 24H2+, ignorable before it) and
   `open_store_update` closes Hook before opening the Store page. Keep both, the
   namespace in `IgnorableNamespaces`, and `scripts/msix.test.mjs` green. The
-  Store product name for the chat app is **HookChat** and for the second
-  product **HookWorkspace** (one word: Partner Center validates the DisplayName
-  against the reservation, and "Hook Workspace" with a space was refused); both
-  are `storeName` in `scripts/products.mjs`,
-  which fills the manifests. A rename changes `storeName` and the manifest's
-  `DisplayName`, never `Identity.Name`: Partner Center keeps a package's
-  identity, so HookChat is still `BenTimor.HookCode` with the old Store id and
-  its 0.6.7 updates the 0.6.3 install in place. The app UI stays Hook, and the
-  data folder stays `app.hook.chat`, so a renamed listing reads what the old one
-  wrote. Each product's listing id is its own (`[update.store_ids]`), because a
-  packaged Workspace that opened the chat app's page would offer an app the
-  reader does not own.
+  Store product name for the chat app is **Hook Chat** and for the second
+  product **Hook Workspace**; both are `storeName` in `scripts/products.mjs`,
+  which fills the manifests. The reservations were `HookChat` and
+  `HookWorkspace` from 0.6.7 to 0.6.12 ("Hook Workspace" with a space had been
+  refused then); "Hook Chat" and "Hook Workspace" were reserved in Partner
+  Center's Manage app names on 29 Dec 2026 and set as the dashboard and listing
+  names. A rename changes `storeName` and the manifest's `DisplayName`, never
+  `Identity.Name`: Partner Center keeps a package's identity, so Hook Chat is
+  still `BenTimor.HookCode` with the old Store id and its 0.6.13 updates the
+  0.6.12 install in place. The app UI stays Hook, and the data folder stays
+  `app.hook.chat`, so a renamed listing reads what the old one wrote. Each
+  product's listing id is its own (`[update.store_ids]`), because a packaged
+  Workspace that opened the chat app's page would offer an app the reader does
+  not own.
 - **Store policy 11.16 is mandatory.** Live generative AI needs: the Report
   action on assistant replies, the AI disclosure in the listing, the Partner
   Center declaration, and a way to review reports (`scripts/ai-reports.sh`).

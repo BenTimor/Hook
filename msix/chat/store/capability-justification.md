@@ -1,20 +1,20 @@
-# Capability justifications — HookChat 0.6.9
+# Capability justifications — Hook Chat 0.6.13
 
 Partner Center → your product → the capability questions. Paste one answer per
 field. (These are the chat app's answers; Workspace's are in
 `msix/workspace/store/capability-justification.md`.)
 
-Package: `HookChat-0.6.9-x64.msix`
-Identity: `BenTimor.HookCode` · Publisher `CN=62C8B736-…` · Display name `HookChat`
+Package: `Hook-Chat-0.6.13-x64.msix`
+Identity: `BenTimor.HookCode` · Publisher `CN=62C8B736-…` · Display name `Hook Chat`
 
 ## Why do you need the runFullTrust capability, and how will it be used in your product?
 
-HookChat is a full-trust Win32 desktop application; Partner Center asks for the justification
+Hook Chat is a full-trust Win32 desktop application; Partner Center asks for the justification
 below. **The paragraph under it is one line and one paragraph** — paste it as it is, there
 are no line breaks to clean up. It is under 500 characters.
 
 ```
-HookChat is a Win32 desktop app (Tauri/WebView2), not a sandboxed UWP app, so it needs full trust: to run its AI agent in the project folders the user chooses (with a bundled git), to serve a loopback-only preview of the page it builds, to write PDFs and open pictures through the standard Windows dialogs, and to keep its conversations and Hook's shared account file in the user's own profile. It opens no folder the user did not choose.
+Hook Chat is a Win32 desktop app (Tauri/WebView2), not a sandboxed UWP app, so it needs full trust: to run its AI agent in the project folders the user chooses (with a bundled git), to serve a loopback-only preview of the page it builds, to write PDFs and open pictures through the standard Windows dialogs, and to keep its conversations and Hook's shared account file in the user's own profile. It opens no folder the user did not choose.
 ```
 
 If a reviewer asks for more, these are the four things that trust buys:

@@ -12,7 +12,7 @@ that actually stops someone reselling Hook under Hook's name.
 The following are trademarks of the project owner, and are **not** licensed by
 the AGPL:
 
-- The names **Hook**, **HookChat** and **Hook Workspace**
+- The names **Hook**, **Hook Chat** and **Hook Workspace**
 - The Hook mark and logo, in any form, including the icon sets under
   `apps/*/src-tauri/icons/` and `packages/ui/`
 - **HookCode**, the chat app's Microsoft Store name before 0.6.7, and any
@@ -36,7 +36,7 @@ You may, without asking:
 
 You may not, without written permission:
 
-- Use the name Hook, HookChat or Hook Workspace, or the Hook mark, as the name
+- Use the name Hook, Hook Chat or Hook Workspace, or the Hook mark, as the name
   of your fork, product, company, service, package, app listing or domain.
 - Use the mark in a way that suggests your fork is official, endorsed by, or
   produced by the Hook project.
@@ -45,7 +45,7 @@ You may not, without written permission:
 - Publish a Microsoft Store, App Store, Play Store or package-manager listing
   under a Hook name or mark.
 - Register a domain, social handle or package name that is confusingly similar
-  to Hook, HookChat or hookcode.io.
+  to Hook, Hook Chat or hookcode.io.
 
 ## Why this matters
 
@@ -67,5 +67,5 @@ Contact: **support@hookcode.io**
 ## Legal
 
 This is a summary of the project's position, not legal advice. "Hook",
-"HookChat" and the Hook mark are used by the project owner. All rights not
+"Hook Chat" and the Hook mark are used by the project owner. All rights not
 expressly granted in this file are reserved.

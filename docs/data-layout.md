@@ -11,7 +11,7 @@ same crate without a window, uses `$XDG_DATA_HOME` (or `~/.local/share/`).
 **The shared folder is not in `AppData` on Windows.** It is `%USERPROFILE%\.hook`,
 one level above `AppData`, because a packaged (Microsoft Store, MSIX) app's writes
 under `AppData` are redirected into a private per-package folder: a shared account
-file kept there would give HookChat and Hook Workspace one copy each — two
+file kept there would give Hook Chat and Hook Workspace one copy each — two
 sign-ins and two device ids for one computer. A folder outside `AppData` is
 written as an ordinary file by every package, which is what lets one sign-in
 serve every product without asking Microsoft for the `unvirtualizedResources`

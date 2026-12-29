@@ -37,9 +37,9 @@ Bring your own AI key — chat, agents and Workspace in your pocket.
 Hook is the phone beside your computer: the same conversations, the same Workspace, and the same agent you use at your desk. And it is bring-your-own-key: connect the model provider you already use and pay that provider directly. There is no Hook subscription and no plan to upgrade to.
 
 BRING YOUR OWN KEY
-Hook works with any OpenAI-compatible provider that supports tool calling — a hosted API, a local model server, or a gateway of your own. The key is stored on this phone and sent only to the provider you chose; usage is billed by that provider, not by Hook. Pick a model for each conversation; the picker shows its price and whether it can see pictures. Attach a photo from the camera or your library. Hook sends an image only to a model that accepts one.
+Hook works with any OpenAI-compatible provider that supports tool calling — a hosted API, a local model server, or a gateway of your own. The key is stored on this phone and sent only to the provider you chose, which bills you directly. Pick a model for each conversation; the picker shows its price and whether it can see pictures. Attach a photo from the camera or library; Hook sends it only to a model that accepts pictures.
 
-The first time you open Hook it asks for a provider and its key. Skip for now and the app still opens; the composer asks for a provider before your first message, and Settings → Models adds one later.
+The first time you open Hook it asks for a provider: connect with OpenRouter, pick a preset, or paste an endpoint and key. Skip for now and the app still opens; the composer asks for a provider before your first message, and Settings → Models adds one later.
 
 HOOK'S OWN MODELS ARE OPTIONAL — PREPAID, NOT A SUBSCRIPTION
 If you would rather not manage a key, Hook serves models of its own. They are paid per request from a prepaid credit balance, shown in Settings → Account & Credits. There is no monthly charge, and nothing is locked behind a plan.
@@ -60,14 +60,24 @@ LOCAL WHEN YOU WANT IT
 Continue without an account, add your own provider, and your conversations and settings stay on this phone. Sign in to bring chats, memory, pictures and project metadata across Hook on your computers.
 
 PRIVATE BY DESIGN
-No ads. Usage counts — which version you open and actions like adding a provider or starting a turn — are sent by default to improve Hook, never a message, file, folder path, provider address, model name or API key; turn them off in Settings › Data & Sync. Chats are not used to train models. A request goes to the provider you chose, or to Hook's relay when you spend credits; that provider's privacy policy applies. Every reply has Report, so offensive output can be flagged without leaving the conversation.
+No ads. Usage counts (product, version, provider setup and turns) are sent by default to improve Hook, never a message, file, folder path, provider address, model name or API key; turn them off in Settings › Data & Sync. Uncaught errors go to Sentry with the app version and account or install id, never a message or key. Chats are not used to train models. A request goes to the provider you chose, or to Hook's relay when you spend credits; that provider's privacy policy applies. Every reply has Report, so offensive output can be flagged without leaving the conversation.
 
 AI can be wrong. Check important answers, especially for code, money, health or the law.
 
 Hook is free software under the AGPL-3.0. The desktop app, Hook Workspace and Hook on a phone share one account and one backend.
 ```
 
-## Release notes for 0.1.2 (Play Console → Release → Release notes)
+## Release notes for 0.1.3 (Play Console → Release → Release notes)
+
+```text
+Connect a provider: sign in with OpenRouter, pick a preset (OpenAI, Anthropic, Google, DeepSeek, Ollama and more), or paste any OpenAI-compatible endpoint. Saving keeps setup open for another; Continue starts the chat. Skip for now opens the app, and the composer says what to add until a provider or Hook credits exist.
+
+Chats open on their newest messages and load older history as you scroll. Long conversations fold at your threshold, and the agent is reminded before the window fills.
+```
+
+### 0.1.2
+
+(Shipped to Production on 28 Dec 2026.)
 
 ```text
 Start with your own key: the first screen now asks you to connect your own model provider and API key. Skip it and Hook still opens — the chat asks for a provider before your first message.

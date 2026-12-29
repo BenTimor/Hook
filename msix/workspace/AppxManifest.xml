@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Template for HookWorkspace's Microsoft Store identity.
+  Template for Hook Workspace's Microsoft Store identity.
   scripts/build-msix.mjs for the workspace product fills the placeholders from
   msix/workspace/identity.json and the product's package.json.
 
@@ -59,7 +59,7 @@
            around the rounded mark. See msix/chat/AppxManifest.xml. -->
       <uap:VisualElements
         DisplayName="{{DISPLAY_NAME}}"
-        Description="HookWorkspace — projects, boards, tasks and documents, with Hook beside them."
+        Description="Hook Workspace — projects, boards, tasks and documents, with Hook beside them."
         BackgroundColor="#171716"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png"
@@ -73,7 +73,7 @@
     <!-- A full-trust desktop app: its window, its folders and its save dialogs.
 
          `unvirtualizedResources` is deliberately not requested. The account file
-         — one sign-in and one device id shared with HookChat on this machine —
+         — one sign-in and one device id shared with Hook Chat on this machine —
          needs to escape the per-package AppData redirection MSIX applies, and it
          does that by living at `%USERPROFILE%\.hook` rather than in `AppData`
          (`hook-core`'s `lib::shared_dir`). Workspace's own cache, its chats and

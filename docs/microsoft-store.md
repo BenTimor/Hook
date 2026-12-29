@@ -2,27 +2,28 @@
 
 The second channel: Partner Center identities, the packages, the taskbar icon, Store updates and policy 11.16.
 
-Hook ships two desktop products to the Microsoft Store: **HookChat** (the chat
-app) and **HookWorkspace**. They are separate listings, separate packages and
+Hook ships two desktop products to the Microsoft Store: **Hook Chat** (the chat
+app) and **Hook Workspace**. They are separate listings, separate packages and
 separate Store ids, under one account, one publisher and one Partner Center
-registration. Microsoft signs the uploads with its own certificate, so Store
+registration. They were listed as HookChat and HookWorkspace until 0.6.13
+(0.1.14), when Partner Center accepted the names with a space. Microsoft signs the uploads with its own certificate, so Store
 installs never see a SmartScreen prompt even though the direct installer is
 unsigned. This is a second channel, not a replacement.
 
 The directory `apps/chat` is still the chat app and `apps/workspace` is still
 Workspace. Only the *Store name* changes: the executable, the window, the tray
-and the `%APPDATA%` folder (`app.hook.chat`) keep saying Hook, so a HookChat
+and the `%APPDATA%` folder (`app.hook.chat`) keep saying Hook, so a Hook Chat
 listing reads the conversations a HookCode install wrote. That name and the
 package filename both come from `storeName` in `scripts/products.mjs`, which is
 the one place to change if a product is renamed again.
 
 ## One-time setup (Partner Center)
 
-| | HookChat | HookWorkspace |
+| | Hook Chat | Hook Workspace |
 | --- | --- | --- |
-| Partner Center name | `HookChat` | `HookWorkspace` |
+| Partner Center name | `Hook Chat` | `Hook Workspace` |
 | Identity name | `BenTimor.HookCode` | `BenTimor.HookWorkspace` |
-| Display name | `HookChat` | `HookWorkspace` |
+| Display name | `Hook Chat` | `Hook Workspace` |
 | Publisher | `CN=62C8B736-…` | same account, same publisher |
 | Identity file | `msix/chat/identity.json` | `msix/workspace/identity.json` |
 | Listing id | `[update] store_ids.chat` + `release.config.json` `store.productId` | `[update] store_ids.workspace` + `products.workspace.store.productId` |
@@ -34,16 +35,18 @@ the one place to change if a product is renamed again.
    documents) and a business-domain email; an Individual account verifies with
    an ID and selfie. Both are free.
 2. Partner Center → Apps and Games → New product → **MSIX or PWA app** → reserve
-   the name. HookChat and HookWorkspace are two products, not two submissions
-   of one.
+   the name. Hook Chat and Hook Workspace are two products, not two submissions
+   of one. A name with a space is reserved on the product's **Manage app names**
+   page ("Reserve more names"), then set as dashboard name and chosen as the
+   listing's Product name.
 3. On each product's **Package identity** page, copy the Identity Name, the
    Publisher (`CN=…`) and the Store ID (`9N…`).
 4. Put the identity in `msix/<product>/identity.json` (identity name, publisher
    and a publisher display name). The two products share the publisher string;
    it belongs to the account, not to a listing.
 5. Put each Store ID in the two places that carry it. A packaged build reads the
-   compiled-in copy, and the website reads the committed one. Today HookChat is
-   `9NX9J93HP25M` (the id it kept through the rename) and HookWorkspace is
+   compiled-in copy, and the website reads the committed one. Today Hook Chat is
+   `9NX9J93HP25M` (the id it kept through the rename) and Hook Workspace is
    `9P8M5Z8NPQNJ`:
 
    ```toml
@@ -54,9 +57,9 @@ the one place to change if a product is renamed again.
 
    ```json
    {
-     "store": { "productId": "9NX9J93HP25M", "latest": "0.6.7", "minimumVersion": "0.6.1" },
+     "store": { "productId": "9NX9J93HP25M", "latest": "0.6.12", "minimumVersion": "0.6.1" },
      "products": {
-       "workspace": { "store": { "productId": "9P8M5Z8NPQNJ", "latest": "0.1.9", "minimumVersion": "0.1.0" } }
+       "workspace": { "store": { "productId": "9P8M5Z8NPQNJ", "latest": "0.1.13", "minimumVersion": "0.1.0" } }
      }
    }
    ```
@@ -71,19 +74,16 @@ the one place to change if a product is renamed again.
    object, so nothing can offer the listing until the id is filled. Two
    products are two listings, and each opens its own page — never the other's.
 
-   `[update] store_id` (one id, the chat app's) is still read as HookChat's
+   `[update] store_id` (one id, the chat app's) is still read as Hook Chat's
    fallback, so a config that predates the split keeps working. It is never
    offered to Workspace.
 
-The website links neither listing for now: while HookChat is being certified the
-pages show the one-line install command instead (see
-[Releasing](releasing.md)), and no page carries an `apps.microsoft.com` or
-`ms-windows-store:` link. The server still reports the listings —
-`/api/waitlist/status` returns `store: { productId, url }` from
-`storeListing()` in `server/releases.mjs` — so a Store button can come back by
-reading that object.
-Whether the listing itself is still restricted is a Partner Center audience
-setting, not something the site decides; Microsoft checks the account there.
+The website pairs each one-line install command with its product's Microsoft
+Store listing (`storeLinks` in `waitlist/publicContent.ts`); the server also
+reports the listings — `/api/waitlist/status` returns `store: { productId, url }`
+from `storeListing()` in `server/releases.mjs`. Whether the listing itself is
+restricted is a Partner Center audience setting, not something the site decides;
+Microsoft checks the account there.
 
 ## Build the package
 
@@ -92,10 +92,10 @@ pnpm app:msix               # chat: fetch Git, build Hook.exe, package it
 pnpm workspace:app:msix     # Workspace: the same, from apps/workspace
 ```
 
-| | HookChat | HookWorkspace |
+| | Hook Chat | Hook Workspace |
 | --- | --- | --- |
-| File | `release/HookChat-<version>-x64.msix` | `release/HookWorkspace-<version>-x64.msix` |
-| Version | `0.6.9.0` | `0.1.11.0` |
+| File | `release/Hook-Chat-<version>-x64.msix` | `release/Hook-Workspace-<version>-x64.msix` |
+| Version | `0.6.13.0` | `0.1.14.0` |
 | Contents | `Hook.exe` + `resources/git` + 46 icon assets | `Hook Workspace.exe` + the same resources and icons |
 
 CI does not package the Store build: it is made here, on demand, from the commit
@@ -112,20 +112,21 @@ submission needs a version higher than the one published before it under the
 same listing, which a `pnpm version:bump patch` per submission already gives you.
 
 **A rename keeps the package identity.** Partner Center never changes a
-product's `Package/Identity/Name`, so HookChat is still `BenTimor.HookCode` with
-the same Store id (`9NX9J93HP25M`) and the same version history: 0.6.7 is an
-update to the 0.6.3 install, not a new listing. Only `DisplayName` — the name in
-Start, the taskbar and the Store — became HookChat, and that comes from
-`storeName` in `scripts/products.mjs`. Do not "fix" the identity to match the
-display name: an upload whose identity does not match the reservation is
-rejected. A genuinely new product (HookWorkspace) gets a new identity and id of
-its own.
+product's `Package/Identity/Name`, so Hook Chat is still `BenTimor.HookCode` with
+the same Store id (`9NX9J93HP25M`) and the same version history: 0.6.7 renamed
+HookCode to HookChat and 0.6.13 renamed HookChat to Hook Chat, both updates to
+the 0.6.3 install, not new listings. Only `DisplayName` — the name in Start, the
+taskbar and the Store — changed, and that comes from `storeName` in
+`scripts/products.mjs`. Do not "fix" the identity to match the display name: an
+upload whose identity does not match the reservation is rejected. Workspace
+keeps `BenTimor.HookWorkspace`; it was listed as HookWorkspace in 0.1.9–0.1.13
+and became Hook Workspace in 0.1.14.
 
 The package declares `runFullTrust` (Hook's engine reads, writes and runs code in
 the user's project folders and serves the local preview; Workspace's window,
 dialogs and project notes) and **nothing else**. `unvirtualizedResources` is
 deliberately not requested — it is a restricted capability Microsoft reviews, and
-it was refused for HookWorkspace. See **The shared folder is outside AppData**
+it was refused for Hook Workspace. See **The shared folder is outside AppData**
 below. Both need the Evergreen WebView2 Runtime, which is preinstalled on Windows
 11 and on Windows 10 machines with Edge; the listing states the requirement.
 
@@ -140,7 +141,7 @@ sign-in serves every Hook product and one computer is one machine on the account
 
 `unvirtualizedResources` was the way that used to be solved (it is the gate on
 `desktop6:FileSystemWriteVirtualization`), and Microsoft refused it for
-HookWorkspace with "remove the restricted capability and resubmit". The folder is
+Hook Workspace with "remove the restricted capability and resubmit". The folder is
 `%USERPROFILE%\.hook` instead — outside `AppData` entirely, where MSIX writes
 through as an ordinary file (`crates/hook-core/src/lib.rs::shared_dir`). The
 capability is not needed to get the sharing, so neither listing asks for it, and
@@ -201,7 +202,7 @@ loses the element, the namespace, a placeholder the packager fills, or the
 
 ## Store policy 11.16: live generative AI
 
-HookChat's replies and sub-agent steps, and anything Workspace's chat writes,
+Hook Chat's replies and sub-agent steps, and anything Workspace's chat writes,
 are created live by a model, so the Store requires four things — all but the
 Partner Center declarations are handled by the app:
 
@@ -222,15 +223,15 @@ always included, so the dialog warns against reporting secrets.
 The Partner Center copy is kept as plain text under `msix/<product>/store/`, one
 file per field, ready to select and paste without Markdown or rich text:
 
-| | HookChat | HookWorkspace |
+| | Hook Chat | Hook Workspace |
 | --- | --- | --- |
 | `short-description.txt` | 216 characters (limit 256) | 218 |
-| `full-description.txt` | about 9,300 characters (limit 10,000) | about 7,600 |
+| `full-description.txt` | 9,992 characters (limit 10,000) | 9,631 |
 | `feature-bullets.txt` | 20 lines, each under 200 characters | 20 |
-| `release-notes.txt` | one section per version, newest first; copy only the newest (0.6.9 is 1,322, limit 1,500) | one section, 0.1.11 (1,084) |
+| `release-notes.txt` | one section per version, newest first; copy only the newest (0.6.13 is 1,175, limit 1,500) | history; copy only the newest (0.1.14 is 965) |
 
-The two `release-notes.txt` files differ on purpose: HookChat keeps its history
-(HookCode sections included — that is what shipped), and HookWorkspace's file
+The two `release-notes.txt` files differ on purpose: Hook Chat keeps its history
+(HookCode sections included — that is what shipped), and Hook Workspace's file
 starts with its first Store release.
 
 `store-logo-300.png` is the 300×300 listing logo, rendered from the product's
@@ -270,8 +271,8 @@ screenshot is meant to show. Clear `localStorage` first: the rail remembers
 which projects were open, so a second run's clicks toggle a row that is already
 expanded.
 
-Search terms for HookChat: AI chat, coding agent, AI assistant, code assistant,
-developer tools, cross-device sync, project sync. For HookWorkspace: project
+Search terms for Hook Chat: AI chat, coding agent, AI assistant, code assistant,
+developer tools, cross-device sync, project sync. For Hook Workspace: project
 management, tasks, kanban, board, notes, documents, Markdown, team, roadmap,
 brainstorm. ("ChatGPT import" is tempting but it is someone else's trademark in
 a keyword field — leave it out unless you want to argue about it.)

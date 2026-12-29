@@ -96,7 +96,7 @@ export const guidePaths = ["/getting-started", "/pricing", "/faq"] as const;
 export type GuidePath = (typeof guidePaths)[number];
 
 export const setupSteps = [
-  { name: "Install Hook on your computer", text: `On Windows, get HookChat from Microsoft Store or run the install command in PowerShell: ${installCommand} — or follow the GitHub quick start to build it from source on Windows or macOS.` },
+  { name: "Install Hook on your computer", text: `On Windows, get Hook Chat from Microsoft Store or run the install command in PowerShell: ${installCommand} — or follow the GitHub quick start to build it from source on Windows or macOS.` },
   { name: "Choose how to start", text: "In the desktop app, select “Continue without an account” to work locally, or sign in for account features." },
   { name: "Connect a model provider", text: "In Settings, open “Your model providers” and select “Add provider.” Enter your OpenAI-compatible endpoint and its API key if required." },
   { name: "Pick a model and start a chat", text: "Use the model picker in the composer. Check that the model supports tool calling if you want to use coding agents." },

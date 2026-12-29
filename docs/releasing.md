@@ -25,33 +25,34 @@ each product is its own listing with its own `store.productId`; see
 ```json
 {
   "minimumVersion": "0.6.1",
-  "store": { "productId": "9NX9J93HP25M", "latest": "0.6.7", "minimumVersion": "0.6.1" },
+  "store": { "productId": "9NX9J93HP25M", "latest": "0.6.12", "minimumVersion": "0.6.1" },
   "products": {
     "workspace": {
-      "store": { "productId": "9P8M5Z8NPQNJ", "latest": "0.1.9", "minimumVersion": "0.1.0" }
+      "store": { "productId": "9P8M5Z8NPQNJ", "latest": "0.1.13", "minimumVersion": "0.1.0" }
     }
   }
 }
 ```
 
-`store.productId` is the `9N…` id of that product's listing. HookChat kept
-`9NX9J93HP25M` through the rename, so its Store button still links the same
-product; an empty id is what a product without a listing reports, and nothing
-can offer the listing until one is filled.
-`store.latest` names the version Microsoft has certified (0.6.7 for HookChat,
-0.1.9 for HookWorkspace) and moves again only after the next submission is
+`store.productId` is the `9N…` id of that product's listing. Hook Chat kept
+`9NX9J93HP25M` through both renames (HookCode, then HookChat, now Hook Chat),
+so its Store button still links the same product; an empty id is what a product
+without a listing reports, and nothing can offer the listing until one is
+filled.
+`store.latest` names the version Microsoft has certified (0.6.12 for Hook Chat,
+0.1.13 for Hook Workspace) and moves again only after the next submission is
 certified; an empty value means Store builds are never told an update exists.
 Its floor is `0.6.1`: a Store install below that is required to update, and one
-above it is offered 0.6.7 as a banner. The server never forces a version its
+above it is offered 0.6.12 as a banner. The server never forces a version its
 channel does not have, so a floor above `store.latest` falls back to it. The
 direct floor is `0.6.1` as well. That channel keeps an index, and hookcode.io
 serves those installers publicly at `GET /api/download/windows` for the
 website's one-line install command (below); a self-hosted deployment can serve
 its own the same way. The two channels lag each other on purpose: 0.6.4 reached only the
 direct channel, and 0.6.7 reached the Store only once Microsoft certified it,
-which is when `store.latest` moved. The HookChat rename kept the listing's
-package identity (`BenTimor.HookCode`) and its Store id, so 0.6.7 was an
-ordinary update to the 0.6.3 install. The Store's own install has a constraint the direct
+which is when `store.latest` moved. The HookChat and Hook Chat renames kept
+the listing's package identity (`BenTimor.HookCode`) and its Store id, so 0.6.7
+and 0.6.13 were ordinary updates to the 0.6.3 install. The Store's own install has a constraint the direct
 channel does not: see
 [Updating a Store install](microsoft-store.md#updating-a-store-install).
 
@@ -84,9 +85,9 @@ refused rather than fetched as a 404.
 
 `0.0.0` never forces an update. The public history lives at
 `https://hookcode.io/api/releases`: versions, each channel's floor and the Store
-listing, never an installer URL. The website links no Store listing for now —
-it shows the install command — and a Store build reads `store.latest` /
-`store.minimumVersion` from it to decide when to send someone to the Store.
+listing, never an installer URL. The website pairs each Store listing with the
+install command, and a Store build reads `store.latest` / `store.minimumVersion`
+from it to decide when to send someone to the Store.
 
 ## macOS builds (local, unsigned)
 

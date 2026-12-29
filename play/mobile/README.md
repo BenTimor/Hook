@@ -8,20 +8,20 @@ the Play package name and cannot change after the first upload.
 
 ## The build
 
-The latest upload, 0.1.2 (28 Dec 2026):
+The latest upload, 0.1.3 (29 Dec 2026):
 
 | | |
 | --- | --- |
-| Artifact | `release/Hook-0.1.2-play.aab` (37 MB) |
+| Artifact | `release/Hook-0.1.3-play.aab` (44 MB) |
 | Also produced at | `apps/mobile/src-tauri/gen/android/app/build/outputs/bundle/universalRelease/app-universal-release.aab` |
 | Package | `app.hook.mobile` |
-| Version name | `0.1.2` |
-| Version code | `1002` |
+| Version name | `0.1.3` |
+| Version code | `1003` |
 | Min SDK | 24 (Android 7.0) |
 | Target / compile SDK | 37 |
 | ABIs | `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` (universal bundle) |
 | Permissions | No runtime permissions. `INTERNET`, plus AndroidX's app-private dynamic-receiver signature permission. |
-| SHA-256 | `0ba921a48148d2f0bbe93ca55d39eb320faab84b132bb3df1068356676aa1e26` |
+| SHA-256 | `513000256af1364c4cdd1f0702c88a91aa8d7146c18dcfea9d0522247670295e` |
 | Upload key SHA-1 | `29:75:50:7A:9E:B5:C3:C7:31:8F:88:AF:15:D5:D8:60:16:31:91:F5` (the same upload key as 0.1.0) |
 
 Uploaded so far, every one through this same upload key:
@@ -30,7 +30,8 @@ Uploaded so far, every one through this same upload key:
 | --- | --- | --- | --- |
 | 0.1.0 | 1000 | `release/Hook-0.1.0-play.aab` (32 MB, SHA-256 `2b2954dc…1c20`) | Internal testing, then Production |
 | 0.1.1 | 1001 | `release/Hook-0.1.1-play.aab` (37 MB) | Production, live 24 Dec 2026 |
-| 0.1.2 | 1002 | `release/Hook-0.1.2-play.aab` (37 MB) | Production — full rollout submitted for review 28 Dec 2026 |
+| 0.1.2 | 1002 | `release/Hook-0.1.2-play.aab` (37 MB) | Production, live 28 Dec 2026 |
+| 0.1.3 | 1003 | `release/Hook-0.1.3-play.aab` (44 MB) | Production, 100% rollout submitted for review 29 Dec 2026 |
 
 `release/` is gitignored: the bundle is a build output, not a repository file.
 `gen/android/` is gitignored too, which is why the signing setup is reproduced
@@ -39,9 +40,31 @@ in `signing/` rather than committed in the Gradle file.
 The native library's `LOAD` segments are 16 KB aligned (`0x4000`), which is the
 Android 15+ requirement; `apps/mobile/src-tauri/build.rs` requests it.
 
+### What was verified for 0.1.3
+
+- `keytool -printcert -jarfile release/Hook-0.1.3-play.aab` reports one signer,
+  `CN=Hook, OU=Mobile, O=Hook, C=US`, valid to 30 Apr 2054, with the upload
+  key's SHA-1 `29:75:50:7A:9E:B5:C3:C7:31:8F:88:AF:15:D5:D8:60:16:31:91:F5` — the same upload key as 0.1.0, 0.1.1 and 0.1.2.
+- `bundletool validate` passes and its manifest names `app.hook.mobile`,
+  `versionCode 1003`, `versionName 0.1.3`, target SDK 37 and only
+  `android.permission.INTERNET` plus AndroidX's app-private
+  `app.hook.mobile.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`. No camera,
+  storage, location or notification permission.
+- The bundle was built from this tree with the same `CI=true` tauri android
+  build (NDK 27.1.12297006, libclang 18) as 0.1.2; `pnpm build` (tsc + vite)
+  ran inside it and passed.
+- The phone's 0.1.3 changes: the first-run provider stage (OpenRouter with a
+  pasted code, the presets grid, the manual form, saving keeps setup open until
+  Continue, Skip for now), chat rows syncing and loading newest-first with
+  history paging, and Sentry error reporting behind the scene.
+- The Store listing was updated with the new full description (OpenRouter,
+  presets, Sentry) and 0.1.3 release notes, and Data safety now declares Crash
+  logs and Diagnostics (collected, required, App functionality + Analytics)
+  for the Sentry error reports.
+
 ### What was verified for 0.1.2
 
-- `keytool -printcert -jarfile release/Hook-0.1.2-play.aab` reports one signer,
+- `keytool -printcert -jarfile release/Hook-0.1.3-play.aab` reports one signer,
   `CN=Hook, OU=Mobile, O=Hook, C=US`, valid to 30 Apr 2054, with the upload
   key's SHA-1 `29:75:50:7A:…:91:F5` — the same upload key as 0.1.0 and 0.1.1.
 - `bundletool validate` passes and its manifest names `app.hook.mobile`,
@@ -176,8 +199,8 @@ certificate's SHA-1 the same way before the rotated build reaches users.
 
 ## Versioning
 
-Tauri maps `0.1.0` to version code `1000`, `0.1.1` to `1001` and `0.1.2` to
-`1002`. Every Play upload needs a higher
+Tauri maps `0.1.0` to version code `1000`, `0.1.1` to `1001`, `0.1.2` to
+`1002` and `0.1.3` to `1003`. Every Play upload needs a higher
 version code than the last one; if this app already has a build in Play Console,
 start higher than its current code. From a clean tree:
 

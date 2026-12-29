@@ -1,3 +1,13 @@
+Hook Chat 0.6.13
+
+HookChat is Hook Chat now: the Store listing, and the name in Start and the taskbar, read with a space. Same app, same account, same conversations.
+
+The first screen connects a provider in one place. Import from this computer takes a provider another tool here already has - OpenCode, Cline, Codex, Pi, Kimi, Qwen, Continue, Claude Code gateways, Gemini CLI, OpenClaw, Aider, environment variables, Ollama or LM Studio - as API keys only. Connect with OpenRouter signs in through your browser, and a grid of presets fills in the endpoint and its key page; saving or importing keeps setup open so more can be added until Continue starts the chat. Skip for now opens the app: the composer says what is missing until a provider is connected or Hook credits exist, and Settings > Models has the same setup.
+
+Long conversations fold at the threshold: a turn that crosses your setting folds before its next request, and ten points before the mark the agent gets a reminder to wrap up and fold first.
+
+Chats open on their newest messages and page older history as you scroll, and Stop or a background job started in another window reaches the one running the turn.
+
 HookChat 0.6.12
 
 A message you send while the agent works steers it: the running reply is cut short, what it already said stays, and your new message is answered next. A script that outlives its step becomes a background job above the composer, with its script, a live clock and Stop; Stop is immediate, and a stopped run keeps its finished rounds with Continue.

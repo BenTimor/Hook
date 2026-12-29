@@ -1778,7 +1778,7 @@ export function AboutSection({
       </p>
 
       <p className="sheet-help">
-        The names Hook, HookChat and Hook Workspace, the Hook mark and
+        The names Hook, Hook Chat and Hook Workspace, the Hook mark and
         hookcode.io are trademarks and are not covered by the license —{" "}
         <button className="about-inline-link" onClick={() => onOpenUrl(TRADEMARK_URL)}>
           a fork must rebrand

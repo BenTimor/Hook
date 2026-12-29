@@ -1,3 +1,13 @@
+Hook Workspace 0.1.14
+
+HookWorkspace is Hook Workspace now: the Store listing, and the name in Start and the taskbar, read with a space.
+
+The standalone window opens the same Welcome to Hook as Hook Chat: connect a provider (import one from this computer, sign in with OpenRouter, or pick a preset), or Skip for now and open Workspace with chat disabled; Add a provider in the composer brings the welcome form back.
+
+Documents zoom like a PDF reader: Ctrl + wheel or Ctrl +/- scales from 50% to 300% around the cursor, the document bar shows the percentage, and Ctrl + 0 returns to 100%. A page break inside a fenced code block closes and reopens the fence, so the export prints no marker.
+
+The chat beside your work loads a conversation's newest messages first and pages older history as you scroll. Stop and background jobs reach the window running the turn. Long conversations fold at your threshold, and the agent is reminded to wrap up before the window fills.
+
 HookWorkspace 0.1.13
 
 Settings now shares the same pages as HookChat: General, Conversations, Account & Credits, Models, Memory, Data & Sync, Devices & Projects, Extensions and About.

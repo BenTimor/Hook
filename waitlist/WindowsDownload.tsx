@@ -6,7 +6,7 @@ export function WindowsDownload({ product, command }: {
   product: "chat" | "workspace";
   command: string;
 }) {
-  const name = product === "chat" ? "HookChat" : "HookWorkspace";
+  const name = product === "chat" ? "Hook Chat" : "Hook Workspace";
   return (
     <div className="windows-download">
       <StoreLink store="microsoft" href={storeLinks[product]} product={name} />

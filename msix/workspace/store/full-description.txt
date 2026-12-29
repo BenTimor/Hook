@@ -1,4 +1,4 @@
-HookWorkspace is where projects live: boards of tasks, Markdown documents, roadmaps, brainstorms and the people they are shared with - with Hook's AI chat beside them.
+Hook Workspace is where projects live: boards of tasks, Markdown documents, roadmaps, brainstorms and the people they are shared with - with Hook's AI chat beside them.
 
 Every project is a tree in the rail: folders that nest, and the boards, documents, roadmaps and brainstorms inside them. Home lists your projects and any invitation waiting for you, and the project home searches all five kinds of item in one place, with the work you opened recently and the items you starred on this computer.
 
@@ -15,6 +15,8 @@ Drag a row to move it within its column, or move a row in the rail with a menu a
 DOCUMENTS
 
 The editor is a formatted Markdown editor: you write Markdown, and it draws headings, bold, italics, lists, checklists, quotes, tables, code, links and pictures as what they are. The markers hide while you read, and an edit never changes them - Backspace at the start of a heading joins the line above into it, and typing at the end of a bold run stays in the run.
+
+Zoom the document for a closer look: Ctrl + wheel or Ctrl +/- scales from 50% to 300% around the cursor, and Ctrl + 0 returns to 100%.
 
 The same text gives you more than Markdown: colour, highlight, underline, keyboard keys, and callout boxes for notes, tips, warnings and dangers. Formulas draw as formulas, mid-sentence or across a block, and the TeX shows again only while you edit it. A document can hold a chart, a sketch or a diagram: the block keeps its data as text, draws it, and shows its source again while the cursor is inside it.
 
@@ -38,7 +40,7 @@ A project's changes reach every device through your account, on a short poll or 
 
 THE CHAT BESIDE IT
 
-Ask Hook from the rail footer and a chat opens beside the work: the same account, the same models and the same memory as HookChat, and with cloud sync on the same conversations. The split resizes from 320 to 760 pixels and becomes a drawer on a narrow window; closing the panel keeps your draft, the conversation you had open and your place in it.
+Ask Hook from the rail footer and a chat opens beside the work: the same account, the same models and the same memory as Hook Chat, and with cloud sync on the same conversations. The split resizes from 320 to 760 pixels and becomes a drawer on a narrow window; closing the panel keeps your draft, the conversation you had open and your place in it.
 
 Pick the model in the chat's own composer - Hook's, or an OpenAI-compatible endpoint of your own - and that conversation keeps it; a new conversation starts from this computer's default. Attach files or folders to a message - pick them or drop them in the composer - and Retry on the latest reply runs it again in place.
 
@@ -52,19 +54,19 @@ Hook knows who it is asking for: your name travels with the request, and inside 
 
 AGENTS ON YOUR OTHER COMPUTERS
 
-HookWorkspace is a controller, never a host. It can ask the chat agent to start a sub-agent on any computer signed in to your account where Hook is running, and watch the run live. The engine, the folder and the session stay on that computer; nothing about the run is copied here.
+Hook Workspace is a controller, never a host. It can ask the chat agent to start a sub-agent on any computer signed in to your account where Hook is running, and watch the run live. The engine, the folder and the session stay on that computer; nothing about the run is copied here.
 
 ACCOUNT AND MODELS
 
-Sign in with your Hook account - the same one HookChat and Hook on your phone use, with the same projects, boards and documents. Hook's models are paid from a prepaid balance: a request runs only while the balance covers the prompt plus the model's whole output ceiling, and you are charged for what it used. Add an OpenAI-compatible endpoint of your own and it bills you directly and never passes through us; the key stays in this product's folder on this computer unless you turn on the encrypted account copy.
+Sign in with your Hook account - the same one Hook Chat and Hook on your phone use, with the same projects, boards and documents. Hook's models are paid from a prepaid balance: a request runs only while the balance covers the prompt plus the model's whole output ceiling, and you are charged for what it used. Connect a provider in one place: import one another tool on this computer already has, sign in with OpenRouter, or pick a preset and paste a key; add an OpenAI-compatible endpoint of your own and it bills you directly and never passes through us. The key stays in this product's folder on this computer unless you turn on the encrypted account copy.
 
-Settings uses the same pages as HookChat: General (appearance and advanced mode), Conversations (folding), Account & Credits with your balance and Sign out, Models, Memory, Data & Sync (cloud sync, import history and anonymous usage analytics), Devices & Projects, Extensions and About. Dark and light are per device; advanced mode follows the account, so the thinking and tool calls you turned on in HookChat are here too.
+Settings uses the same pages as Hook Chat: General (appearance and advanced mode), Conversations (folding), Account & Credits with your balance and Sign out, Models, Memory, Data & Sync (cloud sync, import history and anonymous usage analytics), Devices & Projects, Extensions and About. Dark and light are per device; advanced mode follows the account, so the thinking and tool calls you turned on in Hook Chat are here too.
 
-Anonymous usage analytics is on by default: a fixed set of events with the product, version and a random install id - never a message, file, folder path, endpoint, model name or key - and Settings › Data & Sync turns it off.
+Anonymous usage analytics is on by default: a fixed set of events with the product, version and a random install id - never a message, file, folder path, endpoint, model name or key - and Settings › Data & Sync turns it off. Uncaught errors go to Sentry with the app version and account or install id, never a message, file or key.
 
 LIVE GENERATIVE AI
 
-HookWorkspace uses live generative AI, in the chat beside your work and in anything an agent writes into a project. Output can be wrong, incomplete or inappropriate - check important results before relying on them. Use Report on a reply, or report a comment someone else wrote, to send it to us for review, optionally with the whole conversation.
+Hook Workspace uses live generative AI, in the chat beside your work and in anything an agent writes into a project. Output can be wrong, incomplete or inappropriate - check important results before relying on them. Use Report on a reply, or report a comment someone else wrote, to send it to us for review, optionally with the whole conversation.
 
 REQUIREMENTS
 
@@ -72,11 +74,11 @@ Windows 10 version 2004 (build 19041) or later, or Windows 11.
 
 Microsoft Edge WebView2 Runtime (preinstalled on Windows 11 and on Windows 10 with Edge).
 
-A Hook account. Sign in or sign up with Google at https://hookcode.io - the same account HookChat uses.
+A Hook account. Sign in or sign up with Google at https://hookcode.io - the same account Hook Chat uses.
 
 An internet connection: a project lives on your account, so it is on every computer you sign in to.
 
-HookWorkspace is free to download, and there is no subscription. Hook's own models are paid from a prepaid balance; buying credits is not open yet, so until then use a model provider of your own, added in Settings.
+Hook Workspace is free to download, and there is no subscription. Hook's own models are paid from a prepaid balance; buying credits is not open yet, so until then use a model provider of your own, added in Settings.
 
 Support: https://hookcode.io
 Privacy: https://hookcode.io/privacy

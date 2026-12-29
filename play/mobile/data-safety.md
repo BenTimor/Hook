@@ -31,7 +31,8 @@ resource (`https://hookcode.io/privacy#removing`); answer those questions as
 | Files and docs → Documents or other files | Yes (only when a Workspace preview or task/document context is used) | Yes — with the model provider when the person asks the agent about it | Optional | App functionality | A document is displayed from the account; a Workspace tool can read account data for the agent. The phone does not upload a document from the device. | No |
 | App activity → Other actions in the app | Yes | No | Optional — collected without an account too, on by default and off from Settings → Data & Sync → Usage analytics | Analytics | A fixed set of event kinds: opening the product, choosing local-only use, personal provider saved, removed, its model list loaded or used for a turn, a model or thinking level chosen, Cloud Sync enabled/disabled. Signed in, the account and plan label are stored with it; without an account, mode local/guest and a random per-install id. No message, path, endpoint, key, model name or IP address is stored in this record. | No |
 | Device or other IDs → Device or other IDs | Yes | No | Optional — the machine registry id when signed in, and the random install id when no-account analytics is on | Account management, app functionality, analytics | The account's machine list stores a device id, name, platform and app version, so a phone can start work on a computer. Without an account a random per-install id in this product's settings lets repeat use count as one install. | No |
-| App info and performance → Crash logs / diagnostics | No | No | — | — | `panic.log` stays in the app's data folder and is not uploaded. | — |
+| App info and performance → Crash logs | Yes | No | Required | App functionality, Analytics | Uncaught errors, panics and React render errors are reported to Sentry (Functional Software, Inc., our processor) with the product, app version, error type, message and stack, and the account subject or the anonymous install id. Never a message, prompt, file, path, provider key, cookie or screenshot. No in-app switch; the DSN can be turned off only at build time. | No |
+| App info and performance → Diagnostics | Yes | No | Required | App functionality, Analytics | The same Sentry error events: when an error happened, which product and version, and the account or install id, to diagnose failures. | No |
 | Location | No | No | — | — | The app does not request location. | — |
 | Contacts, calendar, SMS, call logs | No | No | — | — | No such permission or API. | — |
 | Health and fitness | No | No | — | — | Not a health app. | — |
@@ -57,6 +58,20 @@ Usage analytics, so they are **optional** as well. The message text is part of
 the chat's primary functionality and is **required** when a person uses chat.
 Photos and Workspace documents are **optional** because the person chooses
 whether to attach or use them.
+
+### Error reporting (Sentry)
+
+Crash logs and diagnostics are declared because a release build reports uncaught
+errors to Sentry (see `docs/observability.md`): Rust panics, startup failures,
+the first sync failure of a streak (an offline or gateway 502 is not reported),
+browser-channel lifecycle failures, and the web frontend's unhandled errors,
+promise rejections and React render errors. An event carries the product tag,
+the app version, the error's type, message and stack, and the account subject
+(or the anonymous install id when signed out). It never carries a message,
+prompt, file, path, provider key, cookie, screenshot or breadcrumb. It goes only
+to Hook's Sentry project, a processor acting on Hook's behalf, so it is declared
+Collected and not Shared. There is no in-app switch; a build can leave the DSN
+out (`HOOK_SENTRY_DSN=` or the per-product variable).
 
 ### Sharing detail
 

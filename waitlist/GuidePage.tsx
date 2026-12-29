@@ -3,7 +3,7 @@ import { guidePaths, pages, product, questions, repository, setupSteps, storeLin
 function GettingStarted() {
   return (
     <>
-      <p><a href={storeLinks.chat} target="_blank" rel="noopener noreferrer">Get HookChat from Microsoft Store</a>, or use the PowerShell command below.</p>
+      <p><a href={storeLinks.chat} target="_blank" rel="noopener noreferrer">Get Hook Chat from Microsoft Store</a>, or use the PowerShell command below.</p>
       <ol className="guide-steps">
         {setupSteps.map(({ name, text }) => (
           <li key={name}><strong>{name}.</strong> {text}</li>
