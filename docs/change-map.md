@@ -586,10 +586,14 @@ Contents:
   predate the list; do not write it directly — `mirror_primary` keeps the two in
   step. `packages/chat/src/ModelProviders.tsx` is the prop-driven provider form
   shared by every product; each product supplies its store and bridge, plus the
-  optional `openUrl`, `openRouter` and `scanImports` capabilities. Onboarding
-  shows the launchpad as two steps — Import from this computer first when the
-  scan finds something, then Connect with OpenRouter beside the preset grid in
-  two columns — while Settings shows the same pieces as sections. The launchpad
+  optional `openUrl`, `openRouter`, `scanImports` and `onContinue`
+  capabilities. Onboarding shows the launchpad as two steps — Import from this
+  computer first when the scan finds something (rows toggle Select/Selected,
+  Import selected (N) and Import all (N) are separate buttons), then Connect
+  with OpenRouter beside the preset grid in two columns — while Settings shows
+  the same pieces as sections. Saving or importing a provider keeps the
+  onboarding step open (its heading and subtitle switch to "Want to add another
+  provider?"), and the product's `onContinue` finishes setup. The launchpad
   offers "Connect with OpenRouter" (OAuth PKCE: `provider_openrouter_start` /
   `_poll` / `_complete` / `_cancel` in `hook-core/src/provider_oauth.rs`; loopback
   in a desktop window, headless paste-code on phone and web through

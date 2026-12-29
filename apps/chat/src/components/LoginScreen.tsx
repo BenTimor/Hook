@@ -17,13 +17,15 @@ export function LoginScreen({ maximized }: { maximized: boolean }) {
     onRetry={() => void state.prepareOnboarding()}
     onConnectInstead={state.openProviderOnboarding} onBack={back} onSkip={state.skipOnboarding}
     providerForm={<ModelProviders
-      providers={[]} description={null} variant="onboarding" discoverModels={api.customModels}
+      providers={state.settings?.providers ?? []} description={null} variant="onboarding" discoverModels={api.customModels}
       onSetupEvent={api.trackEvent}
       openUrl={(url) => { void openExternal(url); }}
       openRouter={() => api.openRouter()}
       scanImports={() => api.providerImports()}
-      saveProvider={async (input) => { await state.saveProvider(input); await state.finishOnboarding(); }}
-      deleteProvider={async () => {}} backLabel={auth?.signedIn ? "Sign out" : "Back"} onBack={back}
+      saveProvider={state.saveProvider}
+      deleteProvider={state.deleteProvider}
+      onContinue={() => state.finishOnboarding()}
+      backLabel={auth?.signedIn ? "Sign out" : "Back"} onBack={back}
     />}
   />;
 }

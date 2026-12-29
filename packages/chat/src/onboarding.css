@@ -36,6 +36,11 @@
 /* The existing provider workflow, presented as one grouped setup form. */
 .provider-settings[data-variant="onboarding"] { gap: 0; text-align: left; }
 .provider-setup-copy { margin: 0 0 20px; color: var(--ink-2); font-size: 13px; line-height: 1.65; text-align: center; }
+.provider-setup-intro { display: flex; flex-direction: column; gap: 3px; margin: 0 0 20px; text-align: center; }
+.provider-setup-intro .provider-setup-copy { margin: 0; }
+.provider-setup-title { color: var(--ink); font-size: 15px; font-weight: 600; line-height: 1.4; }
+.provider-setup-actions { margin: 4px 0 8px; }
+.provider-continue { width: 100%; min-height: 46px; justify-content: center; gap: 10px; border-radius: 10px; font-size: 14px; }
 .provider-settings[data-variant="onboarding"] .provider-form { gap: 0; margin: 0; }
 .provider-settings[data-variant="onboarding"] .provider-fields { gap: 0; overflow: hidden; border: 1px solid var(--line-strong); border-radius: 13px; background: var(--panel-strong); }
 .provider-settings[data-variant="onboarding"] .provider-field { position: relative; display: grid; grid-template-columns: 108px minmax(0, 1fr); align-items: center; min-height: 57px; padding: 8px 16px; gap: 12px; margin: 0; }

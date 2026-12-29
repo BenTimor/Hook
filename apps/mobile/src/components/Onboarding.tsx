@@ -28,6 +28,8 @@ export function Onboarding() {
   const openProviderOnboarding = useMobileChat((s) => s.openProviderOnboarding);
   const finishOnboarding = useMobileChat((s) => s.finishOnboarding);
   const saveProvider = useMobileChat((s) => s.saveProvider);
+  const deleteProvider = useMobileChat((s) => s.deleteProvider);
+  const providers = useMobileChat((s) => s.settings?.providers);
   const signOut = useMobileChat((s) => s.signOut);
   const useLocally = useMobileChat((s) => s.useLocally);
 
@@ -127,7 +129,7 @@ export function Onboarding() {
           </p>
           <div className="phone-onboarding-provider">
             <ModelProviders
-              providers={[]}
+              providers={providers ?? []}
               description={null}
               variant="onboarding"
               layout="phone"
@@ -135,11 +137,9 @@ export function Onboarding() {
               onSetupEvent={mobile.trackEvent}
               openUrl={(url) => { void mobile.openUrl(url); }}
               openRouter={() => mobile.openRouter()}
-              saveProvider={async (input) => {
-                await saveProvider(input);
-                await finishOnboarding();
-              }}
-              deleteProvider={async () => {}}
+              saveProvider={saveProvider}
+              deleteProvider={deleteProvider}
+              onContinue={finishOnboarding}
               onBack={back}
               backLabel={auth.signedIn ? "Sign out" : "Back"}
             />

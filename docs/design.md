@@ -57,11 +57,16 @@ in its onboarding variant, including inline errors and manual model entry.
 The mark draws once on entry. Reduced motion removes the draw, translation and
 spinner animation. Short windows scroll the setup content without hiding actions.
 Onboarding's provider stage is two steps of one screen: step 1 is "Import from
-this computer" alone (one row per found provider with its source and an Import
-button, plus a full-width forest-green Import all button and a quiet "Continue
-without importing"; skipped when the scan finds nothing), and step 2 is two
-columns — the OpenRouter quick-connect card beside the two-column grid of
-provider presets (with a small Step 1 of 2 / Step 2 of 2 label). The provider
+this computer" alone (one row per found provider with its source and a Select
+button that turns into a green ✓ Selected toggle, a full-width forest-green
+Import selected (N) button, an outlined Import all (N) button and a quiet
+"Continue without importing"; skipped when the scan finds nothing), and step 2
+is two columns — the OpenRouter quick-connect card beside the two-column grid
+of provider presets (with a small Step 1 of 2 / Step 2 of 2 label). Step 2
+titles itself "Add a provider" until a provider is saved and "Want to add
+another provider?" once one is, with a subtitle saying the saved providers are
+listed above and Continue finishes setup; Continue sits right under the saved
+providers, so adding more is optional and never closes setup. The provider
 stage widens the welcome column to 780px for those columns. Settings › Models
 shows the same pieces as sections on one page — "Import from this computer"
 (only when there is something to import or the scan is running), then "Connect

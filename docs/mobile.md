@@ -119,8 +119,10 @@ It is the same code, not a second implementation:
   `ModelProviders variant="onboarding"` launchpad in place (without auto-focusing
   a field, so the keyboard stays down until tapped): Connect with OpenRouter (the
   headless flow — OpenRouter shows a code, pasted back here), the same provider
-  presets as desktop, and the manual form; a phone has no local import scan. An
-  account with Hook credits (Hook models in the catalogue) has setup complete
+  presets as desktop, and the manual form; a phone has no local import scan.
+  Saving a provider keeps step 2 open ("Want to add another provider?" with
+  Continue) so several can be added before Continue opens the shell. An account
+  with Hook credits (Hook models in the catalogue) has setup complete
   without a provider. A failed lookup offers Retry, direct provider setup, Skip
   or sign-out. **Skip for now** opens the shell; while neither a provider nor
   Hook credits exist the composer is disabled under the shared `ProviderNeeded`

@@ -58,13 +58,18 @@ complete provider — or Hook's own models paid from credits — opens the app; 
 empty local list first awaits account provider sync when enabled. Provider setup
 is the shared `ModelProviders` launchpad, in onboarding and in Settings › Models
 on every product. Onboarding's provider stage is two steps: step 1 is **Import
-from this computer** alone when the scan finds something (big primary Import all
-plus Continue without importing; skipped when empty), step 2 is two columns —
-**Connect with OpenRouter** (OAuth PKCE — loopback in a desktop window, a pasted
-code in a phone or browser tab; `crates/hook-core/src/provider_oauth.rs`) beside
-a grid of presets from `packages/chat/src/providerCatalog.ts` (OpenAI-compatible
-base URLs, key pages, local Ollama/LM Studio). Settings › Models shows the same
-pieces as sections on one page instead of steps. The import scan
+from this computer** alone when the scan finds something — each row's button
+toggles Select / a green Selected check, with separate **Import selected (N)**
+and **Import all (N)** buttons and Continue without importing beside them
+(skipped when empty); step 2 is **Connect with OpenRouter** (OAuth PKCE —
+loopback in a desktop window, a pasted code in a phone or browser tab;
+`crates/hook-core/src/provider_oauth.rs`) beside a grid of presets from
+`packages/chat/src/providerCatalog.ts` (OpenAI-compatible base URLs, key pages,
+local Ollama/LM Studio). Saving or importing a provider never closes setup: step
+2 stays open to add more (OpenRouter, a preset, a custom endpoint) until
+**Continue** finishes it, and its heading switches from "Add a provider" to
+"Want to add another provider?" once one is saved. Settings › Models shows the
+same pieces as sections on one page instead of steps. The import scan
 (`provider_imports` in `crates/hook-core/src/provider_import.rs`) reads OpenCode,
 Cline, Codex, Pi, Kimi, Qwen, Continue, Claude Code gateways, Gemini CLI,
 OpenClaw, Aider and the user's environment — read-only, API keys only;
