@@ -534,13 +534,18 @@ pub async fn auth_login(
     };
     let mut view = state.auth.view();
     if let Some(url) = view.verification_url.clone() {
-        if let Err(error) = open_url_inner(&app, &url) {
-            // Keep the code pending: the window shows it and offers the link
-            // again, so a browser that refused to open is not a dead end.
-            eprintln!("hook: could not open the sign-in page: {error}");
-            view.message = Some(
-                "Could not open your browser. Use the link shown here to continue.".into(),
-            );
+        // A simulation approves its own local device code and must not open the
+        // real desktop browser: `HOOK_SIM_NO_OPEN` keeps the pending screen and
+        // skips the launch (see simulations/lib/desktop.mjs).
+        if std::env::var_os("HOOK_SIM_NO_OPEN").is_none() {
+            if let Err(error) = open_url_inner(&app, &url) {
+                // Keep the code pending: the window shows it and offers the link
+                // again, so a browser that refused to open is not a dead end.
+                eprintln!("hook: could not open the sign-in page: {error}");
+                view.message = Some(
+                    "Could not open your browser. Use the link shown here to continue.".into(),
+                );
+            }
         }
     }
     crate::auth::emit(&state.events, &view);

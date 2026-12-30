@@ -66,6 +66,9 @@ catalogs:
     motion:
       specifier: ^14.12.0
       version: 14.12.0
+    playwright-core:
+      specifier: 1.66.1
+      version: 1.66.1
     react:
       specifier: 19.3.1
       version: 19.3.1
@@ -144,6 +147,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: 'catalog:'
         version: 6.2.1(vite@8.3.6(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.0))
+      playwright-core:
+        specifier: 'catalog:'
+        version: 1.66.1
       typescript:
         specifier: 'catalog:'
         version: 5.9.3
@@ -2164,6 +2170,11 @@ packages:
   pirates@4.0.7:
     resolution: {integrity: sha512-TfySrs/5nm8fQJDcBDuUng3VOUKsd7S+zqvbOTiGXHfxX4wK31ard+hoNuvkicM/2YFzlpDgABOevKSsB4G/FA==}
     engines: {node: '>= 6'}
+
+  playwright-core@1.66.1:
+    resolution: {integrity: sha512-lP5efAl+gYWinAxY57w9Nmrx84KG5xTxwNkMp+wygEFVXHLLjSIoVqRqW0DgJlLcTdr4qOKjyiyMb3tLHxJBAg==}
+    engines: {node: '>=20'}
+    hasBin: true
 
   postcss@8.5.32:
     resolution: {integrity: sha512-LJlKCCAUFKOuZxipUdYw1NzIITEsPcgyOG9LkvRJvuKj/bRzbuRY0ARXvL0pWGpsZvn8jku+LMep2eU0seHp8g==}
@@ -4268,6 +4279,8 @@ snapshots:
   picomatch@4.0.7: {}
 
   pirates@4.0.7: {}
+
+  playwright-core@1.66.1: {}
 
   postcss@8.5.32:
     dependencies:

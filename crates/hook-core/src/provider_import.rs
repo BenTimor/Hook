@@ -147,7 +147,10 @@ impl Collector {
 }
 
 fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE")
+    // `HOOK_SIM_HOME` is the simulation runner's empty home: the scan then finds
+    // no other tool's credentials and the person's own keys never reach a video.
+    std::env::var_os("HOOK_SIM_HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
 }

@@ -7,6 +7,7 @@
   "packageManager": "pnpm@10.28.1",
   "scripts": {
     "dev": "pnpm --dir apps/chat run dev",
+    "sim": "node simulations/run.mjs",
     "build": "pnpm --dir apps/chat run build",
     "typecheck": "pnpm -r --if-present run typecheck && pnpm run typecheck:waitlist",
     "typecheck:waitlist": "tsc --noEmit -p tsconfig.waitlist.json",
@@ -80,6 +81,7 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.4",
+    "playwright-core": "catalog:",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
     "@vitejs/plugin-react": "catalog:",

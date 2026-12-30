@@ -113,6 +113,23 @@ covers the second product's index and its "not published yet" answer.
 and that one error becomes a signed envelope carrying only the error, the
 environment and the product tag — no request or user data.
 
+## Simulations
+
+The suites above prove the pieces. The simulations in `simulations/` run a
+whole product — the real window or phone app — against a local account service
+and a scripted model provider, and record the run as a video with a chapter
+card per step:
+
+```bash
+pnpm sim                  # the list
+pnpm sim chat-desktop     # one, built from the current tree and recorded
+pnpm sim mobile --no-build
+```
+
+Run one while changing a flow and watch the result; they are not part of CI.
+[simulations/README.md](../simulations/README.md) has the shape of a scenario,
+what each product needs and where the video and report land.
+
 ---
 
 [Documentation](README.md) · [Hook](../README.md)

@@ -1,0 +1,148 @@
+# Build configuration for the simulation builds (`pnpm sim`).
+#
+# Same shape as harness.config.ci.toml, pointed at the local services a
+# simulation starts on this machine instead of hookcode.io:
+#   - the account service on http://127.0.0.1:5174 (simulations/lib/account.mjs)
+#   - the scripted model provider on http://127.0.0.1:8787/v1 (simulations/lib/model.mjs)
+#
+# simulations/lib/build.mjs copies this file over harness.config.toml while it
+# builds, so it is compiled into the binary like any other config. Never ship a
+# build made with it.
+
+[provider]
+tools = true
+
+# How many pictures from a conversation go into one request. Newer pictures win;
+# older ones stay in the chat but reach the model as "[older image omitted]".
+# Providers differ on their image limit, so this stays conservative.
+max_images = 3
+
+# Whether the model can see images is not a build decision: Hook asks the
+# provider (`GET /models`) what the model supports and sends pictures as image
+# parts only if it says yes. If the endpoint rejects them anyway, that turn is
+# retried without pictures.
+
+# Hook's own API. It is the only endpoint this build talks to; requests are
+# authenticated with the signed-in user's session token, not a key in the
+# binary. The proxy picks the upstream provider and model server-side.
+base_url = "http://127.0.0.1:8787/v1"
+path = "/chat/completions"
+
+# Unused for the Hook proxy: the token comes from the signed-in account.
+api_key = ""
+
+# Request field that carries the thinking level.
+#   "reasoning_effort"  OpenAI + most gateways   (default)
+#   "reasoning"         some third-party servers
+#   "none"              send nothing at all
+reasoning_param = "reasoning_effort"
+
+# Ask the server to include token usage in the stream. Turn off if your server
+# rejects unknown request fields.
+stream_usage = true
+
+# Extra request headers, e.g. OpenRouter's attribution headers.
+[provider.headers]
+
+# Extra JSON merged into the request body, for provider-specific knobs.
+[provider.extra]
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Account / desktop sign-in
+#
+#  Hook opens hookcode.io in the browser and receives an opaque API token after
+#  an approved user signs in with Google. `required = false` is only for local
+#  mock builds.
+
+[auth]
+base_url = "http://127.0.0.1:5174"
+required = true
+
+[update]
+# Microsoft Store product ids, one per Store listing — the key is the product
+# slug in scripts/products.mjs. The packaged (MSIX) build sends "Update from
+# Microsoft Store" to its own product's page; an empty id, or a product with no
+# entry, opens the Store's Downloads & updates page instead. The direct NSIS
+# build ignores this.
+#
+# HookChat is `chat`; Hook Workspace is `workspace`. The single `store_id` key
+# this replaced is still read as the chat app's fallback, so a config that has
+# not been split keeps working.
+store_ids = { chat = "9NX9J93HP25M", workspace = "9P8M5Z8NPQNJ" }
+
+[model]
+# The single model id the proxy and the agent share. The proxy ignores
+# the name and forwards to the model configured on the server.
+name = "hook"
+
+# off | minimal | low | medium | high | max
+# On deepseek-flash, `minimal` and `low` are both its `low`; `medium`, `high`
+# and `xhigh` are all its `high`; `max` is its `max`.
+thinking = "low"
+
+# Optional sampling controls. Omit to leave the provider defaults alone.
+# temperature = 0.7
+# max_tokens = 4096
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Compaction
+#
+#  A long conversation is replayed in every request, so past a share of the
+#  window the older turns are summarized into one hidden message and only the
+#  recent ones are sent whole. The summary is a model call: it is part of the
+#  turn that triggered it, so the free plan counts the user's message once.
+
+[compact]
+# Summarize automatically. Off leaves /compact (advanced mode) and the agent's
+# own `context.compact` as the only ways. The person's switch in Settings wins
+# over this; false here is a build that never compacts on its own.
+enabled = true
+# Share of the context window at which a chat is compacted, when the person has
+# not chosen one in Settings.
+at = 0.70
+# Recent user turns kept verbatim after the summary.
+keep_turns = 3
+# The window the share is measured against, when the model's /models card says
+# nothing. 0 uses [coding] context_window, which itself defaults to 1M.
+window = 0
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Model limits
+#
+#  `[coding]` keeps its historical name so an existing config still parses; it
+#  no longer launches anything. The one value the engine reads is the context
+#  window compaction measures against.
+
+[coding]
+# The window compaction falls back to when the model's /models card publishes
+# none. The card wins when it exists: it is the only number that belongs to the
+# model a conversation is on, and a chat can be switched to another one.
+context_window = 1000000
+
+[agent]
+# Leave empty to use Hook's built-in instructions for the chat agent.
+# Set it to replace them entirely. Sent verbatim as the system prompt.
+system_prompt = ""
+
+[memory]
+# Long-term memory for the chat agent. The pinned block is paid for on every
+# request, so its ceiling is a budget rather than a preference.
+enabled = true
+
+# Ceiling on stored entries, and on the pinned ones that ride on every request.
+max_entries = 400
+max_pinned = 40
+
+# Characters the pinned block may occupy in the prompt (~4 chars per token).
+# When it is full the agent is told to merge or unpin rather than to keep
+# saving; entries beyond it stay findable with memory_search.
+pinned_budget_chars = 2400
+
+# Longest single memory. Longer facts are cut, not rejected.
+max_text_chars = 400
+
+# How a context frame is sent. "system" (default) is a trailing system message,
+# which every OpenAI-compatible endpoint Hook has been pointed at accepts.
+# Use "user" for an endpoint that rejects a system message that is not first;
+# "none" drops the live context entirely.
+context_role = "system"

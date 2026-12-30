@@ -9,6 +9,7 @@ dist-waitlist/
 waitlist-data/
 release/
 .tmp/
+simulations/.runs/
 *.local
 .DS_Store
 
