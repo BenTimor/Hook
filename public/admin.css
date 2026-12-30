@@ -101,6 +101,23 @@ select {
   color: var(--accent);
   border-color: var(--line);
 }
+.exclusion-controls { border: 0; min-width: 0; margin: 0; padding: 0; }
+.exclusion-controls label { display: block; margin-bottom: 4px; font-size: 13px; }
+.exclusion-controls textarea {
+  display: block;
+  width: min(100%, 480px);
+  margin-bottom: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 7px 10px;
+  background: var(--tile);
+  color: var(--ink);
+  font: inherit;
+  resize: vertical;
+}
+.exclusion-controls .button:disabled { opacity: 0.6; cursor: default; }
+#analytics-exclusions-status { margin: 0; }
+#analytics-exclusions-status:not(:empty) { margin-top: 8px; }
 .link {
   background: none;
   border: 0;

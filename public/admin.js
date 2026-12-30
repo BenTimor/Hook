@@ -487,6 +487,13 @@ function detailTile(label, value, sub) {
 
 let detailSubject = null;
 
+function closeUser() {
+  detailSubject = null;
+  const box = $("#user-detail");
+  box.hidden = true;
+  box.replaceChildren();
+}
+
 async function openUser(subject) {
   const box = $("#user-detail");
   detailSubject = subject;
@@ -514,11 +521,7 @@ async function openUser(subject) {
 function renderUserDetail(data) {
   const user = data.user;
   const close = el("button", { class: "button ghost", type: "button", text: "Close" });
-  close.addEventListener("click", () => {
-    detailSubject = null;
-    $("#user-detail").hidden = true;
-    $("#user-detail").replaceChildren();
-  });
+  close.addEventListener("click", closeUser);
   const head = el("div", { class: "detail-head" }, [
     el("div", {}, [
       el("h3", { text: `${user.email}${user.name ? ` · ${user.name}` : ""}` }),
@@ -671,6 +674,56 @@ function paintAccount() {
   box.append(out);
 }
 
+const exclusionInput = $("#analytics-exclusion-emails");
+let savedExclusions = new Set();
+
+function renderExclusions(emails) {
+  savedExclusions = new Set(emails.map((email) => email.toLowerCase()));
+  exclusionInput.value = emails.join("\n");
+}
+
+async function saveExclusions() {
+  const controls = $("#analytics-exclusions-controls");
+  if (controls.disabled) return;
+  const emails = new Set(exclusionInput.value.split(/[,\n]/).map((email) => email.trim().toLowerCase()).filter(Boolean));
+  const exclude = [...emails].filter((email) => !savedExclusions.has(email));
+  const include = [...savedExclusions].filter((email) => !emails.has(email));
+  const status = $("#analytics-exclusions-status");
+  if (!exclude.length && !include.length) {
+    status.textContent = "No changes to save.";
+    return;
+  }
+  controls.disabled = true;
+  status.textContent = "Saving…";
+  try {
+    const response = await fetch("/api/admin/analytics-exclusions", {
+      method: "PUT",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ exclude, include }),
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      status.textContent = data?.error?.message ?? "Could not save exclusions. Try again.";
+      return;
+    }
+    renderExclusions(data.excludedEmails);
+    closeUser();
+    await load();
+    status.textContent = "Exclusions saved.";
+  } catch {
+    status.textContent = "Could not save exclusions. Try again.";
+  } finally {
+    controls.disabled = false;
+    exclusionInput.focus();
+  }
+}
+
+$("#analytics-exclusions-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  void saveExclusions();
+});
+
 async function load() {
   const note = $("#note");
   try {
@@ -696,33 +749,34 @@ async function load() {
     showSignIn(false);
     $("#app").hidden = false;
     render(data);
-    void loadProviderActivation();
-    void loadPeople();
+    renderExclusions(data.excludedEmails ?? []);
+    await Promise.all([loadProviderActivation(), loadUsers(), loadLately()]);
   } catch {
     note.textContent = "Could not reach the account service.";
     note.hidden = false;
+    $("#app").hidden = true;
   }
 }
 
-async function loadPeople() {
-  const hours = $("#lately-hours").value;
-  const [usersResponse, latelyResponse] = await Promise.all([
-    fetch("/api/admin/users", { credentials: "same-origin" }),
-    fetch(`/api/admin/lately?hours=${encodeURIComponent(hours)}`, { credentials: "same-origin" }),
-  ]);
-  if (usersResponse.ok) renderUsers(await usersResponse.json());
-  if (latelyResponse.ok) renderLately(await latelyResponse.json());
+async function loadUsers() {
+  const response = await fetch("/api/admin/users", { credentials: "same-origin" });
+  if (!response.ok) throw new Error("users");
+  renderUsers(await response.json());
 }
 
+let latelyRequest = 0;
 async function loadLately() {
+  const request = ++latelyRequest;
   try {
     const hours = $("#lately-hours").value;
     const response = await fetch(`/api/admin/lately?hours=${encodeURIComponent(hours)}`, {
       credentials: "same-origin",
     });
-    if (response.ok) renderLately(await response.json());
+    if (!response.ok) throw new Error("lately");
+    const data = await response.json();
+    if (request === latelyRequest) renderLately(data);
   } catch {
-    // Keep whatever the feed showed before.
+    if (request === latelyRequest) $("#lately").textContent = "Could not load recent activity.";
   }
 }
 
@@ -745,6 +799,7 @@ async function boot() {
   }
   showSignIn(false);
   await load();
+  $("#analytics-exclusions-controls").disabled = false;
 }
 
 $("#google").addEventListener("click", async () => {

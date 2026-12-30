@@ -221,15 +221,25 @@ therefore cannot bypass the approval check, because there is nothing to link to
 
 ### Private analytics page
 
-`https://hookcode.io/admin` is a small read-only view for the two owner
+`https://hookcode.io/admin` is a private dashboard for the two owner
 accounts (the Google subjects in `server/admin.mjs::ADMIN_SUBJECTS`). Sign in
 with the same Google account there; every route answers `403 not_admin` to
 any other signed-in account, and a request with no account is refused like any
 API route.
 
+Owners can edit **Excluded account emails**, separated by commas or line breaks,
+and click **Save exclusions**. The field reloads the saved list from the server. Matching
+is case-insensitive. The exclusions apply to both owners' dashboard reports
+and cover existing and future attributed activity. Removing an email and
+saving restores the account's historical totals. Anonymous events are counted
+separately.
+
 - `GET /api/admin/overview` — aggregates of accounts, devices, synced data,
-  Hook-served usage, client and anonymous events, and the newest accounts. The
-  funnel excludes the two owner accounts.
+  Hook-served usage, client and anonymous events, the newest accounts, and the
+  current exclusion list. The funnel also excludes the two owner accounts.
+- `PUT /api/admin/analytics-exclusions` accepts arrays of account emails to
+  `exclude` or `include` from the admin page's origin, and saves both changes
+  together.
 - `GET /api/admin/provider-activation` returns first personal provider saves for
   daily, weekly and monthly UTC periods. The weekly goal is 30% and weeks start
   on Monday. Each period counts a signed-in account once across products that

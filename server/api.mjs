@@ -775,6 +775,8 @@ function openWaitlist(dbPath = "waitlist-data/signups.sqlite") {
     );
     const additions = {
       name: "TEXT",
+      // An owner may hide this account from the analytics dashboard.
+      analytics_excluded: "INTEGER NOT NULL DEFAULT 0 CHECK (analytics_excluded IN (0, 1))",
       interests: "TEXT NOT NULL DEFAULT '[]'",
       plan_preference: "TEXT",
       // A fresh row is approved; the waitlist is closed (signing in creates an

@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { json, Router } from "express";
 import { gunzipSync } from "node:zlib";
 import { approvedRequest } from "./tokens.mjs";
 import { readProviderActivation } from "./admin-provider-activation.mjs";
@@ -20,9 +20,27 @@ export const ADMIN_SUBJECTS = new Set([
  *
  * Reached with the website's own account session (the receipt cookie the
  * Google sign-in writes on hookcode.io) or a bearer token, then limited to
- * `ADMIN_SUBJECTS`. Read-only, and only aggregates plus the newest account
- * rows already visible to an admin `--list`.
+ * `ADMIN_SUBJECTS`. Exclusions affect the dashboard's reports only.
  */
+const EXCLUDED_SUBJECTS = "SELECT google_subject FROM waitlist_signups WHERE analytics_excluded = 1";
+
+function excludedEmails(db) {
+  return db.prepare(
+    "SELECT DISTINCT email COLLATE NOCASE AS email FROM waitlist_signups WHERE analytics_excluded = 1 ORDER BY email COLLATE NOCASE",
+  ).all().map((row) => row.email);
+}
+
+function normalizeEmails(input) {
+  if (!Array.isArray(input)) return null;
+  const emails = new Set();
+  for (const entry of input) {
+    const email = typeof entry === "string" ? entry.trim().toLowerCase() : "";
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+$/u.test(email)) return null;
+    emails.add(email);
+  }
+  return emails;
+}
+
 /**
  * Who is asking: an owner account (by the receipt cookie or a bearer token),
  * or a refusal already written to the response. Returns the account row.
@@ -93,7 +111,7 @@ function readAccount(db, subject) {
                 (SELECT COUNT(*) FROM account_providers p WHERE p.google_subject = s.google_subject AND p.deleted = 0) AS providers,
                 (SELECT COALESCE(SUM(l.delta_micros), 0) FROM credit_ledger l WHERE l.google_subject = s.google_subject) AS creditsMicros
            FROM waitlist_signups s
-          WHERE s.google_subject = ?`,
+          WHERE s.google_subject = ? AND s.analytics_excluded = 0`,
       )
       .get(subject) ?? null
   );
@@ -146,25 +164,7 @@ export function createAdminRouter({ db, auth }) {
 
   router.get("/overview", (req, res) => {
     if (!db) return res.status(503).json({ error: "unavailable" });
-    const account = approvedRequest({ req, db, auth });
-    if (!account.row) {
-      return res.status(account.status).json({
-        error: {
-          message: account.message,
-          type: "invalid_request_error",
-          code: account.code,
-        },
-      });
-    }
-    if (!ADMIN_SUBJECTS.has(account.row.google_subject)) {
-      return res.status(403).json({
-        error: {
-          message: "This analytics view belongs to its two owners.",
-          type: "invalid_request_error",
-          code: "not_admin",
-        },
-      });
-    }
+    if (!requireAdmin(req, res, db, auth)) return;
 
     const now = new Date().toISOString();
     const accounts = db
@@ -173,13 +173,13 @@ export function createAdminRouter({ db, auth }) {
                 SUM(CASE WHEN waitlist_status = 'approved' THEN 1 ELSE 0 END) AS approved,
                 SUM(CASE WHEN joined_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7 days') THEN 1 ELSE 0 END) AS new7,
                 SUM(CASE WHEN joined_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days') THEN 1 ELSE 0 END) AS new30
-           FROM waitlist_signups`,
+           FROM waitlist_signups WHERE analytics_excluded = 0`,
       )
       .get();
     const byPlan = db
       .prepare(
         `SELECT COALESCE(plan, 'free') AS plan, COUNT(*) AS accounts
-           FROM waitlist_signups GROUP BY 1 ORDER BY 2 DESC`,
+           FROM waitlist_signups WHERE analytics_excluded = 0 GROUP BY 1 ORDER BY 2 DESC`,
       )
       .all();
     const signupsByDay = db
@@ -187,6 +187,7 @@ export function createAdminRouter({ db, auth }) {
         `SELECT substr(joined_at, 1, 10) AS day, COUNT(*) AS accounts
            FROM waitlist_signups
           WHERE joined_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-13 days')
+            AND analytics_excluded = 0
           GROUP BY 1 ORDER BY 1`,
       )
       .all();
@@ -196,12 +197,13 @@ export function createAdminRouter({ db, auth }) {
         `SELECT COUNT(*) AS total,
                 COUNT(DISTINCT google_subject) AS owners,
                 SUM(CASE WHEN last_seen_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7 days') THEN 1 ELSE 0 END) AS seen7
-           FROM devices`,
+           FROM devices WHERE google_subject NOT IN (${EXCLUDED_SUBJECTS})`,
       )
       .get();
     const devicesByPlatform = db
       .prepare(
-        "SELECT platform, COUNT(*) AS devices FROM devices GROUP BY 1 ORDER BY 2 DESC",
+        `SELECT platform, COUNT(*) AS devices FROM devices
+          WHERE google_subject NOT IN (${EXCLUDED_SUBJECTS}) GROUP BY 1 ORDER BY 2 DESC`,
       )
       .all();
 
@@ -215,7 +217,7 @@ export function createAdminRouter({ db, auth }) {
                 COALESCE(SUM(cache_miss_tokens), 0) AS cache_miss,
                 MAX(created_at) AS last_request,
                 SUM(CASE WHEN created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7 days') THEN 1 ELSE 0 END) AS last7
-           FROM usage_events`,
+           FROM usage_events WHERE google_subject NOT IN (${EXCLUDED_SUBJECTS})`,
       )
       .get();
 
@@ -231,7 +233,7 @@ export function createAdminRouter({ db, auth }) {
                 SUM(CASE WHEN EXISTS (SELECT 1 FROM api_tokens t WHERE t.google_subject = s.google_subject AND t.last_used_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7 days')) THEN 1 ELSE 0 END) AS active7,
                 SUM(CASE WHEN EXISTS (SELECT 1 FROM client_events e WHERE e.google_subject = s.google_subject) THEN 1 ELSE 0 END) AS with_client_events
            FROM waitlist_signups s
-          WHERE s.google_subject NOT IN (?, ?)`,
+          WHERE s.analytics_excluded = 0 AND s.google_subject NOT IN (?, ?)`,
       )
       .get(...ADMIN_SUBJECTS);
 
@@ -240,6 +242,7 @@ export function createAdminRouter({ db, auth }) {
         `SELECT kind, detail, COUNT(*) AS events, COUNT(DISTINCT google_subject) AS people, MAX(created_at) AS last
            FROM client_events
           WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days')
+            AND google_subject NOT IN (${EXCLUDED_SUBJECTS})
           GROUP BY kind, detail ORDER BY events DESC, kind, detail`,
       )
       .all();
@@ -259,6 +262,7 @@ export function createAdminRouter({ db, auth }) {
                 (SELECT COUNT(*) FROM sync_chats c WHERE c.google_subject = s.google_subject AND c.deleted = 0) AS chats,
                 (SELECT COUNT(*) FROM usage_events u WHERE u.google_subject = s.google_subject) AS requests
            FROM waitlist_signups s
+          WHERE s.analytics_excluded = 0
           ORDER BY s.joined_at DESC LIMIT 15`,
       )
       .all();
@@ -272,7 +276,43 @@ export function createAdminRouter({ db, auth }) {
       clientEvents,
       anonymousEvents,
       recentAccounts,
+      excludedEmails: excludedEmails(db),
     });
+  });
+
+  router.put("/analytics-exclusions", (req, res, next) => {
+    if (!db) return res.status(503).json({ error: "unavailable" });
+    if (!requireAdmin(req, res, db, auth)) return;
+    if (req.get("origin") !== auth.site.origin) {
+      return res.status(403).json({ error: { code: "origin", message: "Open the Hook analytics page to change exclusions." } });
+    }
+    next();
+  }, json({ limit: "32kb" }), (req, res) => {
+    const exclude = normalizeEmails(req.body?.exclude);
+    const include = normalizeEmails(req.body?.include);
+    if (!exclude || !include || [...exclude].some((email) => include.has(email))) {
+      return res.status(400).json({ error: { code: "invalid_exclusion", message: "Enter valid account emails separated by commas or line breaks." } });
+    }
+    const update = db.prepare(
+      "UPDATE waitlist_signups SET analytics_excluded = ? WHERE email = ? COLLATE NOCASE",
+    );
+    let committed = false;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const email of exclude) {
+        if (!update.run(1, email).changes) {
+          return res.status(404).json({
+            error: { code: "not_found", message: `No Hook account matches ${email}.` },
+          });
+        }
+      }
+      for (const email of include) update.run(0, email);
+      db.exec("COMMIT");
+      committed = true;
+    } finally {
+      if (!committed) db.exec("ROLLBACK");
+    }
+    res.json({ excludedEmails: excludedEmails(db) });
   });
 
   router.get("/provider-activation", (req, res) => {
@@ -288,7 +328,7 @@ export function createAdminRouter({ db, auth }) {
     if (!db) return res.status(503).json({ error: "unavailable" });
     if (!requireAdmin(req, res, db, auth)) return;
     const subjects = db
-      .prepare("SELECT google_subject AS subject FROM waitlist_signups")
+      .prepare("SELECT google_subject AS subject FROM waitlist_signups WHERE analytics_excluded = 0")
       .all();
     const users = subjects
       .map((row) => presentAccount(readAccount(db, row.subject)))
@@ -477,7 +517,8 @@ export function createAdminRouter({ db, auth }) {
     for (const row of db
       .prepare(
         `SELECT google_subject AS subject, kind AS event, detail, product, app_version AS appVersion, created_at AS at
-           FROM client_events WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?`,
+           FROM client_events WHERE created_at >= ? AND google_subject NOT IN (${EXCLUDED_SUBJECTS})
+          ORDER BY created_at DESC LIMIT ?`,
       )
       .all(since, limit)) {
       items.push({
@@ -494,7 +535,7 @@ export function createAdminRouter({ db, auth }) {
     for (const row of db
       .prepare(
         `SELECT google_subject AS subject, COALESCE(plan, 'free') AS plan, joined_at AS at
-           FROM waitlist_signups WHERE joined_at >= ? ORDER BY joined_at DESC LIMIT ?`,
+           FROM waitlist_signups WHERE joined_at >= ? AND analytics_excluded = 0 ORDER BY joined_at DESC LIMIT ?`,
       )
       .all(since, limit)) {
       items.push({ at: row.at, kind: "signup", who: who(row.subject), subject: row.subject, plan: row.plan });
@@ -502,7 +543,8 @@ export function createAdminRouter({ db, auth }) {
     for (const row of db
       .prepare(
         `SELECT google_subject AS subject, name, product, platform, app_version AS appVersion, created_at AS at
-           FROM devices WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?`,
+           FROM devices WHERE created_at >= ? AND google_subject NOT IN (${EXCLUDED_SUBJECTS})
+          ORDER BY created_at DESC LIMIT ?`,
       )
       .all(since, limit)) {
       items.push({
@@ -522,7 +564,7 @@ export function createAdminRouter({ db, auth }) {
                 COALESCE(SUM(prompt_tokens), 0) AS promptTokens,
                 COALESCE(SUM(completion_tokens), 0) AS completionTokens,
                 MAX(created_at) AS at
-           FROM usage_events WHERE created_at >= ?
+           FROM usage_events WHERE created_at >= ? AND google_subject NOT IN (${EXCLUDED_SUBJECTS})
           GROUP BY 1, 2 ORDER BY at DESC LIMIT ?`,
       )
       .all(since, limit)) {
@@ -541,6 +583,7 @@ export function createAdminRouter({ db, auth }) {
       .prepare(
         `SELECT google_subject AS subject, delta_micros AS deltaMicros, kind, note, created_at AS at
            FROM credit_ledger WHERE created_at >= ? AND kind != 'usage'
+            AND google_subject NOT IN (${EXCLUDED_SUBJECTS})
           ORDER BY created_at DESC LIMIT ?`,
       )
       .all(since, limit)) {
@@ -556,7 +599,7 @@ export function createAdminRouter({ db, auth }) {
     for (const row of db
       .prepare(
         `SELECT google_subject AS subject, reason, status, created_at AS at
-           FROM ai_reports WHERE created_at >= ?
+           FROM ai_reports WHERE created_at >= ? AND google_subject NOT IN (${EXCLUDED_SUBJECTS})
           ORDER BY created_at DESC LIMIT ?`,
       )
       .all(since, limit)) {

@@ -298,6 +298,17 @@ test("the per-user journey views answer the owners only and show what happened",
       headers: note === null ? {} : { cookie: note },
     });
 
+  const saveExclusions = (exclude, include, subject = OWNER, site = "http://127.0.0.1:5173") =>
+    fetch(`${origin}/api/admin/analytics-exclusions`, {
+      method: "PUT",
+      headers: {
+        "content-type": "application/json",
+        origin: site,
+        ...(subject ? { cookie: receiptFor(subject) } : {}),
+      },
+      body: JSON.stringify({ exclude, include }),
+    });
+
   try {
     await t.test("no account and ordinary accounts are refused", async () => {
       assert.equal((await call("/api/admin/users", null)).status, 401);
@@ -373,6 +384,78 @@ test("the per-user journey views answer the owners only and show what happened",
       const narrow = await (await call("/api/admin/lately?hours=1", receiptFor(OWNER))).json();
       assert.ok(Array.isArray(narrow.items));
       assert.ok(narrow.items.length > 0, "the seeded activity is inside the last hour");
+    });
+
+    await t.test("owners can exclude an account from all dashboard reports and include it again", async () => {
+      insert.run(OTHER_OWNER, "other-owner@example.test", "Other owner", "pro");
+      db.prepare(`INSERT INTO client_events (google_subject, kind, product)
+                   VALUES ('person-2', 'app_opened', 'chat')`).run();
+      db.prepare(`INSERT INTO anonymous_events (anonymous_id, mode, kind, product)
+                   VALUES ('anon_admin_fixture', 'guest', 'app_opened', 'chat')`).run();
+
+      const first = ["person1@example.test"];
+      assert.equal((await saveExclusions(first, [], null)).status, 401);
+      assert.equal((await saveExclusions(first, [], "person-2")).status, 403);
+      assert.equal((await saveExclusions(first, [], OWNER, "https://other.example.test")).status, 403);
+      assert.equal((await saveExclusions(first, "yes")).status, 400);
+      assert.equal((await saveExclusions(first, first)).status, 400);
+      assert.equal((await saveExclusions(["not an email"], [])).status, 400);
+      assert.equal((await saveExclusions([...first, "unknown@example.test"], [])).status, 404);
+
+      const owner = receiptFor(OTHER_OWNER);
+      const read = async (path) => {
+        const response = await call(`/api/admin/${path}`, owner);
+        assert.equal(response.status, 200);
+        return response.json();
+      };
+      const beforeActivation = await read("provider-activation");
+      assert.equal(beforeActivation.views.daily[0].accounts.eligible, 2);
+
+      const change = await saveExclusions(["  PERSON1@EXAMPLE.TEST  ", ...first], []);
+      assert.equal(change.status, 200);
+      assert.deepEqual((await change.json()).excludedEmails, first);
+      assert.equal((await saveExclusions(first, [])).status, 200);
+
+      const [overview, activation, users, lately] = await Promise.all([
+        read("overview"),
+        read("provider-activation"),
+        read("users"),
+        read("lately?hours=24"),
+      ]);
+      assert.deepEqual(overview.excludedEmails, ["person1@example.test"]);
+      assert.equal(overview.accounts.total, 3);
+      assert.equal(overview.accounts.byPlan.find((row) => row.plan === "free").accounts, 1);
+      assert.equal(overview.accounts.signupsByDay.at(-1).accounts, 3);
+      assert.equal(overview.devices.total, 0);
+      assert.deepEqual(overview.devices.byPlatform, []);
+      assert.equal(overview.usage.requests, 0);
+      assert.equal(overview.usage.input_tokens, 0);
+      assert.equal(overview.funnel.accounts, 1);
+      assert.equal(overview.funnel.providers, 0);
+      assert.deepEqual(overview.clientEvents.map(({ kind, people }) => [kind, people]), [["app_opened", 1]]);
+      assert.equal(overview.anonymousEvents[0].events, 1);
+      assert.equal(overview.recentAccounts.some(({ email }) => email === "person1@example.test"), false);
+      assert.equal(activation.views.daily[0].accounts.eligible, 1);
+      assert.deepEqual(activation.views.daily[0].anonymous, beforeActivation.views.daily[0].anonymous);
+      assert.equal(users.users.some(({ subject }) => subject === "person-1"), false);
+      assert.ok(lately.items.some(({ subject }) => subject === "person-2"));
+      assert.equal(lately.items.some(({ subject }) => subject === "person-1"), false);
+      assert.equal((await call("/api/admin/user?subject=person-1", owner)).status, 404);
+
+      const swapped = await saveExclusions(["person2@example.test"], first, OTHER_OWNER);
+      assert.equal(swapped.status, 200);
+      assert.deepEqual((await swapped.json()).excludedEmails, ["person2@example.test"]);
+      const swappedOverview = await read("overview");
+      assert.equal(swappedOverview.accounts.total, 3);
+      assert.equal(swappedOverview.usage.requests, 1);
+
+      const restored = await saveExclusions([], ["person2@example.test"], OTHER_OWNER);
+      assert.equal(restored.status, 200);
+      assert.deepEqual((await restored.json()).excludedEmails, []);
+      const restoredOverview = await read("overview");
+      assert.equal(restoredOverview.accounts.total, 4);
+      assert.equal(restoredOverview.usage.requests, 1);
+      assert.equal((await call("/api/admin/user?subject=person-1", owner)).status, 200);
     });
   } finally {
     await new Promise((done) => server.close(done));

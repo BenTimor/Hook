@@ -27,6 +27,19 @@
       </section>
 
       <div id="app" hidden>
+        <section class="card" aria-labelledby="analytics-exclusions-heading">
+          <h2 id="analytics-exclusions-heading">Exclude accounts</h2>
+          <p class="hint" id="analytics-exclusions-help">Separate account emails with commas or line breaks. To count an account again, remove its email and save. Anonymous events are counted separately.</p>
+          <form id="analytics-exclusions-form">
+            <fieldset id="analytics-exclusions-controls" class="exclusion-controls" disabled>
+              <label for="analytics-exclusion-emails">Excluded account emails</label>
+              <textarea id="analytics-exclusion-emails" rows="4" placeholder="name@example.com" spellcheck="false" autocapitalize="none" aria-describedby="analytics-exclusions-help"></textarea>
+              <button type="submit" class="button">Save exclusions</button>
+            </fieldset>
+          </form>
+          <p id="analytics-exclusions-status" class="hint" role="status"></p>
+        </section>
+
         <section id="tiles" class="tiles"></section>
 
         <section class="card" aria-labelledby="provider-activation-heading">

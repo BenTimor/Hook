@@ -29,6 +29,7 @@ const ELIGIBLE_OPENINGS = `
           ON e.kind IN ('app_opened', 'app_resumed', 'sign_in_finished')
          AND e.created_at >= p.start AND e.created_at < p.end AND e.created_at <= $now
        WHERE e.google_subject NOT IN (SELECT value FROM json_each($owners))
+         AND e.google_subject NOT IN (SELECT google_subject FROM waitlist_signups WHERE analytics_excluded = 1)
        GROUP BY p.view, p.start, p.end, e.google_subject
     ), anonymous_openings AS (
       SELECT p.view, p.start, p.end, e.anonymous_id AS identity, MIN(e.created_at) AS opened_at
