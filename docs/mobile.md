@@ -104,6 +104,12 @@ It is the same code, not a second implementation:
   pads the window by the IME inset; the header stays put and only the thread
   gives way. `Thread` also watches its own height, so a reader at the bottom
   stays pinned when the keyboard opens.
+- **The cached account is checked on launch and on return.** With a session,
+  `useMobileChat.init` calls `refreshAuth` (`auth_refresh` → `/api/auth/me`) and
+  the window checks again on `visibilitychange`; a deleted or revoked account
+  drops back to the sign-in screen (the account choice) instead of a provider
+  stage it cannot sync. `refreshAuth` goes through `handleAuth`, so it resets
+  state like an auth event.
 - **Signing in fills the list in place.** `init` ran before there was a token,
   so its list is empty; `hook://auth` reloads chats and wakes the sync engine
   (which the mobile store used to ignore), and `hook://sync` reloads again when

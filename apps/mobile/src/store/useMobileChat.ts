@@ -300,6 +300,11 @@ export const useMobileChat = create<MobileState>((set, get) => ({
         devices,
         preview: preview && preview.active ? preview : null,
       });
+      // A cached login may belong to an account that was deleted or revoked
+      // while the app was closed. Check it on launch, as the desktop welcome
+      // does, so a dead session lands on the account choice instead of a
+      // provider stage it can no longer sync.
+      if (auth.signedIn) void get().refreshAuth();
       if (auth.signedIn || auth.local) {
         void get().prepareOnboarding();
       } else {
@@ -866,9 +871,12 @@ export const useMobileChat = create<MobileState>((set, get) => ({
 
   async refreshAuth() {
     try {
-      set({ auth: await mobile.authRefresh() });
+      // Go through handleAuth like an auth event: a revoked or deleted account
+      // has to fall back to the account choice and drop what only a signed-in
+      // window could show.
+      get().handleAuth(await mobile.authRefresh());
     } catch {
-      // The cached view is still the last one the server confirmed.
+      // A network blip must not hide a working cached session.
     }
   },
 
@@ -1013,8 +1021,12 @@ export const useMobileChat = create<MobileState>((set, get) => ({
   handleAuth(view) {
     const previous = get().auth;
     const wasSignedIn = Boolean(previous?.signedIn);
+    // The same session answered again (a launch check, a plan change or the
+    // sync switch moving in another product). Local mode is the same answer
+    // too: checking it again is not a new account to onboard.
     const sameAccount = Boolean(
-      previous?.signedIn && view.signedIn && previous.email === view.email,
+      (previous?.signedIn && view.signedIn && previous.email === view.email) ||
+        (previous?.local && view.local),
     );
     set({ auth: view });
     if (!view.signedIn && !view.local) {

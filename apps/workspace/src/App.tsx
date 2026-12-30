@@ -78,7 +78,10 @@ export default function App() {
   const setup = useWorkspaceOnboarding(auth);
 
   useEffect(() => {
-    void api.authStatus().then(setAuth);
+    // Check the cached account on launch, the way the chat window does: an
+    // account deleted or revoked while this window was closed drops back to
+    // the account choice instead of trusting a dead session.
+    void api.authRefresh().then(setAuth);
     // The palette is this product's, and the login screen is already painted
     // before the Settings dialog has been opened once.
     void api.getSettings().then((settings) => applyTheme(settings.theme));

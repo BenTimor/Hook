@@ -670,6 +670,13 @@ Contents:
   switch. `AuthStore::account_available` is what hides the account-only tools
   (pictures) — add a tool that needs the account and it must ask that, not
   `cfg.auth.required`.
+- **Account check on launch:** desktop Chat calls `refreshAuth` after
+  `bootstrap` and on window focus; the phone (`useMobileChat.init` and
+  `visibilitychange`) and the standalone Workspace window (`apps/workspace/src/App.tsx`)
+  call `auth_refresh` on launch the same way. A deleted or revoked account
+  therefore lands on the account choice rather than a provider stage. The
+  phone's `refreshAuth` applies the view through `handleAuth`, and
+  `handleAuth` treats a local-to-local answer as unchanged.
 - **Deleting an account:** `server/auth.mjs` (`DELETE /api/auth/account`) →
   `server/sync.mjs::purgeAccountData` (`deleteAccount: true`) removes the
   account row (which cascades tokens, devices, chats, memory, providers,

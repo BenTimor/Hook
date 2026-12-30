@@ -94,6 +94,19 @@ export function App() {
     };
   }, [init]);
 
+  // Coming back to the app is when a session revoked in the meantime shows:
+  // the cached account is checked again, as the desktop welcome does on window
+  // focus. Local mode has no account to ask about.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.hidden) return;
+      const state = useMobileChat.getState();
+      if (state.auth?.signedIn) void state.refreshAuth();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, []);
+
   // Signing out puts every screen back to the start, so signing back in does
   // not land on an archive or a task screen that was open before. Provider
   // onboarding is not a sign-out and keeps the shell's place underneath.
