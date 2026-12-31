@@ -24,9 +24,12 @@ web apps to the landing server's `WAITLIST_ORIGIN`. The local composer sends to
 Chat on port 1432. **Chat** and **Workspace** always open their respective web
 apps. Each app reads the shared session and offers Google sign-in when the
 visitor is signed out.
-The public Home, Workspace and Mobile pages share a Discord community link
-with its icon in the right-hand header actions and footer. The invite lives in
-`waitlist/publicContent.ts`; links open a new tab without sharing the opener.
+The public Home, Workspace and Mobile pages carry two local icon links in the
+right-hand header actions — the open-source repository on GitHub and the Discord
+community — and repeat them with labels on the right of the footer. `/authorize`
+shows the same pair, and the guide pages list GitHub in their footer. The invite
+and the repository URL live in `waitlist/publicContent.ts`; links open a new tab
+without sharing the opener.
 
 The web apps' desktop links open their installation sections at `/#chat` and
 `/#workspace`.

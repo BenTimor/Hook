@@ -71,6 +71,7 @@ export function GuidePage({ path }: { path: GuidePath }) {
           ))}
           <a href="/privacy">Privacy</a>
           <a href="/terms">Terms</a>
+          <a href={repository} target="_blank" rel="noopener noreferrer">GitHub</a>
         </nav>
       </footer>
     </main>

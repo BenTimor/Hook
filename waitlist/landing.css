@@ -25,12 +25,12 @@
 .site-links-panel a[aria-current="page"] { background: rgba(40, 59, 49, .07); }
 
 .landing-header-actions { display: flex; align-items: center; gap: 16px; }
-.discord-link { display: inline-flex; align-items: center; justify-content: center; gap: 7px; color: inherit; text-decoration: none; }
-.discord-link svg { flex: none; }
-.discord-link[data-compact] { width: 40px; min-height: 40px; flex: 0 0 40px; border-radius: 9px; color: var(--landing-ink, var(--forest)); }
-.discord-link:hover { color: var(--forest); }
-.discord-link[data-compact]:hover { background: rgba(40, 59, 49, .08); }
-.discord-link:focus-visible { outline: 2px solid var(--sage); outline-offset: 3px; }
+.discord-link, .github-link { display: inline-flex; align-items: center; justify-content: center; gap: 7px; color: inherit; text-decoration: none; }
+.discord-link svg, .github-link svg { flex: none; }
+.discord-link[data-compact], .github-link[data-compact] { width: 40px; min-height: 40px; flex: 0 0 40px; border-radius: 9px; color: var(--landing-ink, var(--forest)); }
+.discord-link:hover, .github-link:hover { color: var(--forest); }
+.discord-link[data-compact]:hover, .github-link[data-compact]:hover { background: rgba(40, 59, 49, .08); }
+.discord-link:focus-visible, .github-link:focus-visible { outline: 2px solid var(--sage); outline-offset: 3px; }
 .product-links { display: flex; align-items: center; gap: 4px; }
 .product-link {
   display: inline-flex;

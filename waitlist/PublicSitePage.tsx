@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LogOut } from "lucide-react";
 import { HookMark } from "@hook/ui";
 import { GoogleSignInButton, googleCallbackError, startGoogleOnboarding } from "./GoogleSignIn";
-import { DiscordLink, LandingFooter, ProductLinks, SiteLinksDropdown } from "./SiteLinks";
+import { DiscordLink, GitHubLink, LandingFooter, ProductLinks, SiteLinksDropdown } from "./SiteLinks";
 import { developmentPreview } from "./devMode";
 import type { Profile } from "./onboarding";
 import { mobilePath, workspacePath } from "./publicContent";
@@ -129,6 +129,7 @@ export function PublicSitePage({ current, children }: {
         </div>
         <div className="landing-header-actions">
           <SiteLinksDropdown />
+          <GitHubLink compact />
           <DiscordLink compact />
           {profile ? (
             <button type="button" className="google-signin" onClick={() => void signOut()}

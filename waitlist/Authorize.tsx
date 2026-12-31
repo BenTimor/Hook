@@ -11,6 +11,7 @@ import {
 
 import { HookMark } from "@hook/ui";
 import type { Profile } from "./onboarding";
+import { GitHubLink } from "./SiteLinks";
 
 type StatusResponse = {
   joined: boolean;
@@ -203,10 +204,13 @@ export function AuthorizePage() {
           <HookMark />
           Hook
         </a>
-        <span className="availability">
-          <span aria-hidden="true" />
-          Desktop sign-in
-        </span>
+        <div className="landing-header-actions">
+          <span className="availability">
+            <span aria-hidden="true" />
+            Desktop sign-in
+          </span>
+          <GitHubLink compact />
+        </div>
       </header>
 
       <main className="authorize-main">
@@ -346,6 +350,8 @@ export function AuthorizePage() {
       <footer className="site-footer">
         <p>© {new Date().getFullYear()} Hook</p>
         <nav aria-label="Legal and contact">
+          <GitHubLink />
+          <span aria-hidden="true">·</span>
           <a href="/privacy" target="_blank" rel="noopener">
             Privacy
           </a>
