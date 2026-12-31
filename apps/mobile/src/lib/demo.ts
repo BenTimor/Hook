@@ -290,6 +290,7 @@ let analyticsEnabled = true;
 
 /** Design-time account state. `?sync=off` previews the switch turned off. */
 const demoParams = new URLSearchParams(window.location.search);
+const demoCredits = Number(demoParams.get("credits") ?? "12.40");
 let demoCloudSync = demoParams.get("sync") !== "off";
 let demoProviders: CustomProvider[] =
   demoParams.get("byok") === "1"
@@ -790,6 +791,9 @@ export const demo = {
   },
 
   async modelCatalogue(): Promise<ModelCatalogue> {
+    if (demoCredits <= 0) {
+      return { currency: "USD", default: null, providers: [], creditsRequired: true };
+    }
     return {
       currency: "USD",
       default: "deepseek/deepseek-flash",
@@ -836,8 +840,8 @@ export const demo = {
   async creditsBalance(): Promise<CreditBalance> {
     return {
       currency: "USD",
-      balanceMicros: 12_400_000,
-      balance: 12.4,
+      balanceMicros: Math.round(demoCredits * 1_000_000),
+      balance: demoCredits,
       enforced: true,
     };
   },

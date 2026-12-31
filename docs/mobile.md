@@ -124,9 +124,10 @@ It is the same code, not a second implementation:
   deciding; an empty account, local mode or sync-off account gets the shared
   `ModelProviders variant="onboarding"` launchpad in place (without auto-focusing
   a field, so the keyboard stays down until tapped): Connect with OpenRouter (the
-  headless flow — OpenRouter shows a code, pasted back here), the same provider
-  presets as desktop, and the manual form; a phone has no local import scan.
-  Saving a provider keeps step 2 open ("Want to add another provider?" with
+  headless flow — OpenRouter shows a code, pasted back here) above a small **OR**
+  divider and the same searchable provider presets as desktop. Six presets appear
+  first and **Show all providers** expands the list in place. A phone has no local import scan.
+  Saving a provider keeps manual setup open ("Want to add another provider?" with
   Continue) so several can be added before Continue opens the shell. An account
   with Hook credits (Hook models in the catalogue) has setup complete
   without a provider. A failed lookup offers Retry, direct provider setup, Skip

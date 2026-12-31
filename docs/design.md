@@ -56,22 +56,17 @@ uses forest green. Name, endpoint and key are the shared `ModelProviders` workfl
 in its onboarding variant, including inline errors and manual model entry.
 The mark draws once on entry. Reduced motion removes the draw, translation and
 spinner animation. Short windows scroll the setup content without hiding actions.
-Onboarding's provider stage is two steps of one screen: step 1 is "Import from
-this computer" alone (one row per found provider with its source and a Select
-button that turns into a green ✓ Selected toggle, a full-width forest-green
-Import selected (N) button, an outlined Import all (N) button and a quiet
-"Continue without importing"; skipped when the scan finds nothing), and step 2
-is two columns — the OpenRouter quick-connect card beside the two-column grid
-of provider presets (with a small Step 1 of 2 / Step 2 of 2 label). Step 2
-titles itself "Add a provider" until a provider is saved and "Want to add
-another provider?" once one is, with a subtitle saying the saved providers are
-listed above and Continue finishes setup; Continue sits right under the saved
-providers, so adding more is optional and never closes setup. The provider
-stage widens the welcome column to 780px for those columns. Settings › Models
-shows the same pieces as sections on one page — "Import from this computer"
-(only when there is something to import or the scan is running), then "Connect
-a provider" with the same two columns — never a step counter. Each preset is a
-neutral raised chip with a two-letter mark. A chosen preset opens the same
+When the desktop scan finds providers, onboarding shows "Import from this
+computer" in place of manual setup. Each row shows its source and a Select
+button that toggles to a green Selected check. The forest-green "Import selected
+(N)" and outlined "Import all (N)" buttons finish setup after a successful
+import. The quiet "Add my own provider" link switches to manual setup. Manual
+setup opens directly when the scan is empty. Its full-width OpenRouter button
+sits above an OR divider, search and a two-column grid of branded presets. The
+grid starts with six choices and expands in place. The desktop provider stage
+uses a 520px column. After a manual save, "Want to add another provider?" offers
+Continue beneath the saved providers. Settings › Models shows the import and
+connection sections on one page with the full grid. A chosen preset opens the
 grouped form with a back link, a “Get an API key” link and its note. The
 account choice comes first; this provider step is always after it. The disabled-chat empty state is the `ProviderNeeded` banner above
 the composer: a soft accent mark, one bold sentence, one line of explanation

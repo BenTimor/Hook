@@ -71,7 +71,7 @@ interface ChatStore {
   onboardingError: string | null;
   showSetupChecklist: boolean;
   prepareOnboarding: () => Promise<void>;
-  finishOnboarding: () => Promise<void>;
+  finishOnboarding: (source: "import" | "manual") => Promise<void>;
   skipOnboarding: () => void;
   openProviderOnboarding: () => void;
   continueToChat: () => void;
@@ -1089,7 +1089,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
       reportOnboardingStep("provider");
     },
 
-    finishOnboarding: async () => {
+    finishOnboarding: async (source) => {
       const generation = authGeneration;
       const provider = connectedProvider(get().settings);
       if (!provider) throw new Error("Connect a provider to continue.");
@@ -1098,6 +1098,10 @@ export const useChatStore = create<ChatStore>((set, get) => {
       const settings = await api.setModel(`${provider.id}/${provider.model}`);
       if (generation !== authGeneration || get().onboarding !== "provider") return;
       set({ settings, onboarding: "complete", onboardingError: null });
+      if (source === "import") {
+        dismissSetupChecklist();
+        get().focusComposer();
+      }
       reportOnboardingStep("complete");
     },
 

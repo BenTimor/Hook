@@ -67,8 +67,8 @@ export function useWorkspaceOnboarding(auth: AuthView | null) {
     setStage("skipped");
     setError(null);
   };
-  // Adding a provider is one step: setup stays open so more can be added
-  // (OpenRouter, a preset, a custom endpoint) until Continue finishes it.
+  // Manual setup can add more providers before Continue. The import action
+  // calls finish itself after saving the requested providers.
   const save = async (input: Parameters<typeof api.saveProvider>[0]) => {
     const attempt = generation.current;
     const owner = currentAuth.current;

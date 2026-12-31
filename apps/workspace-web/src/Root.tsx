@@ -166,7 +166,6 @@ function WorkspaceSession({ auth, setAuth }: { auth: AuthView; setAuth: (view: A
                 providers={providers}
                 description={null}
                 variant="onboarding"
-                showStepNumbers={false}
                 discoverModels={api.customModels}
                 saveProvider={async (input) => setSettings(await api.saveProvider(input))}
                 deleteProvider={async (id) => setSettings(await api.deleteProvider(id))}

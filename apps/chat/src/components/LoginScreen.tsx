@@ -25,10 +25,9 @@ export function LoginScreen({ maximized }: { maximized: boolean }) {
           openUrl={(url) => { void openExternal(url); }}
           openRouter={() => api.openRouter()}
           scanImports={() => api.providerImports()}
-          showStepNumbers={false}
           saveProvider={state.saveProvider}
           deleteProvider={state.deleteProvider}
-          onContinue={() => state.finishOnboarding()}
+          onContinue={state.finishOnboarding}
           backLabel={auth?.signedIn ? "Sign out" : "Back"} onBack={back}
         />
       </>

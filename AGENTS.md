@@ -57,17 +57,19 @@ without an account and provider setup stay on that one first-run surface. A
 complete provider — or Hook's own models paid from credits — opens the app; an
 empty local list first awaits account provider sync when enabled. Provider setup
 is the shared `ModelProviders` launchpad, in onboarding and in Settings › Models
-on every product. Onboarding's provider stage is two steps: step 1 is **Import
-from this computer** alone when the scan finds something — each row's button
+on every product. On desktop, the provider stage starts with **Import from this
+computer** when the scan finds something — each row's button
 toggles Select / a green Selected check, with separate **Import selected (N)**
-and **Import all (N)** buttons and Continue without importing beside them
-(skipped when empty); step 2 is **Connect with OpenRouter** (OAuth PKCE —
+and **Import all (N)** buttons. Successful import completes setup and opens the
+app. **Add my own provider** switches to manual setup, which also opens directly
+when the scan is empty. Manual setup shows **Connect with OpenRouter** (OAuth PKCE —
 loopback in a desktop window, a pasted code in a phone or browser tab;
-`crates/hook-core/src/provider_oauth.rs`) beside a grid of presets from
-`packages/chat/src/providerCatalog.ts` (OpenAI-compatible base URLs, key pages,
-local Ollama/LM Studio). Saving or importing a provider never closes setup: step
-2 stays open to add more (OpenRouter, a preset, a custom endpoint) until
-**Continue** finishes it, and its heading switches from "Add a provider" to
+`crates/hook-core/src/provider_oauth.rs`) above an **OR** divider and a searchable
+grid of branded presets from `packages/chat/src/providerCatalog.ts`
+(OpenAI-compatible base URLs, key pages, local Ollama/LM Studio). The grid starts
+with six presets and expands in place. Manually adding a provider keeps
+setup open to add more (OpenRouter, a preset, a custom endpoint) until
+**Continue** finishes it, and its heading switches from "Connect a provider" to
 "Want to add another provider?" once one is saved. Settings › Models shows the
 same pieces as sections on one page instead of steps. The import scan
 (`provider_imports` in `crates/hook-core/src/provider_import.rs`) reads OpenCode,

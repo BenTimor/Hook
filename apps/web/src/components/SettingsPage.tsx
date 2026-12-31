@@ -342,7 +342,6 @@ export function WebModelProviders({
       onSetupEvent={track}
       description={providerDescription(shared, "this browser's storage")}
       variant={variant}
-      showStepNumbers={false}
       onBack={onBack}
       backLabel={account.signedIn ? "Sign out" : "Back"}
       onContinue={onContinue}

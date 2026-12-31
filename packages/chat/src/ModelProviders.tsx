@@ -1,14 +1,32 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ArrowRight, Check, Cpu, ExternalLink, Eye, EyeOff, KeyRound, LoaderCircle, Pencil } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, ArrowRight, Check, ChevronDown, Cpu, ExternalLink, Eye, EyeOff, KeyRound, LoaderCircle, Pencil, Plus, Search } from "lucide-react";
 import { ModelFallbackDialog } from "@hook/ui";
 
 import {
   OPENROUTER_BASE_URL,
   PROVIDER_PRESETS,
   presetForBase,
+  presetForId,
   type ProviderPreset,
 } from "./providerCatalog";
 import "./providers.css";
+
+const providerLogos = import.meta.glob<string>("./provider-icons/*.svg", {
+  eager: true, import: "default", query: "?no-inline",
+});
+
+const featuredPresets = ["openai", "anthropic", "google", "deepseek", "groq", "openrouter"]
+  .map(presetForId)
+  .filter((entry): entry is ProviderPreset => entry !== undefined);
+
+function ProviderMark({ preset, fallback }: { preset?: ProviderPreset; fallback?: string }) {
+  const logo = preset && providerLogos[`./provider-icons/${preset.id}.svg`];
+  return (
+    <span className="provider-mark" data-logo={logo ? "true" : undefined} aria-hidden="true">
+      {logo ? <img src={logo} alt="" /> : preset?.mark ?? fallback}
+    </span>
+  );
+}
 
 export interface ModelProvider {
   id: string;
@@ -118,7 +136,6 @@ export function ModelProviders({
   openRouter,
   scanImports,
   onContinue,
-  showStepNumbers = true,
 }: {
   providers: ModelProvider[];
   description: ReactNode;
@@ -138,10 +155,8 @@ export function ModelProviders({
   openRouter?: () => Promise<OpenRouterFlow>;
   /** Providers found on this computer to import with a click; absent on web/phone. */
   scanImports?: () => Promise<ProviderImportCandidate[]>;
-  /** Onboarding: `Continue` once a provider is saved; that ends setup. */
-  onContinue?: () => Promise<void> | void;
-  /** Hide the provider-only count when the parent shows overall setup progress. */
-  showStepNumbers?: boolean;
+  /** Onboarding: finish after a successful import or a manual Continue. */
+  onContinue?: (source: "import" | "manual") => Promise<void> | void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -164,8 +179,12 @@ export function ModelProviders({
   const [scanning, setScanning] = useState(false);
   const [importBusy, setImportBusy] = useState<"selected" | "all" | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  const [continuing, setContinuing] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [step, setStep] = useState<"import" | "setup">(scanImports ? "import" : "setup");
+  const [providerSearch, setProviderSearch] = useState("");
+  const [showAllPresets, setShowAllPresets] = useState(false);
+  const presetGridId = useId();
   const request = useRef(0);
   const oauthTicket = useRef(0);
   const reportedForm = useRef(false);
@@ -174,6 +193,10 @@ export function ModelProviders({
 
   const current = providers.find((provider) => provider.id === editing) ?? null;
   const preset: ProviderPreset | undefined = presetId ? PROVIDER_PRESETS.find((entry) => entry.id === presetId) : undefined;
+  const hasProviders = providers.length > 0;
+  const isImportStep = variant === "onboarding" && Boolean(scanImports) && step === "import";
+  const finishingImport = isImportStep && (importBusy !== null || continuing);
+  const showProviderForm = formOpen && !finishingImport;
 
   // A cancelled lookup must not save a provider later, or repaint another form.
   useEffect(() => () => { request.current += 1; oauthTicket.current += 1; }, []);
@@ -223,11 +246,13 @@ export function ModelProviders({
     [importRows, selected],
   );
 
-  // Once the scan has answered, an empty import step is skipped: step 2 is
-  // all there is to do. Importing every row also lands here.
+  // An empty scan goes straight to manual setup. Keep the import surface after
+  // a save so a failed completion can be retried there.
   useEffect(() => {
-    if (step === "import" && !scanning && imports !== null && importRows.length === 0) setStep("setup");
-  }, [step, scanning, imports, importRows.length]);
+    if (isImportStep && !hasProviders && !finishingImport && !scanning && imports !== null && importRows.length === 0) {
+      setStep("setup");
+    }
+  }, [isImportStep, hasProviders, finishingImport, scanning, imports, importRows.length]);
 
   const open = useCallback((url: string) => {
     if (openUrl) openUrl(url);
@@ -522,13 +547,22 @@ export function ModelProviders({
     return ok;
   };
 
-  /**
-   * Import the given rows one after another. Importing is a step, not the end
-   * of setup: onboarding moves on to its next step, where more providers —
-   * OpenRouter or a specific one — can still be added.
-   */
+  const continueSetup = async (source: "import" | "manual") => {
+    if (!onContinue || busy !== null || continuing) return;
+    setError(null);
+    setContinuing(true);
+    try {
+      await onContinue(source);
+    } catch (caught) {
+      setError(errorText(caught));
+    } finally {
+      setContinuing(false);
+    }
+  };
+
+  /** Save the requested providers in order before completing onboarding. */
   const importRowsBy = async (rows: typeof importRows, which: "selected" | "all") => {
-    if (busy !== null || importBusy !== null || rows.length === 0) return;
+    if (busy !== null || importBusy !== null || continuing || rows.length === 0) return;
     let saved = 0;
     setImportError(null);
     setImportBusy(which);
@@ -536,16 +570,19 @@ export function ModelProviders({
       for (const row of rows) {
         const ok = await importCandidate(row.candidate);
         if (!ok) {
-          setImportError(`Imported ${saved} of ${rows.length}. Fix ${row.candidate.name} below, or import the rest later.`);
+          if (isImportStep && saved > 0) {
+            reset();
+            setImportError(`Imported ${saved} of ${rows.length}. Try ${row.candidate.name} again, or continue with the providers already imported.`);
+          } else {
+            setImportError(`Imported ${saved} of ${rows.length}. Fix ${row.candidate.name} below, or import the rest later.`);
+          }
           return;
         }
         saved += 1;
       }
-      if (saved > 0) {
-        setNotice("Imported " + saved + " provider" + (saved === 1 ? "" : "s") + ".");
-        setSelected(new Set());
-        if (variant === "onboarding") setStep("setup");
-      }
+      setNotice("Imported " + saved + " provider" + (saved === 1 ? "" : "s") + ".");
+      setSelected(new Set());
+      if (isImportStep) await continueSetup("import");
     } finally {
       setImportBusy(null);
     }
@@ -553,16 +590,6 @@ export function ModelProviders({
 
   const importAll = () => importRowsBy(importRows, "all");
   const importSelected = () => importRowsBy(importRowsSelected, "selected");
-
-  const continueSetup = async () => {
-    if (!onContinue || busy !== null) return;
-    setError(null);
-    try {
-      await onContinue();
-    } catch (caught) {
-      setError(errorText(caught));
-    }
-  };
 
   const modelOptions = model && !models.includes(model) ? [model, ...models] : models;
 
@@ -586,19 +613,15 @@ export function ModelProviders({
     />
   );
 
-  const hasProviders = providers.length > 0;
-  const hasImportStep = Boolean(scanImports);
-  const stepLabel = showStepNumbers && variant === "onboarding" && hasImportStep
-    ? (step === "import"
-        ? "Step 1 of 2"
-        : imports !== null && importRows.length > 0 ? "Step 2 of 2" : null)
-    : null;
-
   const importRowsView = scanning || imports === null ? (
     <p className="provider-help provider-oauth-status" role="status">
       <LoaderCircle className="spin" size={14} /> Looking for providers other tools on this computer already have…
     </p>
-  ) : (
+  ) : finishingImport ? (
+    <p className="provider-help provider-oauth-status" role="status">
+      <LoaderCircle className="spin" size={14} /> {continuing ? "Finishing setup…" : "Importing providers…"}
+    </p>
+  ) : importRows.length > 0 ? (
     <>
       <p className="provider-help">
         We found these in other tools on this computer. Pick the ones you want and import them, or import all of them. Their keys are added to Hook as if you typed them yourself.
@@ -608,9 +631,7 @@ export function ModelProviders({
           const picked = selected.has(key);
           return (
             <li key={key} className="provider-import-row" data-selected={picked ? "true" : undefined}>
-              <span className="provider-mark" aria-hidden="true">
-                {presetForBase(candidate.baseUrl)?.mark ?? initials(candidate.name)}
-              </span>
+              <ProviderMark preset={presetForBase(candidate.baseUrl)} fallback={initials(candidate.name)} />
               <span className="provider-import-copy">
                 <strong>{candidate.name}</strong>
                 <span>{candidate.sourceLabel}{candidate.detail ? " · " + candidate.detail : ""}</span>
@@ -647,41 +668,44 @@ export function ModelProviders({
         >
           {importBusy === "all" ? "Importing…" : "Import all (" + importRows.length + ")"}
         </button>
-        {variant === "onboarding" ? (
-          <button
-            type="button"
-            className="btn btn-ghost provider-import-skip"
-            disabled={busy !== null || importBusy !== null}
-            onClick={() => { setImportError(null); setStep("setup"); }}
-          >
-            Continue without importing
-          </button>
-        ) : null}
       </div>
     </>
-  );
+  ) : null;
 
   const importStep = (
     <div className="provider-import provider-import-step">
-      {stepLabel ? <span className="provider-step-label">{stepLabel}</span> : null}
       <div className="provider-import-head">
         <strong>Import from this computer</strong>
       </div>
       {importRowsView}
+      {!finishingImport && importRows.length > 0 ? (
+        <button type="button" className="provider-setup-back" disabled={busy !== null}
+          onClick={() => { setImportError(null); setError(null); setStep("setup"); }}>
+          Add my own provider
+        </button>
+      ) : null}
     </div>
   );
 
+  const searchTerm = providerSearch.trim().toLowerCase();
+  const visiblePresets = variant === "settings" ? PROVIDER_PRESETS
+    : searchTerm ? PROVIDER_PRESETS.filter((entry) => `${entry.name} ${entry.id}`.toLowerCase().includes(searchTerm))
+    : showAllPresets ? PROVIDER_PRESETS : featuredPresets;
+
+  const openRouterMark = <ProviderMark preset={presetForId("openrouter")} />;
   const setupGrid = (
     <div className="provider-setup-steps" data-single={!openRouter ? "true" : undefined}>
       {openRouter ? (
         <div className="provider-quick" data-active={oauth ? "true" : undefined}>
-          <div className="provider-quick-copy">
-            <span className="provider-mark" aria-hidden="true">OR</span>
-            <div>
-              <strong>Connect with OpenRouter</strong>
-              <span>Sign in to OpenRouter and we&apos;ll add it for you — one account for hundreds of models.</span>
+          {variant === "settings" || oauth !== null ? (
+            <div className="provider-quick-copy">
+              {openRouterMark}
+              <div>
+                <strong>Connect with OpenRouter</strong>
+                {variant === "settings" ? <span>Sign in to OpenRouter and we&apos;ll add it for you — one account for hundreds of models.</span> : null}
+              </div>
             </div>
-          </div>
+          ) : null}
           {oauth === null ? (
             <button
               type="button"
@@ -689,7 +713,14 @@ export function ModelProviders({
               onClick={() => void startOAuth()}
               disabled={busy !== null}
             >
-              Connect with OpenRouter
+              {variant === "onboarding" ? <>
+                {openRouterMark}
+                <span className="provider-quick-button-copy">
+                  <strong>Connect with OpenRouter</strong>
+                  <span>Sign in with your OpenRouter account</span>
+                </span>
+                <ArrowRight size={17} aria-hidden="true" />
+              </> : "Connect with OpenRouter"}
             </button>
           ) : null}
           {oauth?.phase === "starting" ? (
@@ -743,15 +774,25 @@ export function ModelProviders({
         </div>
       ) : null}
 
+      {variant === "onboarding" && openRouter ? <div className="provider-choice-divider">or</div> : null}
       <div className="provider-pick">
         <div className="provider-pick-head">
           <span>Choose a provider</span>
-          <button type="button" className="inline-link" onClick={chooseCustom} disabled={busy !== null}>
-            Custom endpoint
-          </button>
+          {variant === "settings" ? (
+            <button type="button" className="inline-link" onClick={chooseCustom} disabled={busy !== null}>
+              Custom endpoint
+            </button>
+          ) : null}
         </div>
-        <div className="provider-grid" role="group" aria-label="Provider presets">
-          {PROVIDER_PRESETS.map((entry) => (
+        {variant === "onboarding" ? (
+          <label className="provider-search">
+            <Search size={15} aria-hidden="true" />
+            <input type="search" aria-label="Search providers" placeholder="Search providers" value={providerSearch}
+              onChange={(event) => setProviderSearch(event.target.value)} />
+          </label>
+        ) : null}
+        <div id={presetGridId} className="provider-grid" role="group" aria-label="Provider presets">
+          {visiblePresets.map((entry) => (
             <button
               key={entry.id}
               type="button"
@@ -759,22 +800,40 @@ export function ModelProviders({
               onClick={() => choosePreset(entry)}
               disabled={busy !== null}
             >
-              <span className="provider-mark" aria-hidden="true">{entry.mark}</span>
+              <ProviderMark preset={entry} />
               <span className="provider-pick-name">{entry.name}</span>
             </button>
           ))}
         </div>
+        {visiblePresets.length === 0 ? <p className="provider-search-empty" role="status">No providers found.</p> : null}
+        {variant === "onboarding" ? (
+          <div className="provider-pick-actions">
+            {!searchTerm ? (
+              <button type="button" className="inline-link" aria-expanded={showAllPresets} aria-controls={presetGridId}
+                onClick={() => setShowAllPresets(!showAllPresets)}>
+                {showAllPresets ? "Show fewer providers" : "Show all providers"}
+                <ChevronDown size={14} aria-hidden="true" />
+              </button>
+            ) : null}
+            <button type="button" className="inline-link provider-custom" onClick={chooseCustom} disabled={busy !== null}>
+              <Plus size={14} aria-hidden="true" /> Custom endpoint
+            </button>
+          </div>
+        ) : null}
       </div>
     </div>
   );
 
-  // Onboarding is two steps: import first, then connect. Settings is sections
-  // on one page — a step counter there would only hide half the choices.
   const setupStep = variant === "onboarding" ? (
-    <div className="provider-setup-wrap">
-      {stepLabel ? <span className="provider-step-label">{stepLabel}</span> : null}
+    <>
       {setupGrid}
-    </div>
+      {importRows.length > 0 ? (
+        <button type="button" className="provider-setup-back" disabled={busy !== null || continuing || oauth !== null}
+          onClick={() => { setError(null); setStep("import"); }}>
+          Import from this computer
+        </button>
+      ) : null}
+    </>
   ) : (
     <div className="provider-section">
       <div className="provider-section-title">Connect a provider</div>
@@ -782,7 +841,7 @@ export function ModelProviders({
     </div>
   );
 
-  const importSection = variant === "settings" && hasImportStep && (scanning || imports === null || importRows.length > 0) ? (
+  const importSection = variant === "settings" && scanImports && (scanning || imports === null || importRows.length > 0) ? (
     <div className="provider-section">
       <div className="provider-section-title">Import from this computer</div>
       <div className="provider-import">{importRowsView}</div>
@@ -803,22 +862,22 @@ export function ModelProviders({
           </div>
           <p className="provider-help">{description}</p>
         </>
-      ) : hasImportStep && step === "import" ? (
+      ) : isImportStep ? (
         <p className="provider-setup-copy">Bring your existing setup with you, or start fresh.</p>
-      ) : (
+      ) : hasProviders || layout !== "phone" ? (
         <div className="provider-setup-intro">
           <strong className="provider-setup-title">
-            {hasProviders ? "Want to add another provider?" : "Add a provider"}
+            {hasProviders ? "Want to add another provider?" : "Connect a provider"}
           </strong>
           <p className="provider-setup-copy">
             {hasProviders
               ? "You already have a provider connected — add another one below, or continue to Hook."
-              : "Connect with OpenRouter in one click, or choose a provider below."}
+              : "Choose how Hook will access your models."}
           </p>
         </div>
-      )}
+      ) : null}
 
-      {providers.length > 0 ? (
+      {hasProviders && !finishingImport ? (
         <ul className="provider-list">
           {providers.map((provider) => (
             <li key={provider.id} className="provider-row">
@@ -858,20 +917,20 @@ export function ModelProviders({
       {/* Onboarding with a provider already added: Continue sits right under
           the list, before the "add another" choices, so it is in reach without
           scrolling past every preset. */}
-      {variant === "onboarding" && hasProviders && onContinue && !formOpen ? (
+      {variant === "onboarding" && hasProviders && onContinue && !formOpen && !finishingImport ? (
         <div className="provider-setup-actions">
           <button
             type="button"
             className="btn btn-primary provider-continue"
-            disabled={busy !== null || importBusy !== null}
-            onClick={() => void continueSetup()}
+            disabled={busy !== null || continuing}
+            onClick={() => void continueSetup(isImportStep ? "import" : "manual")}
           >
-            Continue <ArrowRight size={15} />
+            {isImportStep ? "Continue with imported providers" : "Continue"} <ArrowRight size={15} />
           </button>
         </div>
       ) : null}
 
-      {formOpen ? (
+      {showProviderForm ? (
         <form className="provider-form" onInvalidCapture={() => {
           if (!editing) void reportSetup("byok_connect_failed", "invalid_configuration");
         }} onSubmit={(event) => {
@@ -885,11 +944,12 @@ export function ModelProviders({
             variant === "settings" ? <div className="provider-form-heading">Edit provider</div> : null
           ) : (
             <div className="provider-form-head">
+              {variant === "onboarding" && preset ? <ProviderMark preset={preset} /> : null}
               <div className="provider-form-heading">
                 {preset ? `Connect ${preset.name}` : "Connect a custom provider"}
               </div>
               <button type="button" className="inline-link provider-form-back" onClick={backToStart} disabled={busy !== null}>
-                <ArrowLeft size={13} strokeWidth={2} /> All providers
+                <ArrowLeft size={13} strokeWidth={2} /> {variant === "onboarding" ? "Change provider" : "All providers"}
               </button>
             </div>
           )}
@@ -1053,7 +1113,7 @@ export function ModelProviders({
             {importSection}
             {setupStep}
           </div>
-        ) : step === "import" && hasImportStep ? (
+        ) : isImportStep ? (
           importStep
         ) : (
           setupStep
@@ -1078,8 +1138,8 @@ export function ModelProviders({
       />
 
       {variant === "settings" && error && <p className="provider-help bad" role="alert">{error}</p>}
-      {variant === "onboarding" && !formOpen && error ? <p className="provider-help bad" role="alert">{error}</p> : null}
-      {notice && <p className="provider-help" role="status">{notice}</p>}
+      {variant === "onboarding" && !showProviderForm && !finishingImport && error ? <p className="provider-help bad" role="alert">{error}</p> : null}
+      {notice && !finishingImport && <p className="provider-help" role="status">{notice}</p>}
     </section>
   );
 }

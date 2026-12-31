@@ -116,25 +116,23 @@ export function Onboarding() {
   }
 
   return (
-    <section className="screen phone-onboarding" aria-label="Connect a provider">
+    <section className="screen phone-onboarding" data-stage="provider" aria-label="Connect a provider">
       <div className="phone-onboarding-scroll">
         <div className="phone-onboarding-content">
           <div className="phone-onboarding-mark" aria-hidden="true">
             <HookMark />
           </div>
-          <p className="phone-onboarding-kicker">Welcome to Hook</p>
+          <ProviderSetupProgress />
           <h1 className="phone-onboarding-title">Connect a provider</h1>
           <p className="phone-onboarding-copy">
             Hook supports Bring Your Own Key (BYOK).
           </p>
           <div className="phone-onboarding-provider">
-            <ProviderSetupProgress />
             <ModelProviders
               providers={providers ?? []}
               description={null}
               variant="onboarding"
               layout="phone"
-              showStepNumbers={false}
               discoverModels={mobile.customModels}
               onSetupEvent={mobile.trackEvent}
               openUrl={(url) => { void mobile.openUrl(url); }}

@@ -10,11 +10,17 @@ Hook's for that software.
 Every component listed here is compatible with the AGPL-3.0. Nothing bundled is
 under a license that would conflict with it.
 
-## Landing-page icons
+## Product and landing-page icons
 
 The model marks in `waitlist/model-icons/` come from [Lobe Icons](https://github.com/lobehub/lobe-icons/tree/5034719d101444e1e5931831bdc1a858c9111f8a).
 The MIT license is shipped with the website at `/licenses/lobe-icons.txt`.
 The marks identify their respective products.
+
+The provider marks in `packages/chat/src/provider-icons/` use Lobe Icons with
+the MIT notice in each SVG. The OpenRouter and OpenCode marks come from the
+[OpenRouter brand assets](https://openrouter.ai/brand) and
+[OpenCode brand assets](https://opencode.ai/brand), respectively. Each SVG
+records its source.
 
 The GitHub mark on the source link is from [Octicons](https://github.com/primer/octicons).
 Its MIT license is shipped at `/licenses/octicons.txt`.

@@ -11,33 +11,33 @@ provider loading and provider setup. A complete provider opens Hook immediately;
 an account with no local provider first awaits its encrypted provider sync.
 Local mode and accounts with sync off make no provider-sync request. A failed
 lookup offers Retry or manual connection instead of assuming the account is empty.
-The provider stage is two steps on one screen. **Step 1 — Import from this
-computer** appears only when another tool here already has a provider (OpenCode,
+The provider stage starts with **Import from this computer** when another tool
+on the computer already has a provider (OpenCode,
 Cline, Codex, Pi, Kimi, Qwen, Continue, Claude Code gateways, Gemini CLI,
 OpenClaw, Aider, environment variables, or a running Ollama / LM Studio): one
 row per provider whose button toggles between Select and a green Selected check,
-with separate **Import selected (N)** and **Import all (N)** buttons and
-**Continue without importing**. Importing moves on to step 2 and keeps the rest
-of setup open — saving a provider never ends onboarding. With nothing to import
-the stage opens on step 2 directly. **Step 2 — Connect** is two columns:
+with separate **Import selected (N)** and **Import all (N)** buttons. A successful
+import opens the app directly. A partially successful import lets you continue
+with the providers already saved or retry the rest. **Add my own provider** opens
+manual setup, which also opens directly when there is nothing to import. It puts
 **Connect with OpenRouter** (OAuth in the browser, then Hook saves the key and
-its models) beside a two-column grid of provider presets (OpenRouter, Anthropic,
-OpenAI, Google Gemini, DeepSeek, Moonshot Kimi, Z.ai, Qwen, xAI, Groq, Mistral,
-Cerebras, Together, Fireworks, NVIDIA NIM, MiniMax, OpenCode, Vercel AI
-Gateway, Hugging Face, Ollama, LM Studio). Its heading reads **Add a provider**
+its models) above a small **OR** divider and **Choose a provider**. Six presets
+appear initially. Search can find every preset, and **Show all providers**
+expands the grid in place. Its heading reads **Connect a provider**
 until one is saved and **Want to add another provider?** after that, with a
 matching subtitle. A preset prefills the name, endpoint and a “Get an API key”
-link; the form discovers models, and saving keeps you on step 2 so more can be
+link; the form discovers models, and saving keeps manual setup open so more can be
 added (OpenRouter, another preset, **Custom endpoint** or manual model entry)
 until **Continue** makes the connected provider the default and opens chat. The
 saved providers are listed above with Edit and Remove. Settings › Models renders
 the same pieces as sections on one page — Import from this computer (when there
-is something to import), then Connect a provider with the same two columns.
+is something to import), then Connect a provider with the full preset grid.
 Hook Chat shows a progress strip above the provider form with **Connect
 provider** highlighted as step 2 of 3. **Skip for now** opens the new chat
 screen with a centered **Get started with Hook** checklist. Its **Connect a
 provider** button returns directly to the provider stage. Once a model is
 available, **Continue to chat** dismisses the card and focuses the composer.
+A successful import also clears the checklist and focuses the composer.
 It does not create a conversation or send a message. The card can be minimized.
 The skip preference survives relaunch on this computer and is scoped to each
 product and account.

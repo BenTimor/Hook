@@ -1448,6 +1448,24 @@ body {
   text-align: left;
 }
 
+.phone-onboarding[data-stage="provider"] .phone-onboarding-scroll {
+  padding-top: calc(env(safe-area-inset-top) + 22px);
+}
+
+.phone-onboarding[data-stage="provider"] .phone-onboarding-mark {
+  width: 40px;
+  height: 40px;
+  margin-bottom: 14px;
+}
+
+.phone-onboarding[data-stage="provider"] .phone-onboarding-provider {
+  margin-top: 16px;
+}
+
+.phone-onboarding[data-stage="provider"] .provider-settings[data-variant="onboarding"] {
+  padding: 0;
+}
+
 .phone-onboarding-skip,
 .phone-onboarding-primary,
 .phone-onboarding-secondary {
@@ -1486,6 +1504,17 @@ body {
 
 .phone-onboarding-skip {
   margin-top: 14px;
+}
+
+.phone-onboarding[data-stage="provider"] .phone-onboarding-skip {
+  width: fit-content;
+  min-height: 44px;
+  margin: 4px auto 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 500;
 }
 
 .phone-onboarding-skip:active,
