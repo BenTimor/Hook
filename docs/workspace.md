@@ -269,7 +269,12 @@ rows written before this rule are adopted when the service starts.
   (`dir="auto"`), so Hebrew and English can share a line without changing the
   whole document. Explicit document and passage directions still apply in the
   formatted view. Source mode also detects direction per line. CodeMirror reads
-  each line's resolved direction for caret movement and selection. Single
+  each line's resolved direction for caret movement and selection. The
+  editor's own scroller takes the document's direction too (`dir` on
+  `.cm-editor` follows `documentDirection`): a right-to-left document in a
+  left-to-right scroller keeps the vertical scrollbar on the right, and
+  CodeMirror's drawn caret and selection layer then sits one scrollbar-width
+  (about 16px) left of its text. Single
   clicks, shift-clicks and dragging use the browser's native caret hit testing
   (`caretPositionFromPoint` / `caretRangeFromPoint`), mapped back to the Markdown
   buffer. At an opposite-direction run's edge, preserving the native paragraph

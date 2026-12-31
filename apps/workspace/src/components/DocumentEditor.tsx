@@ -519,6 +519,16 @@ export function DocumentEditor({
           // document's direction under the editor; follow it.
           const next = documentDirection(update.state);
           if (next !== directionRef.current) setDirection(next);
+          // The scroller runs the document's way too, not the window's. Only
+          // `dir` on the content leaves the scroller left-to-right, its
+          // vertical scrollbar on the right, and CodeMirror's drawn caret and
+          // selection layer assumes a right-to-left scroller puts that
+          // scrollbar on the left: every drawn caret and highlight then sits a
+          // scrollbar-width (about 16px) left of its text.
+          if (update.view.dom.dir !== next) {
+            update.view.dom.dir = next;
+            update.view.requestMeasure();
+          }
           // The same line says whether it is pages, and on what paper. The
           // layout travels with it, and is independent of pages: a scrolling
           // document can be landscape for its PDF and writing width.
@@ -575,6 +585,9 @@ export function DocumentEditor({
       ],
     });
     const instance = new EditorView({ state, parent: host.current });
+    // The scroller's direction is the document's from the first frame; see the
+    // update listener for why it may not stay the window's.
+    instance.dom.dir = documentDirection(state);
     view.current = instance;
     mountedId.current = documentId;
     localDirty.current = false;
