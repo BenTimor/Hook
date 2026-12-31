@@ -29,7 +29,7 @@ export default {
       // What the browser's authorize page does: approve the code the app is
       // showing, on the local account service.
       await s.account.approvePendingDevice();
-      await page.getByText("Add a provider").waitFor({ timeout: 30_000 });
+      await page.getByText("Choose how Hook will access your models.").waitFor({ timeout: 30_000 });
       await s.pause(500);
     });
 

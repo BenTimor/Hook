@@ -24,7 +24,7 @@ export default {
       await page.getByText("Finish signing in with Google in your browser.").waitFor();
       await s.pause(900);
       await s.account.approvePendingDevice();
-      await page.getByText("Add a provider").waitFor({ timeout: 30_000 });
+      await page.getByText("Choose how Hook will access your models.").waitFor({ timeout: 30_000 });
       await s.pause(500);
     });
 
