@@ -155,6 +155,17 @@ It is the same code, not a second implementation:
   keeps its input connection on a field that is gone, and the composer beside it
   could then never open the keyboard again — the app looked dead until it was
   restarted. Pick a model, type again; that is the whole rule.
+- **The phone app does not zoom.** iOS treats a pinch as zooming a web page
+  and zooms into any focused field whose font is under 16px, leaving the page
+  zoomed when the keyboard closes. The viewport meta in `apps/mobile/index.html`
+  carries `maximum-scale=1, user-scalable=no`, the iOS webview hook
+  (`commands.rs::set_webview_appearance`) switches off the scroll view's pinch
+  recognizer, and `mobile.css` puts a 16px floor under every text field —
+  shared stylesheets draw 13px fields for the desktop (the model picker search,
+  the report box, dialog fields), and a new one must not lower it. Checkboxes,
+  sliders and file inputs keep their own size. Android's WebView has pinch
+  zoom off by default (`builtInZoomControls` is false) and does not zoom on
+  focus; the meta applies there too.
 - **A picture on this phone is a picture in the chat, and the model sees it.**
   An attachment is the same `Attachment` a desktop writes and the same
   `MessageImages` strip draws; the phone supplies `read_image` for the bytes.

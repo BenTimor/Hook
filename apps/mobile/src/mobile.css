@@ -60,6 +60,19 @@ body {
   background: var(--canvas);
 }
 
+/* ── Text fields never zoom the page ───────────────────────────────────────
+ * iOS zooms into a focused text field whose font is under 16px, and leaves
+ * the page zoomed when the keyboard goes away. Shared stylesheets draw
+ * desktop sizes (the model picker's search is 13px, the report box 13px,
+ * dialog fields 12.5px), so every text field the phone shows has a 16px floor
+ * here. Checkboxes, sliders and file inputs are not text fields and keep
+ * their own size. */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="image"]):not([type="color"]):not([type="hidden"]),
+textarea,
+select {
+  font-size: 16px !important;
+}
+
 /* ── Bars ──────────────────────────────────────────────────────────────── */
 
 .icon-btn {

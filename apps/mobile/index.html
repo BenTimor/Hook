@@ -4,10 +4,12 @@
     <meta charset="UTF-8" />
     <!-- viewport-fit=cover is what makes env(safe-area-inset-*) non-zero, and
          interactive-widget keeps the keyboard resizing the layout rather than
-         scrolling the whole page out from under the composer. -->
+         scrolling the whole page out from under the composer. maximum-scale
+         and user-scalable keep a pinch from scaling the app like a web page:
+         the interface is a phone app, not a document to zoom. -->
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content"
     />
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#f5efe5" />

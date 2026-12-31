@@ -444,6 +444,13 @@ fn set_webview_appearance(app: &AppHandle, light_content: bool, background: Opti
         }
         let scroll = unsafe { &*scroll };
         if let Some(scroll) = scroll.downcast_ref::<UIScrollView>() {
+            // A phone app is not a web page: a pinch must not scale the whole
+            // interface. The viewport meta says the same, and the gesture
+            // recognizer is what WKWebView actually obeys — a page that zooms
+            // on a field leaves the app zoomed after the keyboard closes.
+            if let Some(pinch) = scroll.pinchGestureRecognizer() {
+                pinch.setEnabled(false);
+            }
             if let Some(color) = color.as_deref() {
                 scroll.setBackgroundColor(Some(color));
             }
