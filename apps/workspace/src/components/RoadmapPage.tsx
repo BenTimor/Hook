@@ -35,10 +35,16 @@ type RoadmapView = "timeline" | "list";
 
 function readView(): RoadmapView {
   try {
-    return localStorage.getItem(VIEW_KEY) === "list" ? "list" : "timeline";
+    const stored = localStorage.getItem(VIEW_KEY);
+    if (stored === "list" || stored === "timeline") return stored;
   } catch {
-    return "timeline";
+    // A browser refusing storage still gets the phone's default below.
   }
+  // A phone cannot hold a 360px milestone orbit: the list is the readable one.
+  // A saved choice always wins, whatever the screen.
+  return typeof window !== "undefined" && window.matchMedia?.("(max-width: 760px)").matches
+    ? "list"
+    : "timeline";
 }
 
 function dateBits(value: string | null) {

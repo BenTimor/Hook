@@ -46,10 +46,12 @@ import {
   Code2,
   FileText,
   Lightbulb,
+  Menu,
   Plus,
   Search,
   Settings2,
   Sparkles,
+  SquarePen,
   X,
 } from "lucide-react";
 
@@ -85,6 +87,23 @@ import { SignInButton } from "./components/SignInButton";
 import { SyncLoop, syncNote, type SyncStatus } from "./lib/sync";
 
 type Engine = Awaited<ReturnType<typeof boot>>["engine"];
+
+/** A tab this narrow is a phone: the sidebar becomes a drawer over the chat. */
+const COMPACT_QUERY = "(max-width: 760px)";
+
+function useCompact(): boolean {
+  const [compact, setCompact] = useState(
+    () => typeof window !== "undefined" && window.matchMedia(COMPACT_QUERY).matches,
+  );
+  useEffect(() => {
+    const media = window.matchMedia(COMPACT_QUERY);
+    const update = () => setCompact(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  return compact;
+}
 
 /** The device's analytics answer wins over the per-account settings document. */
 function withAnalyticsPreference(stored: Settings): Settings {
@@ -252,6 +271,9 @@ export function App({ account, authError }: { account: AccountUser | null; authE
   const settingsRef = useRef<Settings | null>(settings);
   settingsRef.current = settings;
   const [panel, setPanel] = useState<"none" | "settings">("none");
+  const compact = useCompact();
+  /** The chat list drawer, on a phone-width tab. Closed until the menu opens it. */
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   /** The Settings page to land on, when something outside Settings asked. */
   const [settingsPage, setSettingsPage] = useState<string | null>(null);
   /** The catalogue has answered (or there was no account to ask), so the gate can decide. */
@@ -375,6 +397,7 @@ export function App({ account, authError }: { account: AccountUser | null; authE
     (page: string | null = null) => {
       setSettingsPage(page);
       setPanel("settings");
+      setSidebarOpen(false);
       const current = engineRef.current;
       if (current) {
         void refreshFootprint(current);
@@ -397,6 +420,24 @@ export function App({ account, authError }: { account: AccountUser | null; authE
     setPanel("none");
     setSettingsPage(null);
   }, []);
+
+  // The drawer belongs to the narrow layout only: widening the tab leaves it
+  // closed for the next time the tab is narrowed again.
+  useEffect(() => {
+    if (!compact) setSidebarOpen(false);
+  }, [compact]);
+
+  // Escape puts the drawer away, the way a phone's back gesture would.
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      setSidebarOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [sidebarOpen]);
 
   /** Settings › Memory talks to the same document the agent remembers into. */
   const memoryApi = useMemo<MemoryApi>(
@@ -702,6 +743,9 @@ export function App({ account, authError }: { account: AccountUser | null; authE
   const open = useCallback(async (chatId: string) => {
     const current = engineRef.current;
     if (!current) return;
+    // On a phone the list is a drawer over the conversation: picking one puts
+    // it away. (A no-op in the wide layout, where nothing is open.)
+    setSidebarOpen(false);
     // The local view at once: the chat's meta and the newest page of rows this
     // device holds (or none yet — the rows follow as a `rows` event). The
     // click never waits for the network.
@@ -1330,31 +1374,46 @@ export function App({ account, authError }: { account: AccountUser | null; authE
           snippet: hit.snippet,
         }));
 
+  /** A new chat from the sidebar or the phone header: same state the shortcut sets. */
+  const startNewChat = () => {
+    closeSettings();
+    setState(EMPTY);
+    setDraft("");
+    void engineRef.current?.setDraft("", "");
+    engineRef.current?.setOpenChat(null);
+    setChatModel(null);
+    rememberOpen(null);
+    setFocusKey((key) => key + 1);
+    setSidebarOpen(false);
+  };
+
   return (
-    <div className="shell" data-maximized={false}>
+    <div
+      className="shell"
+      data-maximized={false}
+      data-compact={compact ? "true" : undefined}
+      data-sidebar={compact ? (sidebarOpen ? "open" : "closed") : "wide"}
+    >
       <aside className="sidebar">
         <div className="sidebar-head">
           <div className="wordmark">
             <HookMark />
             Hook
           </div>
+          <button
+            className="icon-btn sidebar-close"
+            type="button"
+            aria-label="Close chats"
+            title="Close chats"
+            onClick={() => setSidebarOpen(false)}
+          >
+            <X strokeWidth={1.9} />
+          </button>
         </div>
 
         <div className="sidebar-actions">
           <div className="new-chat-row">
-            <button
-              className="nav-btn"
-              onClick={() => {
-                closeSettings();
-                setState(EMPTY);
-                setDraft("");
-                void engineRef.current?.setDraft("", "");
-                engineRef.current?.setOpenChat(null);
-                setChatModel(null);
-                rememberOpen(null);
-                setFocusKey((key) => key + 1);
-              }}
-            >
+            <button className="nav-btn" onClick={startNewChat}>
               <Plus strokeWidth={2} />
               New chat
               <span className="kbd">{MOD}N</span>
@@ -1432,14 +1491,40 @@ export function App({ account, authError }: { account: AccountUser | null; authE
         </div>
       </aside>
 
+      {/* Phone only: the drawer's scrim, and the tap that puts it back. */}
+      <div
+        className="sidebar-scrim"
+        aria-hidden="true"
+        onClick={() => setSidebarOpen(false)}
+      />
+
       <main className="pane">
         <div className="pane-head">
+          <button
+            className="icon-btn pane-menu"
+            type="button"
+            aria-label="Open chats"
+            aria-expanded={sidebarOpen}
+            title="Chats"
+            onClick={() => setSidebarOpen(true)}
+          >
+            <Menu strokeWidth={1.9} />
+          </button>
           <h1 className="pane-title">{title}</h1>
           {/* A guest's way in, in the corner the products keep the account.
               Settings draws its own sign-in card on its Account page, so the
               corner button stands down while the panel is open rather than
               offering the same click twice. */}
           {!signedIn && panel !== "settings" ? <SignInButton onError={setAuthNote} /> : null}
+          <button
+            className="icon-btn pane-new"
+            type="button"
+            aria-label="New chat"
+            title="New chat"
+            onClick={startNewChat}
+          >
+            <SquarePen strokeWidth={1.9} />
+          </button>
         </div>
 
         <div className="pane-body">

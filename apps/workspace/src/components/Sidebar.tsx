@@ -73,6 +73,7 @@ export function Sidebar({
   hookOpen,
   hookButtonRef,
   onChat,
+  onNavigate,
 }: {
   accountAvailable?: boolean;
   homeActive: boolean;
@@ -91,7 +92,16 @@ export function Sidebar({
   hookButtonRef: Ref<HTMLButtonElement>;
   /** Present only when Workspace lives inside the chat window. */
   onChat?: () => void;
+  /**
+   * The rail is a drawer on a phone: a host that draws it over the page hands
+   * this in, and anything that goes somewhere puts the drawer away first.
+   */
+  onNavigate?: () => void;
 }) {
+  const navigate = (action: () => void) => () => {
+    onNavigate?.();
+    action();
+  };
   const accountProjects = useWorkspaceStore((state) => state.projects);
   const projects = accountAvailable ? accountProjects : [];
   const invites = useWorkspaceStore((state) => state.invites);
@@ -364,7 +374,7 @@ export function Sidebar({
 
     if (target.kind === "project") {
       return [
-        { kind: "action", label: "Open", onSelect: () => void openProject(project.id) },
+        { kind: "action", label: "Open", onSelect: navigate(() => void openProject(project.id)) },
         ...(canWrite
           ? [
               { kind: "separator" as const },
@@ -401,7 +411,7 @@ export function Sidebar({
             ]
           : []),
         { kind: "separator" },
-        { kind: "action", label: "People", icon: <Users />, onSelect: () => void openProject(project.id) },
+        { kind: "action", label: "People", icon: <Users />, onSelect: navigate(() => void openProject(project.id)) },
         ...(canWrite
           ? [
               {
@@ -490,7 +500,7 @@ export function Sidebar({
       const board = findBoard(target.id)?.board;
       if (!board) return [];
       return [
-        { kind: "action", label: "Open", onSelect: () => void openBoard(board.id, project.id) },
+        { kind: "action", label: "Open", onSelect: navigate(() => void openBoard(board.id, project.id)) },
         ...(canWrite
           ? [
               { kind: "separator" as const },
@@ -517,7 +527,7 @@ export function Sidebar({
       const roadmap = findRoadmap(target.id)?.roadmap;
       if (!roadmap) return [];
       return [
-        { kind: "action", label: "Open", onSelect: () => void openRoadmap(roadmap.id, project.id) },
+        { kind: "action", label: "Open", onSelect: navigate(() => void openRoadmap(roadmap.id, project.id)) },
         ...(canWrite
           ? [
               { kind: "separator" as const },
@@ -548,7 +558,7 @@ export function Sidebar({
         {
           kind: "action",
           label: "Open",
-          onSelect: () => void openBrainstorm(brainstorm.id, project.id),
+          onSelect: navigate(() => void openBrainstorm(brainstorm.id, project.id)),
         },
         ...(canWrite
           ? [
@@ -580,7 +590,7 @@ export function Sidebar({
     const document = findDocument(target.id)?.document;
     if (!document) return [];
     return [
-      { kind: "action", label: "Open", onSelect: () => void openDocument(document.id, project.id) },
+      { kind: "action", label: "Open", onSelect: navigate(() => void openDocument(document.id, project.id)) },
       ...(canWrite
         ? [
             { kind: "separator" as const },
@@ -780,8 +790,12 @@ export function Sidebar({
         loaded: true, icon: <Icon strokeWidth={1.8} />, open: item.kind === "folder" ? open : undefined,
         hasChildren: item.kind === "folder" && children.length > 0,
         onOpen: () => {
-          if (item.kind === "folder") toggle(item.id, project.id, true);
-          else if (item.kind === "board") void openBoard(item.id, project.id);
+          if (item.kind === "folder") {
+            toggle(item.id, project.id, true);
+            return;
+          }
+          onNavigate?.();
+          if (item.kind === "board") void openBoard(item.id, project.id);
           else if (item.kind === "document") void openDocument(item.id, project.id);
           else if (item.kind === "roadmap") void openRoadmap(item.id, project.id);
           else void openBrainstorm(item.id, project.id);
@@ -819,7 +833,7 @@ export function Sidebar({
                   {project.name.trim().charAt(0).toUpperCase() || "H"}
                 </span>
               ),
-              onOpen: () => void openProject(project.id),
+              onOpen: navigate(() => void openProject(project.id)),
             })}
             {open ? (
               children.length > 0 ? (
@@ -888,7 +902,7 @@ export function Sidebar({
   return (
     <>
       <aside className="ws-rail" data-tauri-drag-region>
-        <button className="ws-wordmark" onClick={onHome} aria-label="Workspace home">
+        <button className="ws-wordmark" onClick={navigate(onHome)} aria-label="Workspace home">
           <WorkspaceMark />
           <span>Workspace</span>
         </button>
@@ -897,7 +911,7 @@ export function Sidebar({
           {onChat ? (
             <button
               className="ws-nav-row"
-              onClick={onChat}
+              onClick={navigate(onChat)}
               title="Chat"
               aria-label="Chat"
             >
@@ -909,7 +923,7 @@ export function Sidebar({
             className="ws-nav-row"
             data-active={homeActive}
             aria-current={homeActive ? "page" : undefined}
-            onClick={onHome}
+            onClick={navigate(onHome)}
             title="Home"
           >
             <House />
@@ -921,7 +935,7 @@ export function Sidebar({
             data-pending={pendingInviteCount > 0}
             aria-current={invitesActive ? "page" : undefined}
             aria-label={`Invites${pendingInviteCount ? `, ${pendingInviteCount} pending` : ""}`}
-            onClick={onOpenInvites}
+            onClick={navigate(onOpenInvites)}
             title="Invites"
           >
             <Mail />
@@ -930,7 +944,7 @@ export function Sidebar({
           </button>
         </nav>
 
-        <button className="ws-new" onClick={onNewProject} title="New project" aria-label="New project">
+        <button className="ws-new" onClick={navigate(onNewProject)} title="New project" aria-label="New project">
           <Plus strokeWidth={1.9} />
           <span>New project</span>
         </button>
@@ -949,7 +963,7 @@ export function Sidebar({
             <button
               type="button"
               className="ws-nav-row"
-              onClick={onToggleHook}
+              onClick={navigate(onToggleHook)}
               title={hookOpen ? "Hide Hook" : "Ask Hook"}
               aria-label="Ask Hook"
               ref={hookButtonRef}
@@ -963,7 +977,7 @@ export function Sidebar({
           ) : null}
           <button
             className="ws-nav-row"
-            onClick={onSettings}
+            onClick={navigate(onSettings)}
             title="Settings"
             aria-label="Settings"
           >

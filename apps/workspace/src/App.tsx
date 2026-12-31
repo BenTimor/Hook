@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Check, Code2, FileDown, FileText, Minus, MoreHorizontal, Plus, Trash2, X } from "lucide-react";
+import { ArrowLeft, Check, Code2, FileDown, FileText, Menu, Minus, MoreHorizontal, Plus, Trash2, X } from "lucide-react";
 import {
   Dialog,
   TextFieldDialog,
@@ -193,12 +193,25 @@ export function Workspace({
   }, [initialOpen?.projectId, initialOpen?.documentId, openProject, openDocument]);
 
   const [invitesOpen, setInvitesOpen] = useState(false);
+  /** A phone-width window: the rail is a drawer over the page, closed by default. */
+  const [railOpen, setRailOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsPage, setSettingsPage] = useState<string | null>(null);
   const [dockOpen, setDockOpen] = useState(false);
   const hookButtonRef = useRef<HTMLButtonElement>(null);
   const [newProject, setNewProject] = useState(false);
   const [projectName, setProjectName] = useState("");
+
+  useEffect(() => {
+    if (!railOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      setRailOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [railOpen]);
 
   useEffect(() => {
     if (auth.signedIn) void bootstrap();
@@ -356,8 +369,13 @@ export function Workspace({
   };
 
   return (
-    <div className="shell" data-maximized={maximized}>
+    <div
+      className="shell"
+      data-maximized={maximized}
+      data-rail={railOpen ? "open" : "closed"}
+    >
       <Sidebar
+        onNavigate={() => setRailOpen(false)}
         accountAvailable={auth.signedIn}
         homeActive={!project && !invitesOpen}
         invitesActive={invitesOpen}
@@ -378,10 +396,27 @@ export function Workspace({
         onChat={onChat}
       />
 
+      {/* Phone only: the drawer's scrim, and the tap that puts it back. */}
+      <div
+        className="ws-rail-scrim"
+        aria-hidden="true"
+        onClick={() => setRailOpen(false)}
+      />
+
       <div className="ws-workbench">
         <main className="ws-pane">
         <header className="ws-head" data-tauri-drag-region>
           <div className="ws-head-left" data-tauri-drag-region>
+            <button
+              className="icon-btn ws-rail-toggle"
+              type="button"
+              aria-label="Open navigation"
+              aria-expanded={railOpen}
+              title="Navigation"
+              onClick={() => setRailOpen(true)}
+            >
+              <Menu strokeWidth={1.9} />
+            </button>
             {back && project ? (
               <button
                 className="icon-btn ws-back"

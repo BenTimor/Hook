@@ -1233,6 +1233,19 @@ Contents:
   in `src-tauri/build.rs`, not in a cargo config file — `cargo-ndk` sets
   `CARGO_TARGET_*_RUSTFLAGS`, and an environment value beats the config.
 
+- **A web tab on a phone:** below 760px (`COMPACT_QUERY` in
+  `apps/web/src/App.tsx`, and the `@media (max-width: 760px)` blocks at the end
+  of `apps/web/src/styles.css` and `apps/workspace/src/styles/index.css`) both
+  web products take the phone layout the app uses: the chat list and the
+  Workspace rail become drawers opened from the header (`.pane-menu` /
+  `.sidebar-scrim` with `data-sidebar` in Hook Web; `.ws-rail-toggle` /
+  `.ws-rail-scrim` with `data-rail` in Workspace, and `onNavigate` on `Sidebar`
+  closes it on any move), the pane takes the full width, Settings is a
+  full-screen sheet (the shared Dialog's width is inline, so the phone width
+  has to override it) and a roadmap opens as its list view when no choice was
+  saved (`readView` in `RoadmapPage.tsx`). Keep the breakpoint the same in the
+  CSS and the matchMedia call, and leave the desktop layout above it alone.
+
 ## The landing page, design and reports
 
 - **New landing-page route or field:** `server/*.mjs` router → `waitlist/` UI →

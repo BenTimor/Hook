@@ -4581,3 +4581,250 @@
 #board-results > .ws-board-no-matches { flex: 0 0 auto; min-height: 240px; padding: 28px 16px; }
 
 .ws-local-mark { display: block; width: 48px; height: 48px; margin-bottom: 20px; }
+
+/* -- Phone --------------------------------------------------------------
+ * A phone-width tab: the rail is a drawer over the page, the way the phone app
+ * holds its projects, and the pane takes the full width. The drawer is the
+ * same rail (wordmark, Home, Invites, the project tree, Settings), not the
+ * 64px icon strip a narrow desktop window gets. */
+
+.ws-rail-toggle,
+.ws-rail-scrim {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .shell {
+    height: 100dvh;
+    border-radius: 0;
+  }
+
+  .ws-rail {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 60;
+    width: min(86vw, 320px);
+    flex: none;
+    padding: 10px 8px 8px;
+    gap: 4px;
+    transform: translateX(-100%);
+    transition: transform 240ms var(--ease);
+    background: var(--canvas);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    border-inline-end: 1px solid var(--line);
+    box-shadow: 24px 0 60px -28px rgba(var(--shade-rgb), 0.45);
+  }
+
+  .shell[data-rail="closed"] .ws-rail {
+    pointer-events: none;
+  }
+
+  .shell[data-rail="open"] .ws-rail {
+    transform: none;
+  }
+
+  .ws-rail-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 55;
+    background: rgba(var(--shade-rgb), 0.34);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 200ms var(--ease);
+  }
+
+  .shell[data-rail="open"] .ws-rail-scrim {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  /* Undo the icon strip the 860px rule makes: the drawer shows every label. */
+  .ws-wordmark {
+    padding: 4px 8px 10px;
+  }
+
+  .ws-wordmark span {
+    display: inline;
+    font-size: 13.5px;
+  }
+
+  .ws-new {
+    width: auto;
+    height: 40px;
+    min-height: 40px;
+    margin: 0 4px 6px;
+    padding: 0 9px;
+    justify-content: flex-start;
+  }
+
+  .ws-new span,
+  .ws-tree-hint {
+    display: inline;
+  }
+
+  .ws-nav-row {
+    height: 42px;
+    gap: 10px;
+    font-size: 14px;
+  }
+
+  .ws-nav-row span {
+    font-size: 14px;
+  }
+
+  .ws-nav-row svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  .ws-rail-foot .install-cta {
+    justify-content: flex-start;
+    padding: 0 9px;
+  }
+
+  .ws-rail-foot .install-cta-label,
+  .ws-rail-foot .install-cta-arrow {
+    display: inline-flex;
+  }
+
+  .ws-row {
+    height: 38px;
+    font-size: 13.5px;
+  }
+
+  .ws-row-label {
+    font-size: 13.5px;
+  }
+
+  /* The pane is the page. */
+  .ws-pane {
+    width: 100%;
+  }
+
+  .ws-head {
+    height: 52px;
+    flex: 0 0 52px;
+    gap: 0;
+    padding: 0 4px;
+    background: var(--canvas);
+    border-bottom: 1px solid var(--line-soft);
+    z-index: 3;
+  }
+
+  .ws-head-left {
+    flex: 1;
+    gap: 0;
+  }
+
+  .ws-rail-toggle {
+    display: inline-flex;
+    width: 44px;
+    height: 44px;
+    flex: 0 0 44px;
+  }
+
+  .ws-rail-toggle svg {
+    width: 21px;
+    height: 21px;
+  }
+
+  .ws-back,
+  .ws-head-left .ws-back {
+    width: 44px;
+    height: 44px;
+    flex: 0 0 44px;
+    margin-left: 0;
+  }
+
+  .ws-back svg {
+    width: 19px;
+    height: 19px;
+  }
+
+  /* One place on the bar instead of a trail of four: the last crumb is where
+     you are, and the back arrow beside it is how you leave. */
+  .ws-crumbs .ws-crumb:not(:last-child) {
+    display: none;
+  }
+
+  .ws-crumb-link,
+  .ws-crumb-now {
+    max-width: 100%;
+    font-size: 15px;
+    font-weight: 590;
+    letter-spacing: -0.014em;
+    color: var(--ink);
+  }
+
+  .ws-head-right .icon-btn {
+    width: 40px;
+    height: 40px;
+  }
+
+  /* A task title is one field on a desktop; on a phone it reads at the size
+     of the screen rather than running off the edge of it. */
+  .ws-task-inner {
+    padding: 16px 16px 40px;
+  }
+
+  .ws-task-title {
+    font-size: 23px;
+  }
+
+  .ws-task-head-actions {
+    justify-content: flex-start;
+  }
+
+  /* The page gives its margins back to the words. */
+  .ws-editor {
+    padding: 12px;
+  }
+
+  .ws-editor:not([data-source="true"]) .cm-editor:not([data-pages]) .cm-content {
+    padding-inline: 16px;
+  }
+
+  .ws-document-bar {
+    flex-wrap: wrap;
+    padding: 8px 10px;
+  }
+
+  /* Dialogs are sheets on a phone (the shared Dialog's width is inline). */
+  .dlg-backdrop {
+    padding: 12px;
+  }
+
+  .dlg {
+    max-width: calc(100vw - 24px);
+    max-height: calc(100dvh - 24px);
+  }
+
+  .settings-dialog {
+    width: 100vw !important;
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    border: 0;
+    border-radius: 0;
+  }
+}
+
+@media (max-width: 760px) {
+  .ws-crumbs .ws-crumb-sep {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .dlg-backdrop:has(.settings-dialog) {
+    padding: 0;
+  }
+}
+
+@media (max-width: 760px) {
+  .ws-document-heading {
+    flex-basis: 100%;
+  }
+}
