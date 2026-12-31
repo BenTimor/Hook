@@ -121,7 +121,14 @@ Everything here happens together.
 Run the build first.
 :::
 ::::
-````
+```
+
+- Written with the same number of colons (`:::note` holding a `:::tip`), the
+  page still nests them the way they read: a closing fence closes one block, and
+  the outer fence is read as having the extra colon it needs. The editor pairs
+  them the same way. Writing the outer colon yourself stays the explicit form —
+  and is what a code sample with a colon line inside a callout needs (see
+  Traps).`
 
 ## Math
 
@@ -190,6 +197,9 @@ An English document quoting Hebrew:
 
 - `:::rtl` … `:::` flips the lines it holds; `:::ltr` … `:::` flips them back
   inside a right-to-left document.
+- A callout inside a direction wrapper may be written with the same three
+  colons as the wrapper: the callout's `:::` closes the callout, and the
+  wrapper's own `:::` closes the wrapper.
 - A direction fence is not a box: it draws nothing of its own.
 - Code is left to right wherever it sits, a fenced block inside `:::rtl`
   included.

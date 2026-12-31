@@ -335,7 +335,12 @@ Contents:
   views. `Markdown.tsx` is the document dialect applied to an answer — the same
   three remark plugins (`remarkDirective`, `documentDirectives`,
   `documentBreaks`), so a callout or a colour in a reply draws as it does on a
-  page, and a single newline is a line break. Only a reply goes through it: a
+  page, and a single newline is a line break. Both read views and chat replies
+  run `normalizeContainerFences` (`packages/markdown/src/fences.ts`) before
+  parsing: same-length nested fences — a `:::rtl` wrapped around a
+  `:::warning[…]` — pair one closer per block (`closesCount`, shared with
+  `live.ts`) and the outer fence grows the colon it needs; clear markdown and
+  protective extra colons are left untouched, and a stray closer stays literal. Only a reply goes through it: a
   user's message is drawn as the text it is. A reply's direction is its own too:
   `dir="auto"` lays it out from its first strong character, exactly as a user's
   message does, and `:::rtl`/`:::ltr` or a top `::meta{direction=…}` line still

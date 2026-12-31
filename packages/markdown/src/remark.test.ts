@@ -16,6 +16,7 @@ import {
   remarkMath,
 } from "./math.ts";
 import { documentBreaks, documentDirectives } from "./remark.ts";
+import { closesCount, normalizeContainerFences } from "./fences.ts";
 
 /**
  * The read view, end to end: the same remark pipeline `DocumentMarkdown` hands
@@ -38,7 +39,9 @@ async function render(markdown: string, pageGaps = false): Promise<string> {
   for (const [plugin, options] of MATH_REHYPE) {
     pipeline = pipeline.use(plugin, options);
   }
-  const file = await pipeline.use(rehypeStringify).process(normalizeDisplayMath(markdown));
+  const file = await pipeline
+    .use(rehypeStringify)
+    .process(normalizeContainerFences(normalizeDisplayMath(markdown)));
   return String(file);
 }
 
@@ -150,6 +153,68 @@ test("a colon-only line inside a code fence still closes the callout", async () 
   assert.equal(html.match(/hook-callout-note/g)?.length, 1);
   const safe = await render("::::note[Fenced]\n```\n:::\n```\nAfter.\n::::");
   assert.match(safe, /<p>After.<\/p>/);
+});
+
+test("a same-length callout inside a direction wrapper keeps the wrapper open", async () => {
+  // The shape a Hebrew reply with a callout takes: `:::rtl` wrapping a
+  // `:::warning[…]`, both opened with three colons. Before the repair the
+  // callout's closer ended the wrapper too, the line after fell out of it and
+  // the wrapper's own closer was left as literal text.
+  const markdown = [
+    ":::rtl",
+    "שלום, עולם",
+    "",
+    ":::warning[מה לא נבדק]",
+    "אין כאן iPhone.",
+    ":::",
+    "",
+    "השינויים יושבים בעץ העבודה.",
+    ":::",
+  ].join("\n");
+  const html = await render(markdown);
+  assert.equal(html.match(/hook-dir-rtl/g)?.length, 1);
+  assert.doesNotMatch(html, /:::/);
+  assert.match(html, /^<div class="hook-dir hook-dir-rtl" dir="rtl"><p>שלום, עולם<\/p><div class="hook-callout hook-callout-warning">/);
+  assert.match(html, /<\/div><p>השינויים יושבים בעץ העבודה\.<\/p><\/div>$/);
+});
+
+test("same-length callouts nest once the outer fence gets its colon", async () => {
+  const html = await render(":::note[חיצוני]\n:::tip[פנימי]\nbody\n:::\n:::");
+  assert.match(html, /^<div class="hook-callout hook-callout-note"><p class="hook-callout-title">חיצוני<\/p><div class="hook-callout hook-callout-tip"><p class="hook-callout-title">פנימי<\/p><p>body<\/p><\/div><\/div>$/);
+});
+
+test("normalizeContainerFences leaves clear fences exactly as written", () => {
+  const flat = ":::note[Note]\nbody\n:::";
+  assert.equal(normalizeContainerFences(flat), flat);
+  const nested = "::::note[Outer]\n:::tip[Inner]\nbody\n:::\n::::";
+  assert.equal(normalizeContainerFences(nested), nested);
+  const quoted = "> :::rtl\n> text\n> :::";
+  assert.equal(normalizeContainerFences(quoted), quoted);
+  const sample = "```markdown\n:::note[x]\nbody\n:::\n```";
+  assert.equal(normalizeContainerFences(sample), sample);
+  assert.equal(normalizeContainerFences("text\n:::"), "text\n:::");
+});
+
+test("normalizeContainerFences numbers same-length nesting by depth", () => {
+  assert.equal(
+    normalizeContainerFences(":::rtl\nשלום\n\n:::warning[W]\nx\n:::\n\nאחרי\n:::"),
+    "::::rtl\nשלום\n\n:::warning[W]\nx\n:::\n\nאחרי\n::::",
+  );
+  assert.equal(
+    normalizeContainerFences(":::note[a]\n:::tip[b]\n:::warning[c]\nx\n:::\n:::\n:::"),
+    ":::::note[a]\n::::tip[b]\n:::warning[c]\nx\n:::\n::::\n:::::",
+  );
+});
+
+test("closesCount closes equal fences one at a time", () => {
+  assert.equal(closesCount([3], 3), 1);
+  assert.equal(closesCount([3], 2), 0);
+  assert.equal(closesCount([3, 3], 3), 1);
+  assert.equal(closesCount([3, 3], 4), 2);
+  assert.equal(closesCount([4, 3], 3), 1);
+  assert.equal(closesCount([4, 3], 4), 2);
+  assert.equal(closesCount([4, 3], 5), 2);
+  assert.equal(closesCount([5, 4, 3], 5), 3);
 });
 
 test("the metadata line is the document's setting, not its text", async () => {

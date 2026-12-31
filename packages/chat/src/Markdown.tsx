@@ -10,6 +10,7 @@ import {
   PictureImage,
   mathFractions,
   mathProse,
+  normalizeContainerFences,
   normalizeDisplayMath,
   parseImageWidth,
   pictureRef,
@@ -59,7 +60,10 @@ const rehypePlugins = MATH_REHYPE as never;
 
 function MarkdownImpl({ content, streaming = false }: Props) {
   const direction = useMemo(() => declaredDirection(content), [content]);
-  const source = useMemo(() => normalizeDisplayMath(content), [content]);
+  const source = useMemo(
+    () => normalizeContainerFences(normalizeDisplayMath(content)),
+    [content],
+  );
 
   const components = useMemo<Components>(() => {
     return {

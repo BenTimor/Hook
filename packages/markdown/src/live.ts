@@ -40,6 +40,7 @@ import {
 } from "./pages.ts";
 import { readAttributes, type DataBlock } from "./blocks.ts";
 import { readAlign, type Align, type WritableAlign } from "./align.ts";
+import { closesCount } from "./fences.ts";
 
 /**
  * The live editor's half of the dialect.
@@ -423,7 +424,10 @@ function blockSpans(doc: Text): BlockSpan[] {
 
     const closer = BLOCK_CLOSE.exec(inner);
     if (!closer) continue;
-    while (open.length > 0 && open[open.length - 1].fence <= closer[2].length) {
+    // The same pairing the read view repairs toward: a closer written for the
+    // innermost block closes one block per equal fence, not every one at once.
+    const pops = closesCount(open.map((span) => span.fence), closer[2].length);
+    for (let popped = 0; popped < pops; popped += 1) {
       const span = open.pop() as BlockSpan;
       span.closeLine = number;
       span.closeFrom = line.from + quote + closer[1].length;

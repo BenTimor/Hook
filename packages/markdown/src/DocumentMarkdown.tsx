@@ -10,6 +10,7 @@ import {
   normalizeDisplayMath,
   remarkMath,
 } from "./math.ts";
+import { normalizeContainerFences } from "./fences.ts";
 import { documentBreaks, documentDirectives } from "./remark.ts";
 import { BlockElement } from "./BlockElement.tsx";
 import { documentImageSource, parseImageWidth } from "./images.ts";
@@ -93,7 +94,10 @@ export const DocumentMarkdown = memo(function DocumentMarkdown({
   pageGaps = false,
 }: DocumentMarkdownProps) {
   const direction = useMemo(() => readDocumentMeta(markdown).direction, [markdown]);
-  const source = useMemo(() => normalizeDisplayMath(markdown), [markdown]);
+  const source = useMemo(
+    () => normalizeContainerFences(normalizeDisplayMath(markdown)),
+    [markdown],
+  );
   const remarkPlugins = useMemo(() => pluginsFor(pageGaps), [pageGaps]);
   const components = useMemo<Components>(
     () => ({

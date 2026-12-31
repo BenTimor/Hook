@@ -128,6 +128,8 @@ export {
   renderMath,
 } from "./math.ts";
 
+export { closesCount, normalizeContainerFences } from "./fences.ts";
+
 export { ALIGN_VALUES, readAlign, writeAlign } from "./align.ts";
 export type { Align, WritableAlign } from "./align.ts";
 

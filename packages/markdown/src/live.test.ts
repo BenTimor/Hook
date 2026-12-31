@@ -307,6 +307,17 @@ test("a nested callout inside a callout is drawn", () => {
   for (const line of [1, 2, 3, 4, 5]) assert.ok(classes.get(line), `line ${line}`);
 });
 
+test("callouts opened with the same colon count still nest one closer each", () => {
+  // What a model (or a hand) writes: both fences are three colons. The editor
+  // closes one block per closer, the same pairing the read view repairs toward.
+  const text = ":::note[Outer]\n:::tip[Inner]\ninner body\n:::\n:::";
+  const classes = lineClasses(stateFor(text));
+  assert.match(classes.get(1) ?? "", /cm-callout-head/);
+  assert.match(classes.get(2) ?? "", /cm-callout-head/);
+  assert.match(classes.get(5) ?? "", /cm-callout-close/);
+  for (const line of [1, 2, 3, 4, 5]) assert.ok(classes.get(line), `line ${line}`);
+});
+
 // ── Deletion ─────────────────────────────────────────────────────────────────
 
 const RUN = "a :red[red here] b";
