@@ -63,7 +63,10 @@ while [ $# -gt 0 ]; do
     *) fail "unknown argument: $1" ;;
   esac
 done
-[ ${#PRODUCTS[@]} -gt 0 ] || PRODUCTS=(chat workspace)
+# Hook Workspace is part of Hook now (the `chat` product's window has both
+# spaces), so Hook is the desktop product a release publishes. `--product
+# workspace` still builds the retired standalone installer by hand.
+[ ${#PRODUCTS[@]} -gt 0 ] || PRODUCTS=(chat)
 
 # --- preflight -------------------------------------------------------------
 

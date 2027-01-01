@@ -1,10 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { Toaster } from "sonner";
-import { useWindowState } from "@hook/ui";
+import { useWindowState, WorkspaceIcon } from "@hook/ui";
+import { MessageSquare, Settings2 } from "lucide-react";
+import { AppRail, type AppRailSpace } from "@hook/chat";
 
 import { isTauri } from "./lib/bridge";
+import { modKey } from "./lib/utils";
 
 import { useChatStore } from "./store/useChatStore";
+import { useShellStore, type Space } from "./store/useShellStore";
 import { UPDATE_CHECK_INTERVAL, useUpdateStore } from "./store/useUpdateStore";
 import { JobsPanel, type JobView } from "@hook/chat";
 import { AgentBoard } from "./components/AgentBoard";
@@ -28,6 +32,16 @@ import { WorkspaceView } from "./WorkspaceView";
  */
 const NO_JOBS: JobView[] = [];
 
+/** The two letters a profile disc shows: the name's initials, else the email's. */
+function initialsOf(name: string | null | undefined, email: string | null | undefined): string {
+  const words = (name ?? "").trim().split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return (words[0][0] + words[words.length - 1][0]).toUpperCase();
+  }
+  const source = (words[0] ?? email ?? "").trim();
+  return source.slice(0, 2).toUpperCase() || "?";
+}
+
 export default function App() {
   const bootstrap = useChatStore((s) => s.bootstrap);
   const auth = useChatStore((s) => s.auth);
@@ -37,6 +51,9 @@ export default function App() {
   const toggleSidebar = useChatStore((s) => s.toggleSidebar);
   const requestSearch = useChatStore((s) => s.requestSearch);
   const stop = useChatStore((s) => s.stop);
+  const openSettings = useChatStore((s) => s.openSettings);
+  const settingsOpen = useChatStore((s) => s.settingsOpen);
+  const settingsPage = useChatStore((s) => s.settingsPage);
   const streaming = useChatStore((s) =>
     s.activeId ? Boolean(s.streams[s.activeId] || s.activity[s.activeId]) : false,
   );
@@ -45,19 +62,22 @@ export default function App() {
   const stopJob = useChatStore((s) => s.stopJob);
   const stopAllJobs = useChatStore((s) => s.stopAllJobs);
 
+  const space = useShellStore((s) => s.space);
+  const showSpace = useShellStore((s) => s.show);
+  const workspaceReady = useShellStore((s) => s.workspaceReady);
+  const workspaceTarget = useShellStore((s) => s.workspaceTarget);
+  const openWorkspaceDocument = useShellStore((s) => s.openWorkspaceDocument);
+  const clearWorkspaceTarget = useShellStore((s) => s.clearWorkspaceTarget);
+
   const maximized = useWindowState();
   const theme = useChatStore((s) => s.settings?.theme ?? "light");
   const signedIn = Boolean(auth?.signedIn);
   // Account choice and provider setup share the welcome screen. Chat shortcuts
-  // and the Workspace switch only become available once that setup is complete.
+  // and the rail only become available once that setup is complete.
   const inApp = Boolean(auth?.signedIn || auth?.local) && (onboarding === "complete" || onboarding === "skipped");
-  // The two halves of one product. Workspace is the Workspace app's own tree;
-  // this is only which one the window is showing.
-  const [view, setView] = useState<"chat" | "workspace">("chat");
-  const [workspaceTarget, setWorkspaceTarget] = useState<{
-    projectId: string;
-    documentId: string;
-  } | null>(null);
+  // Workspace is the Workspace product's own tree, and it needs an account: a
+  // local-only window stays in Chat, whatever space was last open.
+  const view: Space = space === "workspace" && signedIn ? "workspace" : "chat";
   const checkUpdate = useUpdateStore((s) => s.check);
 
   useEffect(() => {
@@ -77,10 +97,28 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (!inApp) return;
+      const mod = event.metaKey || event.ctrlKey;
+      // Mod+1 and Mod+2 pick the space from anywhere, the way a browser picks
+      // a tab — they work in either space and take the keys before the space's
+      // own shortcuts see them.
+      if (mod) {
+        const key = event.key.toLowerCase();
+        if (key === "1") {
+          event.preventDefault();
+          showSpace("chat");
+          return;
+        }
+        if (key === "2") {
+          event.preventDefault();
+          if (signedIn) showSpace("workspace");
+          else void openSettings("account");
+          return;
+        }
+      }
       // The chat shortcuts must not fire behind Workspace: Cmd+B belongs to the
       // editor there, and Cmd+N and Cmd+K would act on a hidden list.
-      if (!inApp || view === "workspace") return;
-      const mod = event.metaKey || event.ctrlKey;
+      if (view !== "chat") return;
       if (!mod) {
         if (
           event.key === "Escape" &&
@@ -106,7 +144,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [newChat, requestSearch, streaming, stop, toggleSidebar, inApp, view]);
+  }, [newChat, requestSearch, streaming, stop, toggleSidebar, inApp, view, showSpace, signedIn, openSettings]);
 
   useEffect(() => {
     // These guards are the chat surface's: they keep a drop from navigating the
@@ -129,11 +167,11 @@ export default function App() {
     };
   }, [view]);
 
-  // Signing out from either half puts the window back to Chat, so signing in
-  // again does not land in a workspace that was open before.
+  // Signing out puts the window back to Chat, so signing in again does not
+  // land in a workspace that was open before.
   useEffect(() => {
-    if (!inApp) setView("chat");
-  }, [inApp]);
+    if (inApp && !signedIn && space === "workspace") showSpace("chat");
+  }, [inApp, signedIn, space, showSpace]);
 
   if (!inApp) {
     return (
@@ -154,51 +192,105 @@ export default function App() {
     );
   }
 
-  if (view === "workspace" && signedIn && auth) {
-    return (
-      <WorkspaceView
-        auth={auth}
-        maximized={maximized}
-        onAuth={(next) => useChatStore.setState({ auth: next })}
-        onChat={() => setView("chat")}
-        initialOpen={workspaceTarget}
-        onInitialOpenDone={() => setWorkspaceTarget(null)}
-      />
-    );
-  }
+  const spaces: AppRailSpace[] = [
+    {
+      id: "chat",
+      label: "Chat",
+      icon: <MessageSquare strokeWidth={1.8} />,
+      active: view === "chat",
+      shortcut: `${modKey}1`,
+      onSelect: () => showSpace("chat"),
+    },
+    {
+      id: "workspace",
+      label: "Workspace",
+      icon: <WorkspaceIcon className="app-rail-workspace-icon" />,
+      active: view === "workspace",
+      shortcut: `${modKey}2`,
+      onSelect: () => {
+        if (signedIn) showSpace("workspace");
+        else void openSettings("account");
+      },
+    },
+  ];
 
   return (
-    <div className="shell" data-maximized={maximized}>
-      <Sidebar />
-      <main className="pane">
-        <PaneHead />
-        <UpdatePrompt />
-        <div className="pane-body">
-          {activeId ? (
-            <>
-              <Thread />
-              <div className="composer-dock">
-                <JobsPanel
-                  jobs={jobs}
-                  onStop={(id) => void stopJob(id)}
-                  onStopAll={() => void stopAllJobs()}
-                />
-                <AgentBoard />
-                <Composer />
-              </div>
-            </>
-          ) : (
-            <Hero />
-          )}
-        </div>
-      </main>
-      <PreviewPanel
-        onOpenWorkspace={(document) => {
-          setWorkspaceTarget({ projectId: document.projectId, documentId: document.id });
-          setView("workspace");
+    <div className="app-frame" data-maximized={maximized}>
+      <AppRail
+        spaces={spaces}
+        settings={{
+          label: "Settings",
+          icon: <Settings2 strokeWidth={1.8} />,
+          active: settingsOpen && settingsPage !== "account",
+          onSelect: () => void openSettings(),
+        }}
+        profile={{
+          label: auth?.name ? `${auth.name} — Account & Credits` : "Account & Credits",
+          initials: initialsOf(auth?.name, auth?.email),
+          active: settingsOpen && settingsPage === "account",
+          onSelect: () => void openSettings("account"),
         }}
       />
-      <AgentInspector />
+
+      {/* Both halves stay mounted once visited: switching spaces is a class, not
+          an unmount, so an open document, the caret in it, a draft and the
+          thread's scroll are all where they were left. The hidden one keeps
+          its layout (visibility) and gives up its input (inert). */}
+      <div
+        className="space space-chat"
+        data-hidden={view !== "chat"}
+        aria-hidden={view !== "chat" || undefined}
+        inert={view !== "chat"}
+      >
+        <Sidebar />
+        <main className="pane">
+          <PaneHead />
+          <UpdatePrompt />
+          <div className="pane-body">
+            {activeId ? (
+              <>
+                <Thread />
+                <div className="composer-dock">
+                  <JobsPanel
+                    jobs={jobs}
+                    onStop={(id) => void stopJob(id)}
+                    onStopAll={() => void stopAllJobs()}
+                  />
+                  <AgentBoard />
+                  <Composer />
+                </div>
+              </>
+            ) : (
+              <Hero />
+            )}
+          </div>
+        </main>
+        <PreviewPanel
+          onOpenWorkspace={(document) => {
+            openWorkspaceDocument({ projectId: document.projectId, documentId: document.id });
+          }}
+        />
+        <AgentInspector />
+      </div>
+
+      <div
+        className="space space-workspace"
+        data-hidden={view !== "workspace"}
+        aria-hidden={view !== "workspace" || undefined}
+        inert={view !== "workspace"}
+      >
+        {workspaceReady && signedIn && auth ? (
+          <WorkspaceView
+            auth={auth}
+            maximized={maximized}
+            onAuth={(next) => useChatStore.setState({ auth: next })}
+            initialOpen={workspaceTarget}
+            onInitialOpenDone={clearWorkspaceTarget}
+            onOpenSettings={(page) => void openSettings(page ?? undefined)}
+          />
+        ) : null}
+      </div>
+
       <SettingsSheet />
       <Toaster
         theme={theme}

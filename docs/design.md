@@ -123,8 +123,33 @@ shared print reset and white-paper export contract intact.
 
 ## Evidence and future checks
 
-Workspace's Ask Hook action is labeled in the rail footer above Settings,
-separate from window controls. The chat starts at 380px with a visible grip on
+The desktop window opens with the **app rail** at its leading edge: 68px wide,
+the Hook mark on top (the brand, not a button), **Chat** and **Workspace**
+below it as buttons with the name under the icon (the open one takes
+`--surface-selected` and a 3px `--accent` bar on the rail's edge; tooltips
+carry the name and Cmd/Ctrl+1 and +2), and **Settings** and the **account
+disc** (the person's initials) at the bottom. In Dark Mode the rail takes
+`--surface-rail`: the canvas grey (`--canvas`, #1a1a1a), a step lighter than
+the sidebar beside it (`--surface-sidebar`, #151515), so the strip that
+switches spaces is visible for the window's whole height without a tint of its
+own. Light Mode leaves it transparent over the window's paper. Both spaces draw from one icon
+family — one stroke, 1.8 at 19px: Lucide's `MessageSquare` for Chat and
+`WorkspaceIcon` (@hook/ui) for Workspace, the Workspace mark's three shapes
+(circle, square, triangle — triangle, square, circle read from the right) as a
+line icon instead of its filled tile. The rail never puts a filled product
+mark beside a line glyph. There is no Home space: the window opens in the last
+space that was open. The rail is
+`--surface-sidebar` with a `--line` divider, and the open space's own
+sidebar — the chat list or the Workspace project rail — is the column beside
+it. The account disc opens Settings on Account & Credits; neither sidebar
+repeats a Settings row. On macOS the rail clears the traffic lights (38px top
+padding); on Windows the rail is the drag region. A visited space stays
+mounted: switching is instant and keeps an open document, its caret, the draft
+and the scroll.
+
+Workspace's Ask Hook action is labeled in the rail footer, separate from window
+controls; in Hook the window's single Settings lives at the bottom of the app
+rail instead of the Workspace rail. The chat starts at 380px with a visible grip on
 its leading edge; pointer and keyboard resizing share the same bounds and
 retain working room. Below 720px of workbench width it becomes a drawer with
 no resizing handle. A quiet line/grip gains accent on hover, focus and drag;

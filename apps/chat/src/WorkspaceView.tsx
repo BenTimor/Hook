@@ -11,21 +11,23 @@ import type { AuthView as ChatAuthView } from "./lib/types";
  * This is the Workspace product's own `Workspace` tree — its store, boards,
  * documents, properties, templates, editor and preferences — not a second
  * implementation of any of them. What the chat product adds is the window it
- * lives in: the Windows buttons stay on Windows, and the native traffic lights
- * are left to macOS.
+ * lives in: the rail beside it chooses the space, and this half is embedded in
+ * that window's frame (`embedded`) instead of drawing a window card of its
+ * own, so the two spaces share one rail, one frame and one Settings.
  */
 export function WorkspaceView({
   auth,
   maximized,
   onAuth,
-  onChat,
+  onOpenSettings,
   initialOpen,
   onInitialOpenDone,
 }: {
   auth: ChatAuthView;
   maximized: boolean;
   onAuth: (view: ChatAuthView) => void;
-  onChat?: () => void;
+  /** The one Settings of the window: the host's, opened on a page. */
+  onOpenSettings?: (page?: string | null) => void;
   initialOpen?: { projectId: string; documentId: string } | null;
   onInitialOpenDone?: () => void;
 }) {
@@ -37,7 +39,8 @@ export function WorkspaceView({
       setAuth={(view: AuthView) => onAuth(view as ChatAuthView)}
       maximized={maximized}
       windowControls={!isMac}
-      onChat={onChat}
+      embedded
+      onOpenSettings={onOpenSettings}
       initialOpen={initialOpen}
       onInitialOpenDone={onInitialOpenDone}
     />

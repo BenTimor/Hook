@@ -5,6 +5,7 @@
  * classes these components render are the desktop window's own, so a product
  * cannot draw a second, slightly different sidebar.
  */
+export { AppRail, type AppRailAction, type AppRailProfile, type AppRailProps, type AppRailSpace } from "./AppRail";
 export { ChatList } from "./ChatList";
 export { ChatRow, type RowActions } from "./ChatRow";
 export { Hero } from "./Hero";

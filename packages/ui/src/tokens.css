@@ -64,6 +64,10 @@
   --danger-rgb: 192, 57, 43;
   --ok: #526457;
   --selection: #cbd4c2;
+  /* The app rail (the strip that switches Chat and Workspace) has no fill of
+     its own in Light Mode: the window's paper shows through. The dark value
+     is the canvas grey declared in the dark block below. */
+  --surface-rail: transparent;
   --on-accent: #fffdf9;
   --on-accent-muted: #cbd4c2;
   --bubble-bg: var(--accent);
@@ -143,6 +147,11 @@
   --bubble-ink: var(--ink);
   --bubble-line: var(--line);
   --surface-sidebar: #151515;
+  /* The app rail takes the canvas grey, not the sidebar's darker black: the
+     strip that switches spaces reads as part of the window's canvas, and stays
+     a step apart from the sidebar beside it for the window's whole height. No
+     tint of its own — the green stays on the selection bar and the icons. */
+  --surface-rail: var(--canvas);
   --surface-overlay: #282828;
   --surface-code: #1e1e1e;
   --surface-selected: #353535;
@@ -212,7 +221,11 @@ textarea {
 
 /* ── Shell ─────────────────────────────────────────────────────────────── */
 
-.shell {
+/* `.shell` is a product's own window card (Workspace in a tab, the login
+   screen's neighbours); `.app-frame` is the merged desktop window's: the rail
+   plus whichever space is open beside it. Both are the same card. */
+.shell,
+.app-frame {
   position: relative;
   display: flex;
   height: 100%;
@@ -236,19 +249,22 @@ textarea {
   --shell-to: var(--canvas);
 }
 
-.shell {
+.shell,
+.app-frame {
   background:
     radial-gradient(1100px 620px at 6% -14%, var(--shell-glow) 0%, transparent 60%),
     radial-gradient(900px 520px at 104% 2%, var(--shell-sage) 0%, transparent 56%),
     linear-gradient(115deg, var(--shell-from) 0%, var(--shell-to) 100%);
 }
 
-.shell[data-maximized="true"] {
+.shell[data-maximized="true"],
+.app-frame[data-maximized="true"] {
   border-radius: 0;
 }
 
 /* 1px hairline around the whole window, invisible when maximized */
-.shell::after {
+.shell::after,
+.app-frame::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -258,7 +274,8 @@ textarea {
   z-index: 60;
 }
 
-[data-maximized="true"] .shell::after {
+[data-maximized="true"] .shell::after,
+.app-frame[data-maximized="true"]::after {
   display: none;
 }
 
@@ -2214,7 +2231,8 @@ textarea {
 /* Shared dark interaction and elevation rules. Keep these screen-only: the
    document's print copy always uses the light paper contract below. */
 @media screen {
-  [data-theme="dark"] .shell { background: var(--canvas); }
+  [data-theme="dark"] .shell,
+  [data-theme="dark"] .app-frame { background: var(--canvas); }
 
   [data-theme="dark"] :is(.menu, .dlg, .report-dialog, .tip, .toast) {
     background: var(--surface-overlay);

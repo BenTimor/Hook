@@ -41,6 +41,14 @@ export const PRODUCTS = {
     /** How this product reaches a user. */
     kind: "desktop",
   },
+  /**
+   * Retired as a release: Hook Workspace is a space of Hook now — the `chat`
+   * product's window mounts `apps/workspace/src/App.tsx` beside its own with
+   * the app rail between them, and releases stop here (see `scripts/release.sh`).
+   * The entry stays because the desktop shell still builds by hand
+   * (`--product workspace`) and because the source hash and the MSIX scripts
+   * name it; workspace.hookcode.io shows the same UI from `apps/workspace-web`.
+   */
   workspace: {
     id: "workspace",
     dir: "apps/workspace",

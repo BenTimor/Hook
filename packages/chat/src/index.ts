@@ -218,8 +218,12 @@ export type {
 // The shell a chat product draws around the surface: the sidebar, its rows and
 // the hero. The desktop window and Hook in a browser tab are the same product,
 // so they build it from these and from `@hook/chat/window.css`.
-export { ChatList, ChatRow, Hero, groupChats } from "./shell";
+export { AppRail, ChatList, ChatRow, Hero, groupChats } from "./shell";
 export type {
+  AppRailAction,
+  AppRailProfile,
+  AppRailProps,
+  AppRailSpace,
   RowActions,
   ShellChat,
   ShellGroup,

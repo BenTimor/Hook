@@ -115,6 +115,8 @@ export function Workspace({
   onInitialOpenDone,
   windowControls = true,
   chat = true,
+  embedded = false,
+  onOpenSettings,
   homeSetup,
   onAddProvider,
   onSettingsChanged,
@@ -141,6 +143,18 @@ export function Workspace({
    * that would draw a conversation it cannot answer.
    */
   chat?: boolean;
+  /**
+   * The merged desktop window's frame: the rail beside this half already draws
+   * the window card, so Workspace draws its own tree into the space it is
+   * given (`.ws-space`) instead of a second `.shell`.
+   */
+  embedded?: boolean;
+  /**
+   * The host's Settings, when the window already has one. The merged app has a
+   * single Settings overlay opened from the rail, so the rail's Settings row
+   * and this half's own `WorkspaceSettings` give way to it.
+   */
+  onOpenSettings?: (page?: string | null) => void;
   homeSetup?: ReactNode;
   onAddProvider?: () => void;
   onSettingsChanged?: () => void;
@@ -370,7 +384,7 @@ export function Workspace({
 
   return (
     <div
-      className="shell"
+      className={embedded ? "ws-space" : "shell"}
       data-maximized={maximized}
       data-rail={railOpen ? "open" : "closed"}
     >
@@ -389,7 +403,11 @@ export function Workspace({
           setNewProject(true);
         }}
         onOpenInvites={auth.signedIn ? showInvites : onSignIn ?? showInvites}
-        onSettings={() => setSettingsOpen(true)}
+        onSettings={() => {
+          if (onOpenSettings) onOpenSettings(null);
+          else setSettingsOpen(true);
+        }}
+        settingsInRail={!onOpenSettings}
         onToggleHook={chat ? () => setDockOpen((open) => !open) : undefined}
         hookOpen={dockOpen}
         hookButtonRef={hookButtonRef}
@@ -512,7 +530,10 @@ export function Workspace({
           <WorkspaceChatDock
             transport={chatTransport}
             onAddProvider={onAddProvider}
-            onOpenSettings={() => { setSettingsPage("models"); setSettingsOpen(true); }}
+            onOpenSettings={() => {
+              if (onOpenSettings) onOpenSettings("models");
+              else { setSettingsPage("models"); setSettingsOpen(true); }
+            }}
             open={dockOpen}
             userName={auth.name}
             suggestions={suggestions}
@@ -522,12 +543,14 @@ export function Workspace({
         ) : null}
       </div>
 
-      <WorkspaceSettings
-        open={settingsOpen}
-        initialPage={settingsPage}
-        onClose={() => { setSettingsOpen(false); setSettingsPage(null); onSettingsChanged?.(); }}
-        onSignOut={async () => setAuth(await api.authLogout())}
-      />
+      {onOpenSettings ? null : (
+        <WorkspaceSettings
+          open={settingsOpen}
+          initialPage={settingsPage}
+          onClose={() => { setSettingsOpen(false); setSettingsPage(null); onSettingsChanged?.(); }}
+          onSignOut={async () => setAuth(await api.authLogout())}
+        />
+      )}
 
       <TextFieldDialog
         open={newProject}

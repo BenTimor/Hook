@@ -34,8 +34,8 @@ Sync) to hookcode.io and nothing else. `docs/credits.md` is the whole rule.
 
 | Product | Code | Dev | Build | Deploy |
 | --- | --- | --- | --- | --- |
-| **Hook** (AI chat + sub-agents) | `apps/chat/` | `pnpm app:dev` | `pnpm app:build` / `pnpm app:portable` | `pnpm release` |
-| **Hook Workspace** (projects, boards, tasks, docs) | `apps/workspace/` | `pnpm workspace:dev` | `pnpm workspace:app:build` | `pnpm release` |
+| **Hook** (one window: an app rail switches the Chat space and the Workspace space) | `apps/chat/` | `pnpm app:dev` | `pnpm app:build` / `pnpm app:portable` | `pnpm release` |
+| Workspace UI — a space inside Hook. The standalone desktop shell is retired from releases (build it by hand with `--product workspace`) | `apps/workspace/` | `pnpm workspace:dev` | `pnpm workspace:app:build` | — (ships inside Hook) |
 | **Hook Workspace** (browser) | `apps/workspace-web/` | `pnpm workspace-web:dev` | `pnpm workspace-web:build` | the same tag: `scripts/deploy-waitlist.sh` uploads it to **workspace.hookcode.io** |
 | **Hook** (phone: chat + Workspace, no project folder) | `apps/mobile/` | `pnpm mobile:android` / `pnpm mobile:ios` | `pnpm mobile:build` | App Store Connect / Play Console |
 | Landing page | `waitlist/` | `pnpm waitlist:dev` → :5173 | `pnpm waitlist:build` → `dist-waitlist/` | `.github/workflows/deploy-waitlist.yml`, on a `deploy-*` tag |
@@ -49,8 +49,8 @@ account session. The Workspace showcase has timed tabs above its preview, and
 the Browser teaser illustrates a question about selected text across two tabs.
 The web apps' desktop links lead back to `/#chat` and `/#workspace`.
 
-Desktop Chat, standalone Workspace, and both browser products share the
-**Welcome to Hook** onboarding component in `packages/chat/`. The phone keeps its own sign-in screen
+Hook (desktop), standalone Workspace by hand, and both browser products share
+the **Welcome to Hook** onboarding component in `packages/chat/`. The phone keeps its own sign-in screen
 and provider stages (`apps/mobile/src/components/Onboarding.tsx`) over the same
 readiness and skip policy in `@hook/chat/onboarding`. Google sign-in, continuing
 without an account and provider setup stay on that one first-run surface. A

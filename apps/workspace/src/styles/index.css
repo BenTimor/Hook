@@ -6,6 +6,16 @@
   display: flex;
 }
 
+/* Hook Workspace embedded in the merged desktop window: the app rail beside it
+   already draws the window card, so this half only lays out its own columns
+   (the project rail and the workbench) inside the space it is given. */
+.ws-space {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+}
+
 /* The shell's hairline sits above the content; the rail and dock are siblings
    of the pane, so the pane's own border is the only divider. */
 
@@ -4616,11 +4626,13 @@
     box-shadow: 24px 0 60px -28px rgba(var(--shade-rgb), 0.45);
   }
 
-  .shell[data-rail="closed"] .ws-rail {
+  .shell[data-rail="closed"] .ws-rail,
+  .ws-space[data-rail="closed"] .ws-rail {
     pointer-events: none;
   }
 
-  .shell[data-rail="open"] .ws-rail {
+  .shell[data-rail="open"] .ws-rail,
+  .ws-space[data-rail="open"] .ws-rail {
     transform: none;
   }
 
@@ -4635,7 +4647,8 @@
     transition: opacity 200ms var(--ease);
   }
 
-  .shell[data-rail="open"] .ws-rail-scrim {
+  .shell[data-rail="open"] .ws-rail-scrim,
+  .ws-space[data-rail="open"] .ws-rail-scrim {
     opacity: 1;
     pointer-events: auto;
   }

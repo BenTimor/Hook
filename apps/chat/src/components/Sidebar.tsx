@@ -1,12 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  Pin,
-  Plus,
-  Search,
-  Settings2,
-  SquareTerminal,
-  X,
-} from "lucide-react";
+import { Pin, Plus, Search, SquareTerminal, X } from "lucide-react";
 
 import { api } from "../lib/bridge";
 import type { SearchHit } from "../lib/types";
@@ -30,7 +23,6 @@ export function Sidebar() {
   const searchToken = useChatStore((s) => s.searchToken);
   const advanced = useChatStore((s) => Boolean(s.settings?.advancedMode));
   const toggleSidebar = useChatStore((s) => s.toggleSidebar);
-  const openSettings = useChatStore((s) => s.openSettings);
 
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[] | null>(null);
@@ -205,15 +197,9 @@ export function Sidebar() {
         {advanced && <AgentTree />}
       </div>
 
+      {/* Settings lives at the bottom of the app rail, one place for both
+          spaces; the chat list's foot keeps only the build stamp. */}
       <div className="sidebar-foot">
-        <button
-          className="foot-btn"
-          onClick={() => void openSettings()}
-          title="Settings"
-        >
-          <Settings2 strokeWidth={1.9} />
-          Settings
-        </button>
         <span className="grow" />
         <span>v{info?.version ?? "0.1.0"}</span>
       </div>

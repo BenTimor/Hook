@@ -9,24 +9,36 @@
    replaces the CSS haircut, and the top-left of every 44px strip leaves the
    ~74px the three buttons occupy. */
 [data-platform="mac"] .shell,
+[data-platform="mac"] .app-frame,
 [data-platform="mac"] .login-screen {
   border-radius: 0;
 }
 
 [data-platform="mac"] .shell::after,
+[data-platform="mac"] .app-frame::after,
 [data-platform="mac"] .login-screen::after {
   display: none;
 }
 
-[data-platform="mac"] .sidebar-head,
+/* The traffic lights are drawn by macOS over the app rail's top, so the rail
+   starts below them, and the column beside it — the chat list, or the pane
+   when the list is collapsed — leaves room for the part of the lights that
+   reaches past the 56px rail. The login screen has no rail, so it keeps the
+   whole inset on its own head. */
+[data-platform="mac"] .app-rail {
+  padding-top: 38px;
+}
+
+[data-platform="mac"] .sidebar-head {
+  padding-left: 26px;
+}
+
 [data-platform="mac"] .login-head {
   padding-left: 84px;
 }
 
-/* With the sidebar collapsed the pane starts at the window edge, under the
-   traffic lights, so its own header takes the inset instead. */
 [data-platform="mac"] .sidebar[data-collapsed="true"] ~ .pane .pane-head {
-  padding-left: 84px;
+  padding-left: 26px;
 }
 
 /* Workspace keeps its own 232px rail; the traffic lights sit over its top-left
@@ -36,6 +48,244 @@
 }
 
 /* ג”€ג”€ Sidebar ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ג”€ */
+
+/* ── App rail and spaces ─────────────────────────────────────────────────── */
+
+/* The narrow strip at the leading edge of the window: the spaces (Chat,
+   Workspace) at the top, Settings and the account at the bottom. It is the
+   window's own drag region, the way the sidebar head beside it is. */
+.app-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: 0 0 68px;
+  width: 68px;
+  padding: 10px 0 10px;
+  gap: 6px;
+  background: var(--surface-rail);
+  border-right: 1px solid var(--line);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.app-rail-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  margin-bottom: 6px;
+  pointer-events: none;
+}
+
+.app-rail-mark svg {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+}
+
+.app-rail-group,
+.app-rail-foot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.app-rail-foot {
+  position: relative;
+  margin-top: auto;
+  padding-top: 9px;
+}
+
+/* A hairline over the bottom group, as wide as a button rather than the rail. */
+.app-rail-foot::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 24px;
+  height: 1px;
+  transform: translateX(-50%);
+  background: var(--line);
+}
+
+.app-rail-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  color: var(--ink-3);
+  transition: background 120ms, color 120ms;
+  -webkit-app-region: no-drag;
+}
+
+.app-rail-btn svg {
+  width: 19px;
+  height: 19px;
+}
+
+.app-rail-btn:hover {
+  background: rgba(var(--ink-rgb), 0.06);
+  color: var(--ink-2);
+}
+
+.app-rail-btn:active {
+  transform: scale(0.96);
+}
+
+.app-rail-btn[data-active="true"] {
+  background: var(--surface-selected);
+  color: var(--ink);
+}
+
+/* The open space is marked on the strip's edge, the way a tab is. */
+.app-rail-btn[data-active="true"]::before {
+  content: "";
+  position: absolute;
+  left: -15px;
+  top: 50%;
+  width: 3px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--accent);
+  transform: translateY(-50%);
+}
+
+/* A space: the icon with its name under it, the way a rail of places reads
+   as words instead of a guessing game. One stroke, one weight for both. */
+.app-rail-space {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 60px;
+  padding: 8px 2px 7px;
+  border-radius: 11px;
+  color: var(--ink-3);
+  transition: background 120ms, color 120ms;
+  -webkit-app-region: no-drag;
+}
+
+.app-rail-space svg {
+  width: 19px;
+  height: 19px;
+  flex: 0 0 auto;
+}
+
+/* Three small shapes read lighter than one outline: the Workspace mark gets a
+   little more room so it sits at the same visual weight as the Chat bubble. */
+.app-rail-space .app-rail-workspace-icon {
+  width: 24px;
+  height: 24px;
+}
+
+.app-rail-space:hover {
+  background: rgba(var(--ink-rgb), 0.06);
+  color: var(--ink-2);
+}
+
+.app-rail-space:active {
+  transform: scale(0.97);
+}
+
+.app-rail-space[data-active="true"] {
+  background: var(--surface-selected);
+  color: var(--ink);
+}
+
+.app-rail-space[data-active="true"]::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  top: 50%;
+  width: 3px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--accent);
+  transform: translateY(-50%);
+}
+
+.app-rail-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.app-rail-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--action);
+  color: var(--on-action);
+  font-size: 9.5px;
+  font-weight: 650;
+  line-height: 15px;
+  text-align: center;
+}
+
+.app-rail-account {
+  padding: 0;
+}
+
+.app-rail-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  background: var(--panel-strong);
+  border: 1px solid var(--line-strong);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.app-rail-btn[data-active="true"] .app-rail-avatar {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+/* A space is one product's whole column: the chat list and its pane, or the
+   Workspace rail and its workbench. */
+.space {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  position: relative;
+}
+
+/* A visited space stays mounted and keeps its layout and its scroll, so coming
+   back is instant and an open document, the caret in it and the draft are all
+   where they were left. Hidden, it gives up its input (inert) and is not
+   painted. */
+.space[data-hidden="true"] {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
 
 .sidebar {
   position: relative;

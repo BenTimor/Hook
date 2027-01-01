@@ -434,17 +434,34 @@ Contents:
 
 ## Apps
 
-`apps/chat` and `apps/workspace` are the two desktop products; `apps/web` and
-`apps/workspace-web` are the same surfaces in a tab; `apps/mobile` is the phone.
+`apps/chat` is **Hook**: one desktop app with two spaces, Chat and Workspace,
+switched by the app rail at the leading edge of the window. `apps/workspace` is
+the Workspace UI that app mounts (its old standalone desktop shell is retired
+from releases — `--product workspace` still builds it by hand);
+`apps/web` and `apps/workspace-web` are the same surfaces in a tab;
+`apps/mobile` is the phone.
 
-- `apps/chat/src/WorkspaceView.tsx` — Hook Workspace in the chat window. It
-  imports `Workspace` from `apps/workspace/src/App.tsx` (boards, documents,
-  properties, templates, the editor and its store), passes the chat window's
-  auth and `windowControls={!isMac}`, and hands it `onChat`. The chat app imports
+- `apps/chat/src/App.tsx` + `apps/chat/src/store/useShellStore.ts` — the window
+  frame: `.app-frame` (the window card, tokens.css) holds the `AppRail` and the
+  two `.space` containers. A space that was visited stays mounted; the hidden
+  one is `visibility: hidden` + `inert` (`.space[data-hidden="true"]`), so
+  switching keeps the open document, its caret, the draft and the scroll. The
+  open space is remembered (`hook.shell.space`); Cmd/Ctrl+1 and +2 switch.
+  `packages/chat/src/shell/AppRail.tsx` is the shared, prop-driven strip: the
+  spaces on top, Settings and the account disc at the bottom. Settings is the
+  one `SettingsSheet` of the window (Workspace's `WorkspaceSettings` is skipped
+  when the host hands it `onOpenSettings`), and the account disc opens it on
+  Account & Credits. The rail is the window's drag region on Windows and clears
+  the traffic lights on macOS (`window.css`).
+- `apps/chat/src/WorkspaceView.tsx` — the Workspace space. It imports
+  `Workspace` from `apps/workspace/src/App.tsx` (boards, documents, properties,
+  templates, the editor and its store), passes the chat window's auth,
+  `windowControls={!isMac}`, `embedded` (the root is `.ws-space`, no second
+  window card and no second Settings) and `onOpenSettings`. The chat app imports
   the Workspace stylesheet in `main.tsx`; the classes are namespaced except the
-  shared `.shell`, which only repeats the same flex layout. The chat's product
-  source hash includes `apps/workspace/src`, because that source is now part of
-  the chat installer.
+  shared `.shell`/`.ws-space`, which only repeats the same flex layout. The
+  chat's product source hash includes `apps/workspace/src`, because that source
+  is part of the chat installer.
 - `apps/chat/src/lib/bridge.ts` — typed `invoke` wrappers and app-wide events
   (`hook://chat`, `hook://agents`, `hook://preview`, `hook://auth`,
   `hook://sync`, `hook://import`, `hook://update`).
@@ -457,10 +474,13 @@ Contents:
   menu-bar tray. Workspace has its own `tauri.macos.conf.json` for the native
   macOS bundle; the phone has only `tauri.conf.json`.
 - `apps/chat/src/store/useChatStore.ts` — all chat state; coalesces stream deltas.
-- `apps/workspace/src/App.tsx` — `Workspace` is exported and takes `onChat`
-  (the Chat row at the top of the rail) and `windowControls` (false on macOS,
-  where the system traffic lights are the window's own). The standalone app
-  passes neither and is unchanged.
+- `apps/workspace/src/App.tsx` — `Workspace` is exported and takes
+  `windowControls` (false on macOS, where the system traffic lights are the
+  window's own), `embedded` (inside Hook's frame), `onOpenSettings` (the host's
+  one Settings) and, for a hand-built standalone window, `onChat` (the old Chat
+  row at the top of its rail, no longer passed by Hook). `workspace-web` /
+  `apps/workspace` pass none of the embedded props and draw their own
+  `.shell`.
 - `apps/workspace/src/components/WorkspaceHome.tsx` — invitations, projects and
   getting-started actions. `InvitationCard.tsx` shares response states with the
   Invites inbox; sender profiles are optional fields from `GET /api/ws/invites`.

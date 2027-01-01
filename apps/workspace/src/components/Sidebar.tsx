@@ -69,6 +69,7 @@ export function Sidebar({
   onNewProject,
   onOpenInvites,
   onSettings,
+  settingsInRail = true,
   onToggleHook,
   hookOpen,
   hookButtonRef,
@@ -82,6 +83,12 @@ export function Sidebar({
   onNewProject: () => void;
   onOpenInvites: () => void;
   onSettings: () => void;
+  /**
+   * Whether the rail footer carries its own Settings row. The merged desktop
+   * window has Settings once, at the bottom of the app rail beside this one,
+   * so this rail leaves its copy out.
+   */
+  settingsInRail?: boolean;
   /**
    * The rail's way into the chat dock. A host without a page to open — the
    * web app, where the dock is not mounted — leaves it out and the row goes
@@ -975,15 +982,17 @@ export function Sidebar({
               <span className="ws-nav-label">Ask Hook</span>
             </button>
           ) : null}
-          <button
-            className="ws-nav-row"
-            onClick={navigate(onSettings)}
-            title="Settings"
-            aria-label="Settings"
-          >
-            <Settings2 />
-            <span className="ws-nav-label">Settings</span>
-          </button>
+          {settingsInRail ? (
+            <button
+              className="ws-nav-row"
+              onClick={navigate(onSettings)}
+              title="Settings"
+              aria-label="Settings"
+            >
+              <Settings2 />
+              <span className="ws-nav-label">Settings</span>
+            </button>
+          ) : null}
           {/* A tab is the whole product except being on the computer. The
               installed app is not in this window: the rail offers its section in
               the new tab a link opens, and says nothing at all in the window

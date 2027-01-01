@@ -60,8 +60,10 @@ function daysLeft(expiresAt: number): string {
 
 // ---- General -------------------------------------------------------------
 
+// One window, one Settings: in Hook the choice paints both the chat and the
+// Workspace space beside it, so there is no second place to set it.
 const APPEARANCE_HELP =
-  "Dark mode paints this window and the Workspace view inside it. Hook Workspace has the same choice in its own Settings. It does not change what a document exports or prints: paper stays white.";
+  "Dark mode paints this window and the Workspace view inside it. It does not change what a document exports or prints: paper stays white.";
 
 const ADVANCED_HELP =
   "Every turn shows each message the model wrote, with the thinking and tool calls between the messages folded into blocks you can open again. It also adds the sub-agent tree and the controls for watching the work it starts. With it off, only the last message of each turn is shown. The switch belongs to your account, so your phone follows it.";
