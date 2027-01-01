@@ -5,7 +5,7 @@ const origin = "https://hookcode.io";
 const install = "irm https://hookcode.io/install.ps1 | iex";
 const workspaceInstall = "irm https://hookcode.io/install-workspace.ps1 | iex";
 const pages = new Map([
-  ["/", "Hook is open source. Bring your own API key or connect a local model server."],
+  ["/", "A simple, open-source AI workspace for the models you already use."],
   ["/workspace", "Track tasks on boards, write shared docs, map milestones"],
   ["/mobile", "Available on Android, with iOS coming soon."],
   ["/getting-started", "Add provider"],
@@ -89,7 +89,7 @@ for (const path of ["/", "/workspace", "/mobile"]) {
   assert.doesNotMatch(navigation, /<details|>Mobile<|>Browser</);
 }
 const homeHtml = received.get("/").replaceAll("<!-- -->", "");
-assert.match(homeHtml, /AI chat and coding\s+<span>with your own models\.<\/span>/);
+assert.match(homeHtml, /Your models\.\s*<span>Your workspace\.<\/span>/);
 assert.match(homeHtml, /<section id="chat"[^>]*aria-labelledby="landing-title"/);
 assert.match(homeHtml, /<section id="workspace"[^>]*aria-labelledby="workspace-title"/);
 assert.match(homeHtml, /id="landing-title"[^]*id="mobile-title"[^]*id="workspace-title"[^]*id="browser-title"/);

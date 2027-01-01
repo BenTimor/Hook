@@ -51,8 +51,9 @@ and restart `pnpm waitlist:dev`. Sign-in is simulated in memory. If the onboardi
 flag is enabled, the button opens the interests screen and choices stay in
 memory. The preview resets on refresh and works only on loopback in Vite dev.
 
-The homepage opens with AI chat and coding, API keys and local model servers,
-and links to Chat and the source on GitHub. The live composer and Windows
+The homepage opens with "Your models. Your workspace." and "A simple,
+open-source AI workspace for the models you already use.", and links to Chat and
+the source on GitHub. The live composer and Windows
 install command share a panel in `waitlist/LandingPage.tsx`. Below it, the page
 keeps the model rail visible in typical desktop and laptop windows: the header,
 hero title and vertical gaps in `waitlist/home.css` respond to viewport height,

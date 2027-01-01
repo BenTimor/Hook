@@ -42,7 +42,7 @@ export const product = {
   name: "Hook",
   title: "Hook · Open-source AI chat and coding agents",
   description: "Hook is an open-source app for AI chat and coding agents. Bring your own API key or connect a compatible local model server.",
-  intro: "Hook is open source. Bring your own API key or connect a local model server.",
+  intro: "A simple, open-source AI workspace for the models you already use.",
   license: "AGPL-3.0-only",
   desktopAccess: "Free to run on desktop without a Hook account.",
   providerBilling: "With bring your own key (BYOK), model requests go directly to the provider you configure. Any usage charges come from that provider.",

@@ -17,8 +17,8 @@ export function LandingPage({ visible, error }: {
       <section id="chat" className="home-hero" aria-labelledby="landing-title">
         <div className="home-hero-copy">
           <h1 id="landing-title">
-            AI chat and coding{" "}
-            <span>with your own models.</span>
+            Your models.{" "}
+            <span>Your workspace.</span>
           </h1>
           <p className="home-hero-description">{product.intro}</p>
           <div className="home-hero-actions">
